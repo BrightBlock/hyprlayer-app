@@ -9,7 +9,7 @@ use gpui::{
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window, div,
 };
-use hyprlayer_models::{MergeLineState, Stage, TaskProgress};
+use hyprlayer_models::{MergeLineState, TaskProgress};
 use hyprlayer_ui::brand::mark;
 use hyprlayer_ui::button::icon_button;
 use hyprlayer_ui::fonts;
@@ -886,10 +886,7 @@ impl BoardView {
             }
             _ => {
                 let _ = nav.update(cx, |n, cx| {
-                    n.open_workstream(&workstream, cx);
-                    if let Some(session) = &session {
-                        n.select_session_tab(&workstream, session, Stage::General, cx);
-                    }
+                    n.open_agent(&workstream, session.as_deref(), cx);
                 });
             }
         }

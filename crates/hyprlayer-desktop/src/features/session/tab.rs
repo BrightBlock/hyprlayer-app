@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
@@ -19,6 +20,7 @@ use serde_json::{Value, json};
 
 use gpui_component::button::Button;
 use gpui_component::{Sizable as _, WindowExt as _};
+use hyprlayer_client::error::AppError;
 use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_ui::button::Variant;
 use hyprlayer_ui::dialog::{Size as DialogSize, confirm_footer as footer, sized};
@@ -27,7 +29,7 @@ use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-use super::composer::{Composer, ComposerEvent};
+use super::composer::{Composer, ComposerEvent, Panel};
 use super::drafts::{self, Drafts};
 use super::live;
 use super::model::{SessionModel, SessionNotice, Watch};
@@ -38,6 +40,7 @@ use super::transcript::image_cache::{ImageCache, Shown};
 use super::transcript::{Transcript, TranscriptEvent};
 use super::view::SessionView;
 use crate::connection::Connection;
+use crate::error::UiError;
 use crate::features::goals::GoalRequest;
 use crate::features::terminal::TERMINAL;
 use crate::io::Io;
@@ -47,14 +50,14 @@ use crate::keymap::{
     SessionScrollTopIfEmpty, SessionStop, SessionTogglePlan, When,
 };
 use crate::navigation::HarnessTab;
+use crate::navigation::Navigation;
 use crate::navigation::toast::{Toast, Tone};
-use crate::navigation::{Navigation, Route};
 use crate::notifications;
 use crate::query::Query;
 use crate::tabs::kinds::{self, Change, TabKind, TabPlace, TabUpdate};
 use crate::tabs::tree::Picks;
 use crate::tabs::tree::TabSpec;
-use crate::tabs::tree::{AttachedDoc, HANDOFF};
+use crate::tabs::tree::{AttachedDoc, HANDOFF, LEAD_CHAT, PAST_LEAD};
 
 type Sessions = Entity<Query<(), Vec<ActiveSession>>>;
 type Workstreams = Entity<Query<(), Vec<WorkstreamView>>>;
@@ -110,7 +113,7 @@ impl TabKind for SessionTabs {
         let Some(id) = place.spec.key.clone() else {
             // Tab ids are reused, so an unstarted tab's draft would reach the next one.
             let target = self.0.connection.read(cx).target().name();
-            let key = drafts::key(&target, &format!("tab:{}:{}", place.workstream, place.tab));
+            let key = drafts::key(&target, &drafts::tab(&place.workstream, place.tab));
             return self.0.drafts.update(cx, |d, _| d.set(&key, ""));
         };
         // A tab the shell restored but never showed has no view; its spec kept what it learned
@@ -185,6 +188,11 @@ impl Leave {
     }
 }
 
+const CLEAR_ANSWER: Duration = Duration::from_secs(15);
+const OLD_CHAT_SETTLES: Duration = Duration::from_secs(5);
+const UNANSWERED: &str =
+    "The server hasn't answered, so this chat may not be cleared. No message was sent.";
+
 /// Matches `archiveStoppedSession`'s wait for a killed harness's exit.
 const BUSY_RETRY: Duration = Duration::from_millis(250);
 const BUSY_RETRY_LIMIT: Duration = Duration::from_secs(10);
@@ -246,6 +254,16 @@ async fn archive_stopped(client: &RpcClient, id: &str) {
     }
 }
 
+type AfterClear = Box<dyn FnOnce(&mut SessionTab, &mut Window, &mut Context<SessionTab>)>;
+
+struct Clearing {
+    lead: String,
+    cleared: bool,
+    overdue: bool,
+    focus: bool,
+    then: AfterClear,
+}
+
 pub struct SessionTab {
     shared: Rc<Shared>,
     place: TabPlace,
@@ -266,6 +284,7 @@ pub struct SessionTab {
     attached: Option<String>,
     /// The Lead that replaced this tab's, as last shown.
     successor: Option<String>,
+    clearing: Option<Clearing>,
     _composer: Vec<Subscription>,
     _sessions: Subscription,
     _workstreams: Subscription,
@@ -291,12 +310,18 @@ impl SessionTab {
             {
                 this.hold(row.session, cx);
             }
-            this.build(this.shown(cx), window, cx)
+            this.build(this.shown(cx), window, cx);
+            this.leave_old_seat(window, cx);
+            cx.defer_in(window, Self::follow_seat);
         });
         let workstreams = cx.observe_in(&shared.workstreams, window, |this, _, window, cx| {
-            this.build(this.shown(cx), window, cx)
+            this.build(this.shown(cx), window, cx);
+            cx.defer_in(window, Self::follow_seat);
         });
-        let leads = cx.observe(&shared.leads, |this, _, cx| {
+        let leads = cx.observe_in(&shared.leads, window, |this, _, window, cx| {
+            this.settle_clear(window, cx);
+            this.leave_old_seat(window, cx);
+            cx.defer_in(window, Self::follow_seat);
             let successor = this.successor(cx);
             if this.successor != successor {
                 this.successor = successor;
@@ -316,6 +341,7 @@ impl SessionTab {
             restoring: None,
             attached: None,
             successor: None,
+            clearing: None,
             _composer: Vec::new(),
             _sessions: sessions,
             _workstreams: workstreams,
@@ -323,7 +349,8 @@ impl SessionTab {
             _model: Vec::new(),
         };
         this.successor = this.successor(cx);
-        this.build(true, window, cx);
+        this.build(!this.in_panel(), window, cx);
+        cx.defer_in(window, Self::follow_seat);
         this
     }
 
@@ -350,7 +377,7 @@ impl SessionTab {
         lead.session_id.clone()
     }
 
-    fn replaced_notice(&self, successor: String, cx: &App) -> AnyElement {
+    fn replaced_notice(&self, cx: &App) -> AnyElement {
         let t = tokens(cx);
         let (nav, workstream) = (
             self.shared.navigation.clone(),
@@ -361,9 +388,7 @@ impl SessionTab {
             .small()
             .on_click(move |_, _, cx| {
                 if let Some(nav) = nav.upgrade() {
-                    nav.update(cx, |nav, cx| {
-                        nav.select_agent_tab(&workstream, &successor, "Lead Engineer", cx)
-                    });
+                    nav.update(cx, |nav, cx| nav.show_lead(&workstream, None, cx));
                 }
             });
         div()
@@ -447,6 +472,11 @@ impl SessionTab {
             self.place.workstream.clone(),
         );
         let (tab, dismissed) = (self.place.tab, self.place.spec.handoff_nudge_dismissed);
+        let panel = match self.place.tab {
+            LEAD_CHAT => Some(Panel::Current),
+            PAST_LEAD => Some(Panel::Past),
+            _ => None,
+        };
         composer.update(cx, |c, cx| {
             c.set_docs(Rc::new(move |stage: Stage, cx: &App| {
                 (nav.upgrade())
@@ -454,6 +484,7 @@ impl SessionTab {
                     .unwrap_or_default()
             }));
             c.set_nudge_dismissed(dismissed, cx);
+            c.set_panel(panel, window, cx);
         });
         // Its mode badges the tab's pill, which the shell paints, so Mode emits a notify.
         self._composer = vec![cx.subscribe_in(
@@ -471,6 +502,7 @@ impl SessionTab {
                     let spec = GoalRequest::Start(start.clone()).tab();
                     kinds::request(&this.place, Change::Open(spec), cx);
                 }
+                ComposerEvent::NotStarted => cx.defer_in(window, Self::follow_seat),
                 ComposerEvent::Clear => this.clear(window, cx),
                 ComposerEvent::Library => {
                     super::cards::open_library_docs(composer.clone(), &this.place, window, cx)
@@ -513,7 +545,8 @@ impl SessionTab {
     ) {
         let (ws, tab) = (&self.place.workstream, self.place.tab);
         let shown = window.is_window_active()
-            && (self.shared.navigation.upgrade()).is_some_and(|nav| nav.read(cx).shows(ws, tab));
+            && (self.shared.navigation.upgrade())
+                .is_some_and(|nav| nav.read(cx).shows(ws, tab, cx));
         let looping = (self.view.as_ref())
             .is_some_and(|view| view.read(cx).transcript.read(cx).goal_running(cx));
         if !shown && !looping {
@@ -534,11 +567,17 @@ impl SessionTab {
 
     /// `handleClear`: a live session asks first; the tab then starts over with the same composer.
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.place.tab == PAST_LEAD {
+            return;
+        }
+        if let (Some(_), Err(e)) = (self.lead_id(cx), self.clears_leads(cx)) {
+            return self.fail(&e, cx);
+        }
         let live = (self.model.as_ref())
             .and_then(|m| m.read(cx).entry())
             .is_some_and(|e| e.live && !is_terminal(e.view.state));
         if !live {
-            return self.reset(window, cx);
+            return self.start_over(|_, _, _| {}, window, cx);
         }
         let handoff = self.composer(cx).and_then(|c| c.read(cx).handoff_doc(cx));
         let (id, message) = match handoff {
@@ -557,7 +596,7 @@ impl SessionTab {
                 let tab = tab.clone();
                 move |window: &mut Window, cx: &mut App| {
                     window.close_dialog(cx);
-                    tab.update(cx, |t, cx| t.reset(window, cx));
+                    tab.update(cx, |t, cx| t.start_over(|_, _, _| {}, window, cx));
                 }
             };
             sized(dialog, DialogSize::Md, window)
@@ -583,14 +622,287 @@ impl SessionTab {
 
     /// `handleClearAndResume`: no confirm, and an empty draft becomes `/resume_handoff`.
     fn clear_and_resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reset(window, cx);
+        let resume = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            if let Some(composer) = this.composer(cx) {
+                composer.update(cx, |c, cx| {
+                    if c.text(cx).trim().is_empty() {
+                        c.set_draft("/resume_handoff", window, cx);
+                    }
+                });
+            }
+        };
+        self.start_over(resume, window, cx);
+    }
+
+    // WHY: reset before the list of Leads shows the clear, the dock would open the old chat again.
+    fn start_over(
+        &mut self,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(lead) = self.lead_id(cx) else {
+            self.reset(true, true, window, cx);
+            return then(self, window, cx);
+        };
+        if self.clearing.is_some() {
+            return;
+        }
+        let client = match self.clears_leads(cx) {
+            Ok(client) => client,
+            Err(e) => return self.fail(&e, cx),
+        };
+        self.hold_for(lead.clone(), true, then, cx);
+        let reply = (self.shared.io).spawn(async move {
+            // server-compat: gated on lead_clear
+            tokio::time::timeout(CLEAR_ANSWER, client.clear_lead(lead)).await
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let reply = reply.await;
+            let _ = this.update_in(cx, |this, window, cx| match reply {
+                Ok(Ok(Ok(()))) => {
+                    this.shared.leads.update(cx, |q, cx| q.invalidate(cx));
+                    this.cleared(window, cx);
+                }
+                Ok(Ok(Err(e))) => this.clear_failed(e.into(), cx),
+                Ok(Err(_)) | Err(_) => this.clear_failed(UiError::local(UNANSWERED), cx),
+            });
+        })
+        .detach();
+    }
+
+    fn hold_for(
+        &mut self,
+        lead: String,
+        focus: bool,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.clearing = Some(Clearing {
+            lead,
+            cleared: false,
+            overdue: false,
+            focus,
+            then: Box::new(then),
+        });
         if let Some(composer) = self.composer(cx) {
-            composer.update(cx, |c, cx| {
-                if c.text(cx).trim().is_empty() {
-                    c.set_draft("/resume_handoff", window, cx);
+            composer.update(cx, |c, cx| c.hold(cx));
+        }
+    }
+
+    fn cleared(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(clearing) = &mut self.clearing else {
+            return;
+        };
+        clearing.cleared = true;
+        let lead = clearing.lead.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(OLD_CHAT_SETTLES).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(clearing) = this.clearing.as_mut().filter(|c| c.lead == lead) {
+                    clearing.overdue = true;
+                    this.settle_clear(window, cx);
                 }
             });
+        })
+        .detach();
+        self.settle_clear(window, cx);
+    }
+
+    fn clear_failed(&mut self, error: UiError, cx: &mut Context<Self>) {
+        self.clearing = None;
+        match self.composer(cx) {
+            Some(composer) => composer.update(cx, |c, cx| c.release_unsent(error, cx)),
+            None => self.fail(&error, cx),
         }
+    }
+
+    fn lead_id(&self, cx: &App) -> Option<String> {
+        (self.model.as_ref())
+            .filter(|m| m.read(cx).is_lead())
+            .and(self.place.spec.key.clone())
+    }
+
+    fn clears_leads(&self, cx: &App) -> Result<Arc<RpcClient>, UiError> {
+        let client =
+            (self.shared.connection.read(cx).client()).ok_or_else(UiError::disconnected)?;
+        match client.server_features().lead_clear {
+            true => Ok(client),
+            false => Err(AppError::server_unavailable_with(
+                "This Hyprlayer server can't clear the Lead's chat.",
+                "Update it from the Hyprlayer server panel.",
+            )
+            .into()),
+        }
+    }
+
+    fn fail(&self, error: &UiError, cx: &mut Context<Self>) {
+        let Some(nav) = self.shared.navigation.upgrade() else {
+            return;
+        };
+        let error = error.clone();
+        cx.defer(move |cx| nav.update(cx, |n, cx| n.fail(&error, cx)));
+    }
+
+    fn lead_here<'a>(&self, cx: &'a App) -> Option<&'a LeadView> {
+        (self.shared.leads.read(cx).current(cx)?.iter())
+            .find(|l| l.workstream_id.as_ref() == Some(&self.place.workstream))
+    }
+
+    // WHY: the Leads list hears of a new Lead after its send is answered, and the dock would close until then.
+    fn seat(&self, id: &str, cx: &mut Context<Self>) {
+        let Some(mut leads) = self.shared.leads.read(cx).current(cx).cloned() else {
+            return;
+        };
+        (leads.iter_mut())
+            .filter(|l| l.workstream_id.as_ref() == Some(&self.place.workstream))
+            .for_each(|l| {
+                let left = l.session_id.replace(id.to_string());
+                l.replaced.retain(|r| r != id);
+                l.replaced.extend(left.filter(|left| left != id));
+            });
+        self.shared.leads.update(cx, |q, cx| q.set(leads, cx));
+    }
+
+    fn leave_old_seat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self
+            .place
+            .spec
+            .key
+            .clone()
+            .filter(|_| self.clearing.is_none());
+        let Some((id, lead)) = key.zip(self.lead_here(cx)) else {
+            return;
+        };
+        // WHY: a read that began before this Lead sat still names the last one, so only an ended chat goes by the seat.
+        let ended = (self.model.as_ref().and_then(|m| m.read(cx).entry()))
+            .is_some_and(|e| is_terminal(e.view.state));
+        let left = lead.replaced.contains(&id) || (ended && lead.session_id.is_some());
+        if self.leads() && lead.session_id.as_ref() != Some(&id) && left {
+            self.hold_for(id, false, |_, _, _| {}, cx);
+            self.cleared(window, cx);
+        }
+    }
+
+    pub fn leads(&self) -> bool {
+        self.place.tab == LEAD_CHAT
+    }
+
+    fn in_panel(&self) -> bool {
+        matches!(self.place.tab, LEAD_CHAT | PAST_LEAD)
+    }
+
+    pub fn emptied_lead(&self) -> bool {
+        self.leads() && self.place.spec.key.is_none()
+    }
+
+    fn seat_to_follow(&self, cx: &App) -> Option<String> {
+        let composer = self.pending.as_ref()?.read(cx);
+        let ready = self.emptied_lead()
+            && self.clearing.is_none()
+            && self.restoring.is_none()
+            && !composer.waiting();
+        self.lead_here(cx).filter(|_| ready)?.session_id.clone()
+    }
+
+    fn follow_seat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.seat_to_follow(cx) else {
+            return;
+        };
+        if let Some(row) = self.shared.row(&id, cx) {
+            return self.open_seat(row, window, cx);
+        }
+        self.read_ended(id, window, cx, |this, row, window, cx| {
+            if this.seat_to_follow(cx).as_ref() == Some(&row.session.id) {
+                this.open_seat(row, window, cx);
+            }
+        });
+    }
+
+    fn open_seat(&mut self, row: ActiveSession, window: &mut Window, cx: &mut Context<Self>) {
+        self.place.spec.adopted = true;
+        let update = TabUpdate {
+            adopted: Some(true),
+            ..Default::default()
+        };
+        kinds::update(&self.place, update, cx);
+        if let Some(composer) = &self.pending {
+            composer.update(cx, |c, cx| c.keep_docs(cx));
+            kinds::request(&self.place, Change::DropDocs(HANDOFF), cx);
+        }
+        self.bind(&row, None, false, window, cx);
+    }
+
+    fn settle_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let leads = self.shared.leads.read(cx).current(cx);
+        let settled = (self.model.as_ref()).is_none_or(|m| m.read(cx).settled());
+        let done = self.clearing.take_if(|clearing| {
+            clearing.cleared
+                && (settled || clearing.overdue)
+                && leads.is_some_and(|leads| {
+                    (leads.iter()).all(|l| l.session_id.as_ref() != Some(&clearing.lead))
+                })
+        });
+        let Some(clearing) = done else {
+            return;
+        };
+        self.take_unsent(window, cx);
+        self.reset(false, clearing.focus, window, cx);
+        self.build(false, window, cx);
+        (clearing.then)(self, window, cx);
+        let unsent = self.holds_draft(cx);
+        // WHY: with nothing unsent the board's dock closes and gives its ask bar the keyboard.
+        if !unsent {
+            self.fold_dock(cx);
+        }
+        let Some(composer) = self.composer(cx) else {
+            return;
+        };
+        if clearing.focus && unsent {
+            composer.update(cx, |c, cx| c.focus(window, cx));
+        }
+        // WHY: a send reads this tab's picks, so it waits for this update to end.
+        let tab = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            composer.update(cx, |c, cx| c.release(window, cx));
+            let _ = tab.update(cx, |t, cx| t.follow_seat(window, cx));
+        });
+    }
+
+    fn take_unsent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((model, composer)) = self.model.clone().zip(self.composer(cx)) else {
+            return;
+        };
+        let unsent = model.read(cx).unsent();
+        if composer.update(cx, |c, cx| c.take_over(unsent, window, cx)) {
+            model.update(cx, |m, cx| m.forget_unsent(cx));
+        }
+    }
+
+    fn fold_dock(&self, cx: &mut Context<Self>) {
+        let unseated = (self.lead_here(cx)).filter(|lead| lead.session_id.is_none());
+        let project = unseated.map(|lead| lead.project_path.clone());
+        if let Some((nav, project)) = self.shared.navigation.upgrade().zip(project) {
+            cx.defer(move |cx| {
+                nav.update(cx, |n, cx| n.set_lead_expanded(&project, false, cx));
+            });
+        }
+    }
+
+    pub fn is_clearing(&self, lead: &LeadView) -> bool {
+        let id = self.session_id();
+        let replaced = id.is_some_and(|id| lead.replaced.iter().any(|r| r == id));
+        self.clearing.is_some() || (self.leads() && replaced)
+    }
+
+    // WHY: `holds_draft` reads the tab's docs from `Navigation`, which can't be read while it updates.
+    pub fn holds_typed(&self, cx: &App) -> bool {
+        self.composer(cx).is_none_or(|c| c.read(cx).holds_typed(cx))
+    }
+
+    pub fn holds_draft(&self, cx: &App) -> bool {
+        self.composer(cx)
+            .is_none_or(|c| c.read(cx).holds_unsent(cx))
     }
 
     /// `onAttachHandoffDoc`: the newest handoff the session wrote joins the tab's docs, unless
@@ -632,8 +944,7 @@ impl SessionTab {
         self.clear(window, cx);
     }
 
-    /// `resetSession`: ends the session and unbinds the tab; its composer stays, unstarted.
-    fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn reset(&mut self, focus: bool, end: bool, window: &mut Window, cx: &mut Context<Self>) {
         let controls = self
             .shared
             .navigation
@@ -648,12 +959,12 @@ impl SessionTab {
             let picks = controls.read(cx).carried_picks(self, stage, cx);
             self.set_picks(picks, cx);
         }
-        if let Some(id) = self.place.spec.key.take() {
+        if let Some(id) = self.place.spec.key.take().filter(|_| end) {
             self.shared.end(id, false, cx);
         }
         self.place.spec.adopted = false;
         kinds::request(&self.place, Change::Unbind, cx);
-        let draft = format!("tab:{}:{}", self.place.workstream, self.place.tab);
+        let draft = drafts::tab(&self.place.workstream, self.place.tab);
         let composer = self.view.take().map(|v| v.read(cx).composer.clone());
         self.session = None;
         self.model = None;
@@ -666,7 +977,9 @@ impl SessionTab {
                 controls.update(cx, |c, cx| c.wire_launch_for(weak, &composer, cx));
             }
             self.follow(&composer, window, cx);
-            composer.update(cx, |c, cx| c.focus(window, cx));
+            if focus {
+                composer.update(cx, |c, cx| c.focus(window, cx));
+            }
             self.pending = Some(composer);
         }
         cx.notify();
@@ -674,14 +987,31 @@ impl SessionTab {
 
     /// `onRewind`'s draft, set after a reset so it is saved under the unstarted tab's key.
     fn rewound(&mut self, text: &str, first: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if first {
-            self.reset(window, cx);
-        }
-        if let Some(composer) = self.composer(cx) {
-            composer.update(cx, |c, cx| {
-                c.set_draft(text, window, cx);
-                c.keep_draft(cx);
-            });
+        let text = text.to_string();
+        let set = |this: &mut Self, text: &str, window: &mut Window, cx: &mut Context<Self>| {
+            if let Some(composer) = this.composer(cx) {
+                composer.update(cx, |c, cx| {
+                    c.set_draft(text, window, cx);
+                    c.keep_draft(cx);
+                });
+            }
+        };
+        match first {
+            true if self.lead_id(cx).is_none() || self.clears_leads(cx).is_err() => {
+                self.reset(true, true, window, cx);
+                set(self, &text, window, cx);
+            }
+            true => self.start_over(
+                move |this, window, cx| {
+                    let kept = this.composer(cx).map(|c| c.read(cx).text(cx));
+                    let text =
+                        drafts::ahead_of([text.as_str()], kept.as_deref().unwrap_or_default());
+                    set(this, &text, window, cx);
+                },
+                window,
+                cx,
+            ),
+            false => set(self, &text, window, cx),
         }
     }
 
@@ -696,7 +1026,7 @@ impl SessionTab {
         else {
             return;
         };
-        let draft = format!("tab:{}:{}", self.place.workstream, self.place.tab);
+        let draft = drafts::tab(&self.place.workstream, self.place.tab);
         let s = &self.shared;
         let (connection, io, drafts) = (s.connection.clone(), s.io.clone(), s.drafts.clone());
         let stage = self.place.spec.mode.unwrap_or(Stage::General);
@@ -748,9 +1078,34 @@ impl SessionTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.place.spec.key = Some(row.session.id.clone());
+        self.attached = None;
+        kinds::request(&self.place, Change::DropDocs(HANDOFF), cx);
+        if row.session.lead {
+            self.seat(&row.session.id, cx);
+        }
+        self.bind(row, stream, true, window, cx);
+    }
+
+    fn bind(
+        &mut self,
+        row: &ActiveSession,
+        stream: Option<super::model::PreOpenedStream>,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let session = &row.session;
+        self.place.spec.key = Some(session.id.clone());
         self.place.spec.handoff_nudge_dismissed = false;
-        (self.place.spec.picks.harness).get_or_insert(row.session.harness);
+        // WHY: the Lead that took the message can be one another desktop started on other picks.
+        if session.lead {
+            self.place.spec.picks = Picks {
+                harness: Some(session.harness),
+                chat_permission: session.requested_permission_mode,
+                ..Picks::default()
+            };
+        }
+        (self.place.spec.picks.harness).get_or_insert(session.harness);
         let update = TabUpdate {
             key: Some(row.session.id.clone()),
             nudge_dismissed: Some(false),
@@ -758,15 +1113,13 @@ impl SessionTab {
             ..Default::default()
         };
         kinds::update(&self.place, update, cx);
-        self.attached = None;
-        kinds::request(&self.place, Change::DropDocs(HANDOFF), cx);
         // `seenWithoutPlan`: it had none before its first turn, though its first read may hold one.
         if let Some(nav) = self.shared.navigation.upgrade() {
             let id = row.session.id.clone();
             nav.update(cx, |n, _| n.plan_seen_without.insert(id));
         }
         self.shared.sessions.update(cx, |q, cx| q.invalidate(cx));
-        self.open_with_stream(row.clone(), true, stream, window, cx);
+        self.open_with_stream(row.clone(), focus, stream, window, cx);
     }
 
     /// Opens the model once the row is listed; a model whose open failed is replaced, so the
@@ -794,13 +1147,30 @@ impl SessionTab {
 
     fn shown(&self, cx: &App) -> bool {
         (self.shared.navigation.upgrade())
-            .is_some_and(|n| n.read(cx).shows(&self.place.workstream, self.place.tab))
+            .filter(|_| !self.in_panel())
+            .is_some_and(|n| n.read(cx).shows(&self.place.workstream, self.place.tab, cx))
     }
 
     /// `restoreSessionIfNeeded`: a session the server no longer runs opens from its log. Not a
     /// starting row: it can miss the live list, and a model opened unlisted stays so. A restart
     /// or a lost harness leaves a dead row idle.
     fn restore(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.read_ended(id, window, cx, |this, row, window, cx| {
+            let unopened = (this.model.as_ref())
+                .is_none_or(|m| m.read(cx).entry().is_none() && m.read(cx).error().is_some());
+            if unopened {
+                this.open(row, this.shown(cx), window, cx);
+            }
+        });
+    }
+
+    fn read_ended(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, ActiveSession, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let Some(client) = (self.restoring.is_none())
             .then(|| self.shared.connection.read(cx).client())
             .flatten()
@@ -825,21 +1195,14 @@ impl SessionTab {
                 let workstream = (this.shared.workstreams.read(cx).current(cx))
                     .and_then(|list| list.iter().find(|w| w.item.id == this.place.workstream))
                     .map(|w| w.item.clone());
-                let unopened = (this.model.as_ref())
-                    .is_none_or(|m| m.read(cx).entry().is_none() && m.read(cx).error().is_some());
-                if let (true, Some(session), Some(workstream)) = (unopened, ended, workstream) {
-                    let focus = this.shown(cx);
-                    this.open(
-                        ActiveSession {
-                            session,
-                            workstream,
-                            background_pending: false,
-                            glance: None,
-                        },
-                        focus,
-                        window,
-                        cx,
-                    );
+                if let Some((session, workstream)) = ended.zip(workstream) {
+                    let row = ActiveSession {
+                        session,
+                        workstream,
+                        background_pending: false,
+                        glance: None,
+                    };
+                    then(this, row, window, cx);
                 }
             });
         }));
@@ -901,7 +1264,8 @@ impl SessionTab {
         let session = model.read(cx).id().to_string();
         let mut last_rev = model.read(cx).structural_rev();
         self._model = vec![
-            cx.observe(&model, move |this, model, cx| {
+            cx.observe_in(&model, window, move |this, model, window, cx| {
+                this.settle_clear(window, cx);
                 let rev = model.read(cx).structural_rev();
                 if rev == last_rev {
                     return;
@@ -951,22 +1315,12 @@ impl SessionTab {
                         }
                     }
                     SessionNotice::LeadHandoff(successor) => {
-                        if let Some(nav) = this.shared.navigation.upgrade() {
-                            let workstream = &this.place.workstream;
-                            let tab = this.place.tab;
-                            nav.update(cx, |nav, cx| {
-                                let focused = nav.current_tabs().is_some_and(|(id, tabs)| {
-                                    id == workstream && tabs.active.get(&tabs.focused) == Some(&tab)
-                                });
-                                if focused {
-                                    nav.select_agent_tab(
-                                        workstream,
-                                        successor,
-                                        "Lead Engineer",
-                                        cx,
-                                    );
-                                }
-                            });
+                        this.seat(successor, cx);
+                        let past = this.place.tab == PAST_LEAD;
+                        let nav = this.shared.navigation.upgrade();
+                        if let Some(nav) = nav.filter(|_| past) {
+                            let workstream = this.place.workstream.clone();
+                            nav.update(cx, |n, cx| n.show_lead(&workstream, None, cx));
                         }
                     }
                     SessionNotice::PermissionModeRolledBack {
@@ -1015,8 +1369,10 @@ impl SessionTab {
             self.place.workstream.clone(),
             self.place.tab,
         );
-        let shown: Shown =
-            Rc::new(move |cx: &App| nav.upgrade().is_some_and(|n| n.read(cx).shows(&ws, tab)));
+        let shown: Shown = Rc::new(move |cx: &App| {
+            nav.upgrade()
+                .is_some_and(|n| n.read(cx).shows(&ws, tab, cx))
+        });
         ImageCache::watch_shown(cx, owner, shown);
     }
 
@@ -1026,7 +1382,7 @@ impl SessionTab {
         let Some(nav) = self.shared.navigation.upgrade() else {
             return;
         };
-        if window.is_window_active() && nav.read(cx).shows(ws, tab) {
+        if window.is_window_active() && nav.read(cx).shows(ws, tab, cx) {
             return;
         }
         let settings = nav.read(cx).services.settings.read(cx).view();
@@ -1185,7 +1541,8 @@ impl Render for SessionTab {
             .into_any_element(),
             (None, None) => self.fallback.clone().into_any_element(),
         };
-        let notice = (self.successor.clone()).map(|s| self.replaced_notice(s, cx));
+        let replaced = self.successor.is_some() && !self.leads();
+        let notice = replaced.then(|| self.replaced_notice(cx));
         let body = match notice {
             Some(notice) => div()
                 .size_full()
@@ -1233,8 +1590,7 @@ fn open_sender(nav: Entity<Navigation>, id: String, cx: &mut App) {
     });
     if let Some((ws, session)) = live {
         return nav.update(cx, |n, cx| {
-            n.go(Route::workstream(&ws.project_path, &ws.id), cx);
-            n.open_session_tab(&session, cx);
+            n.open_session(&session, &ws.project_path, cx);
         });
     }
     let holds = |k: &str| k.rsplit_once('@').is_some_and(|(_, t)| t == id);
@@ -1296,8 +1652,7 @@ fn open_sender(nav: Entity<Navigation>, id: String, cx: &mut App) {
             }
             Some(Sender::Ended(session)) => {
                 if let Some(ws) = n.workstream(&session.workstream_id, cx) {
-                    n.go(Route::workstream(&ws.item.project_path, &ws.item.id), cx);
-                    n.open_session_tab(&session, cx);
+                    n.open_session(&session, &ws.item.project_path, cx);
                 }
             }
             None => n.show_toast(

@@ -201,6 +201,238 @@
         }
       ],
       "step": "a 1080px window at zoom step 1 with the aside dragged to 700px"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "cases": [
+              {
+                "branchReadable": true,
+                "inside": true,
+                "overlaps": [],
+                "shown": [
+                  "status-branch",
+                  "status-diff",
+                  "status:ctx",
+                  "status:permission",
+                  "status:model",
+                  "status:effort",
+                  "scripts-button",
+                  "status-sync"
+                ],
+                "width": 1440.0
+              },
+              {
+                "branchReadable": true,
+                "inside": true,
+                "overlaps": [],
+                "shown": [
+                  "status-branch",
+                  "status-diff",
+                  "status:ctx",
+                  "status:permission",
+                  "status:model",
+                  "status:effort",
+                  "scripts-button",
+                  "status-sync"
+                ],
+                "width": 1280.0
+              }
+            ]
+          },
+          "guard": "with stats off, Larger text keeps diff and session controls identical to main",
+          "ok": true
+        }
+      ],
+      "step": "with server stats off, Larger text at 1440px and 1280px keeps main's status bar layout"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "cases": [
+              {
+                "branchReadable": true,
+                "countsShown": true,
+                "inside": true,
+                "labelNameShown": true,
+                "labelShown": true,
+                "labelTruncated": true,
+                "modelReadable": true,
+                "overlaps": [],
+                "shown": [
+                  "status-branch",
+                  "status-diff",
+                  "status:ctx",
+                  "status:permission",
+                  "status:model",
+                  "status:effort",
+                  "scripts-button",
+                  "status-sync"
+                ],
+                "sidebarCollapsed": false,
+                "swapShown": true,
+                "width": 1360.0
+              },
+              {
+                "branchReadable": true,
+                "countsShown": false,
+                "inside": true,
+                "labelNameShown": true,
+                "labelShown": true,
+                "labelTruncated": true,
+                "modelReadable": true,
+                "overlaps": [],
+                "shown": [
+                  "status-branch",
+                  "status:ctx",
+                  "status:permission",
+                  "status:model",
+                  "status:effort",
+                  "scripts-button",
+                  "status-sync"
+                ],
+                "sidebarCollapsed": false,
+                "swapShown": true,
+                "width": 1210.0
+              },
+              {
+                "branchReadable": true,
+                "countsShown": false,
+                "inside": true,
+                "labelNameShown": false,
+                "labelShown": true,
+                "labelTruncated": false,
+                "modelReadable": true,
+                "overlaps": [],
+                "shown": [
+                  "status-branch",
+                  "status:ctx",
+                  "status:permission",
+                  "status:model",
+                  "status:effort",
+                  "scripts-button",
+                  "status-sync"
+                ],
+                "sidebarCollapsed": false,
+                "swapShown": true,
+                "width": 1135.0
+              },
+              {
+                "branchReadable": true,
+                "countsShown": false,
+                "inside": true,
+                "labelNameShown": false,
+                "labelShown": true,
+                "labelTruncated": false,
+                "modelReadable": true,
+                "overlaps": [],
+                "shown": [
+                  "status-branch",
+                  "status:permission",
+                  "status:model",
+                  "status:effort",
+                  "scripts-button",
+                  "status-sync"
+                ],
+                "sidebarCollapsed": false,
+                "swapShown": true,
+                "width": 1015.0
+              },
+              {
+                "branchReadable": true,
+                "countsShown": false,
+                "inside": true,
+                "labelNameShown": false,
+                "labelShown": false,
+                "labelTruncated": false,
+                "modelReadable": true,
+                "overlaps": [],
+                "shown": [
+                  "status-branch",
+                  "status:permission",
+                  "status:model",
+                  "status:effort",
+                  "scripts-button",
+                  "status-sync"
+                ],
+                "sidebarCollapsed": false,
+                "swapShown": false,
+                "width": 740.0
+              },
+              {
+                "branchReadable": true,
+                "countsShown": false,
+                "inside": true,
+                "labelNameShown": false,
+                "labelShown": false,
+                "labelTruncated": false,
+                "modelReadable": true,
+                "overlaps": [],
+                "shown": [
+                  "status-branch",
+                  "status:permission",
+                  "status:model",
+                  "scripts-button",
+                  "status-sync"
+                ],
+                "sidebarCollapsed": true,
+                "swapShown": false,
+                "width": 520.0
+              },
+              {
+                "branchReadable": true,
+                "countsShown": false,
+                "inside": true,
+                "labelNameShown": false,
+                "labelShown": false,
+                "labelTruncated": false,
+                "modelReadable": true,
+                "overlaps": [],
+                "shown": [
+                  "status-branch",
+                  "status:permission",
+                  "status:model",
+                  "scripts-button",
+                  "status-sync"
+                ],
+                "sidebarCollapsed": true,
+                "swapShown": false,
+                "width": 480.0
+              }
+            ]
+          },
+          "guard": "a 29-character server name keeps at least 6 chars or drops the name with its separator, keeps branch >= 40px, and never spills past the edge",
+          "ok": true
+        }
+      ],
+      "step": "with server stats on and a 29-character server name, nothing runs past the bar edge and the branch stays readable"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "homeAgentsLive": 1,
+            "homeStatus": "1 agent running, general",
+            "idleBar": 0,
+            "idleMenu": [
+              0,
+              1
+            ],
+            "idleTooltip": true,
+            "workingBar": 1,
+            "workingMenu": [
+              1,
+              1
+            ],
+            "workingTooltip": true
+          },
+          "guard": "an idle chat counts as 0 running agents and a working CLI agent counts as 1 across bar, tooltip, Server menu and Home",
+          "ok": true
+        }
+      ],
+      "step": "the server stats agent count matches Home for an idle chat and for a working CLI agent"
     }
   ]
 }

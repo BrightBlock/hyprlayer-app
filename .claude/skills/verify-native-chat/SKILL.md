@@ -1507,20 +1507,20 @@ against the models at that commit:
   marks no end to the replay. The models' `ClientResume` and `Reopen` are one
   step each, so that window is outside them.
 - A closed tab ends its session: `SessionTabs::close`
-  (tab.rs:109) kills it through the server (`Shared::end`, 199), and `tab.archive`
+  (tab.rs:113) kills it through the server (`Shared::end`, 203), and `tab.archive`
   also archives it, retrying while the server reports it busy. An agent-spawned
   session detaches, as does one the tab adopted (`TabSpec.adopted`: running before
   this client opened it; `tab.archive` still ends it), and so does one whose origin
   nothing names: a tab the shell never built, with no listed row and no persisted
   `TabSpec.origin`, since ending another desktop's session is the worse miss.
   A detach also asks the server to withdraw the session's relayed asks
-  (`Shared::withdraw_relays`, tab.rs:218, #377), which no model covers. The
+  (`Shared::withdraw_relays`, tab.rs:222, #377), which no model covers. The
   model saves its entry's queued, deferred and unechoed
   sends (`unsent`, store/mod.rs:252)
   to `native-unsent.json` (`Kept`, kept.rs) after every step and the open read
   (`SessionModel::keep_unsent`, model/actions.rs:495), dropping them once both lists are empty, and
   `Desktop`'s quit handler flushes a pending write. A close of either kind
-  leaves that copy. The session's next tab (`SessionTab::open`, tab.rs:792,
+  leaves that copy. The session's next tab (`SessionTab::open`, tab.rs:994,
   after a close, a relaunch or a failed open) hands the saved sends to `restore`
   (store/restore.rs:129) in `Meta.unsent`, whose `settle_folded` settles each against
   the folded log. That is `ClientRestart`, which `NoLostUserMessage` covers. A
@@ -1543,7 +1543,11 @@ against the models at that commit:
   lost, the next read does that (`settle_lost_rewind`, `SessionEntry.rewinding`). It dispatches the new stream's frames, whose `Rewound` boundary routes
   to a reset and a whole reload, and resolves the waiting sends. A failure is
   a failed restart (`attach_failed`, attempt 0). Rewinding to the first message
-  ends the session and unbinds the tab (`SessionTab::reset`).
+  ends the session and unbinds the tab (`SessionTab::reset`). So does Clear. For a Lead both first ask the
+  server to `clear_lead`, a `StopKind::Forced` stop that also takes its seat (`verify-lead-handoff`).
+  The Lead's chat in the board's panel then waits, 5 s at most, until that chat has ended and nothing it sent is still undecided (`store::settled`),
+  puts what the chat never read ahead of the draft (`SessionTab::take_unsent`), and only then unbinds. A Send meanwhile
+  waits in the composer. The session is over by then, so nothing goes back into it.
 
 ## Does a change touch the verified code?
 
@@ -1864,7 +1868,7 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 | `Receive` | `dispatch`, store/dispatch.rs:18 → `route`, sync.rs:400 (skip at 405, hold, flush via `apply_held`, store/dispatch.rs:116, apply); the model's drain (`drain_batch`, model/frames.rs:127) folds up to 256 queued frames in one update, each through its own `dispatch`, #229 |
 | `PullRead`, `PullApply` | `pull_now`, store/sync.rs:17 → `pull_once`, 54 (held items first) → `pull_page`, 90 (`list_turns`, pages from the cursor, which every page moves); `merge_entries`, hyprlayer-client's sync.rs:34; `trim_held`, store/dispatch.rs:142 |
 | `End`, `Resume` | the relay ending at `Exited` and dropping its ingress sender; `launch_driver` → `spawn_relay` with `SessionActors::ingress`, which spawns an actor when none runs |
-| `Close`, `Reopen` | the tab's stream ending (its attachment detaches); `attach_from`(cursor) through `SessionActors::known_actor`, which spawns the actor again, replays the log after the cursor and registers the attachment in one actor turn, returning `turn_started_at` from the same turn, which `show_open_turn` applies before the replay. The tab close of a session that was agent-spawned, adopted, or whose origin nothing names, `SessionTabs::close`, tab.rs:109, and the shell drops the tab's `SessionModel` (its `Drop`, model/mod.rs:510, detaches); a close of a session with a known non-agent origin also ends it, which `Close` does not model. Either keeps the session's saved sends. A reopen is a new tab's `SessionTab::build`, 718 (a session no longer listed is looked up among the ended ones and opened the same way, `SessionTab::restore`, 746): the whole log read back from its tail (`read_back`, model/pagination.rs:116, its cursor the tail's end) and folded (`restore`, with the saved sends), then `attach`, model/effects.rs:294, at that cursor; on `Msg::Attached`, model/frames.rs:230, `attached` (store/restore.rs:267) applies `show_open_turn` (334), then the frames `received` (model/effects.rs:496) already holds, then the flush and the deferred sends. A reconnect keeps the entry: `resync`, store/restore.rs:362. A tab the composer starts adopts `StartStageSession`'s stream (`PreOpenedStream`, model/mod.rs:193, #338) with an empty read and every row from seq 0 on the stream: the model's `Init` |
+| `Close`, `Reopen` | the tab's stream ending (its attachment detaches); `attach_from`(cursor) through `SessionActors::known_actor`, which spawns the actor again, replays the log after the cursor and registers the attachment in one actor turn, returning `turn_started_at` from the same turn, which `show_open_turn` applies before the replay. The tab close of a session that was agent-spawned, adopted, or whose origin nothing names, `SessionTabs::close`, tab.rs:113, and the shell drops the tab's `SessionModel` (its `Drop`, model/mod.rs:510, detaches); a close of a session with a known non-agent origin also ends it, which `Close` does not model. Either keeps the session's saved sends. A reopen is a new tab's `SessionTab::build`, 718 (a session no longer listed is looked up among the ended ones and opened the same way, `SessionTab::restore`, 746): the whole log read back from its tail (`read_back`, model/pagination.rs:116, its cursor the tail's end) and folded (`restore`, with the saved sends), then `attach`, model/effects.rs:294, at that cursor; on `Msg::Attached`, model/frames.rs:230, `attached` (store/restore.rs:267) applies `show_open_turn` (334), then the frames `received` (model/effects.rs:496) already holds, then the flush and the deferred sends. A reconnect keeps the entry: `resync`, store/restore.rs:362. A tab the composer starts adopts `StartStageSession`'s stream (`PreOpenedStream`, model/mod.rs:193, #338) with an empty read and every row from seq 0 on the stream: the model's `Init` |
 | `Cut`, `Reconnect` | a server restart: every stream ends without an `Exited` (`Msg::Ended` → `stream_lost`, model/frames.rs:279, store/sync.rs:283); `Notice::Connected` → `SessionModel::liveness`, model/effects.rs:55 (`list_active_sessions`) → `Msg::Reattach` → `resync`, store/restore.rs:362, which attaches a live session after a catch-up read and reads a dead one's log, leaving it detached (`read_landed`'s `Refresh`, `restored_view`) |
 | `Revise` | `RuntimeEvent::SessionRevised` → `revised`, store/sync.rs:319: another device's rows raise `remote_rev` (the strip); this desktop's own and unattributed ones (`attributed`, sync.rs:378, is `None`: the server's, or an agent's, whose `ClientRef::is_agent` it drops) are `own`, which a detached tab pulls (`SyncInput::Remote`, sync.rs) |
 | `Follow` | a working `SessionRevised` or a non-terminal `SessionLifecycle` → `SessionModel::follow`, model/frames.rs:47 (single-flight on `following`) → `list_active_sessions` → `Msg::Followed` → `store::follow`, store/restore.rs:354, which runs `resync`'s live branch for a tab still `Link::Detached` |

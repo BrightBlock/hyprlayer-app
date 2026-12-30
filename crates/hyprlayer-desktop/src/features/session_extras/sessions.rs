@@ -42,7 +42,8 @@ use crate::io::Io;
 use crate::list::{changed_span, reveal};
 use crate::navigation::{Navigation, Toast, Tone};
 use crate::query::{Query, fetch};
-use crate::tabs::tree::TabSpec;
+use crate::tabs::seed::session_tab;
+use crate::tabs::tree::{SESSION, TabSpec};
 
 const ROW: &str = "agent-session-row";
 /// The window header, the caret gap, the panel's header and filter rows, a margin and the bar.
@@ -101,6 +102,10 @@ enum Current {
         agent: PtyAgent,
         title: String,
     },
+    Tab {
+        id: u32,
+        title: String,
+    },
 }
 
 impl Current {
@@ -108,6 +113,7 @@ impl Current {
         match self {
             Self::Session { session, .. } => session.id.clone(),
             Self::Pty { agent, .. } => format!("pty:{}", agent.terminal_id),
+            Self::Tab { id, .. } => format!("tab:{id}"),
         }
     }
 
@@ -124,6 +130,7 @@ impl Current {
             Self::Pty { agent, title } => {
                 title.to_lowercase().contains(q) || agent.engine_id.to_lowercase().contains(q)
             }
+            Self::Tab { title, .. } => title.to_lowercase().contains(q),
         }
     }
 }
@@ -359,11 +366,21 @@ impl AgentSessions {
         (self.workstream.as_deref() == Some(workstream)).then(|| self.sessions(cx))
     }
 
-    fn count(&self, cx: &App) -> usize {
-        self.sessions(cx)
-            .iter()
-            .filter(|s| s.archived_at.is_none())
-            .count()
+    fn count(&self, nav: &Navigation, cx: &App) -> usize {
+        let sessions = self.sessions(cx).iter();
+        sessions.filter(|s| s.archived_at.is_none()).count() + self.board_tabs(nav, cx).len()
+    }
+
+    fn board_tabs(&self, nav: &Navigation, cx: &App) -> Vec<Current> {
+        (self.workstream.as_deref().into_iter())
+            .filter(|_| nav.route.item().is_none())
+            .flat_map(|ws| nav.ordinary_tabs(ws, cx))
+            .filter(|t| t.spec.kind != SESSION || t.spec.key.is_none())
+            .map(|t| Current::Tab {
+                id: t.id,
+                title: t.spec.title.clone(),
+            })
+            .collect()
     }
 
     fn current(&self, cx: &App) -> Vec<Current> {
@@ -374,7 +391,9 @@ impl AgentSessions {
         let tabs = nav.state.tabs.get(ws);
         let keys: Vec<&str> = tabs
             .into_iter()
-            .flat_map(|t| t.tabs.iter().filter_map(|t| t.spec.key.as_deref()))
+            .flat_map(|t| t.tabs.iter().map(|t| &t.spec))
+            .chain(nav.state.lead_chats.get(ws))
+            .filter_map(|spec| spec.key.as_deref())
             .collect();
         let live: Vec<String> = nav
             .sessions
@@ -411,13 +430,14 @@ impl AgentSessions {
             .filter(|s| s.archived_at.is_none())
             .collect();
         sessions.sort_by(|a, b| b.started_at.total_cmp(&a.started_at));
-        ptys.chain(sessions.into_iter().map(|s| Current::Session {
-            title: session_title(s),
-            live: live.contains(&s.id),
-            local: keys.contains(&s.id.as_str()),
-            session: s.clone(),
-        }))
-        .collect()
+        (ptys.chain(self.board_tabs(nav, cx)))
+            .chain(sessions.into_iter().map(|s| Current::Session {
+                title: session_title(s),
+                live: live.contains(&s.id),
+                local: keys.contains(&s.id.as_str()),
+                session: s.clone(),
+            }))
+            .collect()
     }
 
     /// A tab still archived here shows even when the server never heard of its archive.
@@ -526,7 +546,7 @@ impl AgentSessions {
     }
 
     /// `restoreArchivedRow`: an archived tab comes back as it was; a server row opens a tab.
-    fn restore(&mut self, row: &Archived, cx: &mut Context<Self>) {
+    fn restore(&mut self, row: &Archived, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
         let (Some(ws), Some(nav)) = (self.workstream.clone(), self.nav.upgrade()) else {
             return;
@@ -539,11 +559,14 @@ impl AgentSessions {
             );
         }
         let (tab, session, title) = (row.tab, row.session.clone(), row.title.clone());
-        nav.update(cx, |n, cx| {
+        let lead = (self.sessions(cx).iter()).any(|s| s.lead && Some(&s.id) == session.as_ref());
+        Self::go(&nav, window, cx, |n, cx| {
             match (tab, session) {
                 (Some(tab), _) => {
                     n.tabs(&ws).unarchive(tab);
+                    n.show_tab(&ws, tab, cx);
                 }
+                (None, Some(session)) if lead => n.show_lead(&ws, Some(&session), cx),
                 (None, Some(session)) => n.select_agent_tab(&ws, &session, &title, cx),
                 (None, None) => {}
             }
@@ -578,15 +601,43 @@ impl AgentSessions {
         }
     }
 
-    fn open_current(&mut self, row: &Current, cx: &mut Context<Self>) {
+    fn go(
+        nav: &Entity<Navigation>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        pick: impl FnOnce(&mut Navigation, &mut Context<Navigation>),
+    ) {
+        let left = nav.update(cx, |n, cx| {
+            let page = n.route.clone();
+            pick(n, cx);
+            n.route != page
+        });
+        // WHY: the closing popover hands focus back to what had it, which went with the page.
+        if left {
+            nav.read(cx).focus_handle(cx).focus(window, cx);
+        }
+    }
+
+    fn open_current(&mut self, row: &Current, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
         let (Some(ws), Some(nav)) = (self.workstream.clone(), self.nav.upgrade()) else {
             return;
         };
         match row {
             Current::Session { session, title, .. } => {
-                let (id, title) = (session.id.clone(), title.clone());
-                nav.update(cx, |n, cx| n.select_agent_tab(&ws, &id, &title, cx));
+                let spec = TabSpec {
+                    title: title.clone(),
+                    ..session_tab(session)
+                };
+                let lead = session.lead.then(|| session.id.clone());
+                Self::go(&nav, window, cx, |n, cx| match lead {
+                    Some(id) => n.show_lead(&ws, Some(&id), cx),
+                    None => n.open_chat(&ws, spec, cx),
+                });
+            }
+            Current::Tab { id, .. } => {
+                let id = *id;
+                Self::go(&nav, window, cx, |n, cx| n.show_tab(&ws, id, cx));
             }
             Current::Pty { agent, title } => {
                 let spec = TabSpec {
@@ -597,7 +648,7 @@ impl AgentSessions {
                     origin: None,
                     ..Default::default()
                 };
-                nav.update(cx, |n, cx| {
+                Self::go(&nav, window, cx, |n, cx| {
                     n.open_tab(&ws, spec, cx);
                 });
             }
@@ -637,7 +688,7 @@ impl AgentSessions {
             return false;
         };
         match key {
-            "enter" => self.open_current(&rows[at], cx),
+            "enter" => self.open_current(&rows[at], window, cx),
             "up" if at == 0 => {
                 self.cursor = None;
                 if let Some(filter) = &self.filter {
@@ -936,7 +987,7 @@ fn row_min_height(row: &Current, rem: Pixels) -> Pixels {
     let pad = zpx(20.).to_pixels(rem) + gpui::px(1.);
     match row {
         Current::Session { .. } => pad + zpx(2.).to_pixels(rem) + line * 2.,
-        Current::Pty { .. } => pad + line,
+        Current::Pty { .. } | Current::Tab { .. } => pad + line,
     }
 }
 
@@ -1000,6 +1051,16 @@ fn render_current_row(
             })
             .when_some(archive, |el, a| el.child(hover_actions(vec![a], t)))
         }
+        Current::Tab { title, .. } => el
+            .child(dot(gpui::transparent_black()))
+            .child(titled(title.clone(), None, t))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .typed(Type::Meta)
+                    .text_color(t.ink_dim)
+                    .child("Open"),
+            ),
         Current::Pty { agent, title } => {
             el.child(dot(agent_dot(agent, t)))
                 .child(titled(title.clone(), None, t))
@@ -1008,8 +1069,8 @@ fn render_current_row(
     let click_row = row.clone();
     tracked(
         id,
-        el.on_click(move |_, _, cx| {
-            let _ = me_open.update(cx, |s, cx| s.open_current(&click_row, cx));
+        el.on_click(move |_, window, cx| {
+            let _ = me_open.update(cx, |s, cx| s.open_current(&click_row, window, cx));
         }),
     )
     .into_any_element()
@@ -1135,8 +1196,9 @@ impl AgentSessions {
                             false,
                             cx,
                         )
-                        .on_click(move |_, _, cx| {
-                            let _ = restore_me.update(cx, |s, cx| s.restore(&restore_row, cx));
+                        .on_click(move |_, window, cx| {
+                            let _ =
+                                restore_me.update(cx, |s, cx| s.restore(&restore_row, window, cx));
                         })
                         .into_any_element();
                         let (delete_me, delete_row) = (row_me.clone(), row.clone());
@@ -1252,8 +1314,35 @@ impl AgentSessions {
     }
 }
 
+pub fn button_width(
+    nav: &Navigation,
+    workstream: Option<&str>,
+    cx: &App,
+    measure: impl FnOnce(&str) -> f32,
+) -> f32 {
+    let Some(entity) = sessions_entity(cx) else {
+        return 0.0;
+    };
+    if workstream.is_none() {
+        return 0.0;
+    }
+    let count = entity.read(cx).count(nav, cx);
+    let content = 8.0
+        + 12.0
+        + if count > 0 {
+            4.0 + measure(&count.to_string())
+        } else {
+            0.0
+        };
+    content.max(26.0)
+}
+
 /// The status bar's sessions button and its popover, flush left of Server; `None` off a workstream.
-pub fn button(workstream: Option<&str>, cx: &mut Context<Navigation>) -> Option<AnyElement> {
+pub fn button(
+    nav: &Navigation,
+    workstream: Option<&str>,
+    cx: &mut Context<Navigation>,
+) -> Option<AnyElement> {
     let entity = sessions_entity(cx)?;
     workstream?;
     let t = tokens(cx);
@@ -1261,7 +1350,7 @@ pub fn button(workstream: Option<&str>, cx: &mut Context<Navigation>) -> Option<
         let s = entity.read(cx);
         (
             s.open,
-            s.count(cx),
+            s.count(nav, cx),
             s.connection.read(cx).client().is_some(),
         )
     };
@@ -1337,7 +1426,7 @@ pub fn dump(cx: &App) -> Value {
                 "open": local,
                 "archivable": !local && !session.working,
             }),
-            Current::Pty { agent, .. } => json!({ "key": format!("pty:{}", agent.terminal_id) }),
+            Current::Pty { .. } | Current::Tab { .. } => json!({ "key": r.key() }),
         }).collect::<Vec<_>>(),
         "archived": s.archived(cx).iter().map(|r| json!({
             "key": r.key,

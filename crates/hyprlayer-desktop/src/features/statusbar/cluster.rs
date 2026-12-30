@@ -50,6 +50,7 @@ use crate::navigation::{Navigation, Route};
 use crate::query::Query;
 use crate::services::Services;
 use crate::status_controls::Menu;
+use hyprlayer_core::settings::LeadSettings;
 
 /// The cluster's open menu, its open "More models" folds, and the catalogs it reads.
 #[derive(Default)]
@@ -218,10 +219,10 @@ fn divider(t: Tokens) -> Div {
 
 /// The popover's trigger box, which otherwise holds a `min-w-0 shrink` button at its label's width.
 /// Floored at the button's padding, gap and chevron, so the chevron never spills onto Effort.
-pub(super) fn shrinks() -> gpui::StyleRefinement {
+pub(super) fn shrinks(stats_enabled: bool) -> gpui::StyleRefinement {
     gpui::StyleRefinement::default()
         .flex()
-        .min_w(zpx(30.))
+        .min_w(zpx(if stats_enabled { 58. } else { 30. }))
         .flex_shrink_1()
 }
 
@@ -557,6 +558,7 @@ pub struct SessionControlsProps {
     pub compact: bool,
     pub show_context: bool,
     pub show_effort: bool,
+    pub stats_enabled: bool,
     pub reviewing: bool,
     pub active_view: Option<EntityId>,
     pub lead_main_view: Option<EntityId>,
@@ -572,6 +574,7 @@ impl Default for SessionControlsProps {
             compact: false,
             show_context: true,
             show_effort: true,
+            stats_enabled: false,
             reviewing: false,
             active_view: None,
             lead_main_view: None,
@@ -764,12 +767,17 @@ impl SessionControls {
         let opencode = (self.controls.opencode.as_ref())
             .and_then(|q| q.read(cx).last())
             .map_or(&[][..], |c| c.providers.as_slice());
+        let starts = match stage {
+            Stage::General => self.lead_started_in(tab, cx),
+            _ => None,
+        };
         let facts = Facts {
             started: id.is_some(),
             row,
             lead_harness: id
                 .and_then(|id| self.lead_for_session(id, cx))
                 .map(|lead| lead.session_harness.unwrap_or(lead.harness)),
+            starts_lead: starts.is_some(),
             entry: tab.model().and_then(|m| m.read(cx).entry()),
             stage,
         };
@@ -784,7 +792,20 @@ impl SessionControls {
             binaries: bootstrap.map_or(&[][..], |b| b.binaries.as_slice()),
             antigravity_supported: self.services.connection.read(cx).antigravity_supported(),
         };
-        f(tab.picks(), facts, sources)
+        let Some((view, lead)) = starts else {
+            return f(tab.picks(), facts, sources);
+        };
+        let picks = controls::lead_picks(tab.picks(), &lead, &view.project_path, sources);
+        f(&picks, facts, sources)
+    }
+
+    fn lead_started_in(&self, tab: &SessionTab, cx: &App) -> Option<(LeadView, LeadSettings)> {
+        let workstream = tab.emptied_lead().then(|| tab.workstream())?;
+        let client = self.services.connection.read(cx).client()?;
+        let settings = self.services.app_settings(cx)?.agent_control.lead();
+        let leads = self.leads.read(cx).last()?;
+        let view = (leads.iter()).find(|l| l.workstream_id.as_deref() == Some(workstream))?;
+        (settings.enabled && client.server_features().lead_clear).then(|| (view.clone(), settings))
     }
 
     pub(crate) fn carried_picks(&self, tab: &SessionTab, stage: Stage, cx: &App) -> Picks {
@@ -861,6 +882,97 @@ impl SessionControls {
         (chip.read(cx).shows(cx) && chip.read(cx).session(cx) == session).then(|| chip.clone())
     }
 
+    pub(super) fn reserved_width(&self, nav: &Navigation, window: &Window, cx: &App) -> (f32, f32) {
+        let Some((target, _)) = Self::target_in(nav, cx) else {
+            return (0.0, 0.0);
+        };
+        let Some(c) = self.controls_for_in(&target, nav, cx) else {
+            return (0.0, 0.0);
+        };
+        let has_goal = match &target {
+            Target::Chat(tab) => Self::goal_chip_in(nav, tab, cx).is_some(),
+            Target::Pty => false,
+        };
+        let gap = 12.0;
+        let (mut min_w, mut pref_w) = (0.0, 0.0);
+        if let Some(usage) = c.context.filter(|_| self.props.show_context) {
+            let ctx_w = match usage.percent() {
+                Some(pct) => {
+                    let weight = (pct >= 90).then_some(FontWeight::SEMIBOLD);
+                    8.0 + super::measure_text("ctx", Type::UiSm, None, window)
+                        + 6.0
+                        + 34.0
+                        + 6.0
+                        + super::measure_text(&format!("{pct}%"), Type::UiSm, weight, window)
+                }
+                None => {
+                    let amount = usage.figures().unwrap_or_default();
+                    8.0 + super::measure_text("ctx", Type::UiSm, None, window)
+                        + 6.0
+                        + super::measure_text(&amount, Type::UiSm, None, window)
+                }
+            };
+            let add = ctx_w + gap + 1.0 + gap;
+            min_w += add;
+            pref_w += add;
+        }
+        if let Some(perm) = c.permission {
+            let mode = if perm.planning {
+                PermissionMode::Plan
+            } else {
+                perm.mode
+            };
+            let perm_w = 16.0
+                + 6.0
+                + 6.0
+                + super::measure_text(
+                    permission_short(mode),
+                    Type::Meta,
+                    Some(FontWeight::SEMIBOLD),
+                    window,
+                );
+            min_w += perm_w + gap;
+            pref_w += perm_w + gap;
+        }
+        if let Some(model) = c.model.as_ref() {
+            let natural = 12.0
+                + super::measure_text(&model.label, Type::Meta, Some(FontWeight::MEDIUM), window)
+                + 6.0
+                + 12.0;
+            let m_min = 58.0;
+            let m_pref = natural.clamp(m_min, if self.props.compact { 128.0 } else { 110.0 });
+            min_w += m_min + gap;
+            pref_w += m_pref + gap;
+            if let Some((effort, _)) = c.effort.as_ref().filter(|_| self.props.show_effort) {
+                let effort_w = 4.0
+                    + 6.0
+                    + 12.0
+                    + 6.0
+                    + super::measure_text(
+                        &effort.label,
+                        Type::Meta,
+                        Some(FontWeight::MEDIUM),
+                        window,
+                    )
+                    + 6.0
+                    + 12.0;
+                min_w += effort_w;
+                pref_w += effort_w;
+            }
+        }
+        if has_goal {
+            let add = 1.0 + gap + 24.0 + gap;
+            min_w += add;
+            pref_w += add;
+        }
+        if c.restart {
+            let add = 1.0 + gap + 26.0 + gap;
+            min_w += add;
+            pref_w += add;
+        }
+        (min_w, pref_w)
+    }
+
     pub fn dump(&self, nav: &Navigation, cx: &App) -> Value {
         let Some((target, _)) = Self::target_in(nav, cx) else {
             return Value::Null;
@@ -929,7 +1041,10 @@ impl SessionControls {
                 // A relaunched tab's picks are on its spec; its start reads them through the launch.
                 let (unpicked, composer) =
                     (tab.read(cx).picks().is_empty(), tab.read(cx).composer(cx));
-                if let Some(composer) = composer.filter(|c| !unpicked && !c.read(cx).has_launch()) {
+                let starts_lead = self.lead_started_in(tab.read(cx), cx).is_some();
+                if let Some(composer) =
+                    composer.filter(|c| (!unpicked || starts_lead) && !c.read(cx).has_launch())
+                {
                     self.wire_launch(tab, &composer, cx);
                 }
                 Self::goal_chip_in(nav, tab, cx)
@@ -1394,7 +1509,8 @@ impl SessionControls {
         let trigger = tracked(
             "status:model",
             bar_button("status:model", c.interactive, t.panel_2)
-                .min_w_0()
+                .when(self.props.stats_enabled, |el| el.min_w(zpx(58.)))
+                .when(!self.props.stats_enabled, |el| el.min_w_0())
                 .flex_shrink_1()
                 // `compact && "max-w-32"`: below 640 the bar gives the model 128px.
                 .when(self.props.compact, |el| el.max_w(zpx(128.)))
@@ -1424,7 +1540,7 @@ impl SessionControls {
                 self.controls.focus.as_ref(),
                 cx,
             )
-            .trigger_style(shrinks())
+            .trigger_style(shrinks(self.props.stats_enabled))
             .min_w(zpx(176.))
             .max_w(zpx(352.));
         match panel {
@@ -1637,6 +1753,7 @@ impl Navigation {
             compact: self.compact(),
             show_context: self.bar_shows(Drops::Context),
             show_effort: self.bar_shows(Drops::Effort),
+            stats_enabled: self.toggles().server_stats,
             reviewing: crate::features::review::shown(self),
             active_view: self.active_view().map(|v| v.entity_id()),
             lead_main_view: self.lead_main_view(cx).map(|v| v.entity_id()),

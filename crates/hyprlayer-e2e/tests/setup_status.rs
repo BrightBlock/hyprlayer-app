@@ -339,7 +339,15 @@ async fn setup_status() {
         got["lead"] == lead(Some("codex"), false, Value::Null),
         json!({ "lead": got["lead"] }),
     );
-    sandbox.install_absent("claude", "#!/bin/sh\necho '2.1.322 (Claude Code)'\n");
+    let claude = sandbox.install_absent("claude", "#!/bin/sh\necho '2.1.294 (Claude Code)'\n");
+    let got = setup(&mut j, &client).await;
+    j.guard(
+        "a Claude Code too old to lead isn't picked, though chats can use it",
+        got["agents"]["claude"]["tool"] == "ok"
+            && got["lead"] == lead(Some("codex"), false, Value::Null),
+        json!({ "claude": got["agents"]["claude"], "lead": got["lead"] }),
+    );
+    sandbox.restage_script(&claude, "#!/bin/sh\necho '2.1.322 (Claude Code)'\n");
     sandbox.install_absent("antigravity", "#!/bin/sh\necho 1.7.0\n");
     sandbox.install_absent("opencode", "#!/bin/sh\necho 2.4.0\n");
     let got = setup(&mut j, &client).await;
@@ -436,6 +444,14 @@ async fn setup_status() {
         "they aren't asked: their Lead is Claude, as it is today",
         got["hasProjects"] == true && got["lead"] == lead(Some("claude"), true, Value::Null),
         json!({ "hasProjects": got["hasProjects"], "lead": got["lead"] }),
+    );
+    sandbox.restage_script(&claude, "#!/bin/sh\necho '2.1.294 (Claude Code)'\n");
+    let got = setup(&mut j, &client).await;
+    let update = json!({ "kind": "update", "min": "2.1.295" });
+    j.guard(
+        "with a Claude Code too old to lead, the status says which one it needs",
+        got["lead"] == lead(Some("claude"), true, update),
+        json!({ "lead": got["lead"] }),
     );
 
     j.step("the thoughts folder, then the config, can't be read");

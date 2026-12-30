@@ -72,6 +72,7 @@ pub enum Key {
     Commit,
     Console,
     Copy,
+    Cpu,
     Delete,
     Device,
     /// Icon.tsx's `doc` (plain file outline; use `DocText` for `docText`).
@@ -91,8 +92,10 @@ pub enum Key {
     LeadLocal,
     LeadRemote,
     Library,
+    Load,
     Loading,
     Lock,
+    Memory,
     More,
     Permissions,
     Pin,
@@ -118,6 +121,7 @@ pub enum Key {
     /// A pinned item's star, filled.
     Pinned,
     Stop,
+    Swap,
     Tasks,
     Terminal,
     Tool,
@@ -329,6 +333,9 @@ const BAN: &[u8] = include_bytes!("../assets/icons/ban.svg");
 const WAYPOINTS: &[u8] = include_bytes!("../assets/icons/waypoints.svg");
 const SQUARE_KANBAN: &[u8] = include_bytes!("../assets/icons/square-kanban.svg");
 const TABLE_2: &[u8] = include_bytes!("../assets/icons/table-2.svg");
+const CPU: &[u8] = include_bytes!("../assets/icons/cpu.svg");
+const MEMORY_STICK: &[u8] = include_bytes!("../assets/icons/memory-stick.svg");
+const ARROW_DOWN_UP: &[u8] = include_bytes!("../assets/icons/arrow-down-up.svg");
 
 impl Key {
     fn source(self) -> Source {
@@ -361,6 +368,7 @@ impl Key {
             Self::Commit => return Source::Data(GIT_COMMIT_HORIZONTAL),
             Self::Console => IconName::SquareTerminal,
             Self::Copy => IconName::Copy,
+            Self::Cpu => return Source::Data(CPU),
             Self::Delete => IconName::Delete,
             Self::Device => return Source::Data(LAPTOP),
             Self::Doc => return Source::Data(FILE),
@@ -378,7 +386,9 @@ impl Key {
             Self::LeadLocal => return Source::Data(LAPTOP),
             Self::LeadRemote => return Source::Data(SMARTPHONE),
             Self::Loading => IconName::LoaderCircle,
+            Self::Load => return Source::Data(GAUGE),
             Self::Lock => return Source::Data(LOCK),
+            Self::Memory => return Source::Data(MEMORY_STICK),
             Self::Trash => return Source::Data(TRASH),
             Self::More => IconName::EllipsisVertical,
             Self::Permissions => return Source::Data(SHIELD),
@@ -404,6 +414,7 @@ impl Key {
             Self::Star => IconName::Star,
             Self::Pinned => return Source::Data(STAR_FILLED),
             Self::Stop => return Source::Data(SQUARE_FILLED),
+            Self::Swap => return Source::Data(ARROW_DOWN_UP),
             Self::Tasks => return Source::Data(LIST_CHECKS),
             Self::Terminal => return Source::Data(TERMINAL),
             Self::Tool => return Source::Data(WRENCH),

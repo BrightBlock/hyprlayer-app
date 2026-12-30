@@ -912,6 +912,20 @@ fn gpui_agent_tab() {
     io.handle()
         .block_on(client.set_app_settings(settings))
         .expect("set_app_settings");
+    let mux_ready = {
+        let deadline = std::time::Instant::now() + SETTLE;
+        loop {
+            shell.next_frames(1);
+            if shell.nav(|n, _, cx| n.app_settings(cx).is_some_and(|s| s.multiplexer.enabled)) {
+                break true;
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            shell.advance_clock(Duration::from_millis(50));
+        }
+    };
     let cli = created(&mut j, "CLI default", "$WS_CLI");
     let shown = open(&mut shell, &cli);
     let agent = |d: &Value, n: usize| {
@@ -938,7 +952,7 @@ fn gpui_agent_tab() {
     let (added, d) = shell.wait(SETTLE, |d| agent(d, 2));
     j.guard(
         "both tabs are claude-code terminal agents",
-        shown && seeded && requested && added,
+        mux_ready && shown && seeded && requested && added,
         json!({ "tabs": tabs(&d).iter().map(|(k, _)| k.clone()).collect::<Vec<_>>() }),
     );
     // `EngineGlyph` and `PtyTabDot`: the glyph is the engine's, and an unlaunched agent reads idle.

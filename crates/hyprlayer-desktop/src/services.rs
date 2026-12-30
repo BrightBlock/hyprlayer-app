@@ -25,6 +25,7 @@ use crate::catalog;
 use crate::connection::Connection;
 use crate::error::UiError;
 use crate::events::{self, Topic};
+use crate::host_stats::HostStatsFeed;
 use crate::io::Io;
 use crate::query::{Fetch, Query, fetch, sign_in_stale};
 use crate::settings_store::Settings;
@@ -50,6 +51,7 @@ pub struct Services {
     pub ptys: Entity<Query<(), Vec<PtyAgent>>>,
     pub settings: Entity<Settings>,
     pub merge_lines: Entity<MergeLines>,
+    pub host_stats: Entity<HostStatsFeed>,
     cache: Rc<RefCell<SharedCache>>,
 }
 
@@ -91,6 +93,7 @@ impl Services {
         ptys: Entity<Query<(), Vec<PtyAgent>>>,
         settings: Entity<Settings>,
         merge_lines: Entity<MergeLines>,
+        host_stats: Entity<HostStatsFeed>,
     ) -> Self {
         Self {
             connection,
@@ -102,6 +105,7 @@ impl Services {
             ptys,
             settings,
             merge_lines,
+            host_stats,
             cache: Rc::new(RefCell::new(SharedCache::default())),
         }
     }

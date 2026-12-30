@@ -5,13 +5,14 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, TextRun,
+    Window, div,
 };
 use hyprlayer_ui::button::{Variant, button};
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Ground, Tokens, tokens};
-use hyprlayer_ui::track::{anchor, tracked};
+use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
@@ -24,19 +25,21 @@ mod breakdown;
 mod cluster;
 mod controls;
 mod goal_chip;
+mod server;
 
 pub use cluster::SessionControls;
 pub use goal_chip::GoalChip;
+pub use server::{ServerPopover, ServerStatus, ServerStatusProps};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tone {
+pub(super) enum Tone {
     Ok,
     Warn,
     Bad,
 }
 
 impl Tone {
-    fn color(self, t: Tokens) -> Hsla {
+    pub(super) fn color(self, t: Tokens) -> Hsla {
         match self {
             Self::Ok => t.ok,
             Self::Warn => t.warn,
@@ -88,8 +91,39 @@ impl Drops {
     }
 }
 
+pub(super) fn measure_text(
+    text: &str,
+    token: Type,
+    weight: Option<FontWeight>,
+    window: &Window,
+) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let spec = token.spec();
+    let font = gpui::Font {
+        weight: weight.unwrap_or(spec.weight),
+        ..gpui::font(spec.family)
+    };
+    let size = token.size().to_pixels(window.rem_size());
+    let run = TextRun {
+        len: text.len(),
+        font,
+        color: Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let width = window
+        .text_system()
+        .shape_line(SharedString::from(text.to_string()), size, &[run], None)
+        .width;
+    let css_px = f32::from(zpx(1.0).to_pixels(window.rem_size())).max(0.001);
+    (f32::from(width) / css_px).ceil()
+}
+
 /// "offline · 12s", then a compact age past a minute.
-fn age(secs: u64) -> String {
+pub(super) fn age(secs: u64) -> String {
     match secs {
         0..60 => format!("{secs}s"),
         60..3600 => format!("{}m", secs / 60),
@@ -133,7 +167,7 @@ impl Navigation {
 
     /// `RepoStatus`: a git workstream's branch and its uncommitted diff, as two items of the bar's
     /// row: the branch truncates down to its icon, the counts keep their width.
-    fn render_repo(&self, cx: &App) -> Vec<AnyElement> {
+    fn render_repo(&self, window: &Window, stats_enabled: bool, cx: &App) -> Vec<AnyElement> {
         let t = tokens(cx);
         let Some(w) = (self.route.item())
             .and_then(|id| self.workstream(id, cx))
@@ -145,6 +179,11 @@ impl Navigation {
         };
         // Past the gate a missing branch is a detached HEAD (`isDetachedHead`).
         let branch = w.git.branch.clone().unwrap_or_else(|| "detached".into());
+        let branch_min = if stats_enabled {
+            (18.0 + measure_text(&branch, Type::Meta, None, window)).min(40.0)
+        } else {
+            18.0
+        };
         let diff = self.bar_shows(Drops::Diff).then(|| {
             tracked(
                 "status-diff",
@@ -172,8 +211,7 @@ impl Navigation {
                 "status-branch",
                 div()
                     .relative()
-                    // The icon and its gap.
-                    .min_w(zpx(18.0))
+                    .min_w(zpx(branch_min))
                     .flex()
                     .items_center()
                     .gap(zpx(6.0))
@@ -191,6 +229,99 @@ impl Navigation {
         .collect()
     }
 
+    fn server_budget(
+        &self,
+        window: &Window,
+        practice: bool,
+        outdated: bool,
+        workstream: Option<&str>,
+        cx: &App,
+    ) -> (u32, u32) {
+        let gap = 12.0;
+        let inner = (self.page_width() - 24.0).max(0.0);
+        let (mut left_min, mut left_pref) = (gap, gap);
+        if !practice
+            && let Some(w) = (self.route.item())
+                .and_then(|id| self.workstream(id, cx))
+                .filter(|w| {
+                    w.item.worktree_mode != hyprlayer_models::WorktreeMode::Folder && w.git.exists
+                })
+        {
+            let branch = w.git.branch.as_deref().unwrap_or("detached");
+            let natural = 18.0 + measure_text(branch, Type::Meta, None, window);
+            left_min += natural.min(40.0) + gap;
+            left_pref += natural.min(64.0) + gap;
+            if self.bar_shows(Drops::Diff) {
+                let diff_w = measure_text(
+                    &format!("+{}", compact(w.git.additions)),
+                    Type::Meta,
+                    None,
+                    window,
+                ) + 6.0
+                    + measure_text(
+                        &format!("−{}", compact(w.git.deletions)),
+                        Type::Meta,
+                        None,
+                        window,
+                    );
+                left_min += diff_w + gap;
+                left_pref += diff_w + gap;
+            }
+        }
+        if let Some(step) = self
+            .tour
+            .as_ref()
+            .and_then(|t| t.upgrade())
+            .and_then(|t| crate::features::tour::Tour::resume_step_label(&t, cx))
+        {
+            let tour_w = 16.0
+                + 12.0
+                + 6.0
+                + measure_text("Resume tour", Type::Meta, None, window)
+                + 6.0
+                + measure_text(&step, Type::Meta, None, window);
+            left_min += tour_w + gap;
+            left_pref += tour_w + gap;
+        }
+        if !practice {
+            let (ctrl_min, ctrl_pref) = self
+                .session_controls
+                .read(cx)
+                .reserved_width(self, window, cx);
+            left_min += ctrl_min;
+            left_pref += ctrl_pref;
+            if self.scripts_workstream(cx).is_some() {
+                left_min += 30.0;
+                left_pref += 30.0;
+            }
+        }
+        let mut sync_chrome = 9.0;
+        if !practice {
+            sync_chrome += crate::features::session_extras::sessions::button_width(
+                self,
+                workstream,
+                cx,
+                |text| measure_text(text, Type::Meta, None, window),
+            );
+        }
+        if outdated && !practice {
+            sync_chrome += 8.0
+                + 14.0
+                + 12.0
+                + 6.0
+                + measure_text(
+                    "Update server",
+                    Type::Meta,
+                    Some(FontWeight::SEMIBOLD),
+                    window,
+                );
+        }
+        let cushion = 2.0;
+        let hard = (inner - left_min - sync_chrome - cushion).max(0.0).floor() as u32;
+        let soft = (inner - left_pref - sync_chrome - cushion).max(0.0).floor() as u32;
+        (hard, soft)
+    }
+
     pub fn render_status_bar(
         &mut self,
         window: &mut Window,
@@ -201,70 +332,44 @@ impl Navigation {
         let floor =
             (!practice && self.route.item().is_some() && crate::features::changes::shows(self))
                 .then(|| self.docked_aside_width());
-        let (label, tone) = self.server_label(cx);
-        let (updating, outdated) = {
+        let outdated = {
             let h = self.hosts.read(cx);
-            let outdated = !h.updating && h.link(cx).is_some_and(|l| l.outdated);
-            (h.updating, outdated)
-        };
-        let bar_button = |id: &'static str| {
-            div()
-                .id(id)
-                .relative()
-                .h(zpx(24.0))
-                .flex()
-                .items_center()
-                .rounded(zpx(3.0))
-                .cursor_pointer()
-                .text_color(t.ink_dim)
-                .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+            !h.updating && h.link(cx).is_some_and(|l| l.outdated)
         };
         let workstream = (!practice).then(|| self.scripts_workstream(cx)).flatten();
         let sessions = (!practice)
-            .then(|| crate::features::session_extras::sessions::button(workstream.as_deref(), cx))
+            .then(|| {
+                crate::features::session_extras::sessions::button(self, workstream.as_deref(), cx)
+            })
             .flatten();
-        let server_label = self.bar_shows(Drops::ServerLabel);
-        let server = tracked(
-            "status",
-            anchor(
-                "status",
-                bar_button("status")
-                    .px(zpx(6.0))
-                    .gap(zpx(6.0))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        // Disconnected, the server dialog says why and what to do.
-                        if this.connection.read(cx).client().is_none() {
-                            this.hosts.update(cx, |h, cx| h.show_dialog(cx));
-                            this.status_open = false;
-                        } else {
-                            this.status_open = !this.status_open;
-                            if this.status_open {
-                                this.hosts.update(cx, |h, cx| h.reload(cx));
-                            }
-                        }
-                        crate::features::session_extras::sessions::close(cx);
-                        cx.notify();
-                    }))
-                    .map(|el| {
-                        if updating {
-                            el.child(hyprlayer_ui::icon::spinner(Size::Xs, t.ink_dim))
-                        } else {
-                            el.child(
-                                div()
-                                    .text_color(match tone {
-                                        Tone::Ok => t.ink_dim,
-                                        Tone::Warn => t.warn,
-                                        Tone::Bad => t.bad_ink,
-                                    })
-                                    .child(icon(Key::Server, Size::Xs)),
-                            )
-                        }
-                    })
-                    .when(server_label, |el| el.child(label))
-                    .child(div().size(zpx(6.0)).rounded_full().bg(tone.color(t))),
-                cx,
-            ),
-        );
+        let controls = (!practice).then(|| {
+            let props = self.session_controls_props(cx);
+            let entity = self.session_controls.clone();
+            entity.update(cx, |c, cx| {
+                c.sync_props(props);
+                c.render_items(self, cx)
+            })
+        });
+        let stats_enabled = self.toggles().server_stats;
+        let (budget_hard, budget_soft) = if stats_enabled && !practice {
+            self.server_budget(window, practice, outdated, workstream.as_deref(), cx)
+        } else {
+            (0, 0)
+        };
+        let server_props = ServerStatusProps {
+            show_label: self.bar_shows(Drops::ServerLabel),
+            compact: self.compact(),
+            stats_enabled,
+            status_open: self.status_open,
+            practice,
+            lost_at: self.lost_at,
+            tab_activity_rev: self.tab_activity_rev,
+            budget_hard,
+            budget_soft,
+        };
+        self.server_status
+            .update(cx, |s, cx| s.sync(server_props, cx));
+        let server = self.server_status.clone();
         // A pending update runs to the bar's right edge.
         let update = (outdated && !practice).then(|| {
             tracked(
@@ -291,19 +396,13 @@ impl Navigation {
                     .child("Update server"),
             )
         });
-        // Rendered flat into the status bar so only `status:model` shrinks while `effort` stays
-        // `flex_none` and cannot spill onto `scripts-button`.
-        let controls = (!practice).then(|| {
-            let props = self.session_controls_props(cx);
-            let entity = self.session_controls.clone();
-            entity.update(cx, |c, cx| {
-                c.sync_props(props);
-                c.render_items(self, cx)
-            })
+        let popover = self.status_open.then(|| {
+            let stats_shown = stats_enabled && !practice;
+            let rev = self.tab_activity_rev;
+            self.server_popover
+                .update(cx, |p, cx| p.sync(stats_shown, rev, cx));
+            self.server_popover.clone()
         });
-        let popover = self
-            .status_open
-            .then(|| self.render_server_popover(window, cx));
         tracked(
             "status-bar",
             div()
@@ -323,7 +422,7 @@ impl Navigation {
                 .children(if practice {
                     Vec::new()
                 } else {
-                    self.render_repo(cx)
+                    self.render_repo(window, stats_enabled, cx)
                 })
                 .children(
                     self.tour
@@ -361,64 +460,13 @@ impl Navigation {
                         .child(div().flex().items_center().children(sessions).child(server))
                         .children(update),
                 ))
-                .children(
-                    popover.map(|p| {
-                        hyprlayer_ui::popover::layer(hyprlayer_ui::popover::Layer::Page, p)
-                    }),
-                ),
+                .children(popover.map(|p| {
+                    hyprlayer_ui::popover::layer(
+                        hyprlayer_ui::popover::Layer::Page,
+                        div().absolute().right(zpx(8.0)).bottom(zpx(38.0)).child(p),
+                    )
+                })),
         )
-    }
-
-    fn panel(t: Tokens) -> gpui::Div {
-        // Over the composer: a row's click must not also press what's under it.
-        div()
-            .occlude()
-            .absolute()
-            .right(zpx(8.0))
-            .bottom(zpx(32.0))
-            .w(zpx(320.0))
-            .p(zpx(10.0))
-            .rounded(zpx(5.0))
-            .border_1()
-            .border_color(t.edge)
-            .bg(t.panel)
-            .shadow_md()
-            .flex()
-            .flex_col()
-            .gap(zpx(6.0))
-            .typed(Type::Ui)
-            .text_color(t.ink)
-    }
-
-    /// `ServerMenu`, opened from the bar while connected.
-    fn render_server_popover(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = tokens(cx);
-        let worktrees = Self::worktree_count(&self.workstreams, cx);
-        let nav = cx.entity();
-        let menu = crate::features::hosts::menu::render(
-            &self.hosts,
-            worktrees,
-            move |cx| {
-                nav.update(cx, |n, cx| {
-                    n.status_open = false;
-                    n.open_settings(crate::features::settings::Section::Servers, None, cx);
-                })
-            },
-            cx,
-        );
-        tracked(
-            "status-popover",
-            Self::panel(t)
-                .w(zpx(306.0))
-                .p(zpx(6.0))
-                .bottom(zpx(38.0))
-                .child(menu),
-        )
-        .into_any_element()
     }
 
     /// The lost-link notice (`ServerDisconnectedNotice`) and the last action's toast.

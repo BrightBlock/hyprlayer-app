@@ -315,6 +315,16 @@ impl Session {
         ));
     }
 
+    fn switch_mode(&self, line: &str) {
+        let mode = (line.split(r#""mode":""#).nth(1))
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or_default();
+        emit(&format!(
+            r#"{{"type":"system","subtype":"status","status":null,"permissionMode":"{mode}","session_id":"{}"}}"#,
+            self.sid
+        ));
+    }
+
     fn fill(&self) -> Option<(u64, u64)> {
         self.pair("usage")
     }
@@ -341,6 +351,10 @@ impl Session {
         while let Some(line) = self.next(stdin) {
             if line.contains(r#""subtype":"remote_control""#) {
                 remote_control(&line);
+                continue;
+            }
+            if line.contains(r#""subtype":"set_permission_mode""#) {
+                self.switch_mode(&line);
                 continue;
             }
             // An empty list keeps the app's fallback models; silence would hold the probe for 20 s.

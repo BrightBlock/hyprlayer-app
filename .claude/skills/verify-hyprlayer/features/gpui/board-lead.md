@@ -92,6 +92,8 @@ Take the env from the session's own `<gc>/<sid>/agent-env`: the top-level `<gc>/
 - **Drive.**
   - Open: `lead-dock-expand`. Close: `lead-dock-minimize`. Resize: drag `lead-panel-edge` by 80 px.
   - Keys: `ctrl-shift-l` toggles the panel. `ctrl-shift-e` toggles the chat on the board; from a workstream it opens the board expanded, and a second press goes back.
+  - The Lead's chat has no tab or page. Search, the sessions list, Home, notifications, the sidebar row and a route to its workstream all end here, with the panel open and the keyboard in it.
+  - Ordinary agents and tabs in the Lead's workstream: `status-sessions` while expanded lists them, tabs with no agent as `sessions:tab:<id>`. One opens that workstream's page, which goes back to the board with its last tab.
   - Queue: `$C rpc $R add_lead_queue_item '{"project_path":"<p>","title":"t","summary":"s"}'`.
   - Remote Control: `lead-dock-remote`, then `lead-dock-open` and `lead-dock-copy` under record.
 - **Pass.**
@@ -149,7 +151,7 @@ Take the env from the session's own `<gc>/<sid>/agent-env`: the top-level `<gc>/
 
 ## Lead card
 - **Drive.** `touch <gc>/<lead sid>/ask-question` and send the Lead a message. Then `click lead-card`.
-- **Pass.** `state.shell.board.leadCard` is `{line:"Ship it?", answer:"answer below ↓"}`, and the click opens the Lead's workstream.
+- **Pass.** `state.shell.board.leadCard` is `{line:"Ship it?", answer:"answer below ↓"}`, and the click opens the Lead's chat in the board's panel.
 - **Reach.** here. The same ask on a workstream's own card needs a real claude (shared).
 
 ## Child notices (#465)

@@ -352,7 +352,7 @@ impl ChangesPanel {
             tinted(
                 "changes-pr-archive",
                 "Archive",
-                "Merged. Removes this workstream's git worktree",
+                "Merged. Archive this workstream. You can restore it for 30 days.",
                 (t.stages.revise, t.stages.revise),
                 move |_, window, cx| {
                     let _ = nav.update(cx, |n, cx| n.archive_dialog(&ws, window, cx));

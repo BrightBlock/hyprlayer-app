@@ -1,9 +1,10 @@
 //! The Lead on the board: `LeadChip`, the dock (`LeadDock`, `LeadSplit`) and its ask bar, and the
 //! Lead panel (`LeadPanel`) beside the expanded dock's chat.
 
+pub(crate) mod chat;
 pub(crate) mod dock;
 pub(crate) mod harness;
-mod meters;
+pub(crate) mod meters;
 mod panel;
 pub(crate) mod phase;
 pub(crate) mod reviews;
@@ -26,8 +27,9 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
-pub use dock::{LeadDockOverlay, LeadDockProps, LeadDockView, LeadPanelView};
+pub use dock::{LeadDockOverlay, LeadDockProps, LeadDockView};
 
+use crate::features::session::composer::LEAD_HINT;
 use crate::features::session::lead_sign_in;
 use crate::navigation::{Navigation, SignIns};
 use crate::services::Services;
@@ -53,9 +55,7 @@ impl LeadAsk {
         cx: &mut Context<Self>,
     ) -> Self {
         let target = cx.global::<Services>().connection.read(cx).target().name();
-        let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Ask the Lead to start, check or land work…")
-        });
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(LEAD_HINT));
         let typed =
             cx.subscribe_in(
                 &input,
@@ -297,7 +297,7 @@ impl LeadDockView {
         let ask = self.ask_for(project, cx);
         let ask = ask.as_ref().map(|a| a.read(cx));
         let note = self.dock.note(lead.workstream_id.as_deref());
-        let chat = self.chat_dump(cx);
+        let chat = self.panel_dump(cx).unwrap_or(Value::Null);
         let sessions = self
             .services
             .sessions
@@ -336,6 +336,8 @@ impl LeadDockView {
             "chat": chat["rows"],
             "drawer": chat["composer"]["drawer"],
             "composer": chat["composer"]["text"],
+            "hint": chat["composer"]["hint"],
+            "view": chat,
             "busy": self.lead_model(cx).and_then(|m| {
                 m.read(cx).entry().map(|e| crate::features::session::store::is_busy(&e.view))
             }),

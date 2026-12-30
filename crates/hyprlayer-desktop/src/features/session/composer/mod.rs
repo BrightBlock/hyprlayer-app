@@ -47,6 +47,8 @@ use activity_bar::{ActivityBarView, Notice};
 use menus::{MODES, Menu, Popup};
 pub(crate) use menus::{mode_icon, mode_tone};
 
+pub(crate) const LEAD_HINT: &str = "Ask the Lead to start, check or land work…";
+
 /// Called while the composer is updated, so it is handed the stage rather than reading it.
 pub type LaunchFor = std::rc::Rc<dyn Fn(Stage, &App) -> Option<Launch>>;
 
@@ -62,6 +64,7 @@ pub enum ComposerEvent {
         Box<ActiveSession>,
         std::rc::Rc<std::cell::RefCell<Option<super::model::PreOpenedStream>>>,
     ),
+    NotStarted,
     /// `handleClear`: end this session and start over in the same tab.
     Clear,
     /// `onBrowseDocs`: the tab opens "Attach context from library" for this composer.
@@ -109,6 +112,12 @@ pub fn suggested_doc_kind(stage: Stage) -> Option<DocType> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    Current,
+    Past,
+}
+
 impl EventEmitter<ComposerEvent> for Composer {}
 
 pub type LibraryDump = std::rc::Rc<dyn Fn(&App) -> Option<Value>>;
@@ -121,6 +130,10 @@ pub struct Composer {
     /// What the tab's status-bar picks start on, read at the start; with none, Settings.
     launch: Option<LaunchFor>,
     starting: bool,
+    panel: Option<Panel>,
+    attempt: Option<input::Attempt>,
+    clearing: bool,
+    after_clear: Option<Timing>,
     open: Popup,
     /// The mode menu's keys; `None` sits on the checked mode, unhighlighted.
     mode_cursor: Option<Stage>,
@@ -181,16 +194,11 @@ impl Composer {
     ) -> Self {
         let draft_key = drafts::key(&connection.read(cx).target().name(), draft);
         let draft = drafts.read(cx).get(&draft_key).to_string();
-        let lead = workstream.lead;
         let input = cx.new(|cx| {
-            let state = TextareaState::new(window, cx)
+            TextareaState::new(window, cx)
                 .auto_grow(1, 10)
                 .submit_on_enter(true)
-                .default_value(draft.clone());
-            match lead {
-                true => state.placeholder("Ask the Lead to start, check or land work…"),
-                false => state,
-            }
+                .default_value(draft.clone())
         });
         let drawer = cx.new(|cx| Drawer::new(workstream.worktree_path.clone(), cx));
         let activity_bar = cx.new(|_| ActivityBarView::default());
@@ -232,7 +240,10 @@ impl Composer {
                     }
                 }),
                 cx.observe(&slash, |_, _, cx| cx.notify()),
-                cx.observe(&settings, |_, _, cx| cx.notify()),
+                cx.observe_in(&settings, window, |this, _, window, cx| {
+                    this.follow_hint(window, cx);
+                    cx.notify();
+                }),
                 cx.subscribe(&connection, |this, _, notice: &connection::Notice, cx| {
                     if matches!(notice, connection::Notice::Connected) {
                         this.reconnected(cx);
@@ -244,6 +255,10 @@ impl Composer {
             stage,
             launch: None,
             starting: false,
+            panel: None,
+            attempt: None,
+            clearing: false,
+            after_clear: None,
             open: Popup::None,
             mode_cursor: None,
             mode_focus: cx.focus_handle(),
@@ -296,7 +311,8 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         let target = self.connection.read(cx).target().name();
-        self.draft_key = drafts::key(&target, model.read(cx).id());
+        let key = drafts::key(&target, model.read(cx).id());
+        self.carry_draft(key, window, cx);
         self.stage = stage;
         let mut last_rev = model.read(cx).structural_rev();
         self._session = vec![
@@ -360,8 +376,15 @@ impl Composer {
     /// Back to an unstarted tab's composer, keeping the mode it ran in.
     pub fn detach(&mut self, draft: &str, cx: &mut Context<Self>) {
         let target = self.connection.read(cx).target().name();
-        self.draft_key = drafts::key(&target, draft);
+        let key = drafts::key(&target, draft);
+        let old = std::mem::replace(&mut self.draft_key, key.clone());
+        let text = self.text(cx);
+        self.drafts.update(cx, |d, _| {
+            d.set(&old, "");
+            d.set(&key, &text);
+        });
         self.session = None;
+        self.attempt = None;
         self.drawer.update(cx, |d, cx| d.follow(None, cx));
         self._session.clear();
         self.question = None;
@@ -375,6 +398,80 @@ impl Composer {
         self._tick = None;
         self.activity_bar.update(cx, |b, cx| b.set(None, cx));
         cx.notify();
+    }
+
+    fn carry_draft(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        let old = std::mem::replace(&mut self.draft_key, key.clone());
+        if old == key {
+            return;
+        }
+        let typed = self.text(cx);
+        let kept = self.drafts.read(cx).get(&key).to_string();
+        let text = match kept.is_empty() || drafts::holds(&typed, &kept) {
+            true => typed.clone(),
+            false => drafts::ahead_of([kept.as_str()], &typed),
+        };
+        self.drafts.update(cx, |d, _| {
+            d.set(&old, "");
+            d.set(&key, &text);
+        });
+        if text != typed {
+            self.set_draft(&text, window, cx);
+        }
+    }
+
+    pub fn set_panel(&mut self, panel: Option<Panel>, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel = panel;
+        self.follow_hint(window, cx);
+    }
+
+    fn follow_hint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hint = self.hint(cx);
+        self.input
+            .update(cx, |i, cx| i.set_placeholder(hint, window, cx));
+    }
+
+    fn hint(&self, cx: &App) -> &'static str {
+        let reaches_lead = match &self.session {
+            Some(model) => self.panel.is_some() || model.read(cx).is_lead(),
+            None => {
+                let settings = self.settings.read(cx).last();
+                self.panel.is_some() && settings.is_none_or(|s| s.agent_control.lead().enabled)
+            }
+        };
+        match reaches_lead {
+            true => LEAD_HINT,
+            false => "",
+        }
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.starting || self.after_clear.is_some()
+    }
+
+    pub fn hold(&mut self, cx: &mut Context<Self>) {
+        self.clearing = true;
+        cx.notify();
+    }
+
+    pub fn release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clearing = false;
+        if let Some(timing) = self.after_clear.take() {
+            self.submit(timing, window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn release_unsent(&mut self, error: crate::error::UiError, cx: &mut Context<Self>) {
+        self.clearing = false;
+        self.after_clear = None;
+        self.error = Some(error);
+        self.sync_activity(cx);
+        cx.notify();
+    }
+
+    pub fn sends_after_clear(&self) -> bool {
+        self.after_clear.is_some()
     }
 
     pub(super) fn entry<'a>(&self, cx: &'a App) -> Option<&'a SessionEntry> {
@@ -572,6 +669,13 @@ impl Composer {
         if let (Popup::Mode, Some(fields)) = (self.open, dump.as_object_mut()) {
             let at = MODES[self.mode_at()].as_str();
             fields.insert("modeCursor".into(), format!("composer:mode:{at}").into());
+        }
+        let hint = self.input.read(cx).presentation().placeholder().to_string();
+        if let (false, Some(fields)) = (hint.is_empty(), dump.as_object_mut()) {
+            fields.insert("hint".into(), hint.into());
+        }
+        if let (Some(_), Some(fields)) = (self.after_clear, dump.as_object_mut()) {
+            fields.insert("sendsAfterClear".into(), true.into());
         }
         let drawer = self.drawer.read(cx);
         if let (false, Some(fields)) = (drawer.is_empty(), dump.as_object_mut()) {

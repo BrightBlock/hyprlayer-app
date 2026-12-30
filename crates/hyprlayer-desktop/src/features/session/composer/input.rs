@@ -3,21 +3,53 @@ use std::time::Duration;
 
 use gpui::{App, Context, Focusable as _, Window};
 use hyprlayer_client::client::RpcClient;
-use hyprlayer_client::session::transcript::is_terminal;
+use hyprlayer_client::error::AppError;
+use hyprlayer_client::session::transcript::{Attachment, AttachmentKind, is_terminal};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::CustomPrompt;
-use hyprlayer_models::{GoalSource, Session, Stage, Workstream};
+use hyprlayer_models::{GoalSource, LeadLaunch, LeadSend, Session, Stage, Workstream};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
 
 use super::super::complete;
 use super::super::drafts;
 use super::super::history::{self, Nav, Recall, Shown};
-use super::super::store::{self, Timing};
+use super::super::store::{self, QueuedMessage, Timing};
 use super::{Composer, ComposerEvent};
 use crate::features::goals::{Launch, StartRequest, Target as GoalTarget};
 
 const RETRY_DRAFT: Duration = Duration::from_secs(2);
+const LEAD_OFF: &str = "lead_disabled";
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Draft {
+    text: String,
+    files: Vec<Attachment>,
+}
+
+impl Draft {
+    pub fn is_blank(&self) -> bool {
+        self.text.trim().is_empty() && self.files.is_empty()
+    }
+
+    fn paths(&self) -> Vec<String> {
+        self.files.iter().map(|f| f.path.clone()).collect()
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Attempt {
+    id: String,
+    draft: Draft,
+    text: String,
+    prompt_name: Option<String>,
+}
+
+pub struct Unsent {
+    draft: Draft,
+    error: Option<crate::error::UiError>,
+    attempt: Option<Attempt>,
+}
 
 impl Composer {
     pub(super) fn end_walk(&mut self) {
@@ -108,6 +140,7 @@ impl Composer {
         if self.menu.dismissed != self.trigger(cx).map(|t| t.key()) {
             self.menu.dismissed = None;
         }
+        self.attempt.take_if(|a| a.draft.text != text);
         let key = self.draft_key.clone();
         self.drafts.update(cx, |d, _| d.set(&key, &text));
         self.settle_returned(cx);
@@ -161,15 +194,7 @@ impl Composer {
         if returned.is_empty() {
             return;
         }
-        let current = self.text(cx);
-        let missing = (returned.iter().map(|m| m.text.as_str()))
-            .filter(|text| !(on_open && drafts::holds(&current, text)));
-        let text = drafts::ahead_of(missing, &current);
-        for message in returned {
-            self.attachments.extend(message.attachments);
-        }
-        let caret = text.len();
-        self.set_text(&text, caret, window, cx);
+        self.put_back(returned, on_open, window, cx);
         if self.settle_returned(cx) {
             return;
         }
@@ -184,6 +209,36 @@ impl Composer {
                 }
             }
         }));
+    }
+
+    fn put_back(
+        &mut self,
+        returned: Vec<QueuedMessage>,
+        on_open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.text(cx);
+        let missing = (returned.iter().map(|m| m.text.as_str()))
+            .filter(|text| !(on_open && drafts::holds(&current, text)));
+        let text = drafts::ahead_of(missing, &current);
+        for message in returned {
+            self.attachments.extend(message.attachments);
+        }
+        let caret = text.len();
+        self.set_text(&text, caret, window, cx);
+    }
+
+    pub fn take_over(
+        &mut self,
+        unsent: Vec<QueuedMessage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !unsent.is_empty() {
+            self.put_back(unsent, false, window, cx);
+        }
+        self.keep_draft(cx)
     }
 
     // WHY: what came back stays in the saved queue until the draft is on disk, or the user cleared or sent it.
@@ -232,6 +287,14 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         let text = self.text(cx).trim().to_string();
+        if self.clearing {
+            let sends = !text.is_empty() || !self.attachments.is_empty();
+            self.after_clear = sends.then_some(timing);
+            self.error = None;
+            self.sync_activity(cx);
+            cx.notify();
+            return;
+        }
         if timing == Timing::Now && text.is_empty() && self.attachments.is_empty() {
             self.update_session(cx, |m, cx| m.send_waiting_now(cx));
             return;
@@ -272,6 +335,9 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.clearing {
+            return;
+        }
         if let Some(arg) = complete::pending_arg(&prompt, "", self.project()) {
             self.error = Some(crate::error::UiError::local(format!(
                 "{} takes an argument ({arg}), which this composer can't ask for yet.",
@@ -290,7 +356,9 @@ impl Composer {
                     return;
                 }
                 this.error = None;
-                match this.session.clone() {
+                let prompt = Some(resolved.title.clone());
+                let retries = this.tried(&resolved.text, &prompt, cx).is_some();
+                match this.session.clone().filter(|_| !retries) {
                     Some(model) => model.update(cx, |m, cx| {
                         m.send_message(resolved.text, Vec::new(), Some(resolved.title), cx);
                     }),
@@ -376,7 +444,8 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         self.error = None;
-        let Some(model) = self.session.clone() else {
+        let retries = self.tried(&text, &prompt_name, cx).is_some();
+        let Some(model) = self.session.clone().filter(|_| !retries) else {
             return self.start(text, prompt_name, window, cx);
         };
         let attachments = std::mem::take(&mut self.attachments);
@@ -391,6 +460,75 @@ impl Composer {
         cx.emit(ComposerEvent::Sent);
     }
 
+    pub fn draft(&self, cx: &App) -> Draft {
+        let chips = self.chips(cx).into_iter().map(|chip| Attachment {
+            kind: AttachmentKind::of(&chip.path),
+            path: chip.path,
+            name: chip.title,
+        });
+        Draft {
+            text: self.text(cx),
+            files: chips.chain(self.attachments.iter().cloned()).collect(),
+        }
+    }
+
+    pub fn has_attachments(&self) -> bool {
+        !self.attachments.is_empty()
+    }
+
+    pub fn holds_typed(&self, cx: &App) -> bool {
+        !self.text(cx).trim().is_empty() || self.has_attachments()
+    }
+
+    pub fn holds_unsent(&self, cx: &App) -> bool {
+        self.holds_typed(cx) || self.chips(cx).iter().any(|chip| !chip.suggested)
+    }
+
+    pub fn keep_docs(&mut self, cx: &mut Context<Self>) {
+        self.attachments = self.draft(cx).files;
+        cx.notify();
+    }
+
+    fn tried(&self, text: &str, prompt_name: &Option<String>, cx: &App) -> Option<Attempt> {
+        let client = self.client(cx)?;
+        (self.attempt.clone())
+            .filter(|_| client.server_features().lead_clear)
+            .filter(|a| a.text == text && a.prompt_name == *prompt_name)
+            .filter(|a| a.draft == self.draft(cx))
+    }
+
+    fn take_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Draft {
+        let draft = self.draft(cx);
+        self.attachments.clear();
+        self.set_text("", 0, window, cx);
+        draft
+    }
+
+    pub fn hand_over(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Unsent {
+        let (error, attempt) = (self.error.take(), self.attempt.take());
+        Unsent {
+            draft: self.take_draft(window, cx),
+            error,
+            attempt,
+        }
+    }
+
+    pub fn receive(&mut self, unsent: Unsent, window: &mut Window, cx: &mut Context<Self>) {
+        let Draft { text, files } = unsent.draft;
+        let text = match self.text(cx) {
+            own if own.trim().is_empty() => text,
+            own => drafts::ahead_of([text.as_str()], &own),
+        };
+        for file in files {
+            if !self.attachments.iter().any(|a| a.path == file.path) {
+                self.attachments.push(file);
+            }
+        }
+        self.error = unsent.error.or(self.error.take());
+        self.set_draft(&text, window, cx);
+        self.attempt = unsent.attempt.filter(|a| a.draft == self.draft(cx));
+    }
+
     /// `handleStart`: the text and attachments stay until the start succeeds.
     fn start(
         &mut self,
@@ -402,15 +540,35 @@ impl Composer {
         let Some(client) = self.client(cx).filter(|_| !self.starting) else {
             return;
         };
+        if self.panel.is_some() && !client.server_features().lead_clear {
+            self.error = Some(
+                AppError::server_unavailable_with(
+                    "This Hyprlayer server can't start the Lead from its chat.",
+                    "Update it from the Hyprlayer server panel.",
+                )
+                .into(),
+            );
+            return cx.notify();
+        }
         self.starting = true;
         self.sync_activity(cx);
         let launch = self.launch.as_ref().and_then(|f| f(self.stage, cx));
         let (workstream, stage) = (self.workstream.clone(), self.stage);
-        // The tab's chips go ahead of the user's own attachments, as `handleStart` orders them.
-        let docs = (self.chips(cx).into_iter().map(|c| c.path))
-            .chain(self.attachments.iter().map(|a| a.path.clone()))
-            .collect();
+        let draft = self.draft(cx);
+        let docs = draft.paths();
         let with_meta = self.connection.read(cx).transcript_sync();
+        let drafted = draft.text.clone();
+        let bound = self.session.is_some();
+        let to_lead = bound || self.panel.is_some();
+        self.attempt = (to_lead && client.server_features().lead_clear).then(|| {
+            (self.tried(&text, &prompt_name, cx)).unwrap_or_else(|| Attempt {
+                id: uuid::Uuid::new_v4().to_string(),
+                draft,
+                text: text.clone(),
+                prompt_name: prompt_name.clone(),
+            })
+        });
+        let attached = self.attachments.len();
         let reply = (self.io).spawn(start(
             client,
             workstream,
@@ -420,6 +578,7 @@ impl Composer {
             docs,
             prompt_name,
             with_meta,
+            self.attempt.clone(),
         ));
         cx.spawn_in(window, async move |this, cx| {
             let result = reply
@@ -430,14 +589,28 @@ impl Composer {
                 this.sync_activity(cx);
                 match result {
                     Ok((session, stream)) => {
-                        this.attachments.clear();
-                        this.set_text("", 0, window, cx);
-                        cx.emit(ComposerEvent::Started(
-                            Box::new(session),
-                            std::rc::Rc::new(std::cell::RefCell::new(Some(stream))),
-                        ));
+                        this.attempt = None;
+                        this.attachments
+                            .drain(..attached.min(this.attachments.len()));
+                        let now = this.text(cx);
+                        let typed_since = match now.strip_prefix(drafted.as_str()) {
+                            Some(rest) => rest.trim_start().to_string(),
+                            None => now,
+                        };
+                        this.set_text(&typed_since, typed_since.len(), window, cx);
+                        cx.emit(match bound {
+                            true => ComposerEvent::Sent,
+                            false => ComposerEvent::Started(
+                                Box::new(session),
+                                std::rc::Rc::new(std::cell::RefCell::new(stream)),
+                            ),
+                        });
                     }
-                    Err(e) => this.error = Some(crate::error::UiError::from(e)),
+                    Err(e) => {
+                        this.attempt.take_if(|_| e.code == LEAD_OFF);
+                        this.error = Some(crate::error::UiError::from(e));
+                        cx.emit(ComposerEvent::NotStarted);
+                    }
                 }
                 cx.notify();
             });
@@ -457,6 +630,9 @@ impl Composer {
 
     /// `openGoalFromDraft`: a running session's goal targets it; an unstarted tab's starts one.
     pub(super) fn goal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.clearing || (self.panel.is_some() && self.session.is_none()) {
+            return;
+        }
         let text = self.text(cx).trim().to_string();
         let target = match &self.session {
             Some(model) => GoalTarget::Session {
@@ -495,7 +671,23 @@ async fn start(
     attached_docs: Vec<String>,
     prompt_name: Option<String>,
     with_meta: bool,
-) -> Result<(ActiveSession, super::super::model::PreOpenedStream), WireError> {
+    attempt: Option<Attempt>,
+) -> Result<(ActiveSession, Option<super::super::model::PreOpenedStream>), WireError> {
+    if let Some(attempt) = attempt {
+        let send = LeadSend {
+            docs: attempt.draft.paths(),
+            text: attempt.text,
+            prompt_name: attempt.prompt_name,
+            client_message_id: Some(attempt.id),
+            launch: launch.as_ref().map(|launch| LeadLaunch {
+                harness: launch.harness,
+                model: launch.model.clone(),
+                effort: launch.effort.clone(),
+                permission_mode: launch.permission,
+            }),
+        };
+        return (send_to_lead(&client, &workstream, send).await).map(|row| (row, None));
+    }
     let launch = match launch {
         Some(launch) => launch,
         None => Launch::from_settings(
@@ -547,6 +739,25 @@ async fn start(
             background_pending: false,
             glance: None,
         },
-        stream,
+        Some(stream),
     ))
+}
+
+async fn send_to_lead(
+    client: &RpcClient,
+    workstream: &Workstream,
+    send: LeadSend,
+) -> Result<ActiveSession, WireError> {
+    // server-compat: gated on lead_clear
+    let id = (client.send_to_lead(workstream.project_path.clone(), send)).await?;
+    let session = (client.list_sessions(workstream.id.clone()).await?)
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| WireError::internal("the Lead is not listed"))?;
+    Ok(ActiveSession {
+        session,
+        workstream: workstream.clone(),
+        background_pending: false,
+        glance: None,
+    })
 }

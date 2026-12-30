@@ -194,23 +194,30 @@ fn receipt_note(review: Option<LeadReviewReason>) -> &'static str {
 
 impl AgentControlService<'_> {
     pub(super) async fn seated(&self, project_path: &str) -> Result<Option<(Workstream, Session)>> {
-        let enabled = self
-            .runtime
-            .settings
-            .get()
-            .await
+        let reachable = self.reachable(project_path).await?;
+        Ok(reachable.and_then(|(main, lead)| Some((main, lead?))))
+    }
+
+    // WHY: a cleared Lead's project still takes messages: the next one starts a new Lead.
+    pub(super) async fn reachable(
+        &self,
+        project_path: &str,
+    ) -> Result<Option<(Workstream, Option<Session>)>> {
+        let enabled = (self.runtime.settings.get().await)
             .agent_control
             .lead()
             .enabled;
-        let main = self
-            .active_workstreams(project_path)
-            .await?
-            .into_iter()
-            .find(|w| w.lead && enabled);
-        match main {
-            Some(main) => Ok(self.sitting_lead(&main.id).await?.map(|lead| (main, lead))),
-            None => Ok(None),
+        let main =
+            (self.active_workstreams(project_path).await?.into_iter()).find(|w| w.lead && enabled);
+        let Some(main) = main else {
+            return Ok(None);
+        };
+        if let Some(lead) = self.sitting_lead(&main.id).await? {
+            return Ok(Some((main, Some(lead))));
         }
+        let (db, id) = (self.runtime.db.clone(), main.id.clone());
+        let waits = blocking(move || db.lead_seat_waits(&id)).await?;
+        Ok(waits.then_some((main, None)))
     }
 
     pub(super) async fn deliver_to_lead(
@@ -222,7 +229,7 @@ impl AgentControlService<'_> {
         let _one_lead = self.lock_lead(project_path).await;
         let settings = self.runtime.settings.get().await.agent_control.lead();
         let (main, lead) = self
-            .seated(project_path)
+            .reachable(project_path)
             .await?
             .ok_or_else(|| denied("that project has no Lead"))?;
         let context = SendContext {
@@ -230,8 +237,9 @@ impl AgentControlService<'_> {
             ..SendContext::default()
         };
         let sessions = self.runtime.sessions();
-        let lead = match lead.harness == settings.harness(project_path) {
-            true => {
+        let harness = settings.harness(project_path);
+        let lead = match lead {
+            Some(lead) if lead.harness == harness => {
                 let id = lead.id.clone();
                 let op = sessions.op_lock(&id).await;
                 let _resuming = op.lock().await;
@@ -239,14 +247,13 @@ impl AgentControlService<'_> {
                     .await?;
                 id
             }
-            false => {
+            lead => {
                 let arriving = LeadTurn {
                     text: ARRIVING,
                     context: context.clone(),
                     ..LeadTurn::default()
                 };
-                self.deliver_lead(main, Some(lead), settings, arriving)
-                    .await?
+                self.deliver_lead(main, lead, settings, arriving).await?
             }
         };
         let letter = SendContext {
@@ -316,13 +323,17 @@ impl AgentControlService<'_> {
         let settings = self.runtime.settings.get().await.agent_control.lead();
         let mut peers = Vec::new();
         for path in labels.here.iter().filter(|path| **path != mine) {
-            let Some((_, lead)) = self.seated(path).await? else {
+            let Some((_, lead)) = self.reachable(path).await? else {
                 continue;
+            };
+            let running = match &lead {
+                Some(lead) => self.runtime.sessions().is_live(&lead.id).await,
+                None => false,
             };
             peers.push(LeadPeer {
                 project: label(&labels, path).to_string(),
                 harness: settings.harness(path),
-                running: self.runtime.sessions().is_live(&lead.id).await,
+                running,
                 threads: threads
                     .iter()
                     .filter(|(thread, _)| thread.other(&mine) == Some(path.as_str()))
@@ -443,7 +454,7 @@ impl AgentControlService<'_> {
     ) -> Result<LeadMessageReceipt> {
         let mine = identity.project_path.clone();
         let to = self.addressee(&mine, &draft).await?;
-        let theirs = self.seated(&to).await?;
+        let theirs = self.reachable(&to).await?;
         if theirs.is_none() {
             return Err(denied("that project has no Lead to message"));
         }
@@ -564,14 +575,14 @@ impl AgentControlService<'_> {
     }
 
     pub(crate) async fn lead_mode(&self, project: &str) -> Result<Option<PermissionMode>> {
-        let Some((_, lead)) = self.seated(project).await? else {
+        let Some((_, lead)) = self.reachable(project).await? else {
             return Ok(None);
         };
         let settings = self.runtime.settings.get().await.agent_control.lead();
         let fresh = settings.permission_mode();
-        if lead.harness != settings.harness(project) {
+        let Some(lead) = lead.filter(|lead| lead.harness == settings.harness(project)) else {
             return Ok(Some(fresh));
-        }
+        };
         let lower = |mode| super::spawn::lower(mode, fresh);
         let registry = &self.runtime.session_registry;
         let live = registry.permission_mode(&lead.id).await;
@@ -625,7 +636,7 @@ impl AgentControlService<'_> {
     async fn ask_user_to_review(&self, message: &StoredMessage) {
         let (Ok(labels), Ok(Some((main, _)))) = (
             self.lead_labels().await,
-            self.seated(&message.from_project).await,
+            self.reachable(&message.from_project).await,
         ) else {
             return;
         };

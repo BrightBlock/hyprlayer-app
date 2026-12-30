@@ -3,16 +3,23 @@
 //! the zoom or the docked aside. The branch truncates first; then the counts, the context meter
 //! and the effort go, in that order. Against `goal_stub`'s claude. Needs `--features gpui`.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{Bounds, Pixels};
+use hyprlayer_client::hosts::{Host, Target};
+use hyprlayer_core::models::{HostStats, PtyAgentState};
 use hyprlayer_core::{Harness, Stage, WorktreeMode};
+use hyprlayer_desktop::appearance::TextSize;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::state::AsideWidth;
+use hyprlayer_e2e::agent_stub::{
+    appears, launch_log, launch_pty, set_engine, stage_pty_hook_claude,
+};
 use hyprlayer_e2e::desktop::{Shell, painted};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, keystrokes, text};
+use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 
 const SETTLE: Duration = Duration::from_secs(30);
@@ -91,6 +98,61 @@ fn left(b: Bounds<Pixels>) -> f32 {
 
 fn right(b: Bounds<Pixels>) -> f32 {
     f32::from(b.right())
+}
+
+fn synthetic_host_stats(cpu: f32, swap_gb: f64) -> HostStats {
+    HostStats {
+        load: Some([2.4, 2.0, 1.8]),
+        cpus: 8,
+        memory_used: 32.0e9,
+        memory_total: 64.0e9,
+        swap_used: swap_gb * 1.0e9,
+        swap_total: 100.0e9,
+        cpu_percent: Some(cpu),
+        cpu_history: Some(vec![18.0, 24.0, 31.0, 42.0, 55.0, cpu]),
+        memory_free: Some(16.0e9),
+    }
+}
+
+async fn pty_reads(client: &RpcClient, terminal: &str, state: PtyAgentState) -> bool {
+    let deadline = Instant::now() + SETTLE;
+    while Instant::now() < deadline {
+        let listed = client.list_pty_agents(None).await.into_iter().flatten();
+        if listed
+            .into_iter()
+            .any(|a| a.terminal_id == terminal && a.state == state)
+        {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+fn check_bar(shell: &mut Shell) -> (Vec<String>, bool, bool, Vec<Value>, f32) {
+    let bar = shell.bounds_of("status-bar");
+    let found: Vec<_> = ITEMS
+        .iter()
+        .filter_map(|id| shell.bounds_of(id).map(|b| (*id, b)))
+        .collect();
+    let shown: Vec<String> = found.iter().map(|(id, _)| (*id).to_string()).collect();
+    let inside = bar.is_some_and(|bar| {
+        found.iter().all(|(_, b)| {
+            left(*b) >= left(bar) + PAD - SLACK && right(*b) <= right(bar) - PAD + SLACK
+        })
+    });
+    let branch_w = found
+        .iter()
+        .find(|(id, _)| *id == "status-branch")
+        .map_or(0.0, |(_, b)| f32::from(b.size.width));
+    let overlaps: Vec<Value> = found
+        .iter()
+        .enumerate()
+        .flat_map(|(i, a)| found[i + 1..].iter().map(move |b| (a, b)))
+        .filter(|(a, b)| right(a.1) > left(b.1) + SLACK)
+        .map(|(a, b)| json!([a.0, b.0]))
+        .collect();
+    (shown, inside, branch_w >= BRANCH_MIN, overlaps, branch_w)
 }
 
 #[test]
@@ -217,6 +279,231 @@ fn gpui_status_bar() {
             }),
         );
     }
+
+    j.step(
+        "with server stats off, Larger text at 1440px and 1280px keeps main's status bar layout",
+    );
+    let mut larger_cases = Vec::new();
+    for width in [1440.0_f32, 1280.0_f32] {
+        shell.resize(width, 860.0);
+        shell.nav(|n, _, cx| {
+            n.state.aside_width = AsideWidth::new(420.0);
+            n.set_toggles(|t| t.server_stats = false, cx);
+            n.set_appearance(
+                |a| {
+                    a.zoom = 0;
+                    a.text_size = TextSize::Larger;
+                },
+                cx,
+            );
+            cx.notify();
+        });
+        shell.next_frames(2);
+        let (shown, inside, branch, overlaps, _) = check_bar(&mut shell);
+        larger_cases.push(json!({
+            "width": width,
+            "shown": shown,
+            "inside": inside,
+            "branchReadable": branch,
+            "overlaps": overlaps,
+        }));
+    }
+    let larger_ok = larger_cases.iter().all(|c| {
+        c["inside"] == json!(true)
+            && c["branchReadable"] == json!(true)
+            && c["overlaps"] == json!([])
+            && c["shown"].as_array().is_some_and(|s| {
+                s.contains(&json!("status-diff")) && s.contains(&json!("status:ctx"))
+            })
+    });
+    j.guard(
+        "with stats off, Larger text keeps diff and session controls identical to main",
+        larger_ok,
+        json!({ "cases": larger_cases }),
+    );
+
+    j.step("with server stats on and a 29-character server name, nothing runs past the bar edge and the branch stays readable");
+    shell.nav(|n, _, cx| {
+        n.set_appearance(
+            |a| {
+                a.zoom = 0;
+                a.text_size = TextSize::Default;
+            },
+            cx,
+        );
+        n.connection.update(cx, |c, cx| {
+            c.set_target_for_test(
+                Target::Remote(Host {
+                    label: "prod-build-worker-east-01-ext".into(),
+                    destination: "ops@build-east.example".into(),
+                }),
+                cx,
+            );
+        });
+        n.set_toggles(|t| t.server_stats = true, cx);
+        let query = n.services.host_stats.read(cx).query.clone();
+        query.update(cx, |q, cx| q.set(synthetic_host_stats(48.0, 15.0), cx));
+        cx.notify();
+    });
+    shell.set_visible(false);
+    shell.nav(|n, _, cx| {
+        let query = n.services.host_stats.read(cx).query.clone();
+        query.update(cx, |q, cx| q.set(synthetic_host_stats(48.0, 15.0), cx));
+    });
+    shell.next_frames(2);
+    let mut long_name_cases = Vec::new();
+    for (width, collapse_sidebar) in [
+        (1360.0_f32, false),
+        (1210.0_f32, false),
+        (1135.0_f32, false),
+        (1015.0_f32, false),
+        (740.0_f32, false),
+        (520.0_f32, true),
+        (480.0_f32, true),
+    ] {
+        shell.resize(width, 860.0);
+        shell.nav(|n, _, cx| {
+            n.state.aside_width = AsideWidth::new(420.0);
+            n.state.sidebar_collapsed = collapse_sidebar;
+            cx.notify();
+        });
+        shell.next_frames(2);
+        let d = shell.dump();
+        let (shown, inside, branch, overlaps, _) = check_bar(&mut shell);
+        let model_ok = shell
+            .bounds_of("status:model")
+            .is_some_and(|b| f32::from(b.size.width) >= 57.5);
+        let stats_inside = shell.bounds_of("status-bar").is_some_and(|bar| {
+            ["status", "status-stats", "stats-workstreams"]
+                .iter()
+                .filter_map(|id| shell.bounds_of(id))
+                .all(|b| right(b) <= right(bar) - PAD + SLACK)
+        });
+        long_name_cases.push(json!({
+            "width": width,
+            "sidebarCollapsed": collapse_sidebar,
+            "inside": inside && stats_inside,
+            "branchReadable": branch,
+            "modelReadable": model_ok,
+            "overlaps": overlaps,
+            "shown": shown,
+            "labelShown": d["shell"]["serverStats"]["labelShown"],
+            "labelNameShown": d["shell"]["serverStats"]["labelNameShown"],
+            "labelTruncated": d["shell"]["serverStats"]["labelTruncated"],
+            "countsShown": d["shell"]["serverStats"]["countsShown"],
+            "swapShown": d["shell"]["serverStats"]["swapShown"],
+        }));
+    }
+    let at_1360 = &long_name_cases[0];
+    let at_1210 = &long_name_cases[1];
+    let at_1135 = &long_name_cases[2];
+    let at_1015 = &long_name_cases[3];
+    let at_740 = &long_name_cases[4];
+    let long_name_ok = long_name_cases.iter().all(|c| {
+        c["inside"] == json!(true)
+            && c["branchReadable"] == json!(true)
+            && c["modelReadable"] == json!(true)
+            && c["overlaps"] == json!([])
+    }) && at_1360["labelShown"] == json!(true)
+        && at_1360["labelNameShown"] == json!(true)
+        && at_1360["labelTruncated"] == json!(true)
+        && at_1360["countsShown"] == json!(true)
+        && at_1360["swapShown"] == json!(true)
+        && at_1210["labelShown"] == json!(true)
+        && at_1210["labelNameShown"] == json!(true)
+        && at_1210["labelTruncated"] == json!(true)
+        && at_1210["countsShown"] == json!(false)
+        && at_1210["swapShown"] == json!(true)
+        && at_1135["labelShown"] == json!(true)
+        && at_1135["labelNameShown"] == json!(false)
+        && at_1135["labelTruncated"] == json!(false)
+        && at_1135["swapShown"] == json!(true)
+        && at_1015["labelShown"] == json!(true)
+        && at_1015["labelNameShown"] == json!(false)
+        && at_1015["labelTruncated"] == json!(false)
+        && at_1015["swapShown"] == json!(true)
+        && at_740["labelShown"] == json!(false)
+        && at_740["swapShown"] == json!(false);
+    j.guard(
+        "a 29-character server name keeps at least 6 chars or drops the name with its separator, keeps branch >= 40px, and never spills past the edge",
+        long_name_ok,
+        json!({ "cases": long_name_cases }),
+    );
+
+    j.step(
+        "the server stats agent count matches Home for an idle chat and for a working CLI agent",
+    );
+    shell.resize(1400.0, 860.0);
+    shell.nav(|n, _, cx| {
+        n.state.sidebar_collapsed = false;
+        n.connection.update(cx, |c, cx| {
+            c.set_target_for_test(Target::Own, cx);
+        });
+        cx.notify();
+    });
+    shell.next_frames(2);
+    let d_idle = shell.dump();
+    let idle_menu = shell.nav(|n, _, cx| n.server_popover.read(cx).counts_in(n, cx));
+    let idle_bar = d_idle["shell"]["serverStats"]["agents"].as_u64();
+    let idle_tip = d_idle["shell"]["serverStats"]["tooltip"]
+        .as_str()
+        .is_some_and(|t| t.contains("0 agents running"));
+    let idle_ws = d_idle["shell"]["serverStats"]["workstreams"].as_u64();
+
+    let pty_claude = stage_pty_hook_claude(&sandbox, env!("CARGO_BIN_EXE_pty_hook_claude"));
+    io.handle()
+        .block_on(set_engine(&mut j, &client, "claude-code", &pty_claude, &[]));
+    let (cli_working, cli_term) = io.handle().block_on(async {
+        let (launched, _events) = launch_pty(&client, &ws, "claude-code").await;
+        let term = launched.terminal_id;
+        appears(&launch_log(&sandbox, &term).join("hooks.log")).await;
+        let idle = pty_reads(&client, &term, PtyAgentState::Idle).await;
+        let wrote = client
+            .terminal_write(term.clone(), keystrokes("hold\r"))
+            .await
+            .is_ok();
+        let working = pty_reads(&client, &term, PtyAgentState::Working).await;
+        (idle && wrote && working, term)
+    });
+    j.alias(&cli_term, "$CLI_AGENT");
+    let (counted_cli, d_working) =
+        shell.wait(SETTLE, |d| d["shell"]["serverStats"]["agents"] == json!(1));
+    let working_menu = shell.nav(|n, _, cx| n.server_popover.read(cx).counts_in(n, cx));
+    let working_tip = d_working["shell"]["serverStats"]["tooltip"]
+        .as_str()
+        .is_some_and(|t| t.contains("1 agent running"));
+    shell.nav(|n, _, cx| n.go(hyprlayer_desktop::navigation::Route::Home, cx));
+    let (home_ready, d_home) = shell.wait(SETTLE, |d| {
+        d["shell"]["dashboard"]["home"]["pills"]["agentsLive"] == json!(1)
+    });
+    let home_text = d_home["shell"]["dashboard"]["home"]["status"]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    j.guard(
+        "an idle chat counts as 0 running agents and a working CLI agent counts as 1 across bar, tooltip, Server menu and Home",
+        cli_working
+            && counted_cli
+            && idle_bar == Some(0)
+            && idle_tip
+            && idle_menu == (Some(0), Some(1))
+            && idle_ws == Some(1)
+            && d_working["shell"]["serverStats"]["agents"] == json!(1)
+            && working_tip
+            && working_menu == (Some(1), Some(1))
+            && home_ready
+            && home_text.contains("1 agent running"),
+        json!({
+            "idleBar": idle_bar,
+            "idleTooltip": idle_tip,
+            "idleMenu": idle_menu,
+            "workingBar": d_working["shell"]["serverStats"]["agents"],
+            "workingTooltip": working_tip,
+            "workingMenu": working_menu,
+            "homeAgentsLive": d_home["shell"]["dashboard"]["home"]["pills"]["agentsLive"],
+            "homeStatus": home_text,
+        }),
+    );
 
     shell.quit();
     drop(server);

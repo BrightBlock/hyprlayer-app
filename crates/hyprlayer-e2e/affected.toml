@@ -4,12 +4,12 @@
 # group line. Never start a glob with `*`: it would catch files the server embeds.
 
 # groups
-"@gpui" = ["gpui_pr_status", "gpui_git_card", "gpui_status_bar", "gpui_add_project", "gpui_agent_tab", "gpui_antigravity", "gpui_archive", "gpui_archive_on_merge", "gpui_goal_card", "gpui_goal_start", "gpui_idle", "gpui_dialog_motion", "gpui_lead_ask", "gpui_library", "gpui_merge_line", "gpui_merge_queue_tour", "gpui_mid_turn", "gpui_doc_detail", "gpui_doc_preview", "gpui_plan", "gpui_project_surfaces", "gpui_review", "gpui_review_keyboard", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups", "gpui_quick_settings", "gpui_account", "gpui_system", "gpui_thoughts_sync", "gpui_ready_validate", "gpui_review_drafts", "gpui_review_restore", "gpui_dashboard", "gpui_discover", "gpui_sign_in_focus", "gpui_prompt_run", "gpui_prompts", "gpui_skills", "gpui_system_agents", "gpui_workshop", "gpui_onboarding", "gpui_setup_offline", "gpui_tour", "gpui_whats_new", "gpui_updates", "gpui_workspace_extras", "gpui_pty_close", "gpui_action_starts", "gpui_board_lead", "gpui_session_restart", "gpui_session_images", "gpui_open_in", "gpui_context_breakdown", "gpui_lead_codex_sign_in", "gpui_cli_auto_update", "gpui_lead_reviews"]
-"@window" = ["gpui_pr_status", "gpui_git_card", "gpui_status_bar", "gpui_add_project", "gpui_agent_tab", "gpui_antigravity", "gpui_archive", "gpui_archive_on_merge", "gpui_goal_card", "gpui_goal_start", "gpui_idle", "gpui_dialog_motion", "gpui_lead_ask", "gpui_library", "gpui_merge_line", "gpui_merge_queue_tour", "gpui_mid_turn", "gpui_doc_detail", "gpui_doc_preview", "gpui_plan", "gpui_project_surfaces", "gpui_review", "gpui_review_keyboard", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups", "gpui_quick_settings", "gpui_account", "gpui_system", "gpui_thoughts_sync", "gpui_ready_validate", "gpui_review_drafts", "gpui_review_restore", "gpui_dashboard", "gpui_discover", "gpui_sign_in_focus", "gpui_prompt_run", "gpui_prompts", "gpui_skills", "gpui_system_agents", "gpui_workshop", "gpui_onboarding", "gpui_setup_offline", "gpui_tour", "gpui_whats_new", "gpui_updates", "gpui_workspace_extras", "gpui_pty_close", "gpui_action_starts", "gpui_board_lead", "gpui_session_restart", "gpui_session_images", "gpui_open_in", "gpui_context_breakdown", "gpui_lead_codex_sign_in", "gpui_cli_auto_update", "gpui_lead_reviews"]
-"@project_page" = ["gpui_agent_tab", "gpui_archive", "gpui_goal_card", "gpui_goal_start", "gpui_idle", "gpui_dialog_motion", "gpui_lead_ask", "gpui_merge_line", "gpui_merge_queue_tour", "gpui_plan", "gpui_project_surfaces", "gpui_skeleton", "gpui_workstreams", "gpui_workspace_extras", "gpui_board_lead", "gpui_context_breakdown", "gpui_lead_codex_sign_in", "gpui_lead_reviews"]
+"@gpui" = ["gpui_pr_status", "gpui_git_card", "gpui_status_bar", "gpui_add_project", "gpui_agent_tab", "gpui_antigravity", "gpui_archive", "gpui_archive_on_merge", "gpui_goal_card", "gpui_goal_start", "gpui_idle", "gpui_dialog_motion", "gpui_lead_ask", "gpui_library", "gpui_merge_line", "gpui_merge_queue_tour", "gpui_mid_turn", "gpui_doc_detail", "gpui_doc_preview", "gpui_plan", "gpui_project_surfaces", "gpui_review", "gpui_review_keyboard", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups", "gpui_quick_settings", "gpui_account", "gpui_system", "gpui_thoughts_sync", "gpui_ready_validate", "gpui_review_drafts", "gpui_review_restore", "gpui_dashboard", "gpui_discover", "gpui_sign_in_focus", "gpui_prompt_run", "gpui_prompts", "gpui_skills", "gpui_system_agents", "gpui_workshop", "gpui_onboarding", "gpui_setup_offline", "gpui_tour", "gpui_whats_new", "gpui_updates", "gpui_workspace_extras", "gpui_pty_close", "gpui_action_starts", "gpui_board_lead", "gpui_session_restart", "gpui_session_images", "gpui_open_in", "gpui_context_breakdown", "gpui_lead_codex_sign_in", "gpui_cli_auto_update", "gpui_lead_reviews", "gpui_lead_clear"]
+"@window" = ["gpui_pr_status", "gpui_git_card", "gpui_status_bar", "gpui_add_project", "gpui_agent_tab", "gpui_antigravity", "gpui_archive", "gpui_archive_on_merge", "gpui_goal_card", "gpui_goal_start", "gpui_idle", "gpui_dialog_motion", "gpui_lead_ask", "gpui_library", "gpui_merge_line", "gpui_merge_queue_tour", "gpui_mid_turn", "gpui_doc_detail", "gpui_doc_preview", "gpui_plan", "gpui_project_surfaces", "gpui_review", "gpui_review_keyboard", "gpui_session", "gpui_settings", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups", "gpui_quick_settings", "gpui_account", "gpui_system", "gpui_thoughts_sync", "gpui_ready_validate", "gpui_review_drafts", "gpui_review_restore", "gpui_dashboard", "gpui_discover", "gpui_sign_in_focus", "gpui_prompt_run", "gpui_prompts", "gpui_skills", "gpui_system_agents", "gpui_workshop", "gpui_onboarding", "gpui_setup_offline", "gpui_tour", "gpui_whats_new", "gpui_updates", "gpui_workspace_extras", "gpui_pty_close", "gpui_action_starts", "gpui_board_lead", "gpui_session_restart", "gpui_session_images", "gpui_open_in", "gpui_context_breakdown", "gpui_lead_codex_sign_in", "gpui_cli_auto_update", "gpui_lead_reviews", "gpui_lead_clear"]
+"@project_page" = ["gpui_agent_tab", "gpui_archive", "gpui_goal_card", "gpui_goal_start", "gpui_idle", "gpui_dialog_motion", "gpui_lead_ask", "gpui_merge_line", "gpui_merge_queue_tour", "gpui_plan", "gpui_project_surfaces", "gpui_skeleton", "gpui_workstreams", "gpui_workspace_extras", "gpui_board_lead", "gpui_context_breakdown", "gpui_lead_codex_sign_in", "gpui_lead_reviews", "gpui_lead_clear"]
 "@workstream_page" = ["gpui_pr_status", "gpui_git_card", "gpui_status_bar", "gpui_agent_tab", "gpui_antigravity", "gpui_archive", "gpui_archive_on_merge", "gpui_doc_preview", "gpui_goal_card", "gpui_goal_start", "gpui_merge_line", "gpui_mid_turn", "gpui_plan", "gpui_project_surfaces", "gpui_review", "gpui_review_keyboard", "gpui_session", "gpui_skeleton", "gpui_terminal", "gpui_workstreams", "gpui_worktree", "gpui_transcript", "gpui_session_followups", "gpui_ready_validate", "gpui_review_drafts", "gpui_review_restore", "gpui_dashboard", "gpui_prompt_run", "gpui_prompts", "gpui_workshop", "gpui_workspace_extras", "gpui_action_starts", "gpui_session_restart", "gpui_session_images", "gpui_context_breakdown"]
 "@editors" = ["gpui_doc_preview", "gpui_review", "gpui_review_keyboard", "gpui_worktree"]
-"@goal_stub" = ["gpui_pr_status", "antigravity_acp", "agent_breadth", "agent_control_read", "agent_spawn_and_message", "agent_spawn_in_cli", "goal_check_processes", "goal_met", "goal_server_restart", "gpui_agent_tab", "gpui_goal_start", "gpui_plan", "gpui_lead_ask", "gpui_session", "lead_stage_spawn", "lead_codex", "lead_old_claude", "project_management", "pty_ask_cancelled", "pty_child_mode", "gpui_transcript", "gpui_session_followups", "gpui_goal_card", "gpui_ready_validate", "gpui_review_drafts", "gpui_review_restore", "session_working", "agent_child_notices", "ship_reports_after_describe", "agent_person_stop", "pty_folder_trust", "gpui_workspace_extras", "gpui_action_starts", "gpui_board_lead", "gpui_session_restart", "gpui_status_bar", "gpui_worktree", "gpui_session_images", "gpui_context_breakdown", "leads_across_projects", "gpui_lead_reviews"]
+"@goal_stub" = ["gpui_pr_status", "antigravity_acp", "agent_breadth", "agent_control_read", "agent_spawn_and_message", "agent_spawn_in_cli", "goal_check_processes", "goal_met", "goal_server_restart", "gpui_agent_tab", "gpui_goal_start", "gpui_plan", "gpui_lead_ask", "gpui_session", "lead_stage_spawn", "lead_codex", "lead_old_claude", "project_management", "pty_ask_cancelled", "pty_child_mode", "gpui_transcript", "gpui_session_followups", "gpui_goal_card", "gpui_ready_validate", "gpui_review_drafts", "gpui_review_restore", "session_working", "agent_child_notices", "ship_reports_after_describe", "agent_person_stop", "pty_folder_trust", "gpui_workspace_extras", "gpui_action_starts", "gpui_board_lead", "gpui_session_restart", "gpui_status_bar", "gpui_worktree", "gpui_session_images", "gpui_context_breakdown", "leads_across_projects", "gpui_lead_reviews", "gpui_lead_clear"]
 "@child_notices" = ["agent_breadth", "agent_child_notices", "agent_control_read", "agent_person_stop", "agent_spawn_and_message", "agent_spawn_in_cli", "failed_start", "lead_codex", "lead_stage_spawn", "mid_turn_messages", "pr_branch_drift", "pty_ask_cancelled", "pty_child_mode", "pty_folder_trust", "pty_hook_signals", "session_working", "ship_reports_after_describe", "transcript_sync", "gpui_agent_tab", "gpui_board_lead", "gpui_lead_ask", "gpui_pr_status", "gpui_ready_validate", "gpui_session", "gpui_tour", "gpui_workspace_extras", "gpui_worktree"]
 
 # hyprlayer-desktop: reached by every Shell open
@@ -22,12 +22,14 @@
 "crates/hyprlayer-desktop/src/navigation/*" = ["@window"]
 "crates/hyprlayer-desktop/src/tabs/*" = ["@window"]
 "crates/hyprlayer-desktop/src/state/mod.rs" = ["@window"]
+"crates/hyprlayer-desktop/src/state/lead_chats.rs" = ["gpui_lead_clear"]
 "crates/hyprlayer-desktop/src/state/lead.rs" = ["@project_page", "gpui_tour", "gpui_whats_new"]
 "crates/hyprlayer-desktop/src/state/merge_line.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/state/scripts.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/connection.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/query.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/services.rs" = ["@window"]
+"crates/hyprlayer-desktop/src/host_stats.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/events.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/io.rs" = ["@window"]
 "crates/hyprlayer-desktop/src/config.rs" = ["@window"]
@@ -73,9 +75,9 @@
 "crates/hyprlayer-desktop/src/features/lead/harness.rs" = ["@project_page", "gpui_settings"]
 "crates/hyprlayer-desktop/src/features/lead/*" = ["@project_page", "gpui_tour", "gpui_whats_new"]
 "crates/hyprlayer-desktop/src/features/workstreams/*" = ["@window"]
-# the expanded Lead dock shows the Lead's session tab
+# the Lead's chat in the board's panel is a session view
 "crates/hyprlayer-desktop/src/features/session/lead_sign_in.rs" = ["gpui_lead_codex_sign_in", "gpui_lead_ask", "gpui_board_lead"]
-"crates/hyprlayer-desktop/src/features/session/*" = ["@workstream_page", "gpui_lead_ask", "gpui_board_lead", "gpui_lead_codex_sign_in"]
+"crates/hyprlayer-desktop/src/features/session/*" = ["@workstream_page", "gpui_lead_ask", "gpui_board_lead", "gpui_lead_codex_sign_in", "gpui_lead_clear"]
 # every action in the CLI (Commit, Ship, Fix CI, prompts, Implement, Validate) runs through action.rs
 "crates/hyprlayer-desktop/src/features/terminal/*" = ["gpui_agent_tab", "gpui_terminal", "gpui_worktree", "gpui_pty_close", "gpui_action_starts", "gpui_pr_status", "gpui_lead_codex_sign_in"]
 # the composer, status bar and tab strip extras; `state.extras` dumps in every window
@@ -159,8 +161,8 @@
 "crates/hyprlayer-e2e/src/bin/sandbox_cli.rs" = ["setup_status"]
 "crates/hyprlayer-e2e/src/bin/pty_hook_claude.rs" = ["gpui_board_lead", "gpui_lead_ask", "gpui_worktree"]
 "crates/hyprlayer-e2e/src/bin/goal_claude.rs" = ["@goal_stub"]
-"crates/hyprlayer-e2e/src/codex_lead_stub.rs" = ["lead_codex", "streaming_attach", "gpui_board_lead", "mid_turn_messages", "gpui_mid_turn", "lead_codex_sign_in", "gpui_lead_codex_sign_in", "leads_across_projects"]
-"crates/hyprlayer-e2e/src/bin/codex_lead.rs" = ["lead_codex", "streaming_attach", "gpui_board_lead", "mid_turn_messages", "gpui_mid_turn", "lead_codex_sign_in", "gpui_lead_codex_sign_in", "leads_across_projects"]
+"crates/hyprlayer-e2e/src/codex_lead_stub.rs" = ["lead_codex", "streaming_attach", "gpui_board_lead", "mid_turn_messages", "gpui_mid_turn", "lead_codex_sign_in", "gpui_lead_codex_sign_in", "leads_across_projects", "gpui_lead_clear"]
+"crates/hyprlayer-e2e/src/bin/codex_lead.rs" = ["lead_codex", "streaming_attach", "gpui_board_lead", "mid_turn_messages", "gpui_mid_turn", "lead_codex_sign_in", "gpui_lead_codex_sign_in", "leads_across_projects", "gpui_lead_clear"]
 "crates/hyprlayer-e2e/src/mid_turn.rs" = ["goal_met", "mid_turn_messages", "opencode_resume"]
 "crates/hyprlayer-e2e/src/agy_stub.rs" = ["antigravity_acp", "gpui_antigravity"]
 "crates/hyprlayer-e2e/src/bin/rewind_claude.rs" = ["rewind_reaches_agent"]
@@ -235,10 +237,10 @@
 "crates/hyprlayer-models/src/lib.rs" = []
 
 # an agent's child, its asks and cuts, its wakes, and a Ship session's owed follow-up
-"crates/hyprlayer-core/src/runtime/agent_control/notices.rs" = ["@child_notices"]
+"crates/hyprlayer-core/src/runtime/agent_control/notices.rs" = ["@child_notices", "gpui_lead_clear"]
 "crates/hyprlayer-core/src/runtime/agent_control/wake.rs" = ["@child_notices"]
-"crates/hyprlayer-core/src/runtime/agent_control/lead_threads.rs" = ["leads_across_projects", "gpui_lead_reviews"]
-"crates/hyprlayer-core/src/runtime/agent_control/lead_post.rs" = ["leads_across_projects", "gpui_lead_reviews"]
+"crates/hyprlayer-core/src/runtime/agent_control/lead_threads.rs" = ["leads_across_projects", "gpui_lead_reviews", "gpui_lead_clear"]
+"crates/hyprlayer-core/src/runtime/agent_control/lead_post.rs" = ["leads_across_projects", "gpui_lead_reviews", "gpui_lead_clear"]
 "crates/hyprlayer-core/src/store/lead_threads.rs" = ["leads_across_projects", "gpui_lead_reviews"]
 "crates/hyprlayer-models/src/lead_threads.rs" = ["leads_across_projects", "gpui_lead_reviews"]
 "crates/hyprlayer-core/src/runtime/agent_control/queue.rs" = ["leads_across_projects", "agent_control_read", "gpui_project_surfaces", "gpui_skeleton", "gpui_board_lead", "gpui_lead_reviews"]
@@ -249,10 +251,10 @@
 "crates/hyprlayer-models/src/merge_line.rs" = ["merge_line"]
 "crates/hyprlayer-core/src/lead_engineer.md" = ["leads_across_projects", "lead_codex", "lead_stage_spawn", "lead_old_claude"]
 "crates/hyprlayer-server/assets/agent-control/SKILL.md" = ["pty_hook_signals", "agent_control_read", "agent_spawn_in_cli", "agent_breadth", "lead_codex", "gpui_session"]
-"crates/hyprlayer-e2e/src/leads.rs" = ["leads_across_projects", "gpui_lead_reviews"]
-"crates/hyprlayer-core/src/runtime/agent_control/leads.rs" = ["lead_codex", "lead_old_claude", "lead_stage_spawn", "agent_child_notices", "agent_spawn_and_message", "gpui_board_lead", "gpui_lead_ask", "lead_codex_sign_in", "gpui_lead_codex_sign_in", "leads_across_projects"]
+"crates/hyprlayer-e2e/src/leads.rs" = ["leads_across_projects", "gpui_lead_reviews", "gpui_lead_clear"]
+"crates/hyprlayer-core/src/runtime/agent_control/leads.rs" = ["lead_codex", "lead_old_claude", "lead_stage_spawn", "agent_child_notices", "agent_spawn_and_message", "gpui_board_lead", "gpui_lead_ask", "lead_codex_sign_in", "gpui_lead_codex_sign_in", "leads_across_projects", "gpui_lead_clear"]
 "crates/hyprlayer-core/src/runtime/agent_control/lead_worktrees.rs" = ["lead_codex", "lead_old_claude", "lead_stage_spawn", "agent_child_notices", "agent_spawn_and_message", "gpui_board_lead", "gpui_lead_ask", "lead_codex_sign_in", "gpui_lead_codex_sign_in", "leads_across_projects", "agent_person_stop", "merge_line"]
-"crates/hyprlayer-core/src/store/lead_handoffs.rs" = ["lead_codex", "lead_old_claude", "lead_stage_spawn", "agent_child_notices", "agent_spawn_and_message", "gpui_board_lead", "gpui_lead_ask", "lead_codex_sign_in", "gpui_lead_codex_sign_in", "leads_across_projects", "agent_person_stop", "merge_line"]
+"crates/hyprlayer-core/src/store/lead_handoffs.rs" = ["lead_codex", "lead_old_claude", "lead_stage_spawn", "agent_child_notices", "agent_spawn_and_message", "gpui_board_lead", "gpui_lead_ask", "lead_codex_sign_in", "gpui_lead_codex_sign_in", "leads_across_projects", "agent_person_stop", "merge_line", "gpui_lead_clear"]
 "crates/hyprlayer-core/src/runtime/sessions/lead_codex_home.rs" = ["lead_codex", "lead_codex_sign_in", "gpui_lead_codex_sign_in"]
 "crates/hyprlayer-core/src/runtime/lead_dirs.rs" = ["lead_codex", "lead_codex_sign_in", "lead_stage_spawn", "gpui_board_lead"]
 "crates/hyprlayer-core/src/settings.rs" = ["gpui_settings", "lead_codex", "agent_child_notices", "gpui_board_lead", "leads_across_projects"]

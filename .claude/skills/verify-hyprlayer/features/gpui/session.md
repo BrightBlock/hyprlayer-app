@@ -204,5 +204,6 @@ Start a session from the UI (an Agent tab, then type and Enter), or with `$C rpc
 - **Reach.** here. This live check is #442's only proof: its unit test went with #456.
 
 ## Lead-replaced notice
-- **Drive.** On a Lead tab whose Lead row was replaced, `click lead-replaced:open`.
+- **Drive.** Open a replaced Lead's chat from wherever the app lists it. It shows in the board's panel, never in a tab. Then `click lead-replaced:open`.
+- **Pass.** `state.shell.lead.view.past` is `true`, then `false` with `view.session` the current Lead's.
 - **Reach.** here (Restart Lead, [board-lead.md](board-lead.md)).

@@ -639,7 +639,7 @@ impl Navigation {
     /// `maximized`: the one pane shown, until focus leaves it or its split goes.
     pub(crate) fn zoomed(&mut self, workstream: &str) -> Option<u32> {
         let pane = (self.zoom.as_ref().filter(|(ws, _)| ws == workstream))?.1;
-        let tabs = self.tabs(workstream);
+        let tabs = self.state.tabs.get(workstream)?;
         let held = tabs.focused == pane && tabs.layout.leaves().len() > 1;
         if !held {
             self.zoom = None;
@@ -815,7 +815,9 @@ impl Navigation {
         if tabs.focused == pane {
             self.follow_focus(workstream, tab.as_ref(), body.as_ref(), window, cx);
         }
-        let closable = tabs.layout.leaves().len() > 1 || tabs.in_pane(pane).len() > 1;
+        let closable = tabs.layout.leaves().len() > 1
+            || tabs.in_pane(pane).len() > 1
+            || self.leaves_with_last(cx);
         // `ScrollableTabStrip` brings the active tab into view when it changes.
         let (scroll, room) = {
             let count = tabs.in_pane(pane).len();

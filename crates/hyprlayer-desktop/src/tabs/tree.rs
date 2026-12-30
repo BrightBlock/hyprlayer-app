@@ -6,6 +6,8 @@ use hyprlayer_models::{Harness, PermissionMode, SessionOrigin, Stage};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use super::kinds::TabUpdate;
+
 /// `AttachedDoc`: a doc this tab carries, sent with its first message and shown as a chip until
 /// the session starts. A suggestion is derived per render, so only explicit docs are saved.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,6 +161,25 @@ impl TabSpec {
         }
     }
 
+    pub fn update(&mut self, update: TabUpdate) {
+        self.key = update.key.or(self.key.take());
+        self.origin = update.origin.or(self.origin);
+        self.title = update.title.unwrap_or(std::mem::take(&mut self.title));
+        self.picks = update.picks.unwrap_or(std::mem::take(&mut self.picks));
+        self.mode = update.mode.or(self.mode);
+        self.session = update.session.or(self.session.take());
+        self.adopted = update.adopted.unwrap_or(self.adopted);
+        self.handoff_nudge_dismissed =
+            (update.nudge_dismissed).unwrap_or(self.handoff_nudge_dismissed);
+    }
+
+    pub fn unbind(&mut self) {
+        self.key = None;
+        self.adopted = false;
+        self.origin = None;
+        self.session = None;
+    }
+
     /// `onSessionStarted`: the session it started carries these, so the tab lets them go.
     pub fn drop_role(&mut self, role: &str) {
         self.docs.retain(|d| d.role != role);
@@ -166,6 +187,10 @@ impl TabSpec {
 }
 
 pub const SESSION: &str = "session";
+
+// WHY: tab ids start at 1, so no tab takes this one.
+pub const LEAD_CHAT: u32 = 0;
+pub const PAST_LEAD: u32 = u32::MAX;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tab {
@@ -523,6 +548,10 @@ impl WsTabs {
         if self.tabs.len() <= 1 {
             return None;
         }
+        self.archive_even_last(id)
+    }
+
+    pub fn archive_even_last(&mut self, id: u32) -> Option<Tab> {
         let tab = self.take(id)?;
         self.archived.insert(
             0,
@@ -532,6 +561,23 @@ impl WsTabs {
             },
         );
         Some(tab)
+    }
+
+    pub fn close_even_last(&mut self, id: u32) -> Option<Tab> {
+        self.take(id)
+    }
+
+    pub fn remove_chats(&mut self, gone: impl Fn(&TabSpec) -> bool) -> Vec<(u32, TabSpec)> {
+        let ids: Vec<u32> = (self.tabs.iter())
+            .filter(|t| t.spec.kind == SESSION && gone(&t.spec))
+            .map(|t| t.id)
+            .collect();
+        self.archived
+            .retain(|a| a.spec.kind != SESSION || !gone(&a.spec));
+        (ids.into_iter())
+            .filter_map(|id| self.take(id))
+            .map(|t| (t.id, t.spec))
+            .collect()
     }
 
     /// `unarchiveShellState`: that archived tab, back in the focused pane.

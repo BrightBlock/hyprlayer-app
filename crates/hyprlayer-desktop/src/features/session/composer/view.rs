@@ -24,7 +24,7 @@ use super::super::sync::SyncPhase;
 use super::super::transcript::attachments;
 use super::activity_bar::Notice;
 use super::menus::{Popup, mode_icon, mode_tone};
-use super::{Composer, ComposerEvent, DocChip};
+use super::{Composer, ComposerEvent, DocChip, Panel};
 use crate::format;
 use crate::keymap::format_chord;
 use crate::navigation::toast::keep_clear;
@@ -299,7 +299,11 @@ impl Render for Composer {
             (true, true) => "Queue message".into(),
             (true, false) => "Send".into(),
         };
-        let sendable = can_submit && pending_arg.is_none() && !asking && !blocked && !self.starting;
+        let sendable = can_submit
+            && pending_arg.is_none()
+            && !asking
+            && (self.clearing || !blocked)
+            && !self.waiting();
         let focused = self
             .input
             .read(cx)
@@ -344,15 +348,17 @@ impl Render for Composer {
                 .child(icon(mode_icon(self.stage), Size::Md)),
         );
         let mode = self.menu_popover(Popup::Mode, menu_tile(mode_tile), Anchor::BottomLeft, cx);
-        let goal = tracked(
-            "composer:goal",
-            ghost("composer:goal")
-                .tooltip(|window, cx| Tooltip::new("Run until a goal is met").build(window, cx))
-                .on_click(cx.listener(|this, _, window, cx| this.goal(window, cx)))
-                .child(icon(Key::Goal, Size::Md)),
-        );
+        let goal = (started || self.panel.is_none()).then(|| {
+            tracked(
+                "composer:goal",
+                ghost("composer:goal")
+                    .tooltip(|window, cx| Tooltip::new("Run until a goal is met").build(window, cx))
+                    .on_click(cx.listener(|this, _, window, cx| this.goal(window, cx)))
+                    .child(icon(Key::Goal, Size::Md)),
+            )
+        });
         let ready = matches!(self.handoff(cx), Some(handoff::Banner::Ready(_)));
-        let clear = started.then(|| {
+        let clear = (started && self.panel != Some(Panel::Past)).then(|| {
             let tip = match ready {
                 true => "Clear context and resume from the handoff doc",
                 false => "Clear context, ending this conversation to start fresh",
@@ -426,7 +432,7 @@ impl Render for Composer {
                 })
                 .tooltip(move |window, cx| Tooltip::new(send_title.clone()).build(window, cx))
                 .child(icon(
-                    if self.starting {
+                    if self.waiting() {
                         Key::Loading
                     } else {
                         Key::Send
@@ -555,7 +561,9 @@ impl Render for Composer {
                                 .justify_end()
                                 .gap(zpx(4.))
                                 .pr(zpx(4.))
-                                .child(div().flex_shrink_0().pb(zpx(4.)).pl(zpx(4.)).child(mode))
+                                .children(self.panel.is_none().then(|| {
+                                    div().flex_shrink_0().pb(zpx(4.)).pl(zpx(4.)).child(mode)
+                                }))
                                 .child(tracked(
                                     "composer:input",
                                     div()
@@ -587,7 +595,7 @@ impl Render for Composer {
                                             )
                                         })
                                         .when_some(chip, |el, c| el.child(c))
-                                        .child(goal)
+                                        .children(goal)
                                         .when_some(clear, |el, c| el.child(c))
                                         .child(attach)
                                         .when_some(stop, |el, s| el.child(s))
