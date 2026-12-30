@@ -889,6 +889,7 @@
       "guards": [
         {
           "evidence": {
+            "archReadFailed": true,
             "distinctInTen": 8,
             "legacyAssigned": true,
             "noAdjacentMatch": true,
@@ -896,13 +897,16 @@
             "onlinePrunedFake": true,
             "outOfRangeWraps": true,
             "purgedDropped": true,
+            "renderedMatchesSlots": true,
+            "renderedNoAdjacentMatch": true,
             "secondProjectSlot": 0,
+            "slotKeptOnArchivedError": true,
             "slotKeptWhileArchived": true,
             "stableAcrossOps": true,
             "survivedRestart": true,
             "tenCount": 10
           },
-          "guard": "ten workstreams take all eight slots without adjacent matches, second project starts at 0, slots survive rename/pin/archive-restore/restart/offline, and gone workstreams prune once settled",
+          "guard": "ten workstreams take all eight slots without adjacent matches, second project starts at 0, slots survive rename/pin/archive-restore/failed-archived-read/restart/offline, and gone workstreams prune once settled",
           "ok": true
         }
       ],

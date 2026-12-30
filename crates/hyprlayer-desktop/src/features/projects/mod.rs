@@ -27,7 +27,7 @@ use hyprlayer_ui::critter;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::rows::header_height;
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{Tokens, tokens};
+use hyprlayer_ui::theme::{Tokens, rgb_hex, tokens};
 use hyprlayer_ui::track::{
     anchor, beside_tip, danger_menu_item, menu_item, sized_menu, tip, tracked,
 };
@@ -154,6 +154,7 @@ pub struct Sidebar {
     props: SidebarProps,
     filter: Option<filter::Filter>,
     renders: u64,
+    rendered_hues: HashMap<String, String>,
     hovered_tile: Option<SharedString>,
     rail_scroll: ScrollHandle,
     rail_press: Option<(String, gpui::Point<gpui::Pixels>)>,
@@ -523,6 +524,7 @@ impl Sidebar {
             props: SidebarProps::default(),
             filter: None,
             renders: 0,
+            rendered_hues: HashMap::new(),
             hovered_tile: None,
             rail_scroll: ScrollHandle::new(),
             rail_press: None,
@@ -552,6 +554,10 @@ impl Sidebar {
 
     pub fn renders(&self) -> u64 {
         self.renders
+    }
+
+    pub fn rendered_hue(&self, id: &str) -> Option<&str> {
+        self.rendered_hues.get(id).map(String::as_str)
     }
 
     fn projects<'a>(&self, cx: &'a App) -> Option<&'a [ProjectView]> {
@@ -1196,6 +1202,7 @@ impl Sidebar {
             .copied()
             .map_or(seed, usize::from);
         let hue = t.critters.pick(slot);
+        self.rendered_hues.insert(id.clone(), rgb_hex(hue));
         let role = row::role_of(w.item.stage);
         let own = self.status_for(&w.item.project_path, &id, cx);
         let asks = |s: &row::Status| s.badge == SidebarBadge::NeedsYou;

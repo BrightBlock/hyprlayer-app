@@ -968,7 +968,7 @@ impl Navigation {
         let Some(all) = ws_query.current(cx) else {
             return;
         };
-        let ws_settled = ws_query.settled();
+        let ws_ok = ws_query.settled() && ws_query.error().is_none();
         let leads = self.leads.read(cx).last().map_or(&[][..], Vec::as_slice);
         let mut changed = crate::features::projects::assign_critter_slots(
             all,
@@ -977,8 +977,9 @@ impl Navigation {
             &mut self.state.critter_slots,
         );
         let arch_query = self.archived.read(cx);
-        if ws_settled
+        if ws_ok
             && arch_query.settled()
+            && arch_query.error().is_none()
             && let Some(archived) = arch_query.current(cx)
         {
             let known: HashSet<&str> = all

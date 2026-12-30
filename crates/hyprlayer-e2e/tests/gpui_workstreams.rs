@@ -977,6 +977,23 @@ fn gpui_workstreams() {
         .collect();
     let distinct_in_ten: std::collections::BTreeSet<u8> = ten_slots.iter().copied().collect();
     let no_adjacent_match = ten_slots.windows(2).all(|w| w[0] != w[1]);
+    let rendered_hues: Vec<String> = shell.nav(|n, _, cx| {
+        let sidebar = n.sidebar.read(cx);
+        ordered_ten
+            .iter()
+            .filter_map(|id| sidebar.rendered_hue(id).map(str::to_string))
+            .collect()
+    });
+    let expected_hues: Vec<String> = shell.cx.read(|cx| {
+        let critters = hyprlayer_ui::theme::tokens(cx).critters;
+        ten_slots
+            .iter()
+            .map(|&slot| hyprlayer_ui::theme::rgb_hex(critters.pick(usize::from(slot))))
+            .collect()
+    });
+    let rendered_matches_slots =
+        rendered_hues.len() == ten_slots.len() && rendered_hues == expected_hues;
+    let rendered_no_adjacent_match = rendered_hues.windows(2).all(|w| w[0] != w[1]);
 
     let repo_two = sandbox.fixture_repo("demo-two", &[("README.md", "# demo two\n")]);
     let project_two = io
@@ -1012,10 +1029,83 @@ fn gpui_workstreams() {
     let pin_id = turn_ids[2].clone();
     let restore_id = turn_ids[3].clone();
     let purge_id = turn_ids[4].clone();
+    let failed_arch_id = turn_ids[5].clone();
     let _ = io
         .handle()
         .block_on(client.rename_workstream(rename_id.clone(), "Turn 1 renamed".into()));
     shell.nav(|n, _, cx| n.toggle_pin(&pin_id, cx));
+
+    let failed_arch_slug = shell
+        .nav(|n, _, cx| {
+            n.workstreams
+                .read(cx)
+                .current(cx)
+                .and_then(|all| all.iter().find(|w| w.item.id == failed_arch_id))
+                .map(|w| w.item.slug.clone())
+        })
+        .expect("failed_arch_id workstream slug");
+    shell.link().replace_text(
+        &format!("{failed_arch_slug}\",\"archive_exists\""),
+        &format!("{failed_arch_slug}\",\"_archive_exists\""),
+    );
+    let mut shell = shell.reopen(&io, &sandbox);
+    let _ = shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected")
+            && d["lists"]["workstreams"].as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|r| r["key"].as_str() == Some(failed_arch_id.as_str()))
+            })
+    });
+    let seed_deadline = std::time::Instant::now() + SETTLE;
+    while !shell.nav(|n, _, cx| {
+        let q = n.archived.read(cx);
+        q.settled() && q.error().is_none() && q.current(cx).is_some()
+    }) && std::time::Instant::now() < seed_deadline
+    {
+        shell.wait(Duration::from_millis(100), |_| false);
+    }
+    let arch_seeded = shell.nav(|n, _, cx| {
+        let q = n.archived.read(cx);
+        q.settled() && q.error().is_none() && q.current(cx).is_some()
+    });
+    let _ = io
+        .handle()
+        .block_on(client.archive_workstream(failed_arch_id.clone(), true));
+    let (failed_arch_settled, _) = shell.wait(SETTLE, |d| {
+        d["lists"]["workstreams"].as_array().is_some_and(|rows| {
+            !rows
+                .iter()
+                .any(|r| r["key"].as_str() == Some(failed_arch_id.as_str()))
+        })
+    });
+    let fail_deadline = std::time::Instant::now() + SETTLE;
+    while !shell.nav(|n, _, cx| {
+        let q = n.archived.read(cx);
+        q.settled() && q.error().is_some()
+    }) && std::time::Instant::now() < fail_deadline
+    {
+        shell.wait(Duration::from_millis(100), |_| false);
+    }
+    let arch_read_failed = shell.nav(|n, _, cx| {
+        let q = n.archived.read(cx);
+        q.settled() && q.error().is_some() && q.current(cx).is_some()
+    });
+    let slot_kept_on_archived_error = shell
+        .nav(|n, _, _| n.state.critter_slots.get(&failed_arch_id).copied())
+        == initial_slots.get(&failed_arch_id).copied();
+    shell.link().clear_replace_text();
+    let _ = io
+        .handle()
+        .block_on(client.restore_workstream(failed_arch_id.clone(), None));
+    let mut shell = shell.reopen(&io, &sandbox);
+    let _ = shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected")
+            && d["lists"]["workstreams"].as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|r| r["key"].as_str() == Some(failed_arch_id.as_str()))
+            })
+    });
+
     let _ = io
         .handle()
         .block_on(client.archive_workstream(restore_id.clone(), true));
@@ -1134,13 +1224,19 @@ fn gpui_workstreams() {
         .filter(|id| **id != purge_id)
         .all(|id| legacy_slots.contains_key(id));
     j.guard(
-        "ten workstreams take all eight slots without adjacent matches, second project starts at 0, slots survive rename/pin/archive-restore/restart/offline, and gone workstreams prune once settled",
+        "ten workstreams take all eight slots without adjacent matches, second project starts at 0, slots survive rename/pin/archive-restore/failed-archived-read/restart/offline, and gone workstreams prune once settled",
         all_ten_listed
             && ten_slots.len() == 10
             && distinct_in_ten.len() == 8
             && no_adjacent_match
+            && rendered_matches_slots
+            && rendered_no_adjacent_match
             && p2_listed
             && p2_slot == Some(0)
+            && arch_seeded
+            && failed_arch_settled
+            && arch_read_failed
+            && slot_kept_on_archived_error
             && both_archived
             && slot_kept_while_archived
             && restored_and_purged
@@ -1157,7 +1253,11 @@ fn gpui_workstreams() {
             "tenCount": ten_slots.len(),
             "distinctInTen": distinct_in_ten.len(),
             "noAdjacentMatch": no_adjacent_match,
+            "renderedMatchesSlots": rendered_matches_slots,
+            "renderedNoAdjacentMatch": rendered_no_adjacent_match,
             "secondProjectSlot": p2_slot,
+            "archReadFailed": arch_read_failed,
+            "slotKeptOnArchivedError": slot_kept_on_archived_error,
             "slotKeptWhileArchived": slot_kept_while_archived,
             "stableAcrossOps": stable_across_ops,
             "purgedDropped": purged_dropped,
