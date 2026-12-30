@@ -459,13 +459,15 @@ impl Composer {
         self.text(cx).trim().is_empty() && self.attachments.is_empty()
     }
 
-    pub fn hand_over(&mut self, cx: &App) -> Unsent {
-        Unsent {
+    pub fn hand_over(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Unsent {
+        let unsent = Unsent {
             text: self.text(cx),
             attachments: std::mem::take(&mut self.attachments),
             error: self.error.take(),
             attempt: self.attempt.take(),
-        }
+        };
+        self.set_text("", 0, window, cx);
+        unsent
     }
 
     pub fn receive(&mut self, unsent: Unsent, window: &mut Window, cx: &mut Context<Self>) {

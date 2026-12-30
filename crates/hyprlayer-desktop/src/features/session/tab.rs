@@ -829,7 +829,7 @@ impl SessionTab {
     }
 
     // WHY: a tab that already shows the Lead can be in use, so it stays and takes what was typed here.
-    fn join_open_chat(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn join_open_chat(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(nav) = self.shared.navigation.upgrade() else {
             return false;
         };
@@ -840,7 +840,7 @@ impl SessionTab {
             return false;
         };
         if !own.read(cx).blank(cx) {
-            let unsent = own.update(cx, |c, cx| c.hand_over(cx));
+            let unsent = own.update(cx, |c, cx| c.hand_over(window, cx));
             open.update(cx, |c, cx| c.receive(unsent, window, cx));
         }
         if nav.read(cx).shows(workstream, tab) {
@@ -849,6 +849,8 @@ impl SessionTab {
             });
         }
         kinds::request(&self.place, Change::Close, cx);
+        // WHY: the close is only queued, and the Leads can list again before it.
+        self.set_lead(false, cx);
         true
     }
 
