@@ -189,8 +189,9 @@ nothing published; the rerun reuses every built artifact.
 
 - **Linux** (`cargo xtask smoke-linux <packages-dir>`) needs only Docker. It installs the
   deb on Ubuntu 24.04 and Debian 13, the rpm on Fedora (`fedora:latest`, which
-  floats) and the AUR package on Arch through `makepkg -si`, then launches the
-  Arch install under Xvfb with software Vulkan and checks that it reaches its server.
+  floats) and openSUSE Leap 16.0, and the AUR package on Arch through `makepkg -si`,
+  then launches the Arch install under Xvfb with software Vulkan and checks that it
+  reaches its server.
 - **Windows** (`cargo xtask smoke-windows`, driving `scripts/builders/smoke/windows-host.ps1`)
   installs, launches, closes and uninstalls the build on a real Windows host over SSH
   (`HYPRLAYER_WIN_TEST_HOST`, default `HL_WINDOWS_HOST`), then puts back whatever install
@@ -226,12 +227,15 @@ On the host:
 
 ### Linux packaging
 
-The Linux leg cross-compiles against a Debian **bookworm** sysroot, so the ELF
-needs glibc 2.34 at most, and packages `.deb`, `.rpm`, and AUR files from
-`packaging/desktop/linux/nfpm.yaml` and `packaging/desktop/aur/PKGBUILD.in`. The
-packages install on Ubuntu 24.04, Debian 13, Fedora and Arch (checked by
-`cargo xtask smoke-linux`), and the standalone server also starts on Ubuntu
-22.04, Debian 12 and RHEL 9 remote hosts.
+The Linux leg cross-compiles against a Debian **bookworm** sysroot (glibc 2.36;
+the desktop binary currently requires glibc 2.35 and the server 2.34) and packages
+`.deb`, `.rpm`, and AUR files from `packaging/desktop/linux/nfpm.yaml` and
+`packaging/desktop/aur/PKGBUILD.in`. The promised minimum for the desktop
+packages is glibc 2.36: Debian 12, Ubuntu 24.04, Fedora 40, RHEL 10, openSUSE
+Leap 16.0, or later, plus openSUSE Tumbleweed and Arch (`cargo xtask smoke-linux`
+install-checks Ubuntu 24.04, Debian 13, Fedora, openSUSE Leap 16.0, and Arch).
+Because the server binary alone needs only glibc 2.34, the standalone server
+also starts on Ubuntu 22.04, Debian 12, and RHEL 9 remote hosts.
 
 The AUR package is `hyprlayer-desktop-bin` (`hyprlayer-desktop-rc-bin` for RCs)
 — a **binary** package whose `package()` unpacks the published `.deb`, which is
@@ -239,7 +243,7 @@ transport only, with no Debian runtime involved.
 
 ### How Linux updates work
 
-Every Linux install comes from a distro package that pacman/apt/dnf owns, so
+Every Linux install comes from a distro package that pacman/apt/dnf/zypper owns, so
 nothing writes over `/usr/bin` in-app. The manifests carry `linux-x86_64-deb`
 and `linux-x86_64-rpm` URLs (with an empty `signature` for compatibility with
 0.9.x installs still reading `latest.json`). When a manifest the app's

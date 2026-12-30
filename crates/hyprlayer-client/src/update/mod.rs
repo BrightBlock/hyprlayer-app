@@ -20,7 +20,7 @@ use url::Url;
 pub use channel::ReleaseChannel;
 pub use manifest::{Asset, Manifest};
 pub use offer::{Action, Offer, offer};
-pub use source::InstallSource;
+pub use source::{InstallSource, RpmManager};
 pub use verify::verify;
 
 pub const DEFAULT_BASE: &str = "https://www.hyprlayer.dev/updates/";
@@ -62,6 +62,7 @@ pub struct UpdateConfig {
     pub current: Version,
     /// `None` is a dev build, which never checks.
     pub source: Option<InstallSource>,
+    pub rpm_manager: RpmManager,
 }
 
 impl UpdateConfig {
@@ -71,6 +72,7 @@ impl UpdateConfig {
             pubkey: PUBKEY.to_string(),
             current,
             source,
+            rpm_manager: RpmManager::Dnf,
         }
     }
 
@@ -83,7 +85,12 @@ impl UpdateConfig {
             base: base_override().unwrap_or_else(|| cfg.base.clone()),
             ..cfg
         };
-        cfg.with_test_vars(test_build, |name| std::env::var(name).ok())
+        let cfg = cfg.with_test_vars(test_build, |name| std::env::var(name).ok());
+        let rpm_manager = match cfg.source {
+            Some(InstallSource::Rpm) => RpmManager::detect(),
+            _ => RpmManager::Dnf,
+        };
+        Self { rpm_manager, ..cfg }
     }
 
     fn with_test_vars(self, test_build: bool, var: impl Fn(&str) -> Option<String>) -> Self {
@@ -183,7 +190,14 @@ pub async fn check(cfg: &UpdateConfig, channel: ReleaseChannel) -> Result<Checke
         );
     }
     Ok(Checked {
-        offer: offer(channel, &cfg.current, stable.as_ref(), rc.as_ref(), source),
+        offer: offer(
+            channel,
+            &cfg.current,
+            stable.as_ref(),
+            rc.as_ref(),
+            source,
+            cfg.rpm_manager,
+        ),
         latest_stable: stable
             .map(|m| m.version)
             .filter(|version| version.pre.is_empty()),
