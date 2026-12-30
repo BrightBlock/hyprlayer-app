@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use gpui::{App, Context, Focusable as _, Window};
 use hyprlayer_client::client::RpcClient;
-use hyprlayer_client::session::transcript::{Attachment, is_terminal};
+use hyprlayer_client::session::transcript::{Attachment, AttachmentKind, is_terminal};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_models::{GoalSource, LeadLaunch, LeadSend, Session, Stage, Workstream};
@@ -20,19 +20,37 @@ use crate::features::goals::{Launch, StartRequest, Target as GoalTarget};
 const RETRY_DRAFT: Duration = Duration::from_secs(2);
 const LEAD_OFF: &str = "lead_disabled";
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct Draft {
+    text: String,
+    files: Vec<Attachment>,
+}
+
+impl Draft {
+    pub fn is_blank(&self) -> bool {
+        self.text.trim().is_empty() && self.files.is_empty()
+    }
+
+    fn paths(&self) -> Vec<String> {
+        self.files.iter().map(|f| f.path.clone()).collect()
+    }
+
+    pub fn into_text(self) -> String {
+        let paths = self.paths();
+        hyprlayer_core::pipeline::append_docs(self.text, &paths)
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Attempt {
     id: String,
-    typed: String,
+    draft: Draft,
     text: String,
     prompt_name: Option<String>,
-    files: Vec<String>,
-    docs: Vec<String>,
 }
 
 pub struct Unsent {
-    text: String,
-    attachments: Vec<Attachment>,
+    draft: Draft,
     error: Option<crate::error::UiError>,
     attempt: Option<Attempt>,
 }
@@ -126,7 +144,7 @@ impl Composer {
         if self.menu.dismissed != self.trigger(cx).map(|t| t.key()) {
             self.menu.dismissed = None;
         }
-        self.attempt.take_if(|a| a.typed != text);
+        self.attempt.take_if(|a| a.draft.text != text);
         let key = self.draft_key.clone();
         self.drafts.update(cx, |d, _| d.set(&key, &text));
         self.settle_returned(cx);
@@ -342,7 +360,9 @@ impl Composer {
                     return;
                 }
                 this.error = None;
-                match this.session.clone() {
+                let prompt = Some(resolved.title.clone());
+                let retries = this.tried(&resolved.text, &prompt, cx).is_some();
+                match this.session.clone().filter(|_| !retries) {
                     Some(model) => model.update(cx, |m, cx| {
                         m.send_message(resolved.text, Vec::new(), Some(resolved.title), cx);
                     }),
@@ -428,10 +448,7 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         self.error = None;
-        let retries = self
-            .client(cx)
-            .is_some_and(|c| c.server_features().lead_clear)
-            && self.tried(&text).is_some();
+        let retries = self.tried(&text, &prompt_name, cx).is_some();
         let Some(model) = self.session.clone().filter(|_| !retries) else {
             return self.start(text, prompt_name, window, cx);
         };
@@ -447,36 +464,62 @@ impl Composer {
         cx.emit(ComposerEvent::Sent);
     }
 
-    fn files(&self) -> Vec<String> {
-        self.attachments.iter().map(|a| a.path.clone()).collect()
+    // The tab's chips go ahead of the user's own attachments, as `handleStart` orders them.
+    pub fn draft(&self, cx: &App) -> Draft {
+        let chips = self.chips(cx).into_iter().map(|chip| Attachment {
+            kind: AttachmentKind::of(&chip.path),
+            path: chip.path,
+            name: chip.title,
+        });
+        Draft {
+            text: self.text(cx),
+            files: chips.chain(self.attachments.iter().cloned()).collect(),
+        }
     }
 
-    fn tried(&self, text: &str) -> Option<Attempt> {
-        (self.attempt.clone()).filter(|a| a.text == text && a.files == self.files())
+    pub fn keep_docs(&mut self, cx: &mut Context<Self>) {
+        self.attachments = self.draft(cx).files;
+        cx.notify();
     }
 
-    pub fn blank(&self, cx: &App) -> bool {
-        self.text(cx).trim().is_empty() && self.attachments.is_empty()
+    fn tried(&self, text: &str, prompt_name: &Option<String>, cx: &App) -> Option<Attempt> {
+        let client = self.client(cx)?;
+        (self.attempt.clone())
+            .filter(|_| client.server_features().lead_clear)
+            .filter(|a| a.text == text && a.prompt_name == *prompt_name)
+            .filter(|a| a.draft == self.draft(cx))
+    }
+
+    pub fn take_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Draft {
+        let draft = self.draft(cx);
+        self.attachments.clear();
+        self.set_text("", 0, window, cx);
+        draft
     }
 
     pub fn hand_over(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Unsent {
-        let unsent = Unsent {
-            text: self.text(cx),
-            attachments: std::mem::take(&mut self.attachments),
-            error: self.error.take(),
-            attempt: self.attempt.take(),
-        };
-        self.set_text("", 0, window, cx);
-        unsent
+        let (error, attempt) = (self.error.take(), self.attempt.take());
+        Unsent {
+            draft: self.take_draft(window, cx),
+            error,
+            attempt,
+        }
     }
 
     pub fn receive(&mut self, unsent: Unsent, window: &mut Window, cx: &mut Context<Self>) {
-        let attempt = unsent.attempt.filter(|_| self.blank(cx));
-        let text = drafts::ahead_of([unsent.text.as_str()], &self.text(cx));
-        self.attachments.extend(unsent.attachments);
+        let Draft { text, files } = unsent.draft;
+        let text = match self.text(cx) {
+            own if own.trim().is_empty() => text,
+            own => drafts::ahead_of([text.as_str()], &own),
+        };
+        for file in files {
+            if !self.attachments.iter().any(|a| a.path == file.path) {
+                self.attachments.push(file);
+            }
+        }
         self.error = unsent.error.or(self.error.take());
         self.set_draft(&text, window, cx);
-        self.attempt = attempt.filter(|a| a.typed == text);
+        self.attempt = unsent.attempt.filter(|a| a.draft == self.draft(cx));
     }
 
     /// `handleStart`: the text and attachments stay until the start succeeds.
@@ -494,22 +537,18 @@ impl Composer {
         self.sync_activity(cx);
         let launch = self.launch.as_ref().and_then(|f| f(self.stage, cx));
         let (workstream, stage) = (self.workstream.clone(), self.stage);
-        // The tab's chips go ahead of the user's own attachments, as `handleStart` orders them.
-        let docs: Vec<String> = (self.chips(cx).into_iter().map(|c| c.path))
-            .chain(self.files())
-            .collect();
+        let draft = self.draft(cx);
+        let docs = draft.paths();
         let with_meta = self.connection.read(cx).transcript_sync();
-        let drafted = self.text(cx);
+        let drafted = draft.text.clone();
         let bound = self.session.is_some();
         let to_lead = bound || (self.leads && stage == Stage::General);
         self.attempt = (to_lead && client.server_features().lead_clear).then(|| {
-            self.tried(&text).unwrap_or_else(|| Attempt {
+            (self.tried(&text, &prompt_name, cx)).unwrap_or_else(|| Attempt {
                 id: uuid::Uuid::new_v4().to_string(),
-                typed: drafted.clone(),
+                draft,
                 text: text.clone(),
                 prompt_name: prompt_name.clone(),
-                files: self.files(),
-                docs: docs.clone(),
             })
         });
         let attached = self.attachments.len();
@@ -621,8 +660,8 @@ async fn start(
 ) -> Result<(ActiveSession, Option<super::super::model::PreOpenedStream>), WireError> {
     if let Some(attempt) = attempt {
         let send = LeadSend {
+            docs: attempt.draft.paths(),
             text: attempt.text,
-            docs: attempt.docs,
             prompt_name: attempt.prompt_name,
             client_message_id: Some(attempt.id),
             launch: launch.as_ref().map(|launch| LeadLaunch {

@@ -26,6 +26,16 @@
           },
           "guard": "it starts its own agent in the mode its bar showed, and the Lead hears nothing",
           "ok": true
+        },
+        {
+          "evidence": {
+            "leadAndNewTab": [
+              "Ask the Lead to start, check or land work…",
+              null
+            ]
+          },
+          "guard": "only the Lead's own tab says to ask the Lead",
+          "ok": true
         }
       ],
       "step": "a new agent tab beside the Lead: the Lead was raised to bypass"
@@ -55,6 +65,16 @@
           },
           "guard": "it starts its own agent in the mode its bar showed, and the Lead hears nothing",
           "ok": true
+        },
+        {
+          "evidence": {
+            "leadAndNewTab": [
+              "Ask the Lead to start, check or land work…",
+              null
+            ]
+          },
+          "guard": "only the Lead's own tab says to ask the Lead",
+          "ok": true
         }
       ],
       "step": "a new agent tab beside the Lead: the Lead was lowered to default, under a bypass setting"
@@ -83,6 +103,16 @@
             "shown": "default"
           },
           "guard": "it starts its own agent in the mode its bar showed, and the Lead hears nothing",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "leadAndNewTab": [
+              "Ask the Lead to start, check or land work…",
+              null
+            ]
+          },
+          "guard": "only the Lead's own tab says to ask the Lead",
           "ok": true
         }
       ],
@@ -241,6 +271,94 @@
         }
       ],
       "step": "an emptied tab with a draft goes back to the Lead while another tab shows its chat"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "bound": true,
+            "chip": true,
+            "gotDoc": [
+              true
+            ],
+            "kept": true,
+            "promised": true,
+            "wrote": true
+          },
+          "guard": "the tab opens that Lead's chat with the doc still attached, and the Lead gets it with the text",
+          "ok": true
+        }
+      ],
+      "step": "the Lead writes a handoff, its chat is cleared, and another desktop starts the next Lead"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "back": true,
+            "chip": true,
+            "gotDoc": [
+              true
+            ],
+            "joined": true,
+            "kept": true,
+            "opened": true,
+            "planning": true,
+            "promised": true,
+            "wrote": true
+          },
+          "guard": "that tab takes the doc with the text, and the Lead gets both",
+          "ok": true
+        }
+      ],
+      "step": "the same, and another tab already shows the next Lead's chat"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "chip": true,
+            "gotDoc": [
+              false
+            ],
+            "heard": [
+              {
+                "effort": "high",
+                "id": "$LEAD_EIGHT",
+                "lead": true,
+                "mode": "bypassPermissions",
+                "times": 1
+              }
+            ],
+            "promised": true,
+            "refused": true,
+            "removed": true,
+            "wrote": true
+          },
+          "guard": "the Lead gets the text without the doc",
+          "ok": true
+        }
+      ],
+      "step": "a send with the doc is refused, the doc is removed, and the text is sent again"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "bound": true,
+            "gotDoc": [
+              true
+            ],
+            "moved": true,
+            "opened": true,
+            "promised": true,
+            "wrote": true
+          },
+          "guard": "the ask bar shows the doc with the draft, and the next Lead gets both",
+          "ok": true
+        }
+      ],
+      "step": "a chat with a handoff and a draft is cleared on the board, and sent from the ask bar"
     },
     {
       "guards": [

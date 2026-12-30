@@ -47,6 +47,8 @@ use activity_bar::{ActivityBarView, Notice};
 use menus::{MODES, Menu, Popup};
 pub(crate) use menus::{mode_icon, mode_tone};
 
+pub(crate) const LEAD_HINT: &str = "Ask the Lead to start, check or land work…";
+
 /// Called while the composer is updated, so it is handed the stage rather than reading it.
 pub type LaunchFor = std::rc::Rc<dyn Fn(Stage, &App) -> Option<Launch>>;
 
@@ -186,16 +188,11 @@ impl Composer {
     ) -> Self {
         let draft_key = drafts::key(&connection.read(cx).target().name(), draft);
         let draft = drafts.read(cx).get(&draft_key).to_string();
-        let lead = workstream.lead;
         let input = cx.new(|cx| {
-            let state = TextareaState::new(window, cx)
+            TextareaState::new(window, cx)
                 .auto_grow(1, 10)
                 .submit_on_enter(true)
-                .default_value(draft.clone());
-            match lead {
-                true => state.placeholder("Ask the Lead to start, check or land work…"),
-                false => state,
-            }
+                .default_value(draft.clone())
         });
         let drawer = cx.new(|cx| Drawer::new(workstream.worktree_path.clone(), cx));
         let activity_bar = cx.new(|_| ActivityBarView::default());
@@ -414,8 +411,19 @@ impl Composer {
         }
     }
 
-    pub fn set_leads(&mut self, leads: bool) {
+    pub fn set_leads(&mut self, leads: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.leads = leads;
+        let hint = self.hint(cx);
+        self.input
+            .update(cx, |i, cx| i.set_placeholder(hint, window, cx));
+    }
+
+    fn hint(&self, cx: &App) -> &'static str {
+        let lead = (self.session.as_ref()).is_some_and(|m| m.read(cx).is_lead());
+        match self.leads || lead {
+            true => LEAD_HINT,
+            false => "",
+        }
     }
 
     pub fn waiting(&self) -> bool {
@@ -443,21 +451,8 @@ impl Composer {
         cx.notify();
     }
 
-    pub fn has_attachments(&self) -> bool {
-        !self.attachments.is_empty()
-    }
-
     pub fn sends_after_clear(&self) -> bool {
         self.after_clear.is_some()
-    }
-
-    pub fn take_text(&mut self, window: &mut Window, cx: &mut Context<Self>) -> String {
-        let docs: Vec<String> = (std::mem::take(&mut self.attachments).into_iter())
-            .map(|a| a.path)
-            .collect();
-        let text = hyprlayer_core::pipeline::append_docs(self.text(cx), &docs);
-        self.set_text("", 0, window, cx);
-        text
     }
 
     pub(super) fn entry<'a>(&self, cx: &'a App) -> Option<&'a SessionEntry> {
@@ -655,6 +650,10 @@ impl Composer {
         if let (Popup::Mode, Some(fields)) = (self.open, dump.as_object_mut()) {
             let at = MODES[self.mode_at()].as_str();
             fields.insert("modeCursor".into(), format!("composer:mode:{at}").into());
+        }
+        let hint = self.input.read(cx).presentation().placeholder().to_string();
+        if let (false, Some(fields)) = (hint.is_empty(), dump.as_object_mut()) {
+            fields.insert("hint".into(), hint.into());
         }
         if let (Some(_), Some(fields)) = (self.after_clear, dump.as_object_mut()) {
             fields.insert("sendsAfterClear".into(), true.into());

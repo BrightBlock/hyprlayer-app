@@ -925,6 +925,72 @@ fn modes_run(sandbox: &Sandbox, session: &str) -> Vec<String> {
         .collect()
 }
 
+const LEAD_HINT: &str = "Ask the Lead to start, check or land work…";
+
+fn handoff_path(name: &str) -> String {
+    format!("/thoughts/shared/handoffs/{name}.md")
+}
+
+fn write_handoff(io: &Io, j: &mut Journey, at: (&Sandbox, &RpcClient, &str), lead: &str) -> bool {
+    let (sandbox, client, project) = at;
+    let path = format!("{{cwd}}{}", handoff_path(lead));
+    let wrote = json!({
+        "type": "assistant", "parent_tool_use_id": null, "session_id": "{sid}",
+        "message": { "role": "assistant", "content": [{
+            "type": "tool_use", "id": "toolu-handoff", "name": "Write",
+            "input": { "file_path": path, "content": "# Handoff\n" },
+        }] },
+    });
+    let done = json!({
+        "type": "user", "parent_tool_use_id": null, "session_id": "{sid}",
+        "message": { "role": "user", "content": [{
+            "type": "tool_result", "tool_use_id": "toolu-handoff", "content": "File created",
+        }] },
+    });
+    goal_stub::control_for(sandbox, lead, "script", &format!("{wrote}\n{done}"));
+    io.handle().block_on(message_lead(j, client, project)) == lead
+}
+
+fn clear_with_handoff(shell: &mut Shell) -> bool {
+    pump(shell, 3);
+    shell.click("composer:clear")
+        && shell
+            .wait(SETTLE, |d| {
+                painted(d, CONFIRM) && painted(d, "clear-context:handoff")
+            })
+            .0
+        && shell.click(CONFIRM)
+}
+
+fn staged(t: &Value, list: &str, lead: &str) -> bool {
+    (t["view"]["composer"][list].as_array().into_iter().flatten()).any(|doc| {
+        doc["path"]
+            .as_str()
+            .is_some_and(|p| p.ends_with(&handoff_path(lead)))
+    })
+}
+
+fn received(sandbox: &Sandbox, session: &str, said: &str, lead: &str) -> Value {
+    let reads: Vec<bool> = goal_stub::stdin(sandbox, session)
+        .iter()
+        .filter(|line| line["type"] == "user")
+        .map(Value::to_string)
+        .filter(|line| line.contains(said))
+        .map(|line| line.contains(&handoff_path(lead)))
+        .collect();
+    json!(reads)
+}
+
+fn composer_mode(shell: &mut Shell, to: &str) -> bool {
+    let row = format!("composer:mode:{to}");
+    shell.click("composer:mode") && shell.wait(SETTLE, |d| painted(d, &row)).0 && shell.click(&row)
+}
+
+fn hint(t: Option<&Value>) -> Value {
+    t.map(|t| t["view"]["composer"]["hint"].clone())
+        .unwrap_or_default()
+}
+
 #[test]
 fn gpui_lead_clear_tabs() {
     let io = Io::start();
@@ -993,7 +1059,12 @@ fn gpui_lead_clear_tabs() {
             shell.wait(SETTLE, |d| !live(d, &first));
         }
         let added = new_agent_tab(&mut shell);
-        let shown = mode(&pump(&mut shell, 2));
+        let d = pump(&mut shell, 2);
+        let shown = mode(&d);
+        let hints = json!([
+            hint(tab_of(&d, |t| t["key"] == first.as_str())),
+            hint(blank(&d))
+        ]);
         let said = format!("E2E_TAB_{}_{stopped}", runs.to_uppercase());
         send_typed(&mut shell, &said);
         let heard = hearers(&io, &client, &lead_ws, &said);
@@ -1020,6 +1091,11 @@ fn gpui_lead_clear_tabs() {
                 "opened": opened, "picked": picked, "added": added, "both": both,
                 "shown": shown, "ran": ran, "after": mode(&d), "heard": brief(&heard),
             }),
+        );
+        j.guard(
+            "only the Lead's own tab says to ask the Lead",
+            hints == json!([LEAD_HINT, null]),
+            json!({ "leadAndNewTab": hints }),
         );
     }
 
@@ -1206,13 +1282,7 @@ fn gpui_lead_clear_tabs() {
     j.step("an emptied tab with a draft goes back to the Lead while another tab shows its chat");
     let confirmed = clear(&mut shell);
     let empty = blanked(&mut shell, &fourth);
-    let to_mode = |shell: &mut Shell, to: &str| {
-        let row = format!("composer:mode:{to}");
-        shell.click("composer:mode")
-            && shell.wait(SETTLE, |d| painted(d, &row)).0
-            && shell.click(&row)
-    };
-    let planning = to_mode(&mut shell, "plan");
+    let planning = composer_mode(&mut shell, "plan");
     let fifth = io.handle().block_on(message_lead(&mut j, &client, &shop));
     j.alias(&fifth, "$LEAD_FIVE");
     let blank_id = blank(&shell.dump()).map(|t| t["id"].clone());
@@ -1224,7 +1294,7 @@ fn gpui_lead_clear_tabs() {
         && shell.wait(SETTLE, |d| painted(d, "composer:mode")).0;
     focus_composer(&mut shell);
     shell.type_text("E2E_HERE");
-    let general = to_mode(&mut shell, "general");
+    let general = composer_mode(&mut shell, "general");
     let (joined, d) = shell.wait(SETTLE, |d| {
         painted(d, "composer:clear")
             && blank(d).is_none()
@@ -1241,6 +1311,158 @@ fn gpui_lead_clear_tabs() {
         }),
     );
     other.quit();
+
+    let at = (&sandbox, &*client, shop.as_str());
+    let say = |shell: &mut Shell, said: &str| {
+        focus_composer(shell);
+        shell.type_text(said);
+    };
+
+    j.step(
+        "the Lead writes a handoff, its chat is cleared, and another desktop starts the next Lead",
+    );
+    let wrote = write_handoff(&io, &mut j, at, &fifth);
+    let promised = clear_with_handoff(&mut shell) && blanked(&mut shell, &fifth);
+    say(&mut shell, "E2E_BOUND");
+    let (chip, _) = shell.wait(SETTLE, |d| {
+        blank(d).is_some_and(|t| staged(t, "docs", &fifth))
+    });
+    let sixth = io.handle().block_on(message_lead(&mut j, &client, &shop));
+    j.alias(&sixth, "$LEAD_SIX");
+    let (bound, _) = shell.wait(START, |d| live(d, &sixth) && blank(d).is_none());
+    let (kept, _) = shell.wait(Duration::from_secs(5), |d| {
+        tab_of(d, |t| t["key"] == sixth.as_str()).is_some_and(|t| staged(t, "attachments", &fifth))
+    });
+    focus_composer(&mut shell);
+    shell.key("enter");
+    hearers(&io, &client, &lead_ws, "E2E_BOUND");
+    let got = received(&sandbox, &sixth, "E2E_BOUND", &fifth);
+    j.guard(
+        "the tab opens that Lead's chat with the doc still attached, and the Lead gets it with the text",
+        wrote && promised && chip && bound && kept && got == json!([true]),
+        json!({
+            "wrote": wrote, "promised": promised, "chip": chip, "bound": bound, "kept": kept,
+            "gotDoc": got,
+        }),
+    );
+
+    j.step("the same, and another tab already shows the next Lead's chat");
+    let wrote = write_handoff(&io, &mut j, at, &sixth);
+    let promised = clear_with_handoff(&mut shell) && blanked(&mut shell, &sixth);
+    say(&mut shell, "E2E_JOINED");
+    let (chip, d) = shell.wait(SETTLE, |d| {
+        blank(d).is_some_and(|t| staged(t, "docs", &sixth))
+    });
+    let blank_tab = blank(&d).map(|t| t["id"].clone()).unwrap_or_default();
+    let planning = composer_mode(&mut shell, "plan");
+    let seventh = io.handle().block_on(message_lead(&mut j, &client, &shop));
+    j.alias(&seventh, "$LEAD_SEVEN");
+    let opened = open_lead_tab(&mut shell, &shop, &lead_ws, &seventh);
+    let back = shell.click(&format!("tab:1:{blank_tab}"))
+        && shell.wait(SETTLE, |d| painted(d, "composer:mode")).0
+        && composer_mode(&mut shell, "general");
+    let (joined, _) = shell.wait(SETTLE, |d| {
+        painted(d, "composer:clear") && blank(d).is_none()
+    });
+    let (kept, _) = shell.wait(Duration::from_secs(5), |d| {
+        tab_of(d, |t| t["key"] == seventh.as_str())
+            .is_some_and(|t| staged(t, "attachments", &sixth))
+    });
+    focus_composer(&mut shell);
+    shell.key("enter");
+    hearers(&io, &client, &lead_ws, "E2E_JOINED");
+    let got = received(&sandbox, &seventh, "E2E_JOINED", &sixth);
+    j.guard(
+        "that tab takes the doc with the text, and the Lead gets both",
+        wrote
+            && promised
+            && chip
+            && planning
+            && opened
+            && back
+            && joined
+            && kept
+            && got == json!([true]),
+        json!({
+            "wrote": wrote, "promised": promised, "chip": chip, "planning": planning,
+            "opened": opened, "back": back, "joined": joined, "kept": kept, "gotDoc": got,
+        }),
+    );
+
+    j.step("a send with the doc is refused, the doc is removed, and the text is sent again");
+    let wrote = write_handoff(&io, &mut j, at, &seventh);
+    let promised = clear_with_handoff(&mut shell) && blanked(&mut shell, &seventh);
+    say(&mut shell, "E2E_REMOVED");
+    let (chip, _) = shell.wait(SETTLE, |d| {
+        blank(d).is_some_and(|t| staged(t, "docs", &seventh))
+    });
+    let engine = |to: Harness| {
+        (io.handle()
+            .block_on(client.set_lead_harness(shop.clone(), Some(to))))
+        .expect("set_lead_harness")
+    };
+    shell.link().stalled.store(true, Relaxed);
+    engine(Harness::Codex);
+    shell.key("enter");
+    std::thread::sleep(Duration::from_secs(1));
+    shell.link().stalled.store(false, Relaxed);
+    let (refused, _) = shell.wait(SETTLE, |d| {
+        blank(d).is_some_and(|t| t["view"]["composer"]["error"].is_string())
+    });
+    engine(Harness::Claude);
+    let d = pump(&mut shell, 2);
+    let detach = blank(&d)
+        .and_then(|t| t["view"]["composer"]["docs"][0]["path"].as_str())
+        .map(|path| format!("doc-detach:{path}"))
+        .unwrap_or_default();
+    let removed = shell.click(&detach)
+        && shell
+            .wait(SETTLE, |d| {
+                blank(d).is_some_and(|t| t["view"]["composer"]["docs"].is_null())
+            })
+            .0;
+    focus_composer(&mut shell);
+    shell.key("enter");
+    let heard = hearers(&io, &client, &lead_ws, "E2E_REMOVED");
+    let eighth = only(&heard, true).map(|s| s.id.clone()).unwrap_or_default();
+    j.alias(&eighth, "$LEAD_EIGHT");
+    let got = received(&sandbox, &eighth, "E2E_REMOVED", &seventh);
+    j.guard(
+        "the Lead gets the text without the doc",
+        wrote && promised && chip && refused && removed && got == json!([false]),
+        json!({
+            "wrote": wrote, "promised": promised, "chip": chip, "refused": refused,
+            "removed": removed, "gotDoc": got, "heard": brief(&heard),
+        }),
+    );
+
+    j.step("a chat with a handoff and a draft is cleared on the board, and sent from the ask bar");
+    let (bound, _) = shell.wait(START, |d| live(d, &eighth));
+    let wrote = write_handoff(&io, &mut j, at, &eighth);
+    shell.nav(|n, _, cx| n.go(Route::project(&shop), cx));
+    let opened = shell.wait(SETTLE, |d| painted(d, "lead-dock")).0
+        && shell.click("lead-dock-expand")
+        && shell.wait(SETTLE, |d| painted(d, "composer:clear")).0;
+    pump(&mut shell, 1);
+    shell.type_text("E2E_DOCK_DOC");
+    let promised = clear_with_handoff(&mut shell);
+    let (moved, _) = shell.wait(SETTLE, |d| {
+        let ask = lead(d)["ask"].as_str().unwrap_or_default();
+        seated(d).is_none() && ask.contains("E2E_DOCK_DOC") && ask.contains(&handoff_path(&eighth))
+    });
+    shell.key("enter");
+    let last = next_lead_id(&io, &client, &shop, &eighth);
+    j.alias(&last, "$LEAD_NINE");
+    hearers(&io, &client, &lead_ws, "E2E_DOCK_DOC");
+    let got = received(&sandbox, &last, "E2E_DOCK_DOC", &eighth);
+    j.guard(
+        "the ask bar shows the doc with the draft, and the next Lead gets both",
+        bound && wrote && opened && promised && moved && got == json!([true]),
+        json!({
+            "bound": bound, "wrote": wrote, "opened": opened, "promised": promised,
+            "moved": moved, "gotDoc": got,
+        }),
+    );
     shell.quit();
 
     io.handle().block_on(async {
@@ -1258,14 +1480,14 @@ fn gpui_lead_clear_tabs() {
             }),
         };
         let lower = (client.send_to_lead(shop.clone(), send(PermissionMode::Default))).await;
-        let none = hears(&client, &fifth, "E2E_CAPPED").await;
+        let none = hears(&client, &last, "E2E_CAPPED").await;
         let own = PermissionMode::BypassPermissions;
         let same = client.send_to_lead(shop.clone(), send(own)).await;
         let again = client.send_to_lead(shop.clone(), send(own)).await;
-        arrives(&client, &fifth, "E2E_CAPPED", SETTLE).await;
+        arrives(&client, &last, "E2E_CAPPED", SETTLE).await;
         tokio::time::sleep(Duration::from_secs(1)).await;
-        let heard = hears(&client, &fifth, "E2E_CAPPED").await;
-        let reached = |sent: &Result<String, _>| sent.as_ref().is_ok_and(|id| *id == fifth);
+        let heard = hears(&client, &last, "E2E_CAPPED").await;
+        let reached = |sent: &Result<String, _>| sent.as_ref().is_ok_and(|id| *id == last);
         j.guard(
             "the first is refused and leaves nothing, and the rest arrive as one message",
             lower.as_ref().is_err_and(|e| e.code == "lead_mode_higher")

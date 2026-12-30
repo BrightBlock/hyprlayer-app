@@ -349,7 +349,7 @@ impl SessionTab {
         };
         this.successor = this.successor(cx);
         if this.sits(cx) {
-            this.set_lead(true, cx);
+            this.set_lead(true, window, cx);
         }
         this.build(true, window, cx);
         cx.defer_in(window, Self::follow_seat);
@@ -484,7 +484,7 @@ impl SessionTab {
                     .unwrap_or_default()
             }));
             c.set_nudge_dismissed(dismissed, cx);
-            c.set_leads(leads);
+            c.set_leads(leads, window, cx);
         });
         // Its mode badges the tab's pill, which the shell paints, so Mode emits a notify.
         self._composer = vec![cx.subscribe_in(
@@ -650,7 +650,7 @@ impl SessionTab {
             Err(e) => return self.fail(&e, cx),
         };
         if self.sits(cx) {
-            self.set_lead(true, cx);
+            self.set_lead(true, window, cx);
         }
         self.hold_for(lead.clone(), true, then, cx);
         let reply = (self.shared.io).spawn(async move {
@@ -767,14 +767,14 @@ impl SessionTab {
         let sits = lead.session_id.as_ref().map(|sitting| *sitting == id);
         let cleared = sits.is_none() && lead.replaced.contains(&id);
         if let Some(sits) = sits {
-            self.set_lead(sits, cx);
+            self.set_lead(sits, window, cx);
         } else if self.place.spec.lead && cleared {
             self.hold_for(id, false, |_, _, _| {}, cx);
             self.cleared(window, cx);
         }
     }
 
-    fn set_lead(&mut self, lead: bool, cx: &mut Context<Self>) {
+    fn set_lead(&mut self, lead: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.place.spec.lead != lead {
             self.place.spec.lead = lead;
             let update = TabUpdate {
@@ -784,7 +784,7 @@ impl SessionTab {
             kinds::update(&self.place, update, cx);
         }
         if let Some(composer) = self.composer(cx) {
-            composer.update(cx, |c, _| c.set_leads(lead));
+            composer.update(cx, |c, cx| c.set_leads(lead, window, cx));
         }
     }
 
@@ -824,6 +824,10 @@ impl SessionTab {
                 ..Default::default()
             };
             kinds::update(&self.place, update, cx);
+            if let Some(composer) = &self.pending {
+                composer.update(cx, |c, cx| c.keep_docs(cx));
+                kinds::request(&self.place, Change::DropDocs(HANDOFF), cx);
+            }
             self.bind(&row, None, false, window, cx);
         }
     }
@@ -839,7 +843,7 @@ impl SessionTab {
         let Some((open, own)) = open.zip(self.pending.clone()) else {
             return false;
         };
-        if !own.read(cx).blank(cx) {
+        if !own.read(cx).draft(cx).is_blank() {
             let unsent = own.update(cx, |c, cx| c.hand_over(window, cx));
             open.update(cx, |c, cx| c.receive(unsent, window, cx));
         }
@@ -850,7 +854,7 @@ impl SessionTab {
         }
         kinds::request(&self.place, Change::Close, cx);
         // WHY: the close is only queued, and the Leads can list again before it.
-        self.set_lead(false, cx);
+        self.set_lead(false, window, cx);
         true
     }
 
@@ -916,11 +920,11 @@ impl SessionTab {
             return;
         };
         let project = self.place.project.clone();
-        let empty = |c: &Composer, cx: &App| c.text(cx).trim().is_empty() && !c.has_attachments();
-        if empty(composer.read(cx), cx) {
+        if composer.read(cx).draft(cx).is_blank() {
             return;
         }
-        let text = composer.update(cx, |c, cx| c.take_text(window, cx));
+        let text = (composer.update(cx, |c, cx| c.take_draft(window, cx))).into_text();
+        kinds::request(&self.place, Change::DropDocs(HANDOFF), cx);
         window.defer(cx, move |window, cx| {
             nav.update(cx, |n, cx| {
                 let typed = n
@@ -991,7 +995,7 @@ impl SessionTab {
         if let Some(id) = self.place.spec.key.take() {
             self.shared.end(id, false, cx);
         }
-        self.set_lead(lead, cx);
+        self.set_lead(lead, window, cx);
         self.place.spec.adopted = false;
         kinds::request(&self.place, Change::Unbind, cx);
         let draft = format!("tab:{}:{}", self.place.workstream, self.place.tab);
@@ -1124,7 +1128,7 @@ impl SessionTab {
         let session = &row.session;
         self.place.spec.key = Some(session.id.clone());
         self.place.spec.handoff_nudge_dismissed = false;
-        self.set_lead(session.lead, cx);
+        self.set_lead(session.lead, window, cx);
         // WHY: the Lead that took the message can be one another desktop started on other picks.
         if session.lead {
             self.place.spec.picks = Picks {
