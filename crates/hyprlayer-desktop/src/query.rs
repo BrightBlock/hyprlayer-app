@@ -145,6 +145,10 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
         this
     }
 
+    pub fn seed(&mut self, last: Option<T>) {
+        self.value = self.value.take().or(last.map(|value| (0, value)));
+    }
+
     /// Restricts `Notice::Runtime` invalidations to events matching `scope`; reconnects and gaps
     /// still invalidate unconditionally.
     pub fn with_scope(mut self, scope: impl Fn(&RuntimeEvent) -> bool + 'static) -> Self {

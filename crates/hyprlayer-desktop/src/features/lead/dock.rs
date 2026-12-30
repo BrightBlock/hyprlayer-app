@@ -83,6 +83,7 @@ pub struct LeadDock {
     pub phase: DockPhase,
     /// Each motion's id, so the next one starts from its beginning.
     motion: u64,
+    fades_in: bool,
     /// How far the panel's top slides, in window px: the board's height less the docked dock's.
     rise: f32,
     settle: Option<Task<()>>,
@@ -557,6 +558,7 @@ impl LeadDockView {
             } else {
                 DockPhase::Closed
             };
+            self.dock.fades_in = false;
             self.dock.settle = None;
             return;
         }
@@ -683,6 +685,7 @@ impl LeadDockView {
             notify_nav = true;
         }
         self.dock.phase = next;
+        self.dock.fades_in = next == DockPhase::Open;
         self.dock.motion += 1;
         if next == DockPhase::Closed {
             self.poke_sync(cx);
@@ -1432,6 +1435,7 @@ impl LeadDockView {
                         el.opacity(1.0 - d)
                     })
                     .into_any_element(),
+                _ if !self.dock.fades_in => body.into_any_element(),
                 _ => body
                     .with_animation(id, Animation::new(QUICK).with_easing(ease_std), |el, d| {
                         el.opacity(d)

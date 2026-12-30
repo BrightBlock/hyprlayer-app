@@ -364,6 +364,7 @@ pub struct Navigation {
     pub merge_watch: Option<crate::features::workstreams::MergeWatch>,
     /// The shown workstream's changes sidebar.
     pub changes: Option<Entity<crate::features::changes::ChangesPanel>>,
+    pub(crate) kept_reads: Entity<crate::features::changes::KeptReads>,
     /// The aside's width and the pointer's x, in CSS px, when an edge drag started.
     pub aside_resize_from: Option<(f32, f32)>,
     pub sidebar_resize_from: Option<(f32, f32)>,
@@ -535,6 +536,10 @@ impl Navigation {
     ) -> Self {
         let (connection, io) = (services.connection.clone(), services.io.clone());
         let hosts = crate::features::hosts::new(&connection, &io, cx);
+        let kept_reads = {
+            let (connection, io) = (connection.clone(), io.clone());
+            cx.new(|cx| crate::features::changes::KeptReads::new(connection, io, cx))
+        };
         let state = store.get();
         let appearance = store.appearance();
         cx.set_global(effects::LinkBrowser(store.browser()));
@@ -621,7 +626,8 @@ impl Navigation {
                 archived.clone(),
                 leads.clone(),
             );
-            cx.new(|cx| BoardView::new(nav, services, archived, leads, cx))
+            let kept_reads = kept_reads.clone();
+            cx.new(|cx| BoardView::new(nav, services, archived, leads, kept_reads, cx))
         };
         let session_controls = {
             let (nav, services, leads) = (cx.weak_entity(), services.clone(), leads.clone());
@@ -805,6 +811,7 @@ impl Navigation {
             scripts,
             merge_watch: None,
             changes: None,
+            kept_reads,
             aside_resize_from: None,
             sidebar_resize_from: None,
             aside_view_chosen: false,
@@ -943,6 +950,7 @@ impl Navigation {
             .map(|list| list.iter().map(|w| w.item.id.clone()).collect());
         if let Some(live) = live {
             self.retain_live_workstreams(&live, route_trusted, cx);
+            crate::features::changes::warm(self, cx);
         }
         self.leave_lead_page(cx);
         self.prune_archiving(cx);
@@ -992,6 +1000,7 @@ impl Navigation {
         {
             self.changes = None;
         }
+        self.kept_reads.update(cx, |kept, _| kept.retain(live));
         if self.views.len() != before_views || dropped_review {
             self.tabs_rev += 1;
             self.tab_activity_rev += 1;
@@ -1225,6 +1234,7 @@ impl Navigation {
         }
         let previous = std::mem::replace(&mut self.route, route);
         self.sync_sessions_follow(cx);
+        crate::features::changes::warm(self, cx);
         if let Some(page) = &self.workshop {
             let visible = self.route == Route::Workshop;
             page.update(cx, |p, cx| p.set_visible(visible, cx));

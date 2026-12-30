@@ -151,6 +151,12 @@ impl TabKind for SessionTabs {
         else {
             return false;
         };
+        // WHY: the frame being built draws with this focus; what waits for the frame may read the shell.
+        let shown = tab.read(cx);
+        let asked = shown.session_id().is_some_and(|id| ask::wanted(id, cx));
+        if let Some(composer) = shown.composer(cx).filter(|_| !asked) {
+            composer.update(cx, |c, cx| c.focus(window, cx));
+        }
         window.defer(cx, move |window, cx| {
             tab.update(cx, |t, cx| t.attend(window, cx))
         });

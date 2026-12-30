@@ -42,6 +42,41 @@
       "guards": [
         {
           "evidence": {
+            "keyboardLost": 0,
+            "lostOnPress": 0,
+            "offered": true,
+            "wrong": []
+          },
+          "guard": "every frame draws the page as it was left, with that workstream's own PR, and the message box keeps the keyboard",
+          "ok": true
+        }
+      ],
+      "step": "two workstreams, one with a PR and one without, are switched between with every answer held back"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": true,
+            "edited": true,
+            "missingAtFirst": [],
+            "shipAndAttachBefore": [
+              false,
+              false
+            ],
+            "still": true,
+            "tab": true
+          },
+          "guard": "its first frame has the tab, the message box and the model; Ship waits for GitHub, and nothing below it moves when it comes",
+          "ok": true
+        }
+      ],
+      "step": "a new workstream with an edit is opened for the first time while GitHub hasn't answered"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "revise": 1
           },
           "guard": "one Revise session, fed the failing checks",

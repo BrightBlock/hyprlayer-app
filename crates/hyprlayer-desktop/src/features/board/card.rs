@@ -340,6 +340,8 @@ impl BoardView {
         for (id, column, attached, plan) in wanted {
             if column == Column::Review && attached && !self.cards.prs.contains_key(&id) {
                 let (query, changed) = pr_query(&self.services, &id, cx);
+                let last = self.kept_reads.read(cx).of(&id).pr;
+                query.update(cx, |q, _| q.seed(last));
                 let observed = cx.observe(&query, |_, _, cx| cx.notify());
                 self.cards
                     .prs

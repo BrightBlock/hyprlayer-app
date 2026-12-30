@@ -312,6 +312,20 @@ pub(super) fn pr_pill(id: impl Into<SharedString>) -> Stateful<Div> {
         .font_weight(FontWeight::MEDIUM)
 }
 
+pub(super) fn pr_face(number: u32, t: &Tokens) -> Stateful<Div> {
+    pr_pill("changes-pr")
+        .border_color(t.edge)
+        .bg(t.edge.opacity(0.4))
+        .text_color(t.ink)
+        .child(icon(Key::PullRequest, IconSize::Sm))
+        .child(format!("PR #{number}"))
+        .child(
+            div()
+                .text_color(t.ink_dim)
+                .child(icon(Key::External, IconSize::Xs)),
+        )
+}
+
 /// A tinted `PillButton`: `border-<tint>/40 bg-<tint>/10 text-<tint> hover:bg-<tint>/20`.
 pub(super) fn tinted(
     id: &'static str,

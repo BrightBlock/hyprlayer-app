@@ -7,8 +7,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use hyprlayer_e2e::fake_gh::{
-    DROP_AFTER, ELSEWHERE, FAIL_PAGE, GITHUB, HANG_AFTER, LAND_LATE, LATE_MERGE, LOSE_PAGE, MERGES,
-    ORG, OWNER, PUSH_FIRST, PUSH_ON_READ, REFUSE,
+    DROP_AFTER, ELSEWHERE, FAIL_PAGE, GITHUB, HANG_AFTER, HOLD, LAND_LATE, LATE_MERGE, LOSE_PAGE,
+    MERGES, ORG, OWNER, PUSH_FIRST, PUSH_ON_READ, REFUSE,
 };
 use serde_json::{Value, json};
 
@@ -59,6 +59,9 @@ fn answer(dir: &Path, args: &[String]) -> Reply {
     let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
     if arg(0) == "--version" {
         return ok("gh version 2.81.0 (2026-01-01)\n".into());
+    }
+    while arg(1) == "graphql" && dir.join(HOLD).exists() {
+        std::thread::sleep(Duration::from_millis(20));
     }
     if dir.join("FAIL").exists() {
         return fail("", "HTTP 502: Bad Gateway\n");

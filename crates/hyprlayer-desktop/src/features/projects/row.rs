@@ -1,7 +1,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Div, FontWeight, Hsla, InteractiveElement as _, ParentElement as _, SharedString,
-    Stateful, Styled as _, div,
+    AnyElement, Div, FontWeight, Hsla, InteractiveElement as _, MouseButton, ParentElement as _,
+    SharedString, Stateful, Styled as _, div,
 };
 use hyprlayer_models::Stage;
 use hyprlayer_ui::critter::{self, Role};
@@ -60,6 +60,8 @@ pub(super) fn row(
 ) -> Stateful<Div> {
     div()
         .id(id)
+        // WHY: a press would hand the shell the keyboard until the row's page takes it.
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .relative()
         .w_full()
         .h(zpx(HEIGHT))

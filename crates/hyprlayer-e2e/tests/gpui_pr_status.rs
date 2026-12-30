@@ -3,12 +3,17 @@
 //! under a disabled Merge, a failed merge, Archive once merged, and Fix CI in a claude-code agent
 //! tab with the CLI default. Needs `--features gpui`.
 
+use std::cell::Cell;
 use std::path::Path;
+use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use hyprlayer_core::pipeline::{self, ActionPromptBodies};
 use hyprlayer_core::{Harness, Stage};
+use hyprlayer_desktop::features::session::tab::SessionTab;
 use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::navigation::Route;
 use hyprlayer_desktop::state::merge_line::TestMergeState;
 use hyprlayer_e2e::agent_stub::{
     PTY_CLAUDE, delivered, install, launch_log, lines, set_engine, update_settings,
@@ -85,6 +90,85 @@ fn user_lines(sandbox: &Sandbox, session_id: &str) -> Vec<String> {
     .filter(|line| line["type"] == "user")
     .filter_map(|line| line["message"]["content"].as_str().map(str::to_string))
     .collect()
+}
+
+fn picture(shell: &mut Shell) -> Value {
+    let d = shell.dump();
+    let ids: Vec<String> = (d["painted"].as_array().into_iter().flatten())
+        .filter_map(|id| id.as_str())
+        .filter(|id| !id.starts_with("workstreams:") && !id.starts_with("rail-"))
+        .map(str::to_string)
+        .collect();
+    let places: serde_json::Map<String, Value> = (ids.into_iter())
+        .filter_map(|id| {
+            let b = shell.bounds_of(&id)?;
+            let at = [b.left(), b.top(), b.right(), b.bottom()].map(|p| f32::from(p).round());
+            Some((id, json!(at)))
+        })
+        .collect();
+    json!({ "places": places, "sidebar": d["shell"]["changes"], "keyboard": { "inBox": typing(shell) } })
+}
+
+fn typing(shell: &mut Shell) -> bool {
+    shell.nav(|nav, window, cx| {
+        nav.active_view()
+            .and_then(|view| SessionTab::of(&view))
+            .and_then(|tab| tab.read(cx).composer(cx))
+            .is_some_and(|composer| composer.read(cx).input_focused(window, cx))
+    })
+}
+
+fn press(shell: &mut Shell, id: &str) -> bool {
+    let at = shell.bounds_of(id).expect("the row is painted").center();
+    let mut boxed = Vec::new();
+    shell.drag_through(at, &[], |shell| boxed.push(typing(shell)));
+    boxed.first() == Some(&false)
+}
+
+fn at_rest(shell: &mut Shell) -> Value {
+    let mut last = Value::Null;
+    let mut same = 0;
+    shell.wait(SETTLE, |_| true);
+    for _ in 0..200 {
+        std::thread::sleep(Duration::from_millis(20));
+        shell.advance_clock(Duration::from_millis(20));
+        shell.next_frames(1);
+        let now = picture(shell);
+        same = if now == last { same + 1 } else { 0 };
+        last = now;
+        if same == 10 {
+            break;
+        }
+    }
+    last
+}
+
+fn differs(a: &Value, b: &Value) -> Vec<String> {
+    let part = |name: &str| {
+        let empty = serde_json::Map::new();
+        let (a, b) = (
+            a[name].as_object().unwrap_or(&empty).clone(),
+            b[name].as_object().unwrap_or(&empty).clone(),
+        );
+        let keys: std::collections::BTreeSet<String> = a.keys().chain(b.keys()).cloned().collect();
+        (keys.into_iter())
+            .filter(|k| a.get(k) != b.get(k))
+            .map(|k| format!("{name}:{k}"))
+            .collect::<Vec<_>>()
+    };
+    [part("places"), part("sidebar"), part("keyboard")].concat()
+}
+
+fn frames(shell: &mut Shell, n: usize) -> Vec<Value> {
+    (0..n)
+        .map(|_| {
+            let now = picture(shell);
+            std::thread::sleep(Duration::from_millis(10));
+            shell.advance_clock(Duration::from_millis(10));
+            shell.next_frames(1);
+            now
+        })
+        .collect()
 }
 
 fn sessions(io: &Io, client: &RpcClient, ws: &str, stage: Stage) -> Vec<String> {
@@ -170,6 +254,16 @@ fn gpui_pr_status() {
     let ws = text(&created, "/item/id");
     let branch = text(&created, "/item/branch");
     j.alias(&ws, "$WS");
+    let without = io
+        .handle()
+        .block_on(create_workstream(&mut j, &client, &project, "No PR yet"));
+    let without_ws = text(&without, "/item/id");
+    j.alias(&without_ws, "$WITHOUT");
+    let edit = |created: &Value| {
+        let worktree = text(created, "/item/worktreePath");
+        std::fs::write(Path::new(&worktree).join("EDITED.md"), "edited\n").expect("edit");
+    };
+    edit(&without);
     // On before the shell reads its settings: another client's save sends no event.
     set_automerge(&io, &client, true);
 
@@ -222,6 +316,110 @@ fn gpui_pr_status() {
             && painted(&d, "changes-pr-merge-reason"),
         json!({ "bar": bar(&d) }),
     );
+
+    j.step("two workstreams, one with a PR and one without, are switched between with every answer held back");
+    let without_row = format!("workstreams:{without_ws}");
+    shell.click(&without_row);
+    let (offered, _) = shell.wait(SETTLE, |d| {
+        painted(d, "changes-ship") && painted(d, "changes-attach-pr")
+    });
+    at_rest(&mut shell);
+    shell.click(&row);
+    shell.wait(SETTLE, |d| painted(d, "changes-pr-fix-ci"));
+    let with_pr = at_rest(&mut shell);
+    shell.click(&without_row);
+    shell.wait(SETTLE, |d| painted(d, "changes-ship"));
+    let no_pr = at_rest(&mut shell);
+    let unfocused = Rc::new(Cell::new(0));
+    let counted = unfocused.clone();
+    let _lost = shell.nav(move |_, window, cx| {
+        cx.on_focus_lost(window, move |_, _, _| counted.set(counted.get() + 1))
+    });
+    let mut wrong = std::collections::BTreeSet::new();
+    let mut pressed_out = 0;
+    for _ in 0..3 {
+        for (to, right) in [(&row, &with_pr), (&without_row, &no_pr)] {
+            shell.link().stalled.store(true, Ordering::SeqCst);
+            pressed_out += usize::from(press(&mut shell, to));
+            let held = frames(&mut shell, 5);
+            shell.link().stalled.store(false, Ordering::SeqCst);
+            let landing = frames(&mut shell, 30);
+            for frame in held.iter().chain(&landing) {
+                wrong.extend(differs(frame, right));
+            }
+        }
+    }
+    for _ in 0..4 {
+        for (to, right) in [(&row, &with_pr), (&without_row, &no_pr)] {
+            shell.click(to);
+            wrong.extend(differs(&picture(&mut shell), right));
+        }
+    }
+    wrong.extend(differs(&at_rest(&mut shell), &no_pr));
+    let keyboard_lost = unfocused.get();
+    for (to, right) in [(&row, &with_pr), (&without_row, &no_pr)] {
+        shell.nav(|n, _, cx| n.go(Route::project(&project), cx));
+        at_rest(&mut shell);
+        shell.link().stalled.store(true, Ordering::SeqCst);
+        shell.click(to);
+        let held = frames(&mut shell, 5);
+        shell.link().stalled.store(false, Ordering::SeqCst);
+        for frame in held.iter().chain(&frames(&mut shell, 30)) {
+            wrong.extend(
+                differs(frame, right)
+                    .into_iter()
+                    .map(|d| format!("from the board: {d}")),
+            );
+        }
+    }
+    j.guard(
+        "every frame draws the page as it was left, with that workstream's own PR, and the message box keeps the keyboard",
+        offered && wrong.is_empty() && keyboard_lost + pressed_out == 0,
+        json!({ "offered": offered, "wrong": wrong, "keyboardLost": keyboard_lost, "lostOnPress": pressed_out }),
+    );
+
+    j.step(
+        "a new workstream with an edit is opened for the first time while GitHub hasn't answered",
+    );
+    let hold = gh.join(fake_gh::HOLD);
+    std::fs::write(&hold, "").expect("hold gh");
+    let fresh = io
+        .handle()
+        .block_on(create_workstream(&mut j, &client, &project, "Never opened"));
+    let fresh_ws = text(&fresh, "/item/id");
+    j.alias(&fresh_ws, "$FRESH");
+    edit(&fresh);
+    let fresh_row = format!("workstreams:{fresh_ws}");
+    let (listed, _) = shell.wait(SETTLE, |d| painted(d, &fresh_row));
+    shell.link().stalled.store(true, Ordering::SeqCst);
+    shell.click(&fresh_row);
+    let first = shell.dump();
+    let whole = ["composer:input", "status:model", "status:permission"]
+        .into_iter()
+        .filter(|id| !painted(&first, id))
+        .collect::<Vec<_>>();
+    let tab = (first["painted"].as_array().into_iter().flatten())
+        .any(|id| id.as_str().is_some_and(|id| id.starts_with("tab:")));
+    shell.link().stalled.store(false, Ordering::SeqCst);
+    let (edited, _) = shell.wait(SETTLE, |d| painted(d, "changes-commit"));
+    let before = shell.dump();
+    let guessed = ["changes-ship", "changes-attach-pr"].map(|id| painted(&before, id));
+    let foot = shell.bounds_of("changes-pane:changes");
+    std::fs::remove_file(&hold).expect("let gh answer");
+    let (answered, _) = shell.wait(SETTLE, |d| {
+        painted(d, "changes-ship") && painted(d, "changes-attach-pr")
+    });
+    let still = foot.is_some() && shell.bounds_of("changes-pane:changes") == foot;
+    j.guard(
+        "its first frame has the tab, the message box and the model; Ship waits for GitHub, and nothing below it moves when it comes",
+        listed && whole.is_empty() && tab && edited && guessed == [false, false] && answered && still,
+        json!({
+            "missingAtFirst": whole, "tab": tab, "edited": edited, "shipAndAttachBefore": guessed,
+            "answered": answered, "still": still,
+        }),
+    );
+    shell.click(&row);
+    shell.wait(SETTLE, |d| painted(d, "changes-pr-fix-ci"));
 
     j.step("Fix CI with no live Ship session starts a Revise session with the instruction");
     shell.click("changes-pr-fix-ci");
