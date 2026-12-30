@@ -37,21 +37,21 @@ struct ArchiveDialog {
 fn outcome(mode: WorktreeMode, deletes_remote: bool) -> &'static str {
     match mode {
         WorktreeMode::Folder => {
-            "the folder is left untouched; only this workstream is archived. You can unarchive it \
-             later from the Archive view."
+            "the folder is left untouched; only this workstream is archived. You can restore it \
+             from the Archive view for 30 days."
         }
         WorktreeMode::Inplace | WorktreeMode::Attached => {
             "the folder and branch are left untouched; only this workstream is archived. You can \
-             unarchive it later from the Archive view."
+             restore it from the Archive view for 30 days."
         }
         WorktreeMode::Isolated if deletes_remote => {
             "the worktree moves to archived-contexts/ and the local branch is kept. The remote \
-             branch is deleted if its PR merged everything on it. You can unarchive it later \
-             from the Archive view."
+             branch is deleted if its PR merged everything on it. You can restore it from \
+             the Archive view for 30 days."
         }
         WorktreeMode::Isolated | WorktreeMode::Existing => {
             "the worktree moves to archived-contexts/ and the branch is kept. You can \
-             unarchive it later from the Archive view."
+             restore it from the Archive view for 30 days."
         }
     }
 }
