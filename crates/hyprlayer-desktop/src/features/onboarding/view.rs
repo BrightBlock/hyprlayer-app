@@ -11,6 +11,7 @@ use hyprlayer_core::Harness;
 use hyprlayer_ui::art;
 use hyprlayer_ui::blank::{self, Blank, Drawing};
 use hyprlayer_ui::brand::Brand;
+use hyprlayer_ui::button::{self as ui_button, ButtonFrame};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::{BASE_REM, zpx};
@@ -124,7 +125,14 @@ pub(super) fn button(
         .border_1()
         .typed(Type::Body)
         .font_weight(FontWeight::MEDIUM);
-    let (border, bg, ink, hover) = if primary {
+    let (border, bg, ink, hover) = if primary && !enabled {
+        (
+            gpui::transparent_black(),
+            hyprlayer_ui::theme::disabled_fill(&t),
+            hyprlayer_ui::theme::disabled_ink(&t),
+            t.accent_hover,
+        )
+    } else if primary {
         (t.accent, t.accent, t.accent_ink, t.accent_hover)
     } else {
         (t.edge, t.fill(ground), t.ink, t.edge.opacity(0.6))
@@ -133,18 +141,42 @@ pub(super) fn button(
     if enabled {
         el.cursor_pointer()
             .tab_index(0)
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                window.prevent_default()
+            })
             .focus_visible(move |s| s.bg(hover))
             .hover(move |s| s.bg(hover))
+    } else if primary {
+        el
     } else {
         el.opacity(0.5)
     }
 }
 
-pub(super) fn cta(id: &'static str, enabled: bool, t: Tokens) -> Stateful<Div> {
-    button(id, true, enabled, Ground::Surface, t)
-        .h(zpx(38.0))
-        .px(zpx(16.0))
-        .py_0()
+pub(super) fn cta(id: &'static str, enabled: bool, cx: &App) -> ButtonFrame {
+    ui_button::cta(id, enabled, cx)
+}
+
+pub(super) fn cta_straight(id: &'static str, enabled: bool, cx: &App) -> ButtonFrame {
+    ui_button::cta_straight(id, enabled, cx)
+}
+
+pub(super) fn primary_action(
+    id: impl Into<ElementId>,
+    enabled: bool,
+    height: f32,
+    cx: &App,
+) -> ButtonFrame {
+    ButtonFrame::slanted(id, height, !enabled, cx)
+        .relative()
+        .h(zpx(height))
+        .px(zpx(12.0))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(zpx(8.0))
+        .typed(Type::Body)
         .font_weight(FontWeight::SEMIBOLD)
 }
 
@@ -330,18 +362,26 @@ impl Onboarding {
         let t = tokens(cx);
         let next_el = match (shell.footer, shell.next) {
             (Some(footer), _) => Some(footer),
-            (None, Some((enabled, label))) => Some(
-                tracked(
-                    "setup-next",
-                    cta("setup-next", enabled, t)
-                        .when(enabled, |el| {
+            (None, Some((enabled, label))) => {
+                let next_slanted =
+                    self.step != crate::features::onboarding::SetupStep::Clis || enabled;
+                let btn = if next_slanted {
+                    cta("setup-next", enabled, cx)
+                } else {
+                    cta_straight("setup-next", enabled, cx)
+                };
+                Some(
+                    tracked(
+                        "setup-next",
+                        btn.when(enabled, |el| {
                             el.on_click(cx.listener(|this, _, window, cx| this.next(window, cx)))
                         })
                         .child(label)
                         .child(icon(Key::ArrowRight, IconSize::Sm)),
+                    )
+                    .into_any_element(),
                 )
-                .into_any_element(),
-            ),
+            }
             (None, None) => None,
         };
         let has_footer = shell.back || next_el.is_some();
@@ -448,9 +488,7 @@ impl Onboarding {
         } else {
             tracked(
                 "setup-update-server",
-                button("setup-update-server", true, true, Ground::Panel, t)
-                    .h(zpx(34.0))
-                    .py_0()
+                primary_action("setup-update-server", true, 34.0, cx)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.update_server_error = None;
                         hosts.update(cx, |h, cx| h.request_update(true, cx));

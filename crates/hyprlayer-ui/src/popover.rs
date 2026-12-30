@@ -353,15 +353,30 @@ fn full_window_backdrop(
     )
 }
 
+#[derive(Default)]
+struct ButtonRightClick(bool);
+
+impl gpui::Global for ButtonRightClick {}
+
+pub(crate) fn allow_context_menu(cx: &mut App) {
+    cx.default_global::<ButtonRightClick>().0 = true;
+}
+
+fn take_allow_context_menu(cx: &mut App) -> bool {
+    std::mem::replace(&mut cx.default_global::<ButtonRightClick>().0, false)
+}
+
 /// A fallback context menu yields to child controls that claim the press for text editing.
 pub fn context_menu_trigger(body: Div) -> Div {
     body.capture_any_mouse_down(|event, _, cx| {
         if event.button == MouseButton::Right {
             GlobalState::reset_text_selection_suppression(cx);
+            cx.default_global::<ButtonRightClick>().0 = false;
         }
     })
     .on_mouse_down(MouseButton::Right, |event, window, cx| {
-        if window.default_prevented()
+        let allowed = take_allow_context_menu(cx);
+        if (window.default_prevented() && !allowed)
             || GlobalState::is_text_selection_suppressed(cx)
             || TextSelection::is_selectable_at(event.position, window, cx)
         {

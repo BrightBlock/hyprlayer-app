@@ -1536,7 +1536,7 @@ impl AddProject {
 }
 
 /// `className="px-2 py-1 text-ui"` on a `Button`.
-fn compact(button: gpui::Stateful<Div>) -> gpui::Stateful<Div> {
+fn compact<E: gpui::Styled>(button: E) -> E {
     button
         .h(zpx(26.0))
         .px(zpx(8.0))

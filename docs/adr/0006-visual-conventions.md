@@ -763,6 +763,11 @@ other animated property still repaints on the main thread each frame.
   utility overrides it.
 - **`Toggle` is the exception.** Its track's colour is its state, so it keeps
   `peer-focus-visible:ring-2`.
+- **Slanted and straight accent buttons are also an exception.** An accent fill's hover shift is
+  too faint to read as keyboard focus, so keyboard focus draws a 2px ring with a 2px gap outside
+  the button (slanted for slanted buttons, rounded for straight accent buttons) at 3:1 or higher
+  contrast against the ground around it (`theme::focus_ring` / `theme::ship_focus_ring`). Mouse
+  clicks show no ring. Quiet and ghost straight buttons follow the hover-fill rule above.
 
 ### Native alerts (2026-10-16)
 

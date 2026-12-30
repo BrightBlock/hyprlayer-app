@@ -118,7 +118,7 @@ impl Onboarding {
                 ))
                 .child(tracked(
                     "setup-next",
-                    cta("setup-next", can_next, t)
+                    cta("setup-next", can_next, cx)
                         .when(can_next, |el| {
                             el.on_click(cx.listener(|this, _, window, cx| this.next(window, cx)))
                         })

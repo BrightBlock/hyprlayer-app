@@ -134,6 +134,22 @@
         },
         {
           "evidence": {
+            "cancelMenu": true,
+            "saveMenu": true
+          },
+          "guard": "right-clicking Save or Cancel in a doc tab opens the pane context menu",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "ringAfterMouse": false,
+            "ringOnTab": true
+          },
+          "guard": "keyboard focus draws a ring on the straight accent Save button and mouse click shows none",
+          "ok": true
+        },
+        {
+          "evidence": {
             "mode": "preview"
           },
           "guard": "Save writes the draft and returns to the preview",

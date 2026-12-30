@@ -185,7 +185,7 @@ pub fn card(updates: &Entity<Updates>, menus: &Entity<ui::Menus>, cx: &App) -> i
                 Install::Installing => "Restarting…",
                 _ => "Update & restart",
             };
-            ui::primary(
+            hyprlayer_ui::button::square_primary_button(
                 format!("{ID}:install"),
                 label,
                 false,

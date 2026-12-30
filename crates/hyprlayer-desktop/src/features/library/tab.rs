@@ -649,7 +649,7 @@ fn save_button(enabled: bool, saving: bool, cx: &mut Context<DocPreviewTab>) -> 
         web_button_state(
             "doc-tab-save",
             "Save",
-            ButtonLook::Primary,
+            ButtonLook::Accent,
             Scale::Md,
             saving,
             !enabled,

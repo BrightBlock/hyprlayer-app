@@ -648,9 +648,11 @@ impl Render for TextEditor {
                 |el| {
                     el.child(tracked(
                         "editor-save",
-                        button("editor-save", "Save", Variant::Primary, Ground::Panel, cx)
-                            .when(clean, |b| b.opacity(0.5).cursor_default())
-                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                        button("editor-save", "Save", Variant::Accent, Ground::Panel, cx)
+                            .when(clean, |b| b.inert(true, cx))
+                            .when(!clean, |b| {
+                                b.on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))
+                            }),
                     ))
                 },
             );

@@ -486,7 +486,7 @@ impl Onboarding {
             ))
             .child(tracked(
                 "setup-submit",
-                cta("setup-submit", can_submit, t)
+                cta("setup-submit", can_submit, cx)
                     .when(can_submit, |el| {
                         el.on_click(cx.listener(|this, _, _, cx| this.set_up(cx)))
                     })

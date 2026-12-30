@@ -29,7 +29,7 @@ use super::models_dialog::{self, Group, OnSave, Picker, Row, Spec};
 use super::{
     attempt, auth_card, auth_section, binary_card, commit_ship, commit_ship_dump, counted_title,
     detail_rows, disclosure, docs, error_note, item_row, link, loading, login, login_button, on,
-    on_pick, patch, patch_sign_in, primary, providers, query, query_dump, reauth, spinning,
+    on_pick, patch, patch_sign_in, providers, query, query_dump, reauth, spinning,
 };
 use crate::catalog::{
     DEFAULT_EFFORT_KEY, DEFAULT_MODEL_KEY, ModelOption, claude_models, claude_probe,
@@ -338,7 +338,7 @@ impl ClaudeTab {
                         &self.key,
                         360.0,
                     ))
-                    .child(primary(
+                    .child(super::accent(
                         "settings:harness:claude:api-key:save",
                         "Save",
                         !dirty,

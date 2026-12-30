@@ -205,16 +205,18 @@ impl CliAgents {
                                 Ground::Panel,
                                 cx,
                             )
-                            .when(!ready, |b| b.opacity(0.5).cursor_default())
-                            .on_click({
-                                let command = command.clone();
-                                move |_, w, cx| {
-                                    if Draft::text(&command, cx).trim().is_empty() {
-                                        return;
+                            .when(!ready, |b| b.inert(true, cx))
+                            .when(ready, |b| {
+                                b.on_click({
+                                    let command = command.clone();
+                                    move |_, w, cx| {
+                                        if Draft::text(&command, cx).trim().is_empty() {
+                                            return;
+                                        }
+                                        w.close_dialog(cx);
+                                        let _ = this.update(cx, |this, cx| this.add(cx));
                                     }
-                                    w.close_dialog(cx);
-                                    let _ = this.update(cx, |this, cx| this.add(cx));
-                                }
+                                })
                             }),
                         )),
                 )

@@ -8,6 +8,7 @@ use gpui::{
     relative, svg,
 };
 use hyprlayer_ui::art;
+use hyprlayer_ui::button::ButtonFrame;
 use hyprlayer_ui::elevation;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
@@ -97,9 +98,22 @@ fn sm_button(
     enabled: bool,
     ground: Ground,
     t: Tokens,
-) -> Stateful<Div> {
-    let el = div()
-        .id(id)
+    cx: &App,
+) -> ButtonFrame {
+    if primary {
+        return ButtonFrame::slanted(id, 24.0, !enabled, cx)
+            .relative()
+            .h(zpx(24.0))
+            .px(zpx(8.0))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .gap(zpx(6.0))
+            .typed(Type::Ui)
+            .font_weight(FontWeight::SEMIBOLD);
+    }
+    let el = ButtonFrame::square(id)
         .relative()
         .h(zpx(24.0))
         .px(zpx(8.0))
@@ -110,18 +124,13 @@ fn sm_button(
         .rounded(zpx(3.0))
         .border_1()
         .typed(Type::Ui)
-        .font_weight(FontWeight::MEDIUM);
-    let (bg, hover) = if primary {
-        (t.accent, t.accent_hover)
-    } else {
-        (t.fill(ground), t.edge.opacity(0.6))
-    };
-    let el = el
-        .border_color(if primary { t.accent } else { t.edge })
-        .bg(bg)
-        .text_color(if primary { t.accent_ink } else { t.ink });
+        .font_weight(FontWeight::MEDIUM)
+        .border_color(t.edge)
+        .bg(t.fill(ground))
+        .text_color(t.ink);
     if enabled {
-        el.cursor_pointer().hover(move |s| s.bg(hover))
+        el.cursor_pointer()
+            .hover(move |s| s.bg(t.edge.opacity(0.6)))
     } else {
         el.opacity(0.5)
     }
@@ -343,7 +352,7 @@ impl Tour {
             .map(|(prompt, project)| {
                 div().flex().px(zpx(12.0)).pt(zpx(10.0)).child(tracked(
                     "tour-use-prompt",
-                    sm_button("tour-use-prompt", false, true, Ground::Surface, t)
+                    sm_button("tour-use-prompt", false, true, Ground::Surface, t, cx)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let project = project.clone();
                             this.nav.update(cx, |n, cx| {
@@ -724,7 +733,7 @@ impl Tour {
                 .gap(zpx(6.0))
                 .child(tracked(
                     "tour-fix",
-                    sm_button("tour-fix", false, true, Ground::Panel, t)
+                    sm_button("tour-fix", false, true, Ground::Panel, t, cx)
                         .on_click(cx.listener(move |this, _, window, cx| this.fix(fix, window, cx)))
                         .child(fix.label()),
                 ))
@@ -783,14 +792,14 @@ impl Tour {
         let skip_step = (!can_advance && step.try_it.is_none()).then(|| {
             tracked(
                 "tour-skip-step",
-                sm_button("tour-skip-step", false, true, Ground::Panel, t)
+                sm_button("tour-skip-step", false, true, Ground::Panel, t, cx)
                     .on_click(cx.listener(|this, _, _, cx| this.update_store(cx, |s| s.next())))
                     .child("Skip this step"),
             )
         });
         let next = tracked(
             "tour-next",
-            sm_button("tour-next", true, can_advance, Ground::Panel, t)
+            sm_button("tour-next", true, can_advance, Ground::Panel, t, cx)
                 .when(can_advance, |el| {
                     el.on_click(cx.listener(|this, _, _, cx| this.update_store(cx, |s| s.next())))
                 })
@@ -1038,7 +1047,7 @@ impl Tour {
         });
         let tours = tracked(
             "release-notes-tours",
-            sm_button("release-notes-tours", true, true, Ground::Panel, t)
+            sm_button("release-notes-tours", true, true, Ground::Panel, t, cx)
                 .on_click(cx.listener(|this, _, _, cx| this.take_merge_queue_tour(cx)))
                 .child(icon(Key::Run, IconSize::Xs))
                 .child("Take the Merge queue tour"),
