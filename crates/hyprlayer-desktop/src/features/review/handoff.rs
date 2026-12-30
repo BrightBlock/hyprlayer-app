@@ -538,7 +538,7 @@ impl Render for GoalCard {
             Finish::Failed => (t.tints.fail_card_border, t.tints.fail_card_bg, t.bad_ink),
             Finish::Ask => (t.tints.q_card_border, t.tints.q_card_bg, t.tints.q_label),
         };
-        let row = |id: &str, children: Vec<gpui::Stateful<gpui::Div>>| {
+        let row = |id: &str, children: Vec<hyprlayer_ui::button::ButtonFrame>| {
             (!children.is_empty()).then(|| {
                 tracked(id, div().relative())
                     .mt(zpx(10.0))

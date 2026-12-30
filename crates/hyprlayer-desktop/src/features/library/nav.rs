@@ -9,6 +9,7 @@ use gpui::{
     anchored, div,
 };
 use gpui_component::Sizable as _;
+use hyprlayer_ui::button::ButtonFrame;
 use hyprlayer_ui::elevation;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::input::Input;
@@ -288,27 +289,20 @@ impl LibraryPage {
             .map(|name| self.scope_project(name, &all, cx));
         let new_thought = tracked(
             "library-new",
-            div()
-                .id("library-new")
+            ButtonFrame::slanted("library-new", 32.0, false, cx)
                 .relative()
                 .flex_none()
                 .mt(zpx(2.0))
                 .mb(zpx(8.0))
                 .h(zpx(32.0))
+                .px(zpx(12.0))
                 .w_full()
                 .flex()
                 .items_center()
                 .justify_center()
                 .gap(zpx(8.0))
-                .rounded(zpx(3.0))
-                .border_1()
-                .border_color(t.accent)
-                .bg(t.accent)
-                .text_color(t.accent_ink)
                 .typed(Type::Ui)
                 .font_weight(FontWeight::SEMIBOLD)
-                .cursor_pointer()
-                .hover(move |s| s.bg(t.accent_hover))
                 .on_click(cx.listener(|this, _, window, cx| this.new_doc(window, cx)))
                 .child(icon(Key::Edit, Size::Xs))
                 .child("New thought"),

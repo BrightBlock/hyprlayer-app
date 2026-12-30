@@ -230,6 +230,13 @@
       "guards": [
         {
           "evidence": {
+            "menu": true
+          },
+          "guard": "right-clicking slanted Merge opens the card's context menu",
+          "ok": true
+        },
+        {
+          "evidence": {
             "checking": true,
             "chkDragIgnored": true,
             "chkOnlyTakeOut": true,

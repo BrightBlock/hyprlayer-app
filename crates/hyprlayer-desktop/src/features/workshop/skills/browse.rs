@@ -865,8 +865,8 @@ impl SkillSourceBrowse {
                         )),
                 )
                 .child(
-                    Btn::new("skills-sh-add", "Add skill")
-                        .primary()
+                    Btn::new("skills-sh-add", "Add this skill")
+                        .accent()
                         .small()
                         .disabled(preview.is_none())
                         .render(

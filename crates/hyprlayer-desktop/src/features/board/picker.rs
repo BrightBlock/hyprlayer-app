@@ -92,21 +92,14 @@ impl BoardView {
             // `Popover`'s MARGIN: it flips above or slides left rather than leave the window.
             let margin = zpx(8.0).to_pixels(rem);
             // `Popover`'s modal backdrop: a click anywhere outside the panel closes it.
-            let backdrop = hyprlayer_ui::popover::layer(
+            let board = cx.entity().downgrade();
+            let backdrop = hyprlayer_ui::popover::backdrop(
                 hyprlayer_ui::popover::Layer::Page,
-                anchored()
-                    .position(point(gpui::px(0.0), gpui::px(0.0)))
-                    .child(
-                        div()
-                            .id("project-picker-backdrop")
-                            .w(viewport.width)
-                            .h(viewport.height)
-                            .occlude()
-                            .on_mouse_down(
-                                gpui::MouseButton::Left,
-                                cx.listener(|this, _, _, cx| this.close_picker(cx)),
-                            ),
-                    ),
+                "project-picker-backdrop",
+                move |_, cx| {
+                    let _ = board.update(cx, |this, cx| this.close_picker(cx));
+                },
+                window,
             );
             let panel = hyprlayer_ui::popover::layer(
                 hyprlayer_ui::popover::Layer::Page,

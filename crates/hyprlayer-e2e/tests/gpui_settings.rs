@@ -1199,23 +1199,6 @@ fn gpui_settings() {
     j.finish();
 }
 
-fn expected_art_ink(surface_hex: &str, ink_hex: &str) -> String {
-    let parse = |hex: &str| -> [f32; 3] {
-        let h = hex.trim_start_matches('#');
-        let v = u32::from_str_radix(h, 16).unwrap_or(0);
-        [
-            ((v >> 16) & 0xff) as f32 / 255.0,
-            ((v >> 8) & 0xff) as f32 / 255.0,
-            (v & 0xff) as f32 / 255.0,
-        ]
-    };
-    let s = parse(surface_hex);
-    let i = parse(ink_hex);
-    let mix = |a: f32, b: f32| ((a * 0.88 + b * 0.12) * 255.0).round() as u32;
-    let rgb = (mix(i[0], s[0]) << 16) | (mix(i[1], s[1]) << 8) | mix(i[2], s[2]);
-    format!("#{rgb:06x}")
-}
-
 fn frame_mismatches(frames: &[hyprlayer_ui::theme::FrameTheme]) -> Vec<Value> {
     let mut bad = Vec::new();
     for f in frames {
@@ -1255,14 +1238,13 @@ fn frame_mismatches(frames: &[hyprlayer_ui::theme::FrameTheme]) -> Vec<Value> {
                 f.surface
             ));
         }
-        if let Some(art_ink) = &f.painted_first_run_art_ink {
-            let want = expected_art_ink(&f.surface, &f.ink);
-            if art_ink != &want {
-                issues.push(format!(
-                    "first_run_art_ink={art_ink} != expected={want} (surface={})",
-                    f.surface
-                ));
-            }
+        if let Some(art_ink) = &f.painted_first_run_art_ink
+            && art_ink != &f.ink
+        {
+            issues.push(format!(
+                "first_run_art_ink={art_ink} != ink={} (surface={})",
+                f.ink, f.surface
+            ));
         }
         if let Some(tbg) = &f.painted_terminal_bg
             && tbg != &f.surface
@@ -1452,7 +1434,7 @@ fn frame_theme_consistency(
     let empty_sandbox = Sandbox::new();
     let empty_server = io.handle().block_on(Server::start(&empty_sandbox));
     let mut first_run = Shell::open_with(io, &empty_sandbox, "proxy-fr", None);
-    let _ = first_run.wait(Duration::from_secs(10), |d| painted(d, "firstrun:art"));
+    let _ = first_run.wait(Duration::from_secs(10), |d| painted(d, "firstrun-page-art"));
     let fr_art_ready = {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {

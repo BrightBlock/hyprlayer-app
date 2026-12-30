@@ -248,7 +248,7 @@ impl AgentLibrary {
         });
         let save = (!managed).then(|| {
             Btn::new("agent-save", "Save")
-                .primary()
+                .accent()
                 .busy(self.saving)
                 .disabled(!can_save)
                 .render(cx.listener(|this, _, _, cx| this.save(cx)), cx)

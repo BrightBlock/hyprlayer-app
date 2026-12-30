@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{AppContext as _, Entity};
 use hyprlayer_client::hosts::{Host, Target};
@@ -57,7 +57,7 @@ fn bytes(path: &Path) -> Option<Vec<u8>> {
 fn wizard(shell: &Shell) -> Option<Entity<Onboarding>> {
     shell.cx.read(|cx| match &shell.desktop.read(cx).setup {
         Setup::Shown(w, _) => Some(w.clone()),
-        Setup::Hidden => None,
+        Setup::Opening { .. } | Setup::Hidden => None,
     })
 }
 
@@ -295,6 +295,7 @@ impl StandInSetupCli {
              fi\n\
              case \"$1 $2\" in\n\
                'ai status')\n\
+                 if [ -f '{dir}/slow-status' ]; then sleep $(cat '{dir}/slow-status'); fi\n\
                  if [ -f '{dir}/fail-status' ]; then\n\
                    echo 'corrupt agent manifest' >&2\n\
                    exit 1\n\
@@ -305,6 +306,7 @@ impl StandInSetupCli {
                  fi\n\
                  ;;\n\
                'ai reinstall')\n\
+                 if [ -f '{dir}/slow-link' ]; then sleep 1; fi\n\
                  if [ -f '{dir}/fail-link' ]; then\n\
                    echo 'download failed' >&2\n\
                    exit 1\n\
@@ -429,7 +431,10 @@ fn gpui_onboarding() {
 
     #[cfg(feature = "render-capture")]
     if let Ok(mode) = std::env::var("HYPRLAYER_CAPTURE_ONBOARDING")
-        && matches!(mode.as_str(), "only" | "lead" | "changed" | "phase5")
+        && matches!(
+            mode.as_str(),
+            "only" | "lead" | "changed" | "phase5" | "blanks" | "frames" | "launches"
+        )
     {
         capture::run(&io, mode.as_str());
         return;
@@ -1461,7 +1466,21 @@ fn gpui_onboarding() {
 
         let srv11 = io.handle().block_on(Server::start(&s11));
         let client11 = srv11.client();
+        let slow_status = standin.state_dir.join("slow-status");
+        std::fs::write(&slow_status, "1").expect("arm slow-status");
         let mut sh11 = Shell::open_fresh(&io, &s11);
+        let home_first = std::cell::Cell::new(false);
+        let (opened, first) = sh11.wait(SETTLE, |d| {
+            home_first.set(home_first.get() || painted(d, "firstrun"));
+            painted(d, "setup")
+        });
+        let loading = setup(&first)["state"]["loading"].clone();
+        j.guard(
+            "setup is the first page a new profile sees, with its checks done, however long they take",
+            opened && !home_first.get() && loading == json!(false),
+            json!({ "homeFirst": home_first.get(), "loading": loading }),
+        );
+        std::fs::remove_file(&slow_status).expect("clear slow-status");
         let (git_opens, _) = sh11.wait(SETTLE, |d| {
             step(d) == 1 && setup(d)["state"]["git"]["state"] == json!("Missing")
         });
@@ -2014,6 +2033,44 @@ fn gpui_onboarding() {
         drop(srv14);
     }
 
+    j.step(
+        "Library clicked while setup is still opening stays, and Home keeps the way back to setup",
+    );
+    {
+        let s18 = Sandbox::new();
+        std::fs::remove_file(s18.cli_config()).expect("remove CLI config");
+        s18.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+        let standin = StandInSetupCli::stage(&s18, "1.6.6");
+        standin.write_status("status", &[], json!([]));
+        std::fs::write(standin.state_dir.join("slow-link"), "1").expect("arm slow-link");
+        set_override_in_settings(&s18, "hyprlayer", &standin.bin);
+        let srv18 = io.handle().block_on(Server::start(&s18));
+        let mut sh18 = Shell::open_fresh(&io, &s18);
+        let linking = || {
+            standin
+                .calls()
+                .iter()
+                .any(|call| call.starts_with("ai reinstall"))
+        };
+        let deadline = Instant::now() + SETTLE;
+        while !linking() && Instant::now() < deadline {
+            sh18.dump();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let opening = linking() && !painted(&sh18.dump(), "setup");
+        sh18.click("rail-library");
+        let (pulled_back, _) = sh18.wait(Duration::from_secs(3), |d| painted(d, "setup"));
+        sh18.click("rail-home");
+        let (way_back, _) = sh18.wait(SETTLE, |d| painted(d, "firstrun:finish-setup"));
+        j.guard(
+            "setup does not open over the Library, and Home offers to finish it",
+            opening && !pulled_back && way_back,
+            json!({ "opening": opening, "pulledBack": pulled_back, "wayBack": way_back }),
+        );
+        sh18.quit();
+        drop(srv18);
+    }
+
     j.step("CLI 1.6.6 update offer: optional leaves Next on beside conflicts, required holds Next, and updating upgrades the CLI");
     {
         let mut s15 = Sandbox::new();
@@ -2494,8 +2551,36 @@ mod capture {
 
     impl HeadlessShell {
         fn open(io: &Io, sandbox: &Sandbox, proxy_name: &str, width: f32, height: f32) -> Self {
+            Self::open_hiding(io, sandbox, proxy_name, width, height, &[], None)
+        }
+
+        fn open_hiding(
+            io: &Io,
+            sandbox: &Sandbox,
+            proxy_name: &str,
+            width: f32,
+            height: f32,
+            hidden: &[&str],
+            omarchy: Option<PathBuf>,
+        ) -> Self {
+            let hide = |proxy: &Proxy| proxy.hide_features(hidden);
+            let sh = Self::launch(io, sandbox, proxy_name, width, height, hide, omarchy);
+            sh.cx.run_until_parked();
+            sh
+        }
+
+        fn launch(
+            io: &Io,
+            sandbox: &Sandbox,
+            proxy_name: &str,
+            width: f32,
+            height: f32,
+            link: impl FnOnce(&Proxy),
+            omarchy: Option<PathBuf>,
+        ) -> Self {
             let proxy_dir = sandbox.root.join(proxy_name);
             let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
+            link(&proxy);
             let dir = sandbox.root.join(format!("capture-{proxy_name}"));
             let paths = AppPaths {
                 config: dir.join("config"),
@@ -2504,6 +2589,7 @@ mod capture {
             };
             let config = Config {
                 setup_gate: true,
+                omarchy,
                 ..Config::new(
                     "ai.brightblock.hyprlayer.e2e".into(),
                     paths,
@@ -2528,7 +2614,6 @@ mod capture {
                 })
                 .expect("open headless window");
             cx.simulate_window_scale_factor_change(window.into(), 2.0);
-            cx.run_until_parked();
             Self {
                 cx,
                 window,
@@ -2594,6 +2679,202 @@ mod capture {
             });
             self.cx.run_until_parked();
             self.dump();
+        }
+
+        fn save_theme(&mut self, out: &Path, theme: &str) {
+            self.save(out, &format!("theme-{theme}-train"));
+            self.click("setup-back");
+            self.wait(SETTLE, |d| step(d) == 2 && painted(d, "setup-next"));
+            self.save(out, &format!("theme-{theme}-tracks"));
+        }
+
+        fn save_blank(&mut self, out: &Path, name: &str, (w, h): (f32, f32)) {
+            use hyprlayer_desktop::appearance::TextSize;
+            self.save_pair(out, &format!("{name}-{w}"));
+            if h > 620.0 {
+                return;
+            }
+            let nav = self
+                .cx
+                .read_entity(&self.desktop, |d, _| d.navigation.clone());
+            for (size, picture) in [
+                (TextSize::Larger, Some("larger-text")),
+                (TextSize::Default, None),
+            ] {
+                self.cx
+                    .update_entity(&nav, |n, cx| n.set_appearance(|a| a.text_size = size, cx));
+                self.cx.run_until_parked();
+                self.dump();
+                if let Some(picture) = picture {
+                    self.save(out, &format!("{name}-{w}-{picture}"));
+                }
+            }
+        }
+
+        fn pixels(&mut self) -> image::RgbaImage {
+            self.cx
+                .capture_screenshot(self.window.into())
+                .expect("render offscreen screenshot")
+        }
+
+        fn frames(&mut self, out: &Path, name: &str, change: impl FnOnce(&mut Self)) {
+            const QUIET: Duration = Duration::from_millis(700);
+            let mut last = self.pixels();
+            let mut frames = 0;
+            change(self);
+            let mut changed = Instant::now();
+            let mut clock = Instant::now();
+            loop {
+                self.cx.advance_clock(clock.elapsed());
+                clock = Instant::now();
+                let now = self.pixels();
+                if now != last {
+                    save_png(&now, &out.join(format!("{name}-{frames}.png")));
+                    frames += 1;
+                    last = now;
+                    changed = Instant::now();
+                }
+                if !self.cx.background_executor().tick() {
+                    if changed.elapsed() > QUIET {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            eprintln!("-- {name}: {frames} frame(s)");
+        }
+
+        fn page(&mut self) -> &'static str {
+            let mut shown = |id: &str| self.cx.update(|cx| Tracker::find(cx, id)).is_some();
+            match () {
+                _ if shown("setup") => "setup",
+                _ if shown("firstrun") => "first run",
+                _ if shown("dashboard:greeting") => "Home",
+                _ if shown("library") || shown("library-blank-page-art") => "Library",
+                _ => "waiting",
+            }
+        }
+
+        fn pages(
+            &mut self,
+            out: &Path,
+            name: &str,
+            started: Instant,
+            (until, press): (Duration, Option<(Duration, &str)>),
+        ) {
+            let mut press = press;
+            let mut clock = Duration::ZERO;
+            let mut last = ("", image::RgbaImage::new(0, 0));
+            let mut frames = 0;
+            while started.elapsed() < until {
+                let now = started.elapsed();
+                self.cx.advance_clock(now - clock);
+                clock = now;
+                if let Some((_, id)) = press.take_if(|(at, _)| now >= *at) {
+                    self.press(id);
+                    eprintln!("-- {name}: pressed {id} at {} ms", now.as_millis());
+                }
+                let (page, pixels) = (self.page(), self.pixels());
+                if pixels != last.1 {
+                    if page != last.0 || page == "waiting" && frames < 40 {
+                        let at = started.elapsed().as_millis();
+                        eprintln!("-- {name}: {page} at {at} ms");
+                        save_png(&pixels, &out.join(format!("{name}-{at:05}.png")));
+                        frames += 1;
+                    }
+                    last = (page, pixels);
+                }
+                while self.cx.background_executor().tick() {}
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        fn press(&mut self, id: &str) {
+            let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                drive::press_id(window, id, MouseButton::Left, cx)
+            });
+        }
+
+        fn restyle(&mut self, change: impl FnOnce(&mut hyprlayer_desktop::appearance::Appearance)) {
+            let nav = self
+                .cx
+                .read_entity(&self.desktop, |d, _| d.navigation.clone());
+            self.cx
+                .update_entity(&nav, |n, cx| n.set_appearance(change, cx));
+        }
+
+        fn resize(&mut self, w: f32, h: f32) {
+            let _ = self.cx.update_window(self.window.into(), |_, window, _| {
+                window.resize(size(px(w), px(h)))
+            });
+            self.cx
+                .simulate_window_scale_factor_change(self.window.into(), 2.0);
+        }
+
+        fn save_scrolled_to(&mut self, out: &Path, page: &str, button: &str, name: &str) {
+            use gpui::{PlatformInput, ScrollDelta, ScrollEvent};
+            let find = |sh: &mut Self, id: &str| {
+                sh.cx
+                    .update(|cx| Tracker::find(cx, id))
+                    .unwrap_or_else(|| panic!("{id} is painted"))
+            };
+            self.dump();
+            let pane = find(self, &format!("{page}-art"));
+            let wheel = PlatformInput::Scroll(ScrollEvent {
+                position: pane.center(),
+                delta: ScrollDelta::Pixels(gpui::point(px(0.0), px(-4000.0))),
+                ..Default::default()
+            });
+            let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_event(wheel, cx)
+            });
+            self.dump();
+            let shown = find(self, button);
+            assert!(
+                pane.top() <= shown.top() && shown.bottom() <= pane.bottom(),
+                "{button} at {shown:?} scrolls into {pane:?}"
+            );
+            self.save(out, name);
+        }
+
+        fn drag_sidebar(&mut self, by: f32) {
+            use gpui::{Modifiers, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+            self.dump();
+            let from = self
+                .cx
+                .update(|cx| Tracker::find(cx, "sidebar-resize"))
+                .expect("sidebar handle")
+                .center();
+            let at = |x: f32| gpui::point(from.x + px(x), from.y);
+            let held = |x: f32| {
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: at(x),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::default(),
+                })
+            };
+            for event in [
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: from,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                held(4.0),
+                held(by),
+                held(by),
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: at(by),
+                    click_count: 1,
+                    ..Default::default()
+                }),
+            ] {
+                let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                    window.dispatch_event(event, cx)
+                });
+                self.dump();
+            }
         }
 
         fn assert_layout_fits(&mut self, label: &str, check_footer_vertical: bool) {
@@ -2688,7 +2969,367 @@ mod capture {
         }
     }
 
+    const BLANK_SIZES: [(f32, f32); 3] = [(1180.0, 620.0), (1440.0, 900.0), (1920.0, 1080.0)];
+
+    fn go(sh: &mut HeadlessShell, route: hyprlayer_desktop::navigation::Route) {
+        let nav = sh.cx.read_entity(&sh.desktop, |d, _| d.navigation.clone());
+        sh.cx.update_entity(&nav, |n, cx| n.go(route, cx));
+    }
+
+    fn blank_setup(io: &Io, out: &Path) {
+        let sb = Sandbox::new();
+        std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
+        sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+        let cli = StandInSetupCli::stage(&sb, "1.6.6");
+        cli.write_status(
+            "status",
+            &["claude", "codex", "opencode", "antigravity"],
+            json!([]),
+        );
+        set_override_in_settings(&sb, "hyprlayer", &cli.bin);
+        set_lead_harness_in_settings(&sb, Some("claude"));
+        let _srv = io.handle().block_on(Server::start(&sb));
+        for (w, h) in BLANK_SIZES {
+            let mut sh = HeadlessShell::open(io, &sb, &format!("b-{w}"), w, h);
+            sh.wait(SETTLE, |d| {
+                step(d) == 3 && setup(d)["state"]["user"] != json!("")
+            });
+            sh.save_blank(out, "setup-3-thoughts", (w, h));
+            sh.click("setup-back");
+            sh.wait(SETTLE, |d| step(d) == 2 && painted(d, "setup-next"));
+            sh.save_blank(out, "setup-2-lead", (w, h));
+            sh.click("setup-back");
+            sh.wait(SETTLE, |d| step(d) == 1 && painted(d, "setup-next"));
+            sh.save_blank(out, "setup-1-clis", (w, h));
+            if h == 620.0 {
+                sh.set_zoom(4);
+                sh.save_pair(out, "setup-1-clis-1180-most-zoom");
+                sh.set_zoom(0);
+            }
+            sh.click("setup-exit");
+            sh.wait(SETTLE, |d| {
+                d["setup"].is_null() && painted(d, "firstrun:finish-setup")
+            });
+            sh.save_blank(out, "home-first-run", (w, h));
+            if h == 620.0 {
+                sh.set_zoom(4);
+                sh.save_pair(out, "home-first-run-1180-most-zoom");
+                sh.save_scrolled_to(
+                    out,
+                    "firstrun-page",
+                    "firstrun:finish-setup",
+                    "home-first-run-1180-most-zoom-scrolled",
+                );
+            }
+            drop(sh);
+            let mut sh = HeadlessShell::open_hiding(
+                io,
+                &sb,
+                &format!("bo-{w}"),
+                w,
+                h,
+                &["setup_status"],
+                None,
+            );
+            sh.wait(SETTLE, |d| painted(d, "setup-update-server"));
+            sh.save_blank(out, "setup-0-update-server", (w, h));
+        }
+        for mode in [
+            ThemeMode::Claude,
+            ThemeMode::Cobalt,
+            ThemeMode::Matrix,
+            ThemeMode::Solarized,
+        ] {
+            let mut sh = HeadlessShell::open(io, &sb, &format!("b-{mode:?}"), 1440.0, 900.0);
+            sh.wait(SETTLE, |d| step(d) == 3);
+            sh.set_theme(mode);
+            sh.save_theme(out, &format!("{mode:?}"));
+        }
+        for (i, name) in [
+            "white",
+            "vantablack",
+            "solitude",
+            "tokyo-night",
+            "catppuccin-latte",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = sb.root.join(format!("omarchy-{name}"));
+            std::fs::create_dir_all(dir.join("theme")).expect("stage the Omarchy dir");
+            std::fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("fixtures/omarchy")
+                    .join(name)
+                    .join("colors.toml"),
+                dir.join("theme/colors.toml"),
+            )
+            .expect("copy the palette");
+            std::fs::write(dir.join("theme.name"), name).expect("name the theme");
+            let mut sh = HeadlessShell::open_hiding(
+                io,
+                &sb,
+                &format!("b-{i}"),
+                1440.0,
+                900.0,
+                &[],
+                Some(dir),
+            );
+            sh.wait(SETTLE, |d| step(d) == 3);
+            sh.save_theme(out, &format!("omarchy-{name}"));
+        }
+    }
+
+    fn blank_frames(io: &Io, out: &Path) {
+        use hyprlayer_desktop::appearance::TextSize;
+        use hyprlayer_desktop::navigation::Route;
+        let sb = Sandbox::new();
+        std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
+        sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+        let cli = StandInSetupCli::stage(&sb, "1.6.6");
+        cli.write_status(
+            "status",
+            &["claude", "codex", "opencode", "antigravity"],
+            json!([]),
+        );
+        set_override_in_settings(&sb, "hyprlayer", &cli.bin);
+        set_lead_harness_in_settings(&sb, Some("claude"));
+        let srv = io.handle().block_on(Server::start(&sb));
+        let mut sh = HeadlessShell::launch(io, &sb, "f", 1440.0, 900.0, |_| (), None);
+        sh.frames(out, "01-launch", |_| ());
+        sh.wait(SETTLE, |d| step(d) == 3);
+        sh.set_theme(ThemeMode::Dark);
+        for (name, id) in [
+            ("02-back-to-lead", "setup-back"),
+            ("03-back-to-clis", "setup-back"),
+            ("04-next", "setup-next"),
+            ("05-back-again", "setup-back"),
+        ] {
+            sh.frames(out, name, |sh| sh.press(id));
+        }
+        for (name, mode) in [
+            ("06-dark-to-light", ThemeMode::Light),
+            ("07-light-to-cobalt", ThemeMode::Cobalt),
+            ("08-cobalt-to-dark", ThemeMode::Dark),
+        ] {
+            sh.frames(out, name, |sh| sh.restyle(|a| a.set_theme(mode)));
+        }
+        for (i, w) in [1430.0, 1300.0, 1180.0, 1440.0].into_iter().enumerate() {
+            sh.frames(out, &format!("09-resize-{i}-{w}"), |sh| sh.resize(w, 900.0));
+        }
+        sh.frames(out, "10-zoom-in", |sh| sh.restyle(|a| a.zoom = 1));
+        sh.frames(out, "11-zoom-out", |sh| sh.restyle(|a| a.zoom = 0));
+        sh.frames(out, "12-larger-text", |sh| {
+            sh.restyle(|a| a.text_size = TextSize::Larger)
+        });
+        sh.frames(out, "13-default-text", |sh| {
+            sh.restyle(|a| a.text_size = TextSize::Default)
+        });
+        sh.frames(out, "14-exit-to-home", |sh| sh.press("setup-exit"));
+        sh.frames(out, "15-home-to-setup", |sh| {
+            sh.press("firstrun:finish-setup")
+        });
+        sh.frames(out, "16-exit-to-home-again", |sh| sh.press("setup-exit"));
+        drop(sh);
+        drop(srv);
+
+        let sb = Sandbox::new();
+        std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
+        let cli = StandInSetupCli::stage(&sb, "1.6.6");
+        cli.write_status("status", &["claude"], json!([]));
+        set_override_in_settings(&sb, "hyprlayer", &cli.bin);
+        let srv = io.handle().block_on(Server::start(&sb));
+        let mut sh = HeadlessShell::launch(io, &sb, "h", 1440.0, 900.0, |_| (), None);
+        sh.frames(out, "17-launch-at-clis", |_| ());
+        drop(sh);
+        drop(srv);
+
+        let sb = Sandbox::new();
+        sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+        let repo = sb.fixture_repo("demo", &[("README.md", "# demo\n")]);
+        let srv = io.handle().block_on(Server::start(&sb));
+        let client = srv.client();
+        let mut j = Journey::new("capture-blank-frames", &sb);
+        let project = io
+            .handle()
+            .block_on(onboard_and_import(&mut j, &client, &sb, &repo));
+        let mut sh = HeadlessShell::launch(io, &sb, "g", 1440.0, 900.0, |_| (), None);
+        sh.frames(out, "19-launch-home", |_| ());
+        sh.wait(SETTLE, |d| painted(d, "rail-library"));
+        sh.set_theme(ThemeMode::Dark);
+        sh.frames(out, "20-home-to-library", |sh| go(sh, Route::Library));
+        sh.frames(out, "21-library-to-board", |sh| {
+            go(sh, Route::project(&project))
+        });
+        sh.frames(out, "22-board-to-library", |sh| go(sh, Route::Library));
+        sh.frames(out, "23-library-to-board-again", |sh| {
+            go(sh, Route::project(&project))
+        });
+        sh.frames(out, "24-board-dark-to-light", |sh| {
+            sh.restyle(|a| a.set_theme(ThemeMode::Light))
+        });
+        sh.frames(out, "25-sidebar-drag", |sh| sh.drag_sidebar(40.0));
+        sh.frames(out, "26-board-resize", |sh| sh.resize(1600.0, 900.0));
+    }
+
+    fn launches(io: &Io, out: &Path) {
+        const STUCK: &str = "20";
+        for (name, status, press, until) in [
+            ("fresh-0s", "0", None, 3),
+            ("fresh-0.3s", "0.3", None, 3),
+            ("fresh-1s", "1", None, 4),
+            ("fresh-5s", "5", None, 13),
+            ("fresh-never", STUCK, None, 14),
+            ("library-at-0.9s", "2", Some(900), 7),
+            ("library-at-2.5s", "2", Some(2500), 7),
+        ] {
+            let sb = Sandbox::new();
+            std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
+            sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+            let cli = StandInSetupCli::stage(&sb, "1.6.6");
+            cli.write_status(
+                "status",
+                &["claude", "codex", "opencode", "antigravity"],
+                json!([]),
+            );
+            std::fs::write(cli.state_dir.join("slow-status"), status).expect("slow the status");
+            set_override_in_settings(&sb, "hyprlayer", &cli.bin);
+            let _srv = io.handle().block_on(Server::start(&sb));
+            let started = Instant::now();
+            let mut sh = HeadlessShell::launch(io, &sb, "l", 1180.0, 720.0, |_| (), None);
+            let press = press.map(|at| (Duration::from_millis(at), "rail-library"));
+            sh.pages(out, name, started, (Duration::from_secs(until), press));
+            let checks = cli
+                .calls()
+                .iter()
+                .filter(|c| c.starts_with("ai status"))
+                .count();
+            eprintln!("-- {name}: {checks} status check(s)");
+        }
+        for (name, down) in [("existing", false), ("server-down", true)] {
+            let sb = Sandbox::new();
+            sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+            let repo = sb.fixture_repo("demo", &[("README.md", "# demo\n")]);
+            let srv = io.handle().block_on(Server::start(&sb));
+            let client = srv.client();
+            let mut j = Journey::new("capture-launches", &sb);
+            io.handle()
+                .block_on(onboard_and_import(&mut j, &client, &sb, &repo));
+            let started = Instant::now();
+            let cut = |proxy: &Proxy| proxy.cut(down);
+            let mut sh = HeadlessShell::launch(io, &sb, "l", 1180.0, 720.0, cut, None);
+            sh.pages(out, name, started, (Duration::from_secs(5), None));
+        }
+    }
+
+    fn blank_pages(io: &Io, out: &Path) {
+        use hyprlayer_desktop::navigation::Route;
+        let sb = Sandbox::new();
+        sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+        let repo = sb.fixture_repo("demo", &[("README.md", "# demo\n")]);
+        let folder = sb.root.join("notes-folder");
+        std::fs::create_dir_all(&folder).expect("create the folder project");
+        let srv = io.handle().block_on(Server::start(&sb));
+        let client = srv.client();
+        let mut j = Journey::new("capture-blank-pages", &sb);
+        let project = io
+            .handle()
+            .block_on(onboard_and_import(&mut j, &client, &sb, &repo));
+        let folder = folder.display().to_string();
+        let mut sh = HeadlessShell::open(io, &sb, "b-imp", 1440.0, 900.0);
+        sh.wait(SETTLE, |d| painted(d, "rail-library"));
+        let nav = sh.cx.read_entity(&sh.desktop, |d, _| d.navigation.clone());
+        let picked = folder.clone();
+        let window = sh.window;
+        let _ = sh.cx.update_window(window.into(), |_, window, cx| {
+            nav.update(cx, |n, cx| n.import_project(picked, window, cx))
+        });
+        sh.wait(SETTLE, |d| painted(d, "board-blank-new"));
+        for (name, user) in [
+            ("accents", "Zoë Müller-Łukasz"),
+            ("cyrillic", "Екатерина"),
+            ("chinese", "王小明"),
+            ("long", "Maximiliana Konstantinopoulos-Featherstonehaugh"),
+            ("short", "Ada"),
+        ] {
+            let mut config: Value =
+                serde_json::from_slice(&std::fs::read(sb.cli_config()).expect("read CLI config"))
+                    .expect("CLI config JSON");
+            config["thoughts"]["user"] = json!(user);
+            std::fs::write(
+                sb.cli_config(),
+                serde_json::to_vec_pretty(&config).expect("CLI config bytes"),
+            )
+            .expect("write CLI config");
+            go(&mut sh, Route::Home);
+            sh.wait(SETTLE, |d| {
+                d["shell"]["dashboard"]["home"]["greeting"]
+                    .as_str()
+                    .is_some_and(|g| g.ends_with(user))
+            });
+            sh.save_pair(out, &format!("home-greeting-{name}-1440"));
+            if name == "long" {
+                sh.resize(1180.0, 620.0);
+                sh.save_pair(out, "home-greeting-long-1180");
+                sh.restyle(|a| a.text_size = hyprlayer_desktop::appearance::TextSize::Larger);
+                sh.save_pair(out, "home-greeting-long-1180-larger-text");
+                sh.restyle(|a| a.text_size = hyprlayer_desktop::appearance::TextSize::Default);
+                sh.resize(1440.0, 900.0);
+            }
+        }
+        drop(sh);
+        for (w, h) in BLANK_SIZES {
+            let mut sh = HeadlessShell::open(io, &sb, &format!("b-{w}"), w, h);
+            sh.wait(SETTLE, |d| painted(d, "rail-library"));
+            for (name, path) in [("worktree", &project), ("folder", &folder)] {
+                go(&mut sh, Route::project(path));
+                sh.wait(SETTLE, |d| {
+                    d["shell"]["route"]["project"] == json!(path) && painted(d, "board-blank-new")
+                });
+                sh.save_blank(out, &format!("board-{name}"), (w, h));
+            }
+            go(&mut sh, Route::Library);
+            sh.wait(SETTLE, |d| painted(d, "library-blank-new"));
+            sh.save_blank(out, "library", (w, h));
+            if h == 620.0 {
+                sh.set_zoom(4);
+                sh.save_pair(out, "library-1180-most-zoom");
+                sh.set_zoom(0);
+                go(&mut sh, Route::project(&project));
+                sh.wait(SETTLE, |d| painted(d, "board-blank-new"));
+                sh.drag_sidebar(104.0);
+                sh.save_pair(out, "board-worktree-1180-narrow-pane");
+                sh.set_zoom(4);
+                sh.save_pair(out, "board-worktree-1180-most-zoom");
+                sh.save_scrolled_to(
+                    out,
+                    "board-blank-page",
+                    "board-blank-new",
+                    "board-worktree-1180-most-zoom-scrolled",
+                );
+            }
+        }
+    }
+
     pub fn run(io: &Io, mode: &str) {
+        if mode == "blanks" {
+            let out =
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/e2e/blank-screens");
+            blank_setup(io, &out);
+            blank_pages(io, &out);
+            return;
+        }
+        if mode == "launches" {
+            let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/e2e/launches");
+            launches(io, &out);
+            return;
+        }
+        if mode == "frames" {
+            let out =
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/e2e/blank-frames");
+            blank_frames(io, &out);
+            return;
+        }
         let lead_only = mode == "lead";
         let changed_only = mode == "changed";
         let phase5_only = mode == "phase5";

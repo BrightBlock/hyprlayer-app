@@ -573,15 +573,16 @@ impl PlanView {
         };
         // `size="sm"` with `h-[26px]`.
         let el = button("plan-approve", label, Variant::Primary, Ground::Panel, cx)
+            .no_tab_stop()
             .h(zpx(26.0))
             .px(zpx(8.0))
             .typed(Type::UiSm)
             .font_weight(FontWeight::SEMIBOLD);
         let el = match blocked {
             Some(reason) => el
-                .opacity(0.5)
+                .inert(true, cx)
                 .tooltip(move |window, cx| Tooltip::new(reason).build(window, cx)),
-            None if busy => el.opacity(0.7),
+            None if busy => el.inert(true, cx),
             None => el.on_click(cx.listener(|this, _, _, cx| this.approve(cx))),
         };
         Some(track::tracked("plan-approve", el).into_any_element())

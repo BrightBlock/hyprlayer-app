@@ -347,7 +347,7 @@ impl Onboarding {
                             .id(SharedString::from(key))
                             .relative()
                             .flex_1()
-                            .min_w(zpx(176.0))
+                            .min_w(Type::Body.size() * 13.5)
                             .h(zpx(44.0))
                             .px(zpx(12.0))
                             .flex()
@@ -484,7 +484,7 @@ impl Onboarding {
             ))
             .child(tracked(
                 "setup-submit",
-                cta("setup-submit", can_submit, t)
+                cta("setup-submit", can_submit, cx)
                     .when(can_submit, |el| {
                         el.on_click(cx.listener(|this, _, _, cx| this.set_up(cx)))
                     })

@@ -238,6 +238,14 @@
       "guards": [
         {
           "evidence": {
+            "homeFirst": false,
+            "loading": false
+          },
+          "guard": "setup is the first page a new profile sees, with its checks done, however long they take",
+          "ok": true
+        },
+        {
+          "evidence": {
             "conflictClosed": true,
             "corruptClosed": true,
             "corruptOpensThoughts": true,
@@ -311,6 +319,20 @@
         }
       ],
       "step": "remote server setup names the server and uses the server browser for Locate and Browse"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "opening": true,
+            "pulledBack": false,
+            "wayBack": true
+          },
+          "guard": "setup does not open over the Library, and Home offers to finish it",
+          "ok": true
+        }
+      ],
+      "step": "Library clicked while setup is still opening stays, and Home keeps the way back to setup"
     },
     {
       "guards": [

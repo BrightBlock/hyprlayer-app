@@ -3,6 +3,7 @@
 pub mod action_button;
 pub mod art;
 pub mod badge;
+pub mod blank;
 pub mod brand;
 pub mod button;
 pub mod card;
@@ -36,6 +37,7 @@ pub mod rows;
 pub mod scale;
 pub mod segmented;
 pub mod select;
+pub mod slanted;
 pub mod splitter;
 pub mod switch;
 pub mod terminal;

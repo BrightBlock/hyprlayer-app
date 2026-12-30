@@ -164,6 +164,10 @@ impl Connection {
         &self.status
     }
 
+    pub fn starting(&self) -> bool {
+        matches!(self.status, Status::Connecting) && self.transient_drops == 0
+    }
+
     pub fn client(&self) -> Option<Arc<RpcClient>> {
         self.client.clone()
     }

@@ -547,6 +547,7 @@ impl ServersPage {
                         .child(
                             Button::new("server-save", "Save", Variant::Primary)
                                 .small(true)
+                                .square()
                                 .enabled(problem.is_none() && !saving)
                                 .render(Some(save), cx),
                         )

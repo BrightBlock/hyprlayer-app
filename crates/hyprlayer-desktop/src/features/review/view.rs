@@ -941,7 +941,6 @@ impl ReviewTab {
                 .child(diff.clone())
                 .into_any_element(),
         };
-        let hover = t.accent_hover;
         let footer = tracked("review-pane-footer", div().relative())
             .h(zpx(48.))
             .flex_none()
@@ -964,7 +963,7 @@ impl ReviewTab {
                     web_button(
                         "review-next",
                         format!("Mark viewed, next: {}", basename(&next.path)),
-                        Look::Primary,
+                        Look::Accent,
                         Scale::Md,
                         cx,
                     )
@@ -972,9 +971,6 @@ impl ReviewTab {
                     .flex_shrink_1()
                     .min_w_0()
                     .truncate()
-                    .tab_index(0)
-                    .focus_visible(move |s| s.bg(hover))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(act(weak, |tab, _, cx| {
                         tab.viewed_next(cx);
                     })),

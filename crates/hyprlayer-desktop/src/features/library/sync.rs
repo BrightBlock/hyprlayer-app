@@ -506,7 +506,7 @@ fn failure_card(sync: &Entity<ThoughtsSync>, id: &str, cx: &App) -> Option<AnyEl
     let retry_id = SharedString::from(format!("{id}-retry"));
     let retry = tracked(
         retry_id.clone(),
-        button::button(retry_id, "Retry sync", Variant::Primary, Ground::Panel, cx).on_click(
+        button::button(retry_id, "Retry sync", Variant::Accent, Ground::Panel, cx).on_click(
             move |_, _, cx| {
                 let _ = run.update(cx, |s, cx| s.sync_now(cx));
             },
@@ -710,7 +710,7 @@ pub(crate) fn rail_card(
             button::button(
                 "rail-library-sync-now",
                 label,
-                Variant::Primary,
+                Variant::Accent,
                 Ground::Panel,
                 cx,
             )

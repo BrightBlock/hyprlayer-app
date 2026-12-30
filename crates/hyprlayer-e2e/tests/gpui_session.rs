@@ -312,6 +312,25 @@ impl Run {
         handled
     }
 
+    fn key_press(&mut self, keystroke: &'static str) {
+        let key = Keystroke::parse(keystroke).expect("a keystroke");
+        let _ = self.window.update(&mut self.cx, |_, window, cx| {
+            let _ = window.dispatch_event(
+                PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: key.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+            let _ = window.dispatch_event(
+                PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: key }),
+                cx,
+            );
+        });
+        self.cx.run_until_parked();
+    }
+
     /// Clicks a tracked element once a frame has painted it.
     fn press(&mut self, id: &str) -> bool {
         self.draw();
@@ -1186,6 +1205,16 @@ fn gpui_session() {
                 .is_some_and(|q| q.len() == 1 && q[0]["text"] == "E2E_QUEUED"),
         json!({ "queued": dump["session"]["queued"].as_array().map(Vec::len) }),
     );
+    run.press("composer:input");
+    run.key_press("shift-tab");
+    run.key_press("enter");
+    run.draw();
+    let perm_held = !run.dump()["session"]["pendingPermission"].is_null();
+    j.guard(
+        "Shift+Tab then Enter from the composer does not approve the permission",
+        perm_held,
+        json!({ "pending": perm_held }),
+    );
     let allowed = run.press(&format!("permission:{request}:allow"));
     j.guard("the card's Allow once is clicked", allowed, json!({}));
     let answered = run.settle(&s1, at_rest);
@@ -1220,6 +1249,16 @@ fn gpui_session() {
         .as_array()
         .and_then(|o| o.iter().position(|o| o["label"] == "Yes"));
     let picked = yes.is_some_and(|i| run.press(&format!("question:{request}:option:{i}")));
+    run.press("composer:input");
+    run.key_press("shift-tab");
+    run.key_press("enter");
+    run.draw();
+    let question_held = !run.dump()["session"]["pendingQuestion"].is_null();
+    j.guard(
+        "Shift+Tab then Enter from the composer does not submit the question",
+        question_held,
+        json!({ "pending": question_held }),
+    );
     let submitted = picked && run.press(&format!("question:{request}:submit"));
     j.guard(
         "its Yes option and Submit are clicked",
