@@ -2102,7 +2102,9 @@ fn gpui_onboarding() {
 
         let srv15 = io.handle().block_on(Server::start(&s15));
         let mut sh15 = Shell::open_fresh(&io, &s15);
-        let (opened_s15, d_open) = sh15.wait(SETTLE, |d| step(d) == 1 || step(d) == 2);
+        let (opened_s15, d_open) = sh15.wait(SETTLE, |d| {
+            !setup(d)["done"].is_null() && (step(d) == 1 || step(d) == 2)
+        });
         if opened_s15 && step(&d_open) == 2 {
             sh15.wait(SETTLE, |d| painted(d, "setup-back"));
             sh15.click("setup-back");
@@ -2129,7 +2131,9 @@ fn gpui_onboarding() {
                 "\"version\":\"1.6.6\",\"required\":false",
             );
             let mut sh15 = sh15.reopen(&io, &s15);
-            let (opt_step, d_step) = sh15.wait(SETTLE, |d| step(d) == 1 || step(d) == 2);
+            let (opt_step, d_step) = sh15.wait(SETTLE, |d| {
+                !setup(d)["done"].is_null() && (step(d) == 1 || step(d) == 2)
+            });
             if opt_step && step(&d_step) == 2 {
                 sh15.wait(SETTLE, |d| painted(d, "setup-back"));
                 sh15.click("setup-back");

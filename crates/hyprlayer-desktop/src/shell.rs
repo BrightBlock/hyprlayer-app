@@ -53,6 +53,7 @@ pub fn init(cx: &mut App) {
         log::error!("could not register the embedded fonts: {e}");
     }
     gpui_component::init(cx);
+    hyprlayer_ui::select::init(cx);
     crate::idle::init(cx);
     cx.set_global(hyprlayer_ui::copy::Copier(std::rc::Rc::new(|text, cx| {
         crate::effects::run(crate::effects::Effect::Copy { text }, cx)
@@ -168,6 +169,8 @@ pub async fn open(
         window_bounds: Some(bounds),
         window_min_size: Some(min_size),
         app_id: Some(app_id(&config.identifier)),
+        #[cfg(target_os = "macos")]
+        show: false,
         #[cfg(target_os = "linux")]
         window_decorations: Some(gpui::WindowDecorations::Client),
         // The harness window is not focused; an inactive window would be held to 30 fps.
@@ -184,6 +187,9 @@ pub async fn open(
             cx.new(|cx| Root::new(view, window, cx))
         })
         .await?;
+    #[cfg(target_os = "macos")]
+    // WHY: showing after the first draw avoids an unpainted OS window frame before the saved theme installs.
+    let _ = cx.update(|cx| window.update(cx, |_, window, _| window.activate_window()));
     // `cx.quit()` runs quit observers but no destructors, so `kill_on_drop` never ends a relay.
     cx.update(|cx| {
         cx.on_app_quit(move |cx| {

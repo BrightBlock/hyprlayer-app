@@ -29,6 +29,41 @@ pub fn for_named(t: &Tokens) -> TerminalTheme {
     from_tokens(t, token(t.accent), true)
 }
 
+pub fn for_volt(t: &Tokens) -> TerminalTheme {
+    let lift = |c: Hsla| {
+        let (Rgb(r, g, b), Rgb(ir, ig, ib)) = (token(c), token(t.ink));
+        let near = |c: u8, ink: u8| (f32::from(c) * 0.75 + f32::from(ink) * 0.25).round() as u8;
+        Rgb(near(r, ir), near(g, ig), near(b, ib))
+    };
+    let [red, green, yellow, blue, magenta, cyan] =
+        [t.bad, t.ok, t.warn, t.accent, t.brand, t.info].map(|c| (token(c), lift(c)));
+    let light = t.is_light();
+    TerminalTheme {
+        foreground: token(t.ink),
+        background: token(t.surface),
+        cursor: token(t.accent),
+        ansi: [
+            token(if light { t.ink } else { t.edge }),
+            red.0,
+            green.0,
+            yellow.0,
+            blue.0,
+            magenta.0,
+            cyan.0,
+            token(if light { t.ink_dim } else { t.ink }),
+            token(t.ink_4),
+            red.1,
+            green.1,
+            yellow.1,
+            blue.1,
+            magenta.1,
+            cyan.1,
+            token(t.ink),
+        ],
+        dark: !light,
+    }
+}
+
 fn from_tokens(t: &Tokens, magenta: Rgb, dark: bool) -> TerminalTheme {
     TerminalTheme {
         foreground: token(t.ink),

@@ -320,13 +320,15 @@ impl ProjectSettings {
                         .items_center()
                         .justify_center()
                         .rounded(zpx(6.0))
+                        .border_1()
+                        .border_color(if on {
+                            t.accent
+                        } else {
+                            gpui::transparent_black()
+                        })
                         .bg(face::tile_fill(color))
                         .text_color(white())
-                        .when(on, |el| {
-                            el.border_2()
-                                .border_color(t.ink)
-                                .child(icon(Key::Check, Size::Xs))
-                        })
+                        .when(on, |el| el.child(icon(Key::Check, Size::Xs)))
                         .map(|el| match locked {
                             true => el.opacity(0.5),
                             false => el
@@ -358,7 +360,7 @@ impl ProjectSettings {
                     key.clone(),
                     icon_button(ElementId::Name(key), on, locked, cx)
                         .border_1()
-                        .border_color(if on { t.ink } else { t.edge })
+                        .border_color(if on { t.accent } else { t.edge })
                         .child(icon(face::glyph_key(glyph), Size::Md))
                         .when(!locked, |el| {
                             el.on_click(move |_, window, cx| pick(window, cx))

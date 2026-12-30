@@ -11,7 +11,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{Stages, mode, tokens};
+use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
@@ -21,14 +21,14 @@ use hyprlayer_ui::list_frame::editor_at_least;
 
 /// `PHASE_COLOR`'s stage colours per mode; any other folder gets the muted dot.
 pub fn folder_color(folder: &str, cx: &App) -> Hsla {
-    let stages = Stages::of(mode(cx));
+    let t = tokens(cx);
     match folder {
-        "Discover" => stages.research,
-        "Design" => stages.plan,
-        "Build" => stages.implement,
-        "Verify" => stages.validate,
-        "Deliver" => stages.commit,
-        _ => tokens(cx).ink_dim.opacity(0.55),
+        "Discover" => t.folder_stages.research,
+        "Design" => t.folder_stages.plan,
+        "Build" => t.folder_stages.implement,
+        "Verify" => t.folder_stages.validate,
+        "Deliver" => t.folder_stages.commit,
+        _ => t.ink_dim.opacity(0.55),
     }
 }
 

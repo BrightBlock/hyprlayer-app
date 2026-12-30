@@ -238,11 +238,12 @@ native widgets on all three platforms, and the pinned pair from crates.io compil
   display link and draws nothing on its own, and on Hyprland a locked session holds the window's
   frames while `visible` stays true. So every read (`ids`, `find`, `click`, `state`) draws one
   frame in place first, and `painted` is current; the screen shows it only once the window does.
-- Settings > Appearance offers eight theme modes. Until the user picks one, a
-  parsed Omarchy palette moves `system` to `omarchy` and an uninstall moves it back
-  (`refreshOmarchyTheme`); after a pick it stays. A palette that fails to parse keeps the last
-  one. The client polls `theme.name` and `theme/colors.toml` every 2 s on the io thread and
-  re-sends the terminal theme and `COLORFGBG` on a change. Only Linux honours `XDG_STATE_HOME`;
+- Settings > Appearance offers nine theme modes, defaulting to `volt` (including on Omarchy
+  desktops). `omarchy` stays in the theme list whenever Omarchy is detected or picked, follows
+  live palette reloads while chosen, and falls back to OS colours without losing the pick if
+  Omarchy is removed. A palette that fails to parse keeps the last one. The client polls
+  `theme.name` and `theme/colors.toml` every 2 s on the io thread and re-sends the terminal theme
+  and `COLORFGBG` when an active Omarchy theme changes. Only Linux honours `XDG_STATE_HOME`;
   macOS and Windows read `omarchy/current` under the config dir.
 - The theme, zoom, text size, fonts and terminal font size are machine-wide: `appearance` sits
   beside `hosts` in `native-client-state.json`. So does the Browser card's `browser`.

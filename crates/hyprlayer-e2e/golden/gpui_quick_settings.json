@@ -18,7 +18,7 @@
         },
         {
           "evidence": {
-            "appearance": "system",
+            "appearance": "volt",
             "autoUpdate": true,
             "links": [
               {
@@ -117,38 +117,89 @@
       "guards": [
         {
           "evidence": {
+            "initialUnpicked": true,
+            "sameClickKeepsUnpicked": true,
+            "sameEnterKeepsUnpicked": true,
+            "sameSpaceKeepsUnpicked": true
+          },
+          "guard": "picking the already-current theme leaves an unpicked user on the default without marking it chosen",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "backAuto": true,
+            "hiddenOnDark": true,
+            "keptLight": true,
+            "pinnedDark": true,
+            "pinnedLight": true,
             "themes": [
               {
                 "applied": true,
                 "choice": "light",
                 "explicit": true,
-                "segment": "light",
+                "listed": true,
                 "selected": "light",
-                "stillOpen": true
+                "stillOpen": true,
+                "voltToneShown": false
               },
               {
                 "applied": true,
                 "choice": "dark",
                 "explicit": true,
-                "segment": "dark",
+                "listed": true,
                 "selected": "dark",
-                "stillOpen": true
+                "stillOpen": true,
+                "voltToneShown": false
               },
               {
                 "applied": true,
                 "choice": "system",
                 "explicit": true,
-                "segment": "system",
+                "listed": true,
                 "selected": "system",
-                "stillOpen": true
+                "stillOpen": true,
+                "voltToneShown": false
+              },
+              {
+                "applied": true,
+                "choice": "volt",
+                "explicit": true,
+                "listed": true,
+                "selected": "volt",
+                "stillOpen": true,
+                "voltToneShown": true
               }
             ]
           },
-          "guard": "Light, Dark and Auto each apply, as an explicit pick, and the popover stays open",
+          "guard": "Light, Dark+, System and Volt each apply from the theme picker, and Volt's Auto/Light/Dark control shows only for Volt and survives switching away and back",
           "ok": true
         }
       ],
       "step": "Appearance switches the theme"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "escapedMenu": true,
+            "heldClosedIgnored": true,
+            "heldOpenIgnored": true,
+            "movedPastTrigger": true,
+            "openedDown": true,
+            "openedEnter": true,
+            "openedSpace": true,
+            "pickedArrows": true,
+            "pickedEnd": true,
+            "pickedHome": true,
+            "pickedSpace": true,
+            "refocusedAfterEscape": true,
+            "tabClosed": true
+          },
+          "guard": "Tab reaches the Theme dropdown; Enter, Space and Down open it on the current choice; Down/Up/End/Home move; Enter and Space pick; held Enter/Space repeats are ignored; Escape closes back to the trigger; Tab closes and moves on",
+          "ok": true
+        }
+      ],
+      "step": "Theme dropdown works from the keyboard"
     },
     {
       "guards": [

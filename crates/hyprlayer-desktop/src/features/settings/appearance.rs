@@ -3,13 +3,13 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Context, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement,
+    App, Context, ElementId, Entity, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    WeakEntity, Window, div,
+    StyledText, WeakEntity, Window, div,
 };
 use hyprlayer_core::omarchy::OmarchyTheme;
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::{Ground, Named, Tokens, rgb_hex, tokens};
+use hyprlayer_ui::theme::{Ground, Mode, Named, Tokens, rgb_hex, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
@@ -18,7 +18,7 @@ use super::ui::{self, pick};
 use super::{Ctx, Tab};
 use crate::appearance::{
     Appearance, MonoFont, SansFont, TERMINAL_FONT_DEFAULT, TERMINAL_FONT_MAX, TERMINAL_FONT_MIN,
-    TextSize, ThemeMode,
+    TextSize, ThemeMode, VoltTone,
 };
 use crate::navigation::Navigation;
 
@@ -38,10 +38,10 @@ impl AppearanceTab {
         }
     }
 
-    fn state(&self, cx: &App) -> Option<(Appearance, Option<OmarchyTheme>)> {
+    fn state(&self, cx: &App) -> Option<(Appearance, Mode, Option<OmarchyTheme>)> {
         let nav = self.nav.upgrade()?;
         let nav = nav.read(cx);
-        Some((nav.appearance.clone(), nav.omarchy.clone()))
+        Some((nav.appearance.clone(), nav.os, nav.omarchy.clone()))
     }
 }
 
@@ -51,16 +51,22 @@ fn set(nav: &WeakEntity<Navigation>, change: impl FnOnce(&mut Appearance), cx: &
     }
 }
 
-/// `SWATCHES`: surface, panel-2 and accent.
-fn swatch(mode: ThemeMode, omarchy: Option<&OmarchyTheme>) -> [Hsla; 3] {
+fn swatch(
+    mode: ThemeMode,
+    volt_tone: VoltTone,
+    os: Mode,
+    omarchy: Option<&OmarchyTheme>,
+) -> [Hsla; 3] {
     let t = match mode {
+        ThemeMode::Volt => Tokens::volt(volt_tone.resolve(os)),
+        ThemeMode::System => Tokens::for_mode(os),
         ThemeMode::Light => Tokens::light(),
         ThemeMode::Claude => Tokens::derived(&Named::Claude.palette(), false),
         ThemeMode::Cobalt => Tokens::derived(&Named::Cobalt.palette(), false),
         ThemeMode::Matrix => Tokens::derived(&Named::Matrix.palette(), false),
         ThemeMode::Solarized => Tokens::derived(&Named::Solarized.palette(), false),
-        ThemeMode::Omarchy => omarchy.map_or_else(Tokens::dark, crate::omarchy::tokens),
-        ThemeMode::System | ThemeMode::Dark => Tokens::dark(),
+        ThemeMode::Omarchy => omarchy.map_or_else(|| Tokens::for_mode(os), crate::omarchy::tokens),
+        ThemeMode::Dark => Tokens::dark(),
     };
     [t.surface, t.panel_2, t.accent]
 }
@@ -68,69 +74,96 @@ fn swatch(mode: ThemeMode, omarchy: Option<&OmarchyTheme>) -> [Hsla; 3] {
 impl Render for AppearanceTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
-        let Some((a, omarchy)) = self.state(cx) else {
+        let Some((a, os, omarchy)) = self.state(cx) else {
             return div();
         };
         let show_omarchy = omarchy.is_some() || a.theme == ThemeMode::Omarchy;
-        let themes =
-            ThemeMode::ALL
-                .into_iter()
-                .filter(|m| show_omarchy || *m != ThemeMode::Omarchy)
-                .map(|mode| {
-                    let active = a.theme == mode;
-                    let suffix = (mode == ThemeMode::Omarchy).then(|| {
-                        omarchy
-                            .as_ref()
-                            .map_or("not detected".to_string(), |o| o.name.clone())
-                    });
-                    let nav = self.nav.clone();
-                    let id: SharedString = format!("settings:theme:{}", mode.id()).into();
-                    tracked(
-                        id.clone(),
-                        div()
-                            .id(ElementId::Name(id))
-                            .relative()
-                            .flex()
-                            .items_center()
-                            .gap(zpx(12.0))
-                            .px(zpx(12.0))
-                            .py(zpx(8.0))
-                            .rounded(zpx(6.0))
-                            .border_1()
-                            .typed(Type::Body)
-                            .cursor_pointer()
-                            .map(|el| {
-                                if active {
-                                    el.border_color(t.accent).bg(t.panel_2).text_color(t.ink)
-                                } else {
-                                    el.border_color(t.edge)
-                                        .text_color(t.ink_dim)
-                                        .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
-                                }
-                            })
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_none()
-                                    .overflow_hidden()
-                                    .rounded(zpx(4.0))
-                                    .border_1()
-                                    .border_color(t.edge)
-                                    .children(
-                                        swatch(mode, omarchy.as_ref())
-                                            .map(|c| div().size(zpx(20.0)).bg(c)),
-                                    ),
-                            )
-                            .child(div().truncate().child(mode.label()).when_some(
-                                suffix,
-                                |el, s| {
-                                    el.child(div().text_color(t.ink_dim).child(format!(" {s}")))
-                                        .flex()
-                                },
-                            ))
-                            .on_click(move |_, _, cx| set(&nav, |a| a.set_theme(mode), cx)),
-                    )
+        let themes = ThemeMode::ALL
+            .into_iter()
+            .filter(|m| show_omarchy || *m != ThemeMode::Omarchy)
+            .map(|mode| {
+                let active = a.theme == mode;
+                let suffix = (mode == ThemeMode::Omarchy).then(|| {
+                    omarchy
+                        .as_ref()
+                        .map_or("not detected".to_string(), |o| o.name.clone())
                 });
+                let label = match suffix {
+                    Some(s) => {
+                        let head = mode.label();
+                        let text = format!("{head} {s}");
+                        let range = head.len()..text.len();
+                        StyledText::new(text).with_highlights([(
+                            range,
+                            HighlightStyle {
+                                color: Some(t.ink_dim),
+                                ..Default::default()
+                            },
+                        )])
+                    }
+                    None => StyledText::new(mode.label()),
+                };
+                let nav = self.nav.clone();
+                let id: SharedString = format!("settings:theme:{}", mode.id()).into();
+                tracked(
+                    id.clone(),
+                    div()
+                        .id(ElementId::Name(id))
+                        .relative()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(zpx(12.0))
+                        .px(zpx(12.0))
+                        .py(zpx(8.0))
+                        .rounded(zpx(6.0))
+                        .border_1()
+                        .typed(Type::Body)
+                        .cursor_pointer()
+                        .map(|el| {
+                            if active {
+                                el.border_color(t.accent).bg(t.panel_2).text_color(t.ink)
+                            } else {
+                                el.border_color(t.edge)
+                                    .text_color(t.ink_dim)
+                                    .hover(move |s| s.bg(t.edge.opacity(0.6)).text_color(t.ink))
+                            }
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .overflow_hidden()
+                                .rounded(zpx(4.0))
+                                .border_1()
+                                .border_color(t.edge)
+                                .children(
+                                    swatch(mode, a.volt_tone, os, omarchy.as_ref())
+                                        .map(|c| div().size(zpx(20.0)).bg(c)),
+                                ),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().child(label))
+                        .on_click(move |_, _, cx| set(&nav, |a| a.set_theme(mode), cx)),
+                )
+            });
+
+        let nav = self.nav.clone();
+        let volt_tones: Vec<(&str, &str)> = VoltTone::ALL
+            .iter()
+            .map(|tone| (tone.id(), tone.label()))
+            .collect();
+        let volt_tone = ui::segmented(
+            "settings:volt-tone",
+            &volt_tones,
+            a.volt_tone.id(),
+            pick(move |v, _, cx| {
+                if let Some(tone) = VoltTone::ALL.into_iter().find(|t| t.id() == v) {
+                    set(&nav, |a| a.set_volt_tone(tone), cx);
+                }
+            }),
+            Ground::Panel,
+            cx,
+        );
 
         let nav = self.nav.clone();
         let zoom = ui::stepper(
@@ -243,7 +276,7 @@ impl Render for AppearanceTab {
                 ui::card(cx)
                     .child(ui::card_title("Theme", cx).mb(zpx(12.0)))
                     .child(ui::card_desc(
-                        "“System” follows your OS light or dark setting.",
+                        "“System” and “Volt” on Auto follow your OS light or dark setting.",
                         cx,
                     ))
                     .child(
@@ -253,7 +286,16 @@ impl Render for AppearanceTab {
                             .grid_cols(3)
                             .gap(zpx(8.0))
                             .children(themes),
-                    ),
+                    )
+                    .when(a.theme == ThemeMode::Volt, |el| {
+                        el.child(
+                            div()
+                                .mt(zpx(12.0))
+                                .border_t_1()
+                                .border_color(t.edge_2)
+                                .child(ui::row("Appearance", None, volt_tone, cx)),
+                        )
+                    }),
             )
             .child(
                 ui::card(cx)
@@ -307,15 +349,16 @@ fn text_size_id(size: TextSize) -> &'static str {
 
 impl Tab for AppearanceTab {
     fn dump(&self, cx: &App) -> Value {
-        let Some((a, omarchy)) = self.state(cx) else {
+        let Some((a, os, omarchy)) = self.state(cx) else {
             return Value::Null;
         };
         json!({
             "theme": a.theme.id(),
+            "voltTone": a.volt_tone.id(),
             "themes": ThemeMode::ALL
                 .into_iter()
                 .filter(|m| omarchy.is_some() || a.theme == ThemeMode::Omarchy || *m != ThemeMode::Omarchy)
-                .map(|m| json!({ "id": m.id(), "swatch": swatch(m, omarchy.as_ref()).map(rgb_hex) }))
+                .map(|m| json!({ "id": m.id(), "swatch": swatch(m, a.volt_tone, os, omarchy.as_ref()).map(rgb_hex) }))
                 .collect::<Vec<_>>(),
             "zoom": a.zoom,
             "textSize": text_size_id(a.text_size),

@@ -26,7 +26,7 @@ const PAINT: Duration = Duration::from_secs(10);
 const GEAR: &str = "quick-settings";
 const PANEL: &str = "quick-settings:panel";
 const ROWS: [&str; 9] = [
-    "quick-settings:appearance:light",
+    "quick-settings:appearance",
     "quick-settings:server-stats",
     "quick-settings:harness",
     "quick-settings:notify",
@@ -202,7 +202,7 @@ fn gpui_quick_settings() {
         "every row paints with the state a fresh profile has",
         loaded
             && missing.is_empty()
-            && qs(&d)["appearance"] == json!("system")
+            && qs(&d)["appearance"] == json!("volt")
             && qs(&d)["serverStats"] == json!(false)
             && qs(&d)["autoUpdate"] == json!(true)
             && qs(&d)["server"]["defaultHarness"] == json!("claude")
@@ -276,31 +276,229 @@ fn gpui_quick_settings() {
 
     j.step("Appearance switches the theme");
     open_popover(&mut shell);
+    let initial_unpicked = shell.dump()["theme"]["explicit"] == json!(false)
+        && shell.dump()["theme"]["choice"] == json!("volt");
+    shell.key("tab");
+    shell.key("enter");
+    let _ = shell.wait(PAINT, |d| {
+        qs(d)["menu"] == json!("quick-settings:appearance")
+    });
+    shell.key("enter");
+    let (same_enter_closed, d_same_enter) =
+        shell.wait(PAINT, |d| qs(d)["menu"].is_null() && open(d));
+    let same_enter_keeps_unpicked =
+        same_enter_closed && d_same_enter["theme"]["explicit"] == json!(false);
+    shell.key("space");
+    let _ = shell.wait(PAINT, |d| {
+        qs(d)["menu"] == json!("quick-settings:appearance")
+    });
+    shell.key("space");
+    let (same_space_closed, d_same_space) =
+        shell.wait(PAINT, |d| qs(d)["menu"].is_null() && open(d));
+    let same_space_keeps_unpicked =
+        same_space_closed && d_same_space["theme"]["explicit"] == json!(false);
+    shell.click("quick-settings:appearance");
+    let _ = shell.wait(PAINT, |d| painted(d, "quick-settings:appearance:volt"));
+    shell.click("quick-settings:appearance:volt");
+    let (same_click_closed, d_same_click) =
+        shell.wait(PAINT, |d| qs(d)["menu"].is_null() && open(d));
+    let same_click_keeps_unpicked =
+        same_click_closed && d_same_click["theme"]["explicit"] == json!(false);
+    j.guard(
+        "picking the already-current theme leaves an unpicked user on the default without marking it chosen",
+        initial_unpicked
+            && same_enter_keeps_unpicked
+            && same_space_keeps_unpicked
+            && same_click_keeps_unpicked,
+        json!({
+            "initialUnpicked": initial_unpicked,
+            "sameEnterKeepsUnpicked": same_enter_keeps_unpicked,
+            "sameSpaceKeepsUnpicked": same_space_keeps_unpicked,
+            "sameClickKeepsUnpicked": same_click_keeps_unpicked,
+        }),
+    );
     let mut themes = Vec::new();
-    for (segment, mode) in [("light", "light"), ("dark", "dark"), ("system", "")] {
-        shell.click(&format!("quick-settings:appearance:{segment}"));
+    for (choice, mode) in [
+        ("light", "light"),
+        ("dark", "dark"),
+        ("system", ""),
+        ("volt", ""),
+    ] {
+        shell.click("quick-settings:appearance");
+        let option = format!("quick-settings:appearance:{choice}");
+        let (listed, _) = shell.wait(PAINT, |d| painted(d, &option));
+        shell.click(&option);
         let (applied, d) = shell.wait(PAINT, |d| {
-            d["theme"]["choice"] == json!(segment)
+            d["theme"]["choice"] == json!(choice)
                 && (mode.is_empty() || d["theme"]["mode"] == json!(mode))
         });
+        let volt_tone_shown = painted(&d, "quick-settings:volt-tone-row");
         themes.push(json!({
-            "segment": segment,
+            "choice": choice,
+            "listed": listed,
             "applied": applied,
-            "choice": d["theme"]["choice"],
             "explicit": d["theme"]["explicit"],
             "selected": qs(&d)["appearance"],
+            "voltToneShown": volt_tone_shown,
             "stillOpen": open(&d),
         }));
     }
+    shell.click("quick-settings:volt-tone:dark");
+    let (pinned_dark, d_dark) = shell.wait(PAINT, |d| {
+        d["theme"]["voltTone"] == json!("dark") && d["theme"]["mode"] == json!("dark")
+    });
+    shell.click("quick-settings:volt-tone:light");
+    let (pinned_light, d_light) = shell.wait(PAINT, |d| {
+        d["theme"]["voltTone"] == json!("light") && d["theme"]["mode"] == json!("light")
+    });
+    shell.click("quick-settings:appearance");
+    shell.wait(PAINT, |d| painted(d, "quick-settings:appearance:dark"));
+    shell.click("quick-settings:appearance:dark");
+    let (hidden_on_dark, _) = shell.wait(PAINT, |d| {
+        d["theme"]["choice"] == json!("dark") && !painted(d, "quick-settings:volt-tone-row")
+    });
+    shell.click("quick-settings:appearance");
+    shell.wait(PAINT, |d| painted(d, "quick-settings:appearance:volt"));
+    shell.click("quick-settings:appearance:volt");
+    let (kept_light, d_back) = shell.wait(PAINT, |d| {
+        d["theme"]["choice"] == json!("volt")
+            && d["theme"]["voltTone"] == json!("light")
+            && d["theme"]["mode"] == json!("light")
+            && painted(d, "quick-settings:volt-tone-row")
+    });
+    shell.click("quick-settings:volt-tone:auto");
+    let (back_auto, _) = shell.wait(PAINT, |d| d["theme"]["voltTone"] == json!("auto"));
     j.guard(
-        "Light, Dark and Auto each apply, as an explicit pick, and the popover stays open",
+        "Light, Dark+, System and Volt each apply from the theme picker, and Volt's Auto/Light/Dark control shows only for Volt and survives switching away and back",
         themes.iter().all(|t| {
-            t["applied"] == json!(true)
+            t["listed"] == json!(true)
+                && t["applied"] == json!(true)
                 && t["explicit"] == json!(true)
-                && t["selected"] == t["segment"]
+                && t["selected"] == t["choice"]
+                && t["voltToneShown"] == json!(t["choice"] == json!("volt"))
                 && t["stillOpen"] == json!(true)
+        }) && pinned_dark
+            && d_dark["theme"]["explicit"] == json!(true)
+            && pinned_light
+            && d_light["theme"]["explicit"] == json!(true)
+            && hidden_on_dark
+            && kept_light
+            && qs(&d_back)["voltTone"] == json!("light")
+            && back_auto,
+        json!({
+            "themes": themes,
+            "pinnedDark": pinned_dark,
+            "pinnedLight": pinned_light,
+            "hiddenOnDark": hidden_on_dark,
+            "keptLight": kept_light,
+            "backAuto": back_auto,
         }),
-        json!({ "themes": themes }),
+    );
+
+    j.step("Theme dropdown works from the keyboard");
+    shell.key("escape");
+    let _ = shell.wait(PAINT, closed);
+    let _ = open_popover(&mut shell);
+    shell.key("tab");
+    shell.key("enter");
+    let (opened_enter, _) = shell.wait(PAINT, |d| {
+        qs(d)["menu"] == json!("quick-settings:appearance")
+            && painted(d, "quick-settings:appearance:volt")
+    });
+    shell.key("down");
+    shell.key("down");
+    shell.key("up");
+    shell.key("enter");
+    let (picked_arrows, d_arrows) = shell.wait(PAINT, |d| {
+        d["theme"]["choice"] == json!("system") && qs(d)["menu"].is_null() && open(d)
+    });
+    shell.key("space");
+    let (opened_space, _) = shell.wait(PAINT, |d| {
+        qs(d)["menu"] == json!("quick-settings:appearance")
+    });
+    shell.key("down");
+    shell.key("space");
+    let (picked_space, d_current) = shell.wait(PAINT, |d| {
+        d["theme"]["choice"] == json!("light") && qs(d)["menu"].is_null() && open(d)
+    });
+    shell.key_held("enter");
+    let held_enter_closed_ignored = qs(&shell.dump())["menu"].is_null() && open(&shell.dump());
+    shell.key_held("space");
+    let held_closed_ignored =
+        held_enter_closed_ignored && qs(&shell.dump())["menu"].is_null() && open(&shell.dump());
+    shell.key("down");
+    let (opened_down, _) = shell.wait(PAINT, |d| {
+        qs(d)["menu"] == json!("quick-settings:appearance")
+    });
+    shell.key_held("enter");
+    let held_enter_open_ignored =
+        qs(&shell.dump())["menu"] == json!("quick-settings:appearance") && open(&shell.dump());
+    shell.key_held("space");
+    let held_open_ignored = held_enter_open_ignored
+        && qs(&shell.dump())["menu"] == json!("quick-settings:appearance")
+        && open(&shell.dump());
+    shell.key("end");
+    shell.key("enter");
+    let (picked_end, d_end) = shell.wait(PAINT, |d| {
+        d["theme"]["choice"] == json!("matrix") && qs(d)["menu"].is_null() && open(d)
+    });
+    shell.key("enter");
+    let _ = shell.wait(PAINT, |d| {
+        qs(d)["menu"] == json!("quick-settings:appearance")
+    });
+    shell.key("home");
+    shell.key("enter");
+    let (picked_home, d_home) = shell.wait(PAINT, |d| {
+        d["theme"]["choice"] == json!("volt") && qs(d)["menu"].is_null() && open(d)
+    });
+    shell.key("down");
+    let _ = shell.wait(PAINT, |d| {
+        qs(d)["menu"] == json!("quick-settings:appearance")
+    });
+    shell.key("escape");
+    let (escaped_menu, _) = shell.wait(PAINT, |d| qs(d)["menu"].is_null() && open(d));
+    shell.key("enter");
+    let (refocused_after_escape, _) = shell.wait(PAINT, |d| {
+        qs(d)["menu"] == json!("quick-settings:appearance")
+    });
+    shell.key("tab");
+    let (tab_closed, _) = shell.wait(PAINT, |d| qs(d)["menu"].is_null() && open(d));
+    shell.key("down");
+    let moved_past_trigger = qs(&shell.dump())["menu"].is_null() && open(&shell.dump());
+    j.guard(
+        "Tab reaches the Theme dropdown; Enter, Space and Down open it on the current choice; Down/Up/End/Home move; Enter and Space pick; held Enter/Space repeats are ignored; Escape closes back to the trigger; Tab closes and moves on",
+        opened_enter
+            && picked_arrows
+            && d_arrows["theme"]["choice"] == json!("system")
+            && opened_space
+            && picked_space
+            && d_current["theme"]["choice"] == json!("light")
+            && held_closed_ignored
+            && opened_down
+            && held_open_ignored
+            && picked_end
+            && d_end["theme"]["choice"] == json!("matrix")
+            && picked_home
+            && d_home["theme"]["choice"] == json!("volt")
+            && escaped_menu
+            && refocused_after_escape
+            && tab_closed
+            && moved_past_trigger,
+        json!({
+            "openedEnter": opened_enter,
+            "pickedArrows": picked_arrows,
+            "openedSpace": opened_space,
+            "pickedSpace": picked_space,
+            "heldClosedIgnored": held_closed_ignored,
+            "openedDown": opened_down,
+            "heldOpenIgnored": held_open_ignored,
+            "pickedEnd": picked_end,
+            "pickedHome": picked_home,
+            "escapedMenu": escaped_menu,
+            "refocusedAfterEscape": refocused_after_escape,
+            "tabClosed": tab_closed,
+            "movedPastTrigger": moved_past_trigger,
+        }),
     );
 
     j.step("the machine's toggles survive a relaunch");

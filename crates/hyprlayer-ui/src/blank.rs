@@ -162,8 +162,12 @@ impl RenderOnce for Blank {
             let beside = beside.clone();
             canvas(
                 |_, _, _| (),
-                move |pane, _, window, _| {
+                move |pane, _, window, cx| {
                     let Some(copy) = beside.get() else { return };
+                    #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+                    crate::theme::note_first_run_art(t.ink, cx);
+                    #[cfg(not(any(debug_assertions, feature = "drive-bridge")))]
+                    let _ = cx;
                     paint(drawing, pane, copy, &t, window);
                 },
             )

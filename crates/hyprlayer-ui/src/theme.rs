@@ -40,12 +40,15 @@ pub struct Tokens {
     pub accent_hover: Hsla,
     pub accent_ink: Hsla,
     pub accent_soft: Hsla,
+    pub link: Hsla,
+    pub focus: Hsla,
     pub info: Hsla,
     pub ok: Hsla,
     pub warn: Hsla,
     pub warn_ink: Hsla,
     pub bad: Hsla,
     pub bad_ink: Hsla,
+    pub danger_ink: Hsla,
     pub diff_add: Hsla,
     pub diff_del: Hsla,
     pub brand: Hsla,
@@ -56,6 +59,7 @@ pub struct Tokens {
     pub ship: Hsla,
     pub commit: Hsla,
     pub stages: Stages,
+    pub folder_stages: Stages,
     pub nebula: Nebula,
     pub tints: Tints,
     pub critters: Critters,
@@ -131,6 +135,7 @@ const CRITTERS_LIGHT: [u32; 8] = [
 ];
 
 impl Critters {
+    pub const SLOTS: usize = 8;
     pub const SELECTED: f32 = 0.16;
     const CONTRAST: f32 = 3.0;
 
@@ -230,12 +235,21 @@ fn readable(ink: [u8; 3], p: &Palette) -> Hsla {
 pub struct Tints {
     pub diff_add: Hsla,
     pub diff_del: Hsla,
+    pub diff_add_bg: Hsla,
+    pub diff_add_mark: Hsla,
+    pub diff_del_bg: Hsla,
+    pub diff_del_mark: Hsla,
+    pub diff_add_bar: Hsla,
+    pub diff_del_bar: Hsla,
+    pub diff_line_number: Hsla,
+    pub placeholder: Option<Hsla>,
     pub q_card_bg: Hsla,
     pub q_card_border: Hsla,
     pub q_label: Hsla,
     pub fail_card_bg: Hsla,
     pub fail_card_border: Hsla,
     pub radio_border: Hsla,
+    pub switch_track: Hsla,
     /// `--color-background`: background work.
     pub background: Hsla,
 }
@@ -314,12 +328,15 @@ impl Tokens {
             accent_hover: c(0xffffff),
             accent_ink: c(0x111113),
             accent_soft: c(0x27272c),
+            link: c(0x5b9dff),
+            focus: c(0x5b9dff),
             info: c(0x5b9dff),
             ok: c(0x57c23a),
             warn: c(0xf2b92f),
             warn_ink: c(0xf2b92f),
             bad: c(0xff4d68),
             bad_ink: c(0xff7389),
+            danger_ink: gpui::white(),
             diff_add: c(0x6ccf45),
             diff_del: c(0xff7389),
             brand: c(0x60a5fa),
@@ -329,16 +346,26 @@ impl Tokens {
             ship: c(0x34d399),
             commit: Stages::dark().commit,
             stages: Stages::dark(),
+            folder_stages: Stages::dark(),
             nebula: Nebula::of(hex7(NEBULA_DARK)),
             tints: Tints {
                 diff_add: c(0x6ccf45),
                 diff_del: c(0xff7389),
+                diff_add_bg: c(0x57c23a).opacity(0.11),
+                diff_add_mark: c(0x57c23a).opacity(0.26),
+                diff_del_bg: c(0xff4d68).opacity(0.11),
+                diff_del_mark: c(0xff4d68).opacity(0.26),
+                diff_add_bar: c(0x22bb22),
+                diff_del_bar: c(0xee4433),
+                diff_line_number: c(0x9a9aa3).opacity(0.7),
+                placeholder: None,
                 q_card_bg: c(0x1d1a11),
                 q_card_border: c(0x4a3d1d),
                 q_label: c(0xf2c14e),
                 fail_card_bg: c(0x211315),
                 fail_card_border: c(0x5a2330),
                 radio_border: c(0x48484f),
+                switch_track: c(ground::DARK.panel).blend(c(0x9a9aa3).opacity(0.55)),
                 background: c(0xa78bfa),
             },
             critters: Critters::set(CRITTERS_DARK),
@@ -363,12 +390,15 @@ impl Tokens {
             accent_hover: c(0x000000),
             accent_ink: c(0xffffff),
             accent_soft: c(0xf0f0f0),
+            link: c(0x206eec),
+            focus: c(0x206eec),
             info: c(0x206eec),
             ok: c(0x368813),
             warn: c(0xe0a400),
             warn_ink: c(0x7a5a00),
             bad: c(0xef0028),
             bad_ink: c(0xb80020),
+            danger_ink: gpui::white(),
             diff_add: c(0x2c6f10),
             diff_del: c(0xc4001f),
             brand: c(0x1d4ed8),
@@ -378,6 +408,7 @@ impl Tokens {
             ship: c(0x047857),
             commit: Stages::light().commit,
             stages: Stages::light(),
+            folder_stages: Stages::light(),
             nebula: Nebula::of(hex7(NEBULA_LIGHT)),
             tints: Tints::light(),
             critters: Critters::set(CRITTERS_LIGHT),
@@ -419,6 +450,255 @@ impl Tokens {
         match mode {
             Mode::Dark => Self::dark(),
             Mode::Light => Self::light(),
+        }
+    }
+
+    pub fn volt(mode: Mode) -> Self {
+        match mode {
+            Mode::Dark => Self::volt_dark(),
+            Mode::Light => Self::volt_light(),
+        }
+    }
+
+    pub fn volt_dark() -> Self {
+        VOLT_DARK.tokens()
+    }
+
+    pub fn volt_light() -> Self {
+        VOLT_LIGHT.tokens()
+    }
+}
+
+struct VoltSpec {
+    shades: ground::Shades,
+    edge_2: u32,
+    line_strong: u32,
+    ink: u32,
+    ink_2: u32,
+    ink_dim: u32,
+    ink_4: u32,
+    accent: u32,
+    accent_hover: u32,
+    accent_ink: u32,
+    info: u32,
+    ok: u32,
+    warn: u32,
+    warn_ink: u32,
+    bad: u32,
+    bad_ink: u32,
+    danger_ink: u32,
+    diff_add: u32,
+    diff_del: u32,
+    brand: u32,
+    brand_soft: u32,
+    attention: u32,
+    handoff: u32,
+    ship: u32,
+    commit: u32,
+    plan: u32,
+    implement: u32,
+    validate: u32,
+    revise: u32,
+    background: u32,
+    q_card_bg: u32,
+    q_card_border: u32,
+    q_label: u32,
+    fail_card_bg: u32,
+    fail_card_border: u32,
+    radio_border: u32,
+    switch_track: u32,
+    nebula: [u32; 7],
+    critters: [u32; 8],
+}
+
+const VOLT_DARK: VoltSpec = VoltSpec {
+    shades: ground::VOLT_DARK,
+    edge_2: 0x1c2022,
+    line_strong: 0x2f3437,
+    ink: 0xf1f1ec,
+    ink_2: 0xced0cd,
+    ink_dim: 0x9a9e9f,
+    ink_4: 0x797c7d,
+    accent: 0x61d6ff,
+    accent_hover: 0x7dddff,
+    accent_ink: 0x08090a,
+    info: 0x7eafca,
+    ok: 0x93ca9e,
+    warn: 0xd8be85,
+    warn_ink: 0xd8be85,
+    bad: 0xd88382,
+    bad_ink: 0xd88382,
+    danger_ink: 0x08090a,
+    diff_add: 0x93ca9e,
+    diff_del: 0xd88382,
+    brand: 0xb7a5cd,
+    brand_soft: 0xa4ccd6,
+    attention: 0xd8be85,
+    handoff: 0xdba980,
+    ship: 0x93ca9e,
+    commit: 0x7eafca,
+    plan: 0xd8be85,
+    implement: 0x61d6ff,
+    validate: 0xb7a5cd,
+    revise: 0xb7a5cd,
+    background: 0xb7a5cd,
+    q_card_bg: 0x191a17,
+    q_card_border: 0x464031,
+    q_label: 0xd8be85,
+    fail_card_bg: 0x191617,
+    fail_card_border: 0x462f30,
+    radio_border: 0x626566,
+    switch_track: 0x626566,
+    nebula: [
+        0x15181a, 0x08090a, 0x61d6ff, 0x7eafca, 0xb7a5cd, 0xa4ccd6, 0x8cbee6,
+    ],
+    critters: [
+        0x7ab6c5, 0x93acd4, 0xb4a1cc, 0xcb9ab1, 0xd09d8f, 0xbea87c, 0x8eb795, 0xa5acb2,
+    ],
+};
+
+const VOLT_LIGHT: VoltSpec = VoltSpec {
+    shades: ground::VOLT_LIGHT,
+    edge_2: 0xeaeced,
+    line_strong: 0xc7cbcd,
+    ink: 0x121414,
+    ink_2: 0x2e3132,
+    ink_dim: 0x575c5f,
+    ink_4: 0x696c6e,
+    accent: 0x0a6888,
+    accent_hover: 0x09607d,
+    accent_ink: 0xffffff,
+    info: 0x3b677d,
+    ok: 0x366340,
+    warn: 0x865525,
+    warn_ink: 0x795a26,
+    bad: 0x9a4545,
+    bad_ink: 0x904141,
+    danger_ink: 0xffffff,
+    diff_add: 0x366340,
+    diff_del: 0x9a4545,
+    brand: 0x6a5583,
+    brand_soft: 0x355f6a,
+    attention: 0x865525,
+    handoff: 0x885531,
+    ship: 0x366340,
+    commit: 0x365f73,
+    plan: 0x865525,
+    implement: 0x0a6888,
+    validate: 0x6a5583,
+    revise: 0x6a5583,
+    background: 0x66517d,
+    q_card_bg: 0xfcf8ef,
+    q_card_border: 0xeed8a8,
+    q_label: 0x735524,
+    fail_card_bg: 0xf9f4f4,
+    fail_card_border: 0xe3cbcb,
+    radio_border: 0x818587,
+    switch_track: 0x818587,
+    nebula: [
+        0xeceeef, 0xf5f6f6, 0x0a6888, 0x3b677d, 0x6a5583, 0x355f6a, 0x3b658e,
+    ],
+    critters: [
+        0x388090, 0x5a75a1, 0x7f6998, 0x96627b, 0x9b6456, 0x89713e, 0x53815d, 0x6f757b,
+    ],
+};
+
+impl VoltSpec {
+    fn tokens(&self) -> Tokens {
+        let panel = hex3(self.shades.panel);
+        let accent = hex3(self.accent);
+        let accent_soft = mix(accent, panel, 0.08);
+        let ink_4 = c(self.ink_4);
+        let light = c(self.shades.panel).l > c(self.ink).l;
+        let (diff_add_bg, diff_add_mark, diff_del_bg, diff_del_mark) = if light {
+            (
+                c(0x3cd674).opacity(0.16),
+                c(0x3cd674).opacity(0.28),
+                c(0xff8086).opacity(0.16),
+                c(0xff8086).opacity(0.17),
+            )
+        } else {
+            (
+                c(self.ok).opacity(0.11),
+                c(self.ok).opacity(0.26),
+                c(self.bad).opacity(0.11),
+                c(self.bad).opacity(0.26),
+            )
+        };
+        let stages = Stages {
+            research: c(self.info),
+            plan: c(self.plan),
+            implement: c(self.implement),
+            validate: c(self.validate),
+            commit: c(self.commit),
+            ship: c(self.ship),
+            revise: c(self.revise),
+            working: c(self.info),
+            handoff: c(self.handoff),
+        };
+        let tints = Tints {
+            diff_add: c(self.diff_add),
+            diff_del: c(self.diff_del),
+            diff_add_bg,
+            diff_add_mark,
+            diff_del_bg,
+            diff_del_mark,
+            diff_add_bar: c(self.ok),
+            diff_del_bar: c(self.bad),
+            diff_line_number: if light {
+                c(self.ink_dim)
+            } else {
+                c(self.ink_dim).opacity(0.7)
+            },
+            placeholder: light.then_some(ink_4),
+            q_card_bg: c(self.q_card_bg),
+            q_card_border: c(self.q_card_border),
+            q_label: c(self.q_label),
+            fail_card_bg: c(self.fail_card_bg),
+            fail_card_border: c(self.fail_card_border),
+            radio_border: c(self.radio_border),
+            switch_track: c(self.switch_track),
+            background: c(self.background),
+        };
+        Tokens {
+            surface: c(self.shades.surface),
+            surface_2: c(self.shades.surface_2),
+            panel: c(self.shades.panel),
+            panel_2: c(self.shades.panel_2),
+            edge: c(self.shades.edge),
+            edge_2: c(self.edge_2),
+            line_strong: c(self.line_strong),
+            ink: c(self.ink),
+            ink_2: c(self.ink_2),
+            ink_dim: c(self.ink_dim),
+            ink_4,
+            accent: c(self.accent),
+            accent_hover: c(self.accent_hover),
+            accent_ink: c(self.accent_ink),
+            accent_soft: rgb3(accent_soft),
+            link: c(self.accent),
+            focus: c(self.accent),
+            info: c(self.info),
+            ok: c(self.ok),
+            warn: c(self.warn),
+            warn_ink: c(self.warn_ink),
+            bad: c(self.bad),
+            bad_ink: c(self.bad_ink),
+            danger_ink: c(self.danger_ink),
+            diff_add: c(self.diff_add),
+            diff_del: c(self.diff_del),
+            brand: c(self.brand),
+            brand_soft: c(self.brand_soft),
+            attention: c(self.attention),
+            handoff: c(self.handoff),
+            ship: c(self.ship),
+            commit: c(self.commit),
+            stages,
+            folder_stages: stages,
+            nebula: Nebula::of(hex7(self.nebula)),
+            tints,
+            critters: Critters::set(self.critters),
+            cursor: Cursor::of(c(self.accent), c(self.ink), ink_4),
         }
     }
 }
@@ -536,12 +816,21 @@ impl Tints {
         Self {
             diff_add: c(0x2c6f10),
             diff_del: c(0xc4001f),
+            diff_add_bg: c(0x368813).opacity(0.11),
+            diff_add_mark: c(0x368813).opacity(0.26),
+            diff_del_bg: c(0xef0028).opacity(0.11),
+            diff_del_mark: c(0xef0028).opacity(0.26),
+            diff_add_bar: c(0x22bb22),
+            diff_del_bar: c(0xee4433),
+            diff_line_number: c(0x5e5e5e).opacity(0.7),
+            placeholder: None,
             q_card_bg: c(0xfffdf5),
             q_card_border: c(0xf0e2b4),
             q_label: c(0x7a5a00),
             fail_card_bg: c(0xfff7f8),
             fail_card_border: c(0xf6c9d1),
             radio_border: c(0xc9c9c9),
+            switch_track: c(ground::LIGHT.panel).blend(c(0x5e5e5e).opacity(0.267)),
             background: c(0x6d28d9),
         }
     }
@@ -551,12 +840,21 @@ impl Tints {
         Self {
             diff_add: rgb3(p.ok),
             diff_del: rgb3(p.bad),
+            diff_add_bg: rgb3(p.ok).opacity(0.11),
+            diff_add_mark: rgb3(p.ok).opacity(0.26),
+            diff_del_bg: rgb3(p.bad).opacity(0.11),
+            diff_del_mark: rgb3(p.bad).opacity(0.26),
+            diff_add_bar: c(0x22bb22),
+            diff_del_bar: c(0xee4433),
+            diff_line_number: rgb3(p.ink_dim).opacity(0.7),
+            placeholder: None,
             q_card_bg: rgb3(mix(p.warn, p.panel, 0.06)),
             q_card_border: rgb3(mix(p.warn, p.panel, 0.28)),
             q_label: readable(p.warn, p),
             fail_card_bg: rgb3(mix(p.bad, p.panel, 0.06)),
             fail_card_border: rgb3(mix(p.bad, p.panel, 0.28)),
             radio_border: rgb3(p.ink_dim).opacity(0.5),
+            switch_track: rgb3(p.panel).blend(rgb3(p.ink_dim).opacity(0.55)),
             background: c(0xa78bfa),
         }
     }
@@ -608,6 +906,8 @@ impl Tokens {
             accent_hover: rgb3(accent_hover),
             accent_ink: rgb3(p.accent_ink),
             accent_soft: rgb3(accent_soft),
+            link: rgb3(info),
+            focus: rgb3(info),
             info: rgb3(info),
             ok: rgb3(p.ok),
             warn: rgb3(p.warn),
@@ -623,9 +923,18 @@ impl Tokens {
             attention: rgb3(attention),
             handoff: rgb3(hex3(if light { 0xc2410c } else { 0xfb923c })),
             stages,
+            folder_stages: stages,
             nebula: Nebula::of(p.nebula),
             tints: if light {
-                Tints::light()
+                Tints {
+                    diff_add_bg: rgb3(p.ok).opacity(0.11),
+                    diff_add_mark: rgb3(p.ok).opacity(0.26),
+                    diff_del_bg: rgb3(bad).opacity(0.11),
+                    diff_del_mark: rgb3(bad).opacity(0.26),
+                    diff_line_number: rgb3(p.ink_dim).opacity(0.7),
+                    switch_track: rgb3(p.panel).blend(rgb3(p.ink_dim).opacity(0.267)),
+                    ..Tints::light()
+                }
             } else {
                 Tints::derived(p)
             },
@@ -718,6 +1027,141 @@ pub fn scrim(cx: &App) -> Hsla {
         Mode::Dark => rgba(0x0000006b).into(),
         Mode::Light => rgba(0x11111129).into(),
     }
+}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrameTheme {
+    pub frame: u64,
+    pub mode: &'static str,
+    pub choice: &'static str,
+    pub resolved: &'static str,
+    pub connected: bool,
+    pub has_bootstrap: bool,
+    pub surface: String,
+    pub panel: String,
+    pub ink: String,
+    pub accent: String,
+    pub component_bg: String,
+    pub component_fg: String,
+    pub component_primary: String,
+    pub highlight_keyword: Option<String>,
+    pub terminal_bg: String,
+    pub terminal_fg: String,
+    pub painted_graph_backdrop_surface: Option<String>,
+    pub painted_first_run_art_ink: Option<String>,
+    pub painted_terminal_bg: Option<String>,
+    pub painted_terminal_fg: Option<String>,
+    pub painted_terminal_cursor: Option<String>,
+    pub painted_terminal_ansi_blue: Option<String>,
+    pub painted_diff_ink: Option<String>,
+    pub painted_diff_keyword: Option<String>,
+}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+#[derive(Default)]
+struct FrameLog(Vec<FrameTheme>);
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+impl Global for FrameLog {}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+pub struct FrameContext {
+    pub frame: u64,
+    pub choice: &'static str,
+    pub resolved: &'static str,
+    pub connected: bool,
+    pub has_bootstrap: bool,
+    pub terminal_bg: String,
+    pub terminal_fg: String,
+}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+pub fn begin_frame_theme(ctx: FrameContext, cx: &mut App) {
+    let m = match mode(cx) {
+        Mode::Dark => "dark",
+        Mode::Light => "light",
+    };
+    let t = tokens(cx);
+    let comp = Theme::global(cx);
+    let entry = FrameTheme {
+        frame: ctx.frame,
+        mode: m,
+        choice: ctx.choice,
+        resolved: ctx.resolved,
+        connected: ctx.connected,
+        has_bootstrap: ctx.has_bootstrap,
+        surface: rgb_hex(t.surface),
+        panel: rgb_hex(t.panel),
+        ink: rgb_hex(t.ink),
+        accent: rgb_hex(t.accent),
+        component_bg: rgb_hex(comp.colors.background),
+        component_fg: rgb_hex(comp.colors.foreground),
+        component_primary: rgb_hex(comp.colors.primary),
+        highlight_keyword: comp
+            .highlight_theme
+            .style("keyword")
+            .and_then(|s| s.color)
+            .map(rgb_hex),
+        terminal_bg: ctx.terminal_bg,
+        terminal_fg: ctx.terminal_fg,
+        painted_graph_backdrop_surface: None,
+        painted_first_run_art_ink: None,
+        painted_terminal_bg: None,
+        painted_terminal_fg: None,
+        painted_terminal_cursor: None,
+        painted_terminal_ansi_blue: None,
+        painted_diff_ink: None,
+        painted_diff_keyword: None,
+    };
+    let log = cx.default_global::<FrameLog>();
+    if log.0.len() >= 512 {
+        log.0.remove(0);
+    }
+    log.0.push(entry);
+}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+pub fn note_graph_backdrop(surface: Hsla, cx: &mut App) {
+    if let Some(last) = cx.default_global::<FrameLog>().0.last_mut() {
+        last.painted_graph_backdrop_surface = Some(rgb_hex(surface));
+    }
+}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+pub fn note_first_run_art(ink: Hsla, cx: &mut App) {
+    if let Some(last) = cx.default_global::<FrameLog>().0.last_mut() {
+        last.painted_first_run_art_ink = Some(rgb_hex(ink));
+    }
+}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+pub fn note_terminal_paint(bg: Hsla, fg: Hsla, cursor: Hsla, ansi_blue: Hsla, cx: &mut App) {
+    if let Some(last) = cx.default_global::<FrameLog>().0.last_mut() {
+        last.painted_terminal_bg = Some(rgb_hex(bg));
+        last.painted_terminal_fg = Some(rgb_hex(fg));
+        last.painted_terminal_cursor = Some(rgb_hex(cursor));
+        last.painted_terminal_ansi_blue = Some(rgb_hex(ansi_blue));
+    }
+}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+pub fn note_diff_paint(ink: Hsla, keyword: Option<Hsla>, cx: &mut App) {
+    if let Some(last) = cx.default_global::<FrameLog>().0.last_mut() {
+        last.painted_diff_ink = Some(rgb_hex(ink));
+        last.painted_diff_keyword = keyword.map(rgb_hex);
+    }
+}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+pub fn frame_themes(cx: &App) -> Vec<FrameTheme> {
+    cx.try_global::<FrameLog>()
+        .map_or_else(Vec::new, |log| log.0.clone())
+}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+pub fn clear_frame_themes(cx: &mut App) {
+    cx.default_global::<FrameLog>().0.clear();
 }
 
 pub fn focus_ring(t: &Tokens) -> Hsla {

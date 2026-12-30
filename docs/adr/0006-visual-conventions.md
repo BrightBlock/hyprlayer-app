@@ -787,10 +787,14 @@ other animated property still repaints on the main thread each frame.
   where needs-you outranks failed. A collapsed parent also reads needs-you when a workstream under
   it does, and its number counts every workstream under it, as its "2 children" does.
 - **Selected.** The row hue at 16% fill with a 1.5px ring in that hue, and no accent bar. The Lead
-  row uses `ink` as its hue. **Hover** is `accent_soft`.
-- **Critter hues** are `Critters` in `crates/hyprlayer-ui/src/theme.rs`, and a hash of the
-  workstream id picks one. The default dark and light themes list theirs; every other theme derives
-  them from its palette, moving lightness until each is 3:1 on the panel and the selected fill.
+  row uses `accent` as its hue. **Hover** is `accent_soft`.
+- **Critter hues** are `Critters` in `crates/hyprlayer-ui/src/theme.rs`, handed out in turn per
+  project and stored in client state (least-used slot among active workstreams, preferring one
+  different from the rows above and below, kept for the workstream's life across restarts, reorders
+  and archive/restore; eye-blink timing keeps the id hash). The default dark, light and Volt themes
+  list theirs (Volt uses a muted eight-hue family); every other theme
+  derives them from its palette, moving lightness until each is 3:1 on the panel and the selected
+  fill.
 - **Motion.** A busy critter glances and blinks by swapping pixels, in hard steps on one shared
   clock, so the window redraws five times a second however many are busy. It does not pause in a
   background window, and is still under reduced motion.

@@ -324,7 +324,7 @@ impl DocDetail {
                 "fm-ticket",
                 control("fm-ticket", t)
                     .cursor_pointer()
-                    .text_color(t.info)
+                    .text_color(t.link)
                     .underline()
                     .on_click(move |_, _, cx| crate::effects::open_link(url.clone(), cx))
                     .child(div().min_w_0().truncate().child(value)),

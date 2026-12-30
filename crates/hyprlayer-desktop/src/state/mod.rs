@@ -131,6 +131,12 @@ pub struct HostState {
     /// In the order they were pinned.
     pub pins: Vec<String>,
     pub pins_collapsed: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "deserialize_critter_slots"
+    )]
+    pub critter_slots: BTreeMap<String, u8>,
     pub board_view: BoardView,
     pub table_rows: TableRows,
     /// The board table's detail column, closed.
@@ -152,6 +158,24 @@ pub struct HostState {
     pub tabs: BTreeMap<String, WsTabs>,
     pub library: library::Memory,
     pub scripts: scripts::Dock,
+}
+
+fn deserialize_critter_slots<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeMap<String, u8>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    let Some(map) = value.as_object() else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(map
+        .iter()
+        .filter_map(|(id, v)| {
+            let n = v.as_u64()?;
+            let slot =
+                u8::try_from(n).unwrap_or((n % hyprlayer_ui::theme::Critters::SLOTS as u64) as u8);
+            Some((id.clone(), slot))
+        })
+        .collect())
 }
 
 /// The quick settings' machine toggles (`serverStatsShown`, `serverAutoUpdate`).

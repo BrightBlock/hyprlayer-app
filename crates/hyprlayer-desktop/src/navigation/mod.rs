@@ -412,6 +412,7 @@ pub struct Navigation {
     pub state: HostState,
     store: ClientState,
     pub appearance: Appearance,
+    pub os: hyprlayer_ui::theme::Mode,
     /// The detected Omarchy palette, which the `omarchy` mode paints with; `Desktop` follows it.
     pub omarchy: Option<hyprlayer_core::omarchy::OmarchyTheme>,
     pub settings_view: Option<Entity<SettingsPage>>,
@@ -679,7 +680,10 @@ impl Navigation {
                 this.reconcile_spawned_sessions(cx);
                 cx.notify();
             }),
-            cx.observe(&archived, |_, _, cx| cx.notify()),
+            cx.observe(&archived, |this, _, cx| {
+                this.sync_critter_slots(cx);
+                cx.notify();
+            }),
             cx.observe(&leads, |_, _, cx| cx.notify()),
             cx.observe(&hosts, |this, hosts, cx| {
                 let confirm = hosts.read(cx).confirm.clone();
@@ -838,6 +842,7 @@ impl Navigation {
             state,
             store,
             appearance,
+            os: hyprlayer_ui::theme::Mode::from_appearance(window.appearance()),
             omarchy: None,
             settings_view: None,
             library: Library::default(),
@@ -953,8 +958,44 @@ impl Navigation {
         if let Some(live) = live {
             self.retain_live_workstreams(&live, route_trusted, cx);
         }
+        self.sync_critter_slots(cx);
         self.prune_archiving(cx);
         cx.notify();
+    }
+
+    pub(crate) fn sync_critter_slots(&mut self, cx: &App) {
+        let ws_query = self.workstreams.read(cx);
+        let Some(all) = ws_query.current(cx) else {
+            return;
+        };
+        let ws_ok = ws_query.settled() && ws_query.error().is_none();
+        let leads = self.leads.read(cx).last().map_or(&[][..], Vec::as_slice);
+        let mut changed = crate::features::projects::assign_critter_slots(
+            all,
+            leads,
+            &self.state.pins,
+            &mut self.state.critter_slots,
+        );
+        let arch_query = self.archived.read(cx);
+        if ws_ok
+            && arch_query.settled()
+            && arch_query.error().is_none()
+            && let Some(archived) = arch_query.current(cx)
+        {
+            let known: HashSet<&str> = all
+                .iter()
+                .map(|w| w.item.id.as_str())
+                .chain(archived.iter().map(|a| a.item.id.as_str()))
+                .collect();
+            let before = self.state.critter_slots.len();
+            self.state
+                .critter_slots
+                .retain(|id, _| known.contains(id.as_str()));
+            changed |= self.state.critter_slots.len() != before;
+        }
+        if changed {
+            self.save();
+        }
     }
 
     pub(crate) fn retain_live_workstreams(
@@ -1358,6 +1399,7 @@ impl Navigation {
             setup_required: self.setup_required,
             practice: self.in_practice(cx),
             pins: self.state.pins.clone(),
+            critter_slots: self.state.critter_slots.clone(),
             collapsed_parents: self.state.collapsed_parents.clone(),
             archiving: self.archiving.clone(),
             tab_activity_rev: self.tab_activity_rev,
@@ -1367,6 +1409,7 @@ impl Navigation {
     }
 
     fn render_sidebar_slot(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.sync_critter_slots(cx);
         let props = self.sidebar_props(cx);
         let total_w = RAIL_W + props.sidebar_width.unwrap_or(0.0);
         let handle = props

@@ -154,7 +154,7 @@ fn frame(id: impl Into<ElementId>, variant: Variant, ground: Ground, cx: &App) -
             .hover(move |s| s.bg(t.edge.opacity(0.6))),
         Variant::Danger => base
             .bg(t.bad)
-            .text_color(gpui::white())
+            .text_color(t.danger_ink)
             .hover(move |s| s.opacity(0.9)),
         Variant::Primary | Variant::Accent => unreachable!(),
     }

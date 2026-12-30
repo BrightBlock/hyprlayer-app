@@ -741,26 +741,26 @@ impl DiffView {
         let tag = side_tag(side);
         let (bg, mark, bar) = match line.kind {
             Kind::Added => (
-                Some(t.ok.opacity(0.11)),
-                t.ok.opacity(0.26),
-                gpui::rgb(0x22bb22).into(),
+                Some(t.tints.diff_add_bg),
+                t.tints.diff_add_mark,
+                t.tints.diff_add_bar,
             ),
             // A unified view's deleted chunk carries no word marks.
             Kind::Removed if unified => (
-                Some(t.bad.opacity(0.11)),
+                Some(t.tints.diff_del_bg),
                 transparent_black(),
-                gpui::rgb(0xee4433).into(),
+                t.tints.diff_del_bar,
             ),
             Kind::Removed => (
-                Some(t.bad.opacity(0.11)),
-                t.bad.opacity(0.26),
-                gpui::rgb(0xee4433).into(),
+                Some(t.tints.diff_del_bg),
+                t.tints.diff_del_mark,
+                t.tints.diff_del_bar,
             ),
             Kind::Context => (None, transparent_black(), transparent_black()),
         };
         let number_color = match cursor {
             Some(true) => t.ink,
-            _ => t.ink_dim.opacity(0.7),
+            _ => t.tints.diff_line_number,
         };
         let numbers = numbers.iter().map(|(number, width)| {
             div()
@@ -942,7 +942,17 @@ impl DiffView {
 impl Render for DiffView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(any(debug_assertions, feature = "drive-bridge"))]
-        self.painted.borrow_mut().clear();
+        {
+            self.painted.borrow_mut().clear();
+            crate::theme::note_diff_paint(
+                tokens(cx).ink,
+                cx.theme()
+                    .highlight_theme
+                    .style("keyword")
+                    .and_then(|s| s.color),
+                cx,
+            );
+        }
         let view = cx.weak_entity();
         div()
             .size_full()

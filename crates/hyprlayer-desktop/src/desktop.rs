@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme as _, WindowExt as _};
 use hyprlayer_client::setup::{AutoOpenConfig, AutoOpenStatus, SetupStart, should_auto_open};
-use hyprlayer_core::omarchy::OmarchyStatus;
+use hyprlayer_core::omarchy::{OmarchyStatus, OmarchyTheme};
 use hyprlayer_core::runtime::projects::{BootstrapResult, ConfigSummary};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::runtime::setup::SetupStatus;
@@ -24,7 +24,7 @@ use hyprlayer_ui::track::{Anchors, Tracker};
 use hyprlayer_ui::type_scale::{Type, Typed as _, set_text_scale};
 use serde_json::{Value, json};
 
-use crate::appearance::{self, Look};
+use crate::appearance::{self, Look, ThemeMode};
 use crate::config::Config;
 use crate::connection::{Connection, Focused, Status};
 use crate::events::Topic;
@@ -128,15 +128,13 @@ impl Desktop {
         let os = Mode::from_appearance(window.appearance());
         let omarchy_dir = config.omarchy.clone();
         let host = config.target.profile_id();
-        let mut store = ClientState::load(&config.paths.config, &host, io.clone());
-        let mut look_as = store.appearance();
-        let status = omarchy_dir.as_deref().map(omarchy::read);
-        if let Some(status) = &status {
-            look_as.follow_omarchy(status);
-            store.save_appearance(&look_as);
-        }
-        let omarchy = status.and_then(|s| s.theme);
-        let look = appearance::look(look_as.theme, os, omarchy.as_ref());
+        let store = ClientState::load(&config.paths.config, &host, io.clone());
+        let look_as = store.appearance();
+        let omarchy = omarchy_dir
+            .as_deref()
+            .map(omarchy::read)
+            .and_then(|s| s.theme);
+        let look = appearance::look(look_as.theme, look_as.volt_tone, os, omarchy.as_ref());
         look_as.apply_fonts();
         theme::install(look.mode, look.tokens, cx);
         set_text_scale(look_as.text_size.scale());
@@ -309,10 +307,7 @@ impl Desktop {
             ),
             cx.observe_window_appearance(window, |this, window, cx| {
                 let os = Mode::from_appearance(window.appearance());
-                if os != this.os {
-                    this.os = os;
-                    this.restyle(cx);
-                }
+                this.apply_os_appearance(os, cx);
             }),
             // The user coming back is the strongest signal a retry is worth making (`reconnect.ts`).
             cx.observe_window_activation(window, |this, window, cx| {
@@ -624,7 +619,50 @@ impl Desktop {
 
     fn look(&self, cx: &App) -> Look {
         let nav = self.navigation.read(cx);
-        appearance::look(nav.appearance.theme, self.os, nav.omarchy.as_ref())
+        appearance::look(
+            nav.appearance.theme,
+            nav.appearance.volt_tone,
+            self.os,
+            nav.omarchy.as_ref(),
+        )
+    }
+
+    fn apply_os_appearance(&mut self, os: Mode, cx: &mut Context<Self>) {
+        if self.os == os {
+            return;
+        }
+        self.os = os;
+        let mut follows_os = false;
+        self.navigation.update(cx, |n, cx| {
+            n.os = os;
+            follows_os = n.appearance.follows_os(n.omarchy.is_some());
+            let showing_appearance = n.route == Route::Settings
+                && n.settings_view.as_ref().is_some_and(|v| {
+                    v.read(cx).section == crate::navigation::SettingsSection::Appearance
+                });
+            if !follows_os && showing_appearance {
+                cx.notify();
+            }
+        });
+        if follows_os {
+            self.restyle(cx);
+        }
+    }
+
+    #[cfg(any(debug_assertions, feature = "drive-bridge", feature = "render-capture"))]
+    pub fn set_os_appearance(&mut self, os: Mode, cx: &mut Context<Self>) {
+        self.apply_os_appearance(os, cx);
+    }
+
+    #[cfg(feature = "render-capture")]
+    pub fn install_tokens_for_capture(
+        &mut self,
+        mode: Mode,
+        tokens: hyprlayer_ui::theme::Tokens,
+        cx: &mut Context<Self>,
+    ) {
+        theme::install(mode, tokens, cx);
+        cx.notify();
     }
 
     /// The only applier: the window's tokens, the text size and the server's terminal colours.
@@ -641,18 +679,33 @@ impl Desktop {
         cx.notify();
     }
 
-    /// `refreshOmarchyTheme`.
     fn follow(&mut self, status: OmarchyStatus, cx: &mut Context<Self>) {
+        let mut active_omarchy = false;
+        let mut changed = false;
         self.navigation.update(cx, |n, cx| {
-            n.set_appearance(|a| a.follow_omarchy(&status), cx);
-            n.omarchy = match (status.installed, status.theme) {
+            let next = match (status.installed, status.theme) {
                 (false, _) => None,
-                // A palette that fails to parse, often mid-write, keeps the last one.
-                (true, None) => n.omarchy.take(),
+                (true, None) => return,
                 (true, Some(theme)) => Some(theme),
             };
+            if same_omarchy(n.omarchy.as_ref(), next.as_ref()) {
+                return;
+            }
+            changed = true;
+            active_omarchy = n.appearance.theme == ThemeMode::Omarchy;
+            let showing_theme_list = n.quick_settings.read(cx).shown(cx)
+                || (n.route == Route::Settings
+                    && n.settings_view.as_ref().is_some_and(|v| {
+                        v.read(cx).section == crate::navigation::SettingsSection::Appearance
+                    }));
+            n.omarchy = next;
+            if active_omarchy || showing_theme_list {
+                cx.notify();
+            }
         });
-        self.restyle(cx);
+        if changed && active_omarchy {
+            self.restyle(cx);
+        }
     }
 
     fn project_rows(&self, cx: &App) -> Option<Rows> {
@@ -766,6 +819,7 @@ impl Desktop {
                 "mode": if gpui_component::Theme::global(cx).is_dark() { "dark" } else { "light" },
                 "omarchy": self.navigation.read(cx).omarchy.as_ref().map(|t| &t.name),
                 "choice": look_as.theme.id(),
+                "voltTone": look_as.volt_tone.id(),
                 "explicit": look_as.explicit,
                 "resolved": self.look(cx).resolved,
                 "surface": rgb_hex(t.surface),
@@ -787,6 +841,22 @@ impl Desktop {
     }
 }
 
+fn same_omarchy(a: Option<&OmarchyTheme>, b: Option<&OmarchyTheme>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.name == b.name
+                && a.mode == b.mode
+                && a.tokens.len() == b.tokens.len()
+                && a.tokens
+                    .iter()
+                    .zip(&b.tokens)
+                    .all(|(x, y)| x.name == y.name && x.value == y.value)
+        }
+        _ => false,
+    }
+}
+
 fn root(t: hyprlayer_ui::theme::Tokens) -> gpui::Div {
     div()
         .size_full()
@@ -802,6 +872,35 @@ fn root(t: hyprlayer_ui::theme::Tokens) -> gpui::Div {
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+        {
+            let conn = self.connection.read(cx);
+            let connected = matches!(conn.status(), Status::Connected { .. });
+            let tt = conn.terminal_theme();
+            let term_bg = format!(
+                "#{:02x}{:02x}{:02x}",
+                tt.background.0, tt.background.1, tt.background.2
+            );
+            let term_fg = format!(
+                "#{:02x}{:02x}{:02x}",
+                tt.foreground.0, tt.foreground.1, tt.foreground.2
+            );
+            let choice = self.navigation.read(cx).appearance.theme.id();
+            let resolved = self.look(cx).resolved;
+            let has_bootstrap = self.bootstrap.read(cx).current(cx).is_some();
+            theme::begin_frame_theme(
+                theme::FrameContext {
+                    frame: self.renders,
+                    choice,
+                    resolved,
+                    connected,
+                    has_bootstrap,
+                    terminal_bg: term_bg,
+                    terminal_fg: term_fg,
+                },
+                cx,
+            );
+        }
         #[cfg(feature = "perf-probe")]
         crate::perf::rendered(
             window,
