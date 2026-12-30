@@ -59,6 +59,7 @@ static NO_DOCS: QueryResult = QueryResult {
     projects: 0,
     unread: 0,
 };
+const SLOW: Duration = Duration::from_millis(400);
 /// `useSlowNow`'s interval.
 const SLOW_NOW: Duration = Duration::from_secs(30);
 /// Tailwind's `lg:`, in zoomed CSS pixels of the window's content.
@@ -134,6 +135,9 @@ pub struct Dashboard {
     shown: Option<Home>,
     first_run: Option<FirstRun>,
     last_setup_steps: Option<Vec<String>>,
+    last_setup_settled: bool,
+    held_for_setup: bool,
+    slow: bool,
     recents: Entity<Recents>,
     /// The open Discover dialog, for the dump.
     discover: Option<WeakEntity<Discover>>,
@@ -195,8 +199,10 @@ impl Dashboard {
                 let next = this
                     .current_setup_status(cx)
                     .map(|s| model::setup_steps(Some(s)));
-                if next != this.last_setup_steps {
+                let settled = this.setup_settled(cx);
+                if next != this.last_setup_steps || settled != this.last_setup_settled {
                     this.last_setup_steps = next;
+                    this.last_setup_settled = settled;
                     cx.notify();
                 }
             }),
@@ -235,6 +241,9 @@ impl Dashboard {
             shown: None,
             first_run: None,
             last_setup_steps: None,
+            last_setup_settled: false,
+            held_for_setup: false,
+            slow: false,
             recents,
             discover: None,
             _nav,
@@ -242,6 +251,14 @@ impl Dashboard {
             _subscriptions: subscriptions,
         };
         this.sync_tick(true, cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SLOW).await;
+            let _ = this.update(cx, |this, cx| {
+                this.slow = true;
+                cx.notify();
+            });
+        })
+        .detach();
         this
     }
 
@@ -309,6 +326,26 @@ impl Dashboard {
             self.open = open;
             cx.notify();
         }
+    }
+
+    pub fn hold_for_setup(&mut self, held: bool, cx: &mut Context<Self>) {
+        if self.held_for_setup != held {
+            self.held_for_setup = held;
+            cx.notify();
+        }
+    }
+
+    pub fn held_for_setup(&self) -> bool {
+        self.held_for_setup
+    }
+
+    pub fn has_no_docs(&self, cx: &App) -> bool {
+        (self.docs.read(cx).last()).is_some_and(|docs| docs.total == 0)
+    }
+
+    fn setup_settled(&self, cx: &App) -> bool {
+        let q = self.setup_status.read(cx);
+        q.last().is_some() || q.error().is_some()
     }
 
     fn current_setup_status<'a>(&self, cx: &'a App) -> Option<&'a SetupStatus> {
@@ -553,6 +590,27 @@ impl Render for Dashboard {
                     setup_steps,
                 }
             });
+        let filling = {
+            let (docs, items) = (self.docs.read(cx), nav.read(cx).workstreams.read(cx));
+            let home_read = (docs.last().is_some() || docs.error().is_some())
+                && (items.last().is_some() || items.error().is_some());
+            !self.setup_settled(cx) || (first.is_none() && !home_read)
+        };
+        let undecided = self.bootstrap.read(cx).last().is_none()
+            || (first.is_some() && self.held_for_setup)
+            || (filling && !self.slow);
+        if undecided {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(t.surface)
+                .when(self.slow, |el| {
+                    el.child(hyprlayer_ui::icon::spinner(Size::Sm, t.ink_dim))
+                })
+                .into_any_element();
+        }
         if let Some(first) = first {
             let el = self.first_run(&first, t);
             (self.shown, self.first_run) = (None, Some(first));

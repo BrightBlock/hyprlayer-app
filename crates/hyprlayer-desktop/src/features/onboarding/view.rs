@@ -41,14 +41,14 @@ pub(super) fn brand_for(harness: Harness) -> Brand {
     }
 }
 
-fn drawing(step: SetupStep, unsupported: bool) -> (Drawing, f32) {
-    const NARROW: f32 = 500.0;
-    const WIDE: f32 = 568.0;
+const PAGE_WIDTH: f32 = 592.0;
+
+fn drawing(step: SetupStep, unsupported: bool) -> Drawing {
     match step {
-        _ if unsupported => (blank::TRAIN, NARROW),
-        SetupStep::Clis => (blank::STATION, WIDE),
-        SetupStep::Lead => (blank::TRACKS, WIDE),
-        SetupStep::Thoughts => (blank::TRAIN, NARROW),
+        _ if unsupported => blank::TRAIN,
+        SetupStep::Clis => blank::STATION,
+        SetupStep::Lead => blank::TRACKS,
+        SetupStep::Thoughts => blank::TRAIN,
     }
 }
 
@@ -215,7 +215,7 @@ pub(super) fn terminal_box(view: &Entity<TerminalView>, height: f32, t: Tokens) 
 impl Onboarding {
     fn render_frame(&self, window: &Window, cx: &mut Context<Self>) -> TitleBar {
         let t = tokens(cx);
-        let progress = (!self.unsupported).then(|| {
+        let progress = (self.known() && !self.unsupported).then(|| {
             SetupStep::ALL.into_iter().map(|step| {
                 let done = self
                     .status
@@ -226,15 +226,31 @@ impl Onboarding {
                     .flex()
                     .items_center()
                     .gap(zpx(4.0))
-                    .when(done && !active, |el| {
-                        el.text_color(t.ink_dim)
-                            .child(icon(Key::Check, IconSize::Xs))
+                    .text_color(match (active, done) {
+                        (true, _) => t.ink,
+                        (false, true) => t.ink_dim,
+                        (false, false) => t.ink_4,
                     })
-                    .when(active, |el| {
-                        el.font_weight(FontWeight::SEMIBOLD).text_color(t.ink)
-                    })
-                    .when(!active && !done, |el| el.text_color(t.ink_4))
-                    .child(step.label())
+                    .child(
+                        icon(Key::Check, IconSize::Xs).when(active || !done, |el| el.invisible()),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .child(
+                                div()
+                                    .invisible()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(step.label()),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .when(active, |el| el.font_weight(FontWeight::SEMIBOLD))
+                                    .child(step.label()),
+                            ),
+                    )
             })
         });
         let zoom = f32::from(window.rem_size()) / BASE_REM;
@@ -505,17 +521,29 @@ impl Render for Onboarding {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.apply_pending(window, cx);
         let t = tokens(cx);
-        let shell = if self.unsupported {
-            self.update_server_screen(cx)
+        let page = if self.known() {
+            let shell = if self.unsupported {
+                self.update_server_screen(cx)
+            } else {
+                match self.step {
+                    SetupStep::Clis => self.clis_step(cx),
+                    SetupStep::Lead => self.lead_step(cx),
+                    SetupStep::Thoughts => self.thoughts_step(window, cx),
+                }
+            };
+            let content = self.render_shell(shell, cx);
+            Blank::new("setup-body", drawing(self.step, self.unsupported), content)
+                .width(PAGE_WIDTH)
+                .into_any_element()
         } else {
-            match self.step {
-                SetupStep::Clis => self.clis_step(cx),
-                SetupStep::Lead => self.lead_step(cx),
-                SetupStep::Thoughts => self.thoughts_step(window, cx),
-            }
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(spinner(t))
+                .into_any_element()
         };
-        let content = self.render_shell(shell, cx);
-        let (drawing, width) = drawing(self.step, self.unsupported);
         tracked(
             "setup",
             div()
@@ -528,13 +556,7 @@ impl Render for Onboarding {
                 .flex_col()
                 .bg(t.surface)
                 .child(self.render_frame(window, cx))
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .child(Blank::new("setup-body", drawing, content).width(width)),
-                ),
+                .child(div().relative().flex_1().min_h_0().child(page)),
         )
     }
 }

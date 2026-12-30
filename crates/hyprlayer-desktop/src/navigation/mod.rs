@@ -1422,6 +1422,8 @@ impl Navigation {
         self.remember_project(cx);
         self.pause_library_sync(cx);
         self.sync_thoughts_status(cx);
+        let sidebar_props = self.sidebar_props(cx);
+        self.sidebar.update(cx, |s, cx| s.sync(sidebar_props, cx));
         let active_scripts = self.scripts_workstream(cx);
         self.scripts
             .update(cx, |s, cx| s.sync_visibility(active_scripts.as_deref(), cx));

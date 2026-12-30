@@ -127,6 +127,7 @@ impl Dashboard {
                 div()
                     .relative()
                     .mb(zpx(30.0))
+                    .max_w(zpx(500.0))
                     .typed(Type::BodyLg)
                     .text_color(t.ink_dim)
                     .child(
@@ -143,7 +144,7 @@ impl Dashboard {
                 blank::TRAIN,
                 tracked("firstrun:copy", copy),
             )
-            .width(500.0),
+            .width(536.0),
         );
         tracked("firstrun", page).into_any_element()
     }

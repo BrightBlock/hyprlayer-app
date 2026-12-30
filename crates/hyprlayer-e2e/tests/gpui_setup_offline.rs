@@ -27,7 +27,7 @@ fn state(d: &Value) -> &str {
 fn wizard(shell: &Shell) -> Option<Entity<Onboarding>> {
     shell.cx.read(|cx| match &shell.desktop.read(cx).setup {
         Setup::Shown(w, _) => Some(w.clone()),
-        Setup::Hidden => None,
+        Setup::Opening(..) | Setup::Hidden => None,
     })
 }
 

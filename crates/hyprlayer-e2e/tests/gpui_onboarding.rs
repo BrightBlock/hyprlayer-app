@@ -57,7 +57,7 @@ fn bytes(path: &Path) -> Option<Vec<u8>> {
 fn wizard(shell: &Shell) -> Option<Entity<Onboarding>> {
     shell.cx.read(|cx| match &shell.desktop.read(cx).setup {
         Setup::Shown(w, _) => Some(w.clone()),
-        Setup::Hidden => None,
+        Setup::Opening(..) | Setup::Hidden => None,
     })
 }
 
@@ -464,6 +464,16 @@ fn gpui_onboarding() {
     let mut shell = Shell::open_fresh(&io, &sandbox);
 
     j.step("a profile with nothing opens the CLIs step and installs required CLIs plus one ticked agent");
+    let home_first = std::cell::Cell::new(false);
+    let (opened, first) = shell.wait(SETTLE, |d| {
+        home_first.set(home_first.get() || painted(d, "firstrun-page"));
+        painted(d, "setup")
+    });
+    j.guard(
+        "setup is the first page a new profile sees, and it opens with its checks done",
+        opened && !home_first.get() && setup(&first)["state"]["loading"] == json!(false),
+        json!({ "homeFirst": home_first.get(), "loading": setup(&first)["state"]["loading"] }),
+    );
     let (shown, d) = shell.wait(SETTLE, |d| {
         step(d) == 1
             && painted(d, "setup")
@@ -2654,46 +2664,24 @@ mod capture {
             }
         }
 
-        fn page_pixels(&mut self) -> Option<image::RgbaImage> {
-            let pane = self.cx.update(|cx| {
-                [
-                    "setup-body",
-                    "firstrun-page",
-                    "board-blank-page",
-                    "library-blank-page",
-                ]
-                .into_iter()
-                .find_map(|page| Tracker::find(cx, &format!("{page}-art")))
-            })?;
-            let image = self
-                .cx
+        fn pixels(&mut self) -> image::RgbaImage {
+            self.cx
                 .capture_screenshot(self.window.into())
-                .expect("render offscreen screenshot");
-            let device = |v: gpui::Pixels| (f32::from(v) * 2.0).round() as u32;
-            Some(
-                image::imageops::crop_imm(
-                    &image,
-                    device(pane.left()),
-                    device(pane.top()),
-                    device(pane.size.width),
-                    device(pane.size.height),
-                )
-                .to_image(),
-            )
+                .expect("render offscreen screenshot")
         }
 
         fn frames(&mut self, out: &Path, name: &str, change: impl FnOnce(&mut Self)) {
             const QUIET: Duration = Duration::from_millis(700);
-            eprintln!("== {name}");
-            let mut frames: Vec<image::RgbaImage> = Vec::new();
+            let mut last = self.pixels();
+            let mut frames = 0;
             change(self);
             let mut changed = Instant::now();
             loop {
-                if let Some(page) = self.page_pixels()
-                    && frames.last() != Some(&page)
-                {
-                    frames.push(page);
-                    eprintln!("   frame {}", frames.len());
+                let now = self.pixels();
+                if now != last {
+                    save_png(&now, &out.join(format!("{name}-{frames}.png")));
+                    frames += 1;
+                    last = now;
                     changed = Instant::now();
                 }
                 if !self.cx.background_executor().tick() {
@@ -2703,10 +2691,7 @@ mod capture {
                     std::thread::sleep(Duration::from_millis(5));
                 }
             }
-            eprintln!("-- {name}: {} frame(s)", frames.len());
-            for (i, frame) in frames.iter().enumerate() {
-                save_png(frame, &out.join(format!("{name}-{i}.png")));
-            }
+            eprintln!("-- {name}: {frames} frame(s)");
         }
 
         fn press(&mut self, id: &str) {
@@ -3054,6 +3039,17 @@ mod capture {
         drop(srv);
 
         let sb = Sandbox::new();
+        std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
+        let cli = StandInSetupCli::stage(&sb, "1.6.6");
+        cli.write_status("status", &["claude"], json!([]));
+        set_override_in_settings(&sb, "hyprlayer", &cli.bin);
+        let srv = io.handle().block_on(Server::start(&sb));
+        let mut sh = HeadlessShell::launch(io, &sb, "h", 1440.0, 900.0, &[], None);
+        sh.frames(out, "17-launch-at-clis", |_| ());
+        drop(sh);
+        drop(srv);
+
+        let sb = Sandbox::new();
         sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
         let repo = sb.fixture_repo("demo", &[("README.md", "# demo\n")]);
         let srv = io.handle().block_on(Server::start(&sb));
@@ -3062,7 +3058,8 @@ mod capture {
         let project = io
             .handle()
             .block_on(onboard_and_import(&mut j, &client, &sb, &repo));
-        let mut sh = HeadlessShell::open(io, &sb, "g", 1440.0, 900.0);
+        let mut sh = HeadlessShell::launch(io, &sb, "g", 1440.0, 900.0, &[], None);
+        sh.frames(out, "19-launch-home", |_| ());
         sh.wait(SETTLE, |d| painted(d, "rail-library"));
         sh.set_theme(ThemeMode::Dark);
         sh.frames(out, "20-home-to-library", |sh| go(sh, Route::Library));
@@ -3103,6 +3100,38 @@ mod capture {
             nav.update(cx, |n, cx| n.import_project(picked, window, cx))
         });
         sh.wait(SETTLE, |d| painted(d, "board-blank-new"));
+        for (name, user) in [
+            ("accents", "Zoë Müller-Łukasz"),
+            ("cyrillic", "Екатерина"),
+            ("chinese", "王小明"),
+            ("long", "Maximiliana Konstantinopoulos-Featherstonehaugh"),
+            ("short", "Ada"),
+        ] {
+            let mut config: Value =
+                serde_json::from_slice(&std::fs::read(sb.cli_config()).expect("read CLI config"))
+                    .expect("CLI config JSON");
+            config["thoughts"]["user"] = json!(user);
+            std::fs::write(
+                sb.cli_config(),
+                serde_json::to_vec_pretty(&config).expect("CLI config bytes"),
+            )
+            .expect("write CLI config");
+            go(&mut sh, Route::Home);
+            sh.wait(SETTLE, |d| {
+                d["shell"]["dashboard"]["home"]["greeting"]
+                    .as_str()
+                    .is_some_and(|g| g.ends_with(user))
+            });
+            sh.save_pair(out, &format!("home-greeting-{name}-1440"));
+            if name == "long" {
+                sh.resize(1180.0, 620.0);
+                sh.save_pair(out, "home-greeting-long-1180");
+                sh.restyle(|a| a.text_size = hyprlayer_desktop::appearance::TextSize::Larger);
+                sh.save_pair(out, "home-greeting-long-1180-larger-text");
+                sh.restyle(|a| a.text_size = hyprlayer_desktop::appearance::TextSize::Default);
+                sh.resize(1440.0, 900.0);
+            }
+        }
         drop(sh);
         for (w, h) in BLANK_SIZES {
             let mut sh = HeadlessShell::open(io, &sb, &format!("b-{w}"), w, h);

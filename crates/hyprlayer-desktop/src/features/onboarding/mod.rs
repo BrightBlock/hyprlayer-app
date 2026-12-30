@@ -46,6 +46,8 @@ use crate::services::Services;
 
 pub struct Close;
 
+const SLOW: Duration = Duration::from_millis(400);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Create,
@@ -148,8 +150,23 @@ pub(super) struct LeadState {
     pub(super) signing_in: bool,
 }
 
+struct SetupRead {
+    status: SetupStatus,
+    probe: Result<ThoughtsProbe, UiError>,
+    login: Option<String>,
+    folder: Folder,
+}
+
+#[derive(Clone)]
+struct Folder {
+    mode: Mode,
+    path: Option<String>,
+    problem: Result<Option<FolderProblem>, UiError>,
+}
+
 pub(super) struct ThoughtsState {
     pub(super) probe: Option<Result<ThoughtsProbe, UiError>>,
+    folder: Option<Folder>,
     pub(super) mode: Option<Mode>,
     pub(super) create: Entity<InputState>,
     pub(super) disk: Entity<InputState>,
@@ -175,6 +192,7 @@ pub struct Onboarding {
     pub(super) update_server_error: Option<String>,
     pub(super) step: SetupStep,
     pub(super) step_resolved: bool,
+    slow: bool,
     pub(super) skipped: HashSet<SetupStep>,
     pub(super) name: Entity<InputState>,
     pub(super) prefilled: bool,
@@ -246,6 +264,26 @@ fn parse_edited_from_message(message: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn first_folder(
+    thoughts: &ThoughtsStatus,
+    probe: &Result<ThoughtsProbe, UiError>,
+) -> (Mode, Option<String>) {
+    match (thoughts, probe) {
+        (
+            ThoughtsStatus::Ready {
+                backend_kind,
+                path: Some(path),
+            },
+            _,
+        ) if backend_kind == "git" => (Mode::Disk, Some(path.clone())),
+        (ThoughtsStatus::Unreachable { path, .. }, _) => (Mode::Disk, Some(path.clone())),
+        (ThoughtsStatus::Ready { .. }, _) => (Mode::Create, None),
+        (_, Ok(p)) if p.is_git_repo => (Mode::Disk, Some(p.default_path.clone())),
+        (_, Ok(p)) => (Mode::Create, Some(p.default_path.clone())),
+        (_, Err(_)) => (Mode::Create, Some("~/thoughts".into())),
+    }
+}
+
 impl Onboarding {
     pub fn new(
         start: SetupStart,
@@ -275,6 +313,7 @@ impl Onboarding {
         };
         let thoughts = ThoughtsState {
             probe: None,
+            folder: None,
             mode: None,
             create: input(window, cx, default_placeholder),
             disk: input(window, cx, repo_placeholder),
@@ -446,6 +485,7 @@ impl Onboarding {
             update_server_error: None,
             step: initial,
             step_resolved: false,
+            slow: false,
             skipped: HashSet::new(),
             name,
             prefilled: false,
@@ -459,21 +499,35 @@ impl Onboarding {
             folder_seq: 0,
             _subscriptions: subscriptions,
         };
-        this.services.call(
-            |c| async move { c.default_username().await },
-            |this: &mut Self, result, cx| {
-                if let Ok(user) = result {
-                    this.login = Some(user);
-                    this.prefill(cx);
-                }
-            },
-            cx,
-        );
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SLOW).await;
+            let _ = this.update(cx, |this, cx| {
+                this.slow = true;
+                cx.notify();
+            });
+        })
+        .detach();
         let focus = this.focus.clone();
         window.defer(cx, move |window, cx| focus.focus(window, cx));
         this.refresh_status(window, cx);
         this.ensure_methods(cx);
         this
+    }
+
+    pub(super) fn known(&self) -> bool {
+        self.unsupported
+            || self.cli_updating
+            || self.status.is_some()
+            || self.status_error.is_some()
+    }
+
+    pub fn settled(&self) -> bool {
+        let filling = self.clis.methods_loading || self.clis.linking;
+        self.known() && (self.slow || self.step != SetupStep::Clis || !filling)
+    }
+
+    pub fn slow(&self) -> bool {
+        self.slow
     }
 
     pub(super) fn supports_setup_status(&self, cx: &App) -> Option<bool> {
@@ -532,18 +586,44 @@ impl Onboarding {
         let weak_window = window.window_handle();
         self.services.call(
             |c| async move {
-                // server-compat: gated on setup_status
-                c.get_setup_status().await
+                let (status, probe, login) = tokio::join!(
+                    // server-compat: gated on setup_status
+                    c.get_setup_status(),
+                    c.probe_default_thoughts(),
+                    c.default_username(),
+                );
+                let status = status?;
+                let probe = probe.map_err(UiError::from);
+                let (mode, path) = first_folder(&status.thoughts, &probe);
+                let problem = match path.clone() {
+                    // server-compat: gated on setup_status
+                    Some(path) => c.check_thoughts_location(path).await.map_err(UiError::from),
+                    None => Ok(None),
+                };
+                Ok(SetupRead {
+                    status,
+                    probe,
+                    login: login.ok(),
+                    folder: Folder {
+                        mode,
+                        path,
+                        problem,
+                    },
+                })
             },
             move |this: &mut Self, result, cx| {
                 if this.status_seq != seq {
                     return;
                 }
                 match result {
-                    Ok(status) => {
+                    Ok(read) => {
                         this.cli_updating = false;
                         this.status_error = None;
-                        this.apply_status(status, weak_window, cx);
+                        this.thoughts.probe = Some(read.probe);
+                        this.thoughts.folder = Some(read.folder);
+                        this.login = read.login.or(this.login.take());
+                        this.prefill(cx);
+                        this.apply_status(read.status, weak_window, cx);
                     }
                     Err(e) if e.code == "cli_updating" => {
                         this.cli_updating = true;
@@ -2118,20 +2198,40 @@ impl Onboarding {
     }
 
     fn enter_thoughts(&mut self, cx: &mut Context<Self>) {
-        self.thoughts.probe = None;
-        self.thoughts.mode = None;
+        self.folder_seq += 1;
+        self.thoughts.checking_path = false;
         self.thoughts.error = None;
-        self.thoughts.folder_problem = None;
-        self.thoughts.checked_path = None;
-        self.services.call(
-            |c| async move { c.probe_default_thoughts().await },
-            |this: &mut Self, result, cx| {
-                this.thoughts.probe = Some(result);
-                this.seed_thoughts(cx);
-                cx.notify();
-            },
-            cx,
-        );
+        let Some(folder) = self.thoughts.folder.clone() else {
+            return;
+        };
+        let field = match folder.mode {
+            Mode::Disk => self.thoughts.disk.clone(),
+            _ => self.thoughts.create.clone(),
+        };
+        self.pending
+            .push((field, folder.path.clone().unwrap_or_default()));
+        self.thoughts.mode = Some(folder.mode);
+        self.thoughts.checked_path = folder.path;
+        self.show_folder_check(folder.problem);
+        cx.notify();
+    }
+
+    fn show_folder_check(&mut self, result: Result<Option<FolderProblem>, UiError>) {
+        match result {
+            Ok(problem) => {
+                self.thoughts.folder_problem = problem;
+                self.thoughts
+                    .error
+                    .take_if(|e| e.code == "folder_check_failed");
+            }
+            Err(e) => {
+                self.thoughts.error = Some(UiError {
+                    code: "folder_check_failed".into(),
+                    message: e.message,
+                    remedy: e.remedy,
+                });
+            }
+        }
     }
 
     pub(super) fn default_location(&self) -> String {
@@ -2139,50 +2239,6 @@ impl Onboarding {
             Some(Ok(p)) => p.default_path.clone(),
             _ => "~/thoughts".into(),
         }
-    }
-
-    fn seed_thoughts(&mut self, cx: &mut Context<Self>) {
-        match self.status.as_ref().map(|s| &s.thoughts) {
-            Some(ThoughtsStatus::Ready {
-                backend_kind,
-                path: Some(path),
-            }) if backend_kind == "git" => {
-                let path = path.clone();
-                self.thoughts.mode = Some(Mode::Disk);
-                self.pending
-                    .push((self.thoughts.disk.clone(), path.clone()));
-                self.check_folder_path(path, cx);
-            }
-            Some(ThoughtsStatus::Unreachable { path, .. }) => {
-                let path = path.clone();
-                self.thoughts.mode = Some(Mode::Disk);
-                self.pending
-                    .push((self.thoughts.disk.clone(), path.clone()));
-                self.check_folder_path(path, cx);
-            }
-            Some(ThoughtsStatus::Ready { .. }) => {
-                self.thoughts.mode = Some(Mode::Create);
-                self.pending
-                    .push((self.thoughts.create.clone(), String::new()));
-                self.thoughts.folder_problem = None;
-                self.thoughts.checked_path = None;
-            }
-            _ => {
-                let (mode, path) = match &self.thoughts.probe {
-                    Some(Ok(p)) if p.is_git_repo => (Mode::Disk, p.default_path.clone()),
-                    Some(Ok(p)) => (Mode::Create, p.default_path.clone()),
-                    _ => (Mode::Create, "~/thoughts".to_string()),
-                };
-                let field = match mode {
-                    Mode::Disk => self.thoughts.disk.clone(),
-                    _ => self.thoughts.create.clone(),
-                };
-                self.thoughts.mode = Some(mode);
-                self.pending.push((field, path.clone()));
-                self.check_folder_path(path, cx);
-            }
-        }
-        cx.notify();
     }
 
     pub(super) fn apply_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2273,26 +2329,7 @@ impl Onboarding {
                 }
                 this.thoughts.checking_path = false;
                 this.thoughts.checked_path = Some(queried);
-                match result {
-                    Ok(problem) => {
-                        this.thoughts.folder_problem = problem;
-                        if this
-                            .thoughts
-                            .error
-                            .as_ref()
-                            .is_some_and(|e| e.code == "folder_check_failed")
-                        {
-                            this.thoughts.error = None;
-                        }
-                    }
-                    Err(e) => {
-                        this.thoughts.error = Some(UiError {
-                            code: "folder_check_failed".into(),
-                            message: e.message,
-                            remedy: e.remedy,
-                        });
-                    }
-                }
+                this.show_folder_check(result);
                 cx.notify();
             },
             cx,

@@ -50,6 +50,7 @@ use crate::update::Updates;
 /// Setup is state, not derived: it opens on a missing CLI config and stays up until closed.
 pub enum Setup {
     Hidden,
+    Opening(Entity<Onboarding>, Subscription),
     Shown(Entity<Onboarding>, Subscription),
 }
 
@@ -434,7 +435,13 @@ impl Desktop {
         self.setup_gate_decided = true;
         if open && !self.user_moved_on(window, cx) {
             self.open_setup(SetupStart::Unfinished, window, cx);
+            self.hold_home(matches!(self.setup, Setup::Opening(..)), cx);
         }
+    }
+
+    fn hold_home(&self, held: bool, cx: &mut Context<Self>) {
+        let dashboard = self.navigation.read(cx).dashboard.clone();
+        dashboard.update(cx, |d, cx| d.hold_for_setup(held, cx));
     }
 
     pub fn open_setup(
@@ -457,7 +464,26 @@ impl Desktop {
             window,
             |this, _, _: &onboarding::Close, window, cx| this.close_setup(window, cx),
         );
-        self.setup = Setup::Shown(wizard, closed);
+        let ready = cx.observe(&wizard, |this, wizard, cx| {
+            let held = this.navigation.read(cx).dashboard.read(cx).held_for_setup();
+            let (settled, slow) = (wizard.read(cx).settled(), wizard.read(cx).slow());
+            if settled || (slow && !held) {
+                this.setup = match std::mem::replace(&mut this.setup, Setup::Hidden) {
+                    Setup::Opening(wizard, subscriptions) => {
+                        this.hold_home(false, cx);
+                        cx.notify();
+                        Setup::Shown(wizard, subscriptions)
+                    }
+                    other => other,
+                };
+            }
+        });
+        let subscriptions = Subscription::join(closed, ready);
+        self.setup = if wizard.read(cx).settled() {
+            Setup::Shown(wizard, subscriptions)
+        } else {
+            Setup::Opening(wizard, subscriptions)
+        };
         self.tour.update(cx, |t, cx| t.set_suspended(true, cx));
         cx.notify();
     }
@@ -465,6 +491,7 @@ impl Desktop {
     /// Every way out lands on Home, as `Onboarding.tsx` navigates to `/`.
     fn close_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.setup = Setup::Hidden;
+        self.hold_home(false, cx);
         self.setup_gate_decided = true;
         self.setup_status.update(cx, |q, cx| q.invalidate(cx));
         self.navigation.update(cx, |n, cx| n.go(Route::Home, cx));
@@ -609,7 +636,7 @@ impl Desktop {
             "updates": self.navigation.read(cx).updates.read(cx).dump(),
             "setup": match &self.setup {
                 Setup::Shown(wizard, _) => wizard.read(cx).dump(cx),
-                Setup::Hidden => Value::Null,
+                Setup::Opening(..) | Setup::Hidden => Value::Null,
             },
             "hosts": {
                 "model": self.hosts.read(cx).dump(cx),
@@ -722,7 +749,7 @@ impl Render for Desktop {
         });
         let body = match &self.setup {
             Setup::Shown(wizard, _) => wizard.clone().into_any_element(),
-            Setup::Hidden => self.navigation.clone().into_any_element(),
+            Setup::Opening(..) | Setup::Hidden => self.navigation.clone().into_any_element(),
         };
         let practice = shell && self.navigation.read(cx).in_practice(cx);
         root(t)

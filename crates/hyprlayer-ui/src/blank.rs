@@ -43,7 +43,7 @@ pub static TRAIN: Drawing = Drawing {
     lines: lines!("train.svg"),
     solid: 0.30,
     clear: 0.48,
-    fade_moves_past: 0.45,
+    fade_moves_past: 0.50,
 };
 pub static STATION: Drawing = Drawing {
     lines: lines!("station.svg"),
