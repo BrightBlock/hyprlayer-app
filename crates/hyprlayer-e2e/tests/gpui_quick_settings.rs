@@ -26,7 +26,7 @@ const PAINT: Duration = Duration::from_secs(10);
 const GEAR: &str = "quick-settings";
 const PANEL: &str = "quick-settings:panel";
 const ROWS: [&str; 9] = [
-    "quick-settings:appearance:light",
+    "quick-settings:appearance",
     "quick-settings:server-stats",
     "quick-settings:harness",
     "quick-settings:notify",
@@ -202,7 +202,7 @@ fn gpui_quick_settings() {
         "every row paints with the state a fresh profile has",
         loaded
             && missing.is_empty()
-            && qs(&d)["appearance"] == json!("system")
+            && qs(&d)["appearance"] == json!("volt")
             && qs(&d)["serverStats"] == json!(false)
             && qs(&d)["autoUpdate"] == json!(true)
             && qs(&d)["server"]["defaultHarness"] == json!("claude")
@@ -277,27 +277,36 @@ fn gpui_quick_settings() {
     j.step("Appearance switches the theme");
     open_popover(&mut shell);
     let mut themes = Vec::new();
-    for (segment, mode) in [("light", "light"), ("dark", "dark"), ("system", "")] {
-        shell.click(&format!("quick-settings:appearance:{segment}"));
+    for (choice, mode) in [
+        ("light", "light"),
+        ("dark", "dark"),
+        ("system", ""),
+        ("volt", ""),
+    ] {
+        shell.click("quick-settings:appearance");
+        let option = format!("quick-settings:appearance:{choice}");
+        let (listed, _) = shell.wait(PAINT, |d| painted(d, &option));
+        shell.click(&option);
         let (applied, d) = shell.wait(PAINT, |d| {
-            d["theme"]["choice"] == json!(segment)
+            d["theme"]["choice"] == json!(choice)
                 && (mode.is_empty() || d["theme"]["mode"] == json!(mode))
         });
         themes.push(json!({
-            "segment": segment,
+            "choice": choice,
+            "listed": listed,
             "applied": applied,
-            "choice": d["theme"]["choice"],
             "explicit": d["theme"]["explicit"],
             "selected": qs(&d)["appearance"],
             "stillOpen": open(&d),
         }));
     }
     j.guard(
-        "Light, Dark and Auto each apply, as an explicit pick, and the popover stays open",
+        "Light, Dark+, System and Volt each apply from the theme picker, as an explicit pick, and the popover stays open",
         themes.iter().all(|t| {
-            t["applied"] == json!(true)
+            t["listed"] == json!(true)
+                && t["applied"] == json!(true)
                 && t["explicit"] == json!(true)
-                && t["selected"] == t["segment"]
+                && t["selected"] == t["choice"]
                 && t["stillOpen"] == json!(true)
         }),
         json!({ "themes": themes }),

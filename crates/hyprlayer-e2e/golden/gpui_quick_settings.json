@@ -18,7 +18,7 @@
         },
         {
           "evidence": {
-            "appearance": "system",
+            "appearance": "volt",
             "autoUpdate": true,
             "links": [
               {
@@ -122,7 +122,7 @@
                 "applied": true,
                 "choice": "light",
                 "explicit": true,
-                "segment": "light",
+                "listed": true,
                 "selected": "light",
                 "stillOpen": true
               },
@@ -130,7 +130,7 @@
                 "applied": true,
                 "choice": "dark",
                 "explicit": true,
-                "segment": "dark",
+                "listed": true,
                 "selected": "dark",
                 "stillOpen": true
               },
@@ -138,13 +138,21 @@
                 "applied": true,
                 "choice": "system",
                 "explicit": true,
-                "segment": "system",
+                "listed": true,
                 "selected": "system",
+                "stillOpen": true
+              },
+              {
+                "applied": true,
+                "choice": "volt",
+                "explicit": true,
+                "listed": true,
+                "selected": "volt",
                 "stillOpen": true
               }
             ]
           },
-          "guard": "Light, Dark and Auto each apply, as an explicit pick, and the popover stays open",
+          "guard": "Light, Dark+, System and Volt each apply from the theme picker, as an explicit pick, and the popover stays open",
           "ok": true
         }
       ],

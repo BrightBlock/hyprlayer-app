@@ -71,7 +71,28 @@ pub const LIGHT: Shades = Shades {
     edge: 0xe9e9e9,
 };
 
-pub const THEMES: [(&str, Shades); 2] = [("dark", DARK), ("light", LIGHT)];
+pub const VOLT_DARK: Shades = Shades {
+    surface: 0x090a0b,
+    surface_2: 0x17191b,
+    panel: 0x0e1012,
+    panel_2: 0x17191b,
+    edge: 0x25282c,
+};
+
+pub const VOLT_LIGHT: Shades = Shades {
+    surface: 0xf4f6f8,
+    surface_2: 0xeaeef2,
+    panel: 0xffffff,
+    panel_2: 0xeef1f4,
+    edge: 0xdfe4e9,
+};
+
+pub const THEMES: [(&str, Shades); 4] = [
+    ("dark", DARK),
+    ("light", LIGHT),
+    ("volt-dark", VOLT_DARK),
+    ("volt-light", VOLT_LIGHT),
+];
 
 #[derive(Clone, Copy, Debug)]
 pub struct Paint {

@@ -119,6 +119,29 @@ fn omarchy_colors_report(shell: &Shell, palette: &omarchy::OmarchyTheme) -> (boo
     })
 }
 
+fn volt_colors_report(shell: &Shell, mode_name: &str) -> (bool, Value) {
+    let expected_mode = if mode_name == "dark" {
+        UiMode::Dark
+    } else {
+        UiMode::Light
+    };
+    shell.cx.read(|cx| {
+        let expected_tokens = Tokens::volt(expected_mode);
+        let mode_match = ui_mode(cx) == expected_mode;
+        let tokens_match = token_palette(ui_tokens(cx)) == token_palette(expected_tokens);
+        let terminal_match = shell.desktop.read(cx).connection.read(cx).terminal_theme()
+            == terminal_theme::for_volt(expected_mode, &expected_tokens);
+        (
+            mode_match && tokens_match && terminal_match,
+            json!({
+                "modeMatch": mode_match,
+                "tokensMatch": tokens_match,
+                "terminalMatch": terminal_match,
+            }),
+        )
+    })
+}
+
 fn os_fallback_report(shell: &Shell, mode_name: &str) -> (bool, Value) {
     let expected_mode = if mode_name == "dark" {
         UiMode::Dark
@@ -241,6 +264,11 @@ fn drive_number(
 #[test]
 fn gpui_settings() {
     let io = Io::start();
+    #[cfg(feature = "render-capture")]
+    if std::env::var("HYPRLAYER_CAPTURE_VOLT").is_ok() {
+        volt_capture::run(&io);
+        return;
+    }
     let sandbox = Sandbox::new();
     sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
     let mut j = Journey::new("gpui_settings", &sandbox);
@@ -351,20 +379,20 @@ fn gpui_settings() {
     );
     std::fs::remove_file(omarchy_dir.join("theme.name")).expect("uninstall Omarchy theme");
     let (removed, d) = shell.wait(SETTLE, |d| {
-        theme(d)["omarchy"].is_null() && theme(d)["choice"] == json!("system")
+        theme(d)["omarchy"].is_null() && theme(d)["choice"] == json!("volt")
     });
     let unpicked_os = if theme(&d)["mode"] == json!("dark") {
         "dark"
     } else {
         "light"
     };
-    let (os_ok, os_evidence) = os_fallback_report(&shell, unpicked_os);
+    let (os_ok, os_evidence) = volt_colors_report(&shell, unpicked_os);
     j.guard(
-        "uninstalling Omarchy returns an unpicked choice to system and paints OS colors",
+        "uninstalling Omarchy returns an unpicked choice to Volt and paints Volt OS colors",
         removed
             && os_ok
             && theme(&d)["explicit"] == json!(false)
-            && theme(&d)["resolved"] == json!(unpicked_os),
+            && theme(&d)["resolved"] == json!("volt"),
         json!({
             "choice": theme(&d)["choice"],
             "explicit": theme(&d)["explicit"],
@@ -399,7 +427,7 @@ fn gpui_settings() {
         json!({ "route": d["shell"]["route"], "section": section(&d) }),
     );
 
-    j.step("each of the eight themes applies from Appearance");
+    j.step("each of the nine themes applies from Appearance");
     shell.click("settings-nav:appearance");
     let (shown, d) = shell.wait(SETTLE, |d| painted(d, "settings:theme:matrix"));
     let offered: Vec<Value> = settings_page(&d)["themes"]
@@ -409,10 +437,11 @@ fn gpui_settings() {
         .map(|t| t["id"].clone())
         .collect();
     j.guard(
-        "all eight are offered, Omarchy included, in THEMES' order",
+        "all nine are offered, Volt and Omarchy included, in THEMES' order",
         shown
             && offered
                 == [
+                    "volt",
                     "system",
                     "omarchy",
                     "light",
@@ -486,6 +515,26 @@ fn gpui_settings() {
             json!({ "theme": t }),
         );
     }
+    shell.click("settings:theme:volt");
+    let (volt_picked, d_volt) = shell.wait(SETTLE, |d| theme(d)["choice"] == json!("volt"));
+    let volt_os = if theme(&d_volt)["mode"] == json!("dark") {
+        "dark"
+    } else {
+        "light"
+    };
+    let (volt_ok, volt_ev) = volt_colors_report(&shell, volt_os);
+    j.guard(
+        "Volt follows the OS appearance, and an explicit pick stops Omarchy taking over",
+        volt_picked
+            && volt_ok
+            && theme(&d_volt)["resolved"] == json!("volt")
+            && theme(&d_volt)["explicit"] == json!(true),
+        json!({
+            "resolved": theme(&d_volt)["resolved"],
+            "explicit": theme(&d_volt)["explicit"],
+            "colors": volt_ev,
+        }),
+    );
     shell.click("settings:theme:system");
     let (system, d) = shell.wait(SETTLE, |d| theme(d)["choice"] == json!("system"));
     let os = if theme(&d)["mode"] == json!("dark") {
@@ -658,8 +707,965 @@ fn gpui_settings() {
         cli_config(&sandbox) == config_before,
         json!({ "exists": config_before.is_some() }),
     );
+
+    j.step("a new install opens in Volt and follows OS light and dark");
+    let state_path = sandbox.root.join("desktop/config/native-client-state.json");
     shell.quit();
+    let _ = std::fs::remove_file(&state_path);
+    let mut fresh = Shell::open_with(&io, &sandbox, "proxy-3", None);
+    let (fresh_ready, d_light) =
+        fresh.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
+    let (fresh_light_ok, _) = volt_colors_report(&fresh, "light");
+    fresh.cx.update(|cx| {
+        fresh
+            .desktop
+            .update(cx, |d, cx| d.set_os_appearance(UiMode::Dark, cx));
+    });
+    let (flipped_dark, d_dark) = fresh.wait(SETTLE, |d| theme(d)["mode"] == json!("dark"));
+    let (fresh_dark_ok, _) = volt_colors_report(&fresh, "dark");
+    fresh.cx.update(|cx| {
+        fresh
+            .desktop
+            .update(cx, |d, cx| d.set_os_appearance(UiMode::Light, cx));
+    });
+    let (flipped_light, _) = fresh.wait(SETTLE, |d| theme(d)["mode"] == json!("light"));
+    j.guard(
+        "a fresh install defaults to Volt, not explicit, and paints Volt Light and Volt Dark as OS mode changes",
+        fresh_ready
+            && fresh_light_ok
+            && flipped_dark
+            && fresh_dark_ok
+            && flipped_light
+            && theme(&d_light)["choice"] == json!("volt")
+            && theme(&d_light)["explicit"] == json!(false)
+            && theme(&d_light)["resolved"] == json!("volt")
+            && theme(&d_light)["surface"] == json!("#f4f6f8")
+            && theme(&d_light)["accent"] == json!("#1f63e6")
+            && theme(&d_dark)["choice"] == json!("volt")
+            && theme(&d_dark)["explicit"] == json!(false)
+            && theme(&d_dark)["resolved"] == json!("volt")
+            && theme(&d_dark)["surface"] == json!("#090a0b")
+            && theme(&d_dark)["accent"] == json!("#2f7bff"),
+        json!({
+            "light": {
+                "choice": theme(&d_light)["choice"],
+                "explicit": theme(&d_light)["explicit"],
+                "resolved": theme(&d_light)["resolved"],
+                "surface": theme(&d_light)["surface"],
+                "accent": theme(&d_light)["accent"],
+            },
+            "dark": {
+                "choice": theme(&d_dark)["choice"],
+                "explicit": theme(&d_dark)["explicit"],
+                "resolved": theme(&d_dark)["resolved"],
+                "surface": theme(&d_dark)["surface"],
+                "accent": theme(&d_dark)["accent"],
+            },
+        }),
+    );
+
+    j.step("saved pre-Volt settings move unpicked users to Volt, keep explicit System, and stay readable by older apps");
+    fresh.quit();
+    std::fs::write(
+        &state_path,
+        serde_json::to_string(&json!({
+            "appearance": {
+                "theme": "system",
+                "explicit": false,
+                "zoom": 1,
+                "text_size": "default",
+                "sans_font": "geist",
+                "mono_font": "jetbrains-mono",
+                "terminal_font_size": 12
+            },
+            "toggles": { "server_stats": true, "server_auto_update": true }
+        }))
+        .expect("encode pre-Volt unpicked state"),
+    )
+    .expect("write pre-Volt unpicked state");
+    let mut unpicked = Shell::open_with(&io, &sandbox, "proxy-4", None);
+    let (unpicked_ready, d_unpicked) =
+        unpicked.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
+    let (unpicked_volt_ok, _) = volt_colors_report(&unpicked, "light");
+    let unpicked_toggles = unpicked.nav(|n, _, _| n.toggles());
+    let unpicked_sans = unpicked.nav(|n, _, _| n.appearance.sans_font.id());
+    j.guard(
+        "a saved pre-Volt file with explicit false moves to Volt and keeps zoom, font and toggles",
+        unpicked_ready
+            && unpicked_volt_ok
+            && theme(&d_unpicked)["choice"] == json!("volt")
+            && theme(&d_unpicked)["explicit"] == json!(false)
+            && d_unpicked["zoom"]["level"] == json!(1)
+            && unpicked_sans == "geist"
+            && unpicked_toggles.server_stats,
+        json!({
+            "choice": theme(&d_unpicked)["choice"],
+            "explicit": theme(&d_unpicked)["explicit"],
+            "zoom": d_unpicked["zoom"]["level"],
+            "sansFont": unpicked_sans,
+            "serverStats": unpicked_toggles.server_stats,
+        }),
+    );
+
+    unpicked.quit();
+    std::fs::write(
+        &state_path,
+        serde_json::to_string(&json!({
+            "appearance": {
+                "theme": "system",
+                "explicit": true,
+                "zoom": 1,
+                "text_size": "default",
+                "sans_font": "geist",
+                "mono_font": "jetbrains-mono",
+                "terminal_font_size": 12
+            },
+            "toggles": { "server_stats": true, "server_auto_update": true }
+        }))
+        .expect("encode pre-Volt explicit System state"),
+    )
+    .expect("write pre-Volt explicit System state");
+    let mut chosen = Shell::open_with(&io, &sandbox, "proxy-5", None);
+    let (chosen_ready, d_chosen) =
+        chosen.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
+    let (chosen_os_ok, _) = os_fallback_report(&chosen, "light");
+    let chosen_toggles = chosen.nav(|n, _, _| n.toggles());
+    let chosen_sans = chosen.nav(|n, _, _| n.appearance.sans_font.id());
+    j.guard(
+        "a saved pre-Volt file with explicit true stays on System and keeps zoom, font and toggles",
+        chosen_ready
+            && chosen_os_ok
+            && theme(&d_chosen)["choice"] == json!("system")
+            && theme(&d_chosen)["explicit"] == json!(true)
+            && theme(&d_chosen)["resolved"] == json!("light")
+            && d_chosen["zoom"]["level"] == json!(1)
+            && chosen_sans == "geist"
+            && chosen_toggles.server_stats,
+        json!({
+            "choice": theme(&d_chosen)["choice"],
+            "explicit": theme(&d_chosen)["explicit"],
+            "resolved": theme(&d_chosen)["resolved"],
+            "zoom": d_chosen["zoom"]["level"],
+            "sansFont": chosen_sans,
+            "serverStats": chosen_toggles.server_stats,
+        }),
+    );
+
+    chosen.nav(|n, _, cx| {
+        n.set_appearance(
+            |a| a.set_theme(hyprlayer_desktop::appearance::ThemeMode::Volt),
+            cx,
+        );
+    });
+    let (volt_saved, _) = chosen.wait(SETTLE, |_| {
+        std::fs::read_to_string(&state_path).is_ok_and(|raw| {
+            serde_json::from_str::<Value>(&raw).is_ok_and(|v| {
+                v["appearance"]["theme_v2"] == json!("volt")
+                    && v["appearance"]["explicit"] == json!(true)
+            })
+        })
+    });
+    let saved_raw = std::fs::read_to_string(&state_path).unwrap_or_default();
+    let older_app_reads = older_app_accepts(&saved_raw);
+
+    chosen.quit();
+    std::fs::write(
+        &state_path,
+        serde_json::to_string(&json!({
+            "appearance": {
+                "theme": "future_theme",
+                "explicit": true,
+                "zoom": 2,
+                "sans_font": "geist"
+            },
+            "toggles": { "server_stats": true, "server_auto_update": false }
+        }))
+        .expect("encode future theme state"),
+    )
+    .expect("write future theme state");
+    let mut unknown = Shell::open_with(&io, &sandbox, "proxy-6", None);
+    let (unknown_ready, d_unknown) =
+        unknown.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
+    let unknown_toggles = unknown.nav(|n, _, _| n.toggles());
+    let unknown_sans = unknown.nav(|n, _, _| n.appearance.sans_font.id());
+    j.guard(
+        "an explicit Volt file parses under the pre-Volt schema, and an unknown future theme keeps other settings",
+        volt_saved
+            && older_app_reads
+            && unknown_ready
+            && theme(&d_unknown)["choice"] == json!("volt")
+            && d_unknown["zoom"]["level"] == json!(2)
+            && unknown_sans == "geist"
+            && unknown_toggles.server_stats
+            && !unknown_toggles.server_auto_update,
+        json!({
+            "voltSaved": volt_saved,
+            "olderAppReads": older_app_reads,
+            "futureFallback": theme(&d_unknown)["choice"],
+            "zoom": d_unknown["zoom"]["level"],
+            "sansFont": unknown_sans,
+            "serverStats": unknown_toggles.server_stats,
+        }),
+    );
+
+    unknown.quit();
     j.finish();
+}
+
+fn older_app_accepts(raw: &str) -> bool {
+    const LEGACY_THEMES: [&str; 8] = [
+        "system",
+        "omarchy",
+        "light",
+        "claude",
+        "dark",
+        "solarized",
+        "cobalt",
+        "matrix",
+    ];
+    serde_json::from_str::<Value>(raw).is_ok_and(|v| {
+        v["appearance"]["theme"]
+            .as_str()
+            .is_some_and(|t| LEGACY_THEMES.contains(&t))
+            && v["appearance"]["explicit"] == json!(true)
+            && v["appearance"]["zoom"] == json!(1)
+            && v["toggles"]["server_stats"] == json!(true)
+    })
+}
+
+#[cfg(feature = "render-capture")]
+mod volt_capture {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    use gpui::{
+        AppContext as _, Entity, HeadlessAppContext, Modifiers, MouseButton, MouseMoveEvent,
+        PlatformInput, WindowHandle, point, px, size,
+    };
+    use gpui_component::Root;
+    use hyprlayer_client::hosts::Target;
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_core::models::{
+        MergeEntry, MergeEntryState, MergeLine, MergeLineState, MergeMethod, MergePlaces,
+        ReviewSide,
+    };
+    use hyprlayer_core::runtime::library::CreateDocumentRequest;
+    use hyprlayer_core::runtime::reviews::AddReviewCommentRequest;
+    use hyprlayer_core::{Harness, Stage};
+    use hyprlayer_desktop::appearance::ThemeMode;
+    use hyprlayer_desktop::config::Config;
+    use hyprlayer_desktop::desktop::Desktop;
+    use hyprlayer_desktop::drive;
+    use hyprlayer_desktop::features::review::{Goto, request_open_at};
+    use hyprlayer_desktop::features::terminal::Kind;
+    use hyprlayer_desktop::io::Io;
+    use hyprlayer_desktop::navigation::Route;
+    use hyprlayer_desktop::shell;
+    use hyprlayer_desktop::state::merge_line::TestMergeState;
+    use hyprlayer_desktop::tabs::tree::{SESSION, TabSpec};
+    use hyprlayer_e2e::desktop::{painted, settle};
+    use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+    use hyprlayer_e2e::proxy::Proxy;
+    use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, keystrokes, text};
+    use hyprlayer_server::streams::StreamStartOpts;
+    use hyprlayer_ui::theme::{Mode, Tokens};
+
+    use super::SETTLE;
+
+    fn headless_text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
+        #[cfg(target_os = "macos")]
+        {
+            std::sync::Arc::new(gpui_apple::AppleTextSystem::new())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            gpui_platform::current_platform(true).text_system()
+        }
+    }
+
+    fn save_png(image: &image::RgbaImage, path: &Path) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create screenshot dir");
+        }
+        image.save(path).expect("save screenshot png");
+    }
+
+    struct CaptureShell {
+        cx: HeadlessAppContext,
+        window: WindowHandle<Root>,
+        desktop: Entity<Desktop>,
+        _proxy: Proxy,
+    }
+
+    impl CaptureShell {
+        fn open(io: &Io, sandbox: &Sandbox, name: &str, setup_gate: bool) -> Self {
+            let proxy_dir = sandbox.root.join(format!("cap-proxy-{name}"));
+            let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
+            let dir = sandbox.root.join(format!("cap-desktop-{name}"));
+            let paths = AppPaths {
+                config: dir.join("config"),
+                data: dir.join("data"),
+                log: dir.join("logs"),
+            };
+            let base = Config::new(
+                "ai.brightblock.hyprlayer.e2e".into(),
+                paths,
+                Some(Target::LocalProfile(proxy_dir)),
+            )
+            .expect("prepare capture profile");
+            let config = if setup_gate {
+                Config {
+                    setup_gate: true,
+                    ..base
+                }
+            } else {
+                settle(base)
+            };
+            let mut cx = HeadlessAppContext::with_platform(
+                headless_text_system(),
+                std::sync::Arc::new(hyprlayer_ui::art::Assets),
+                gpui_platform::current_headless_renderer,
+            );
+            cx.allow_parking();
+            cx.update(shell::init);
+            let mut desktop = None;
+            let io = io.clone();
+            let window = cx
+                .open_window(size(px(1440.0), px(900.0)), |window, cx| {
+                    let view = cx.new(|cx| Desktop::new(config, io, window, cx));
+                    desktop = Some(view.clone());
+                    cx.new(|cx| Root::new(view, window, cx))
+                })
+                .expect("open headless window");
+            cx.simulate_window_scale_factor_change(window.into(), 2.0);
+            cx.run_until_parked();
+            Self {
+                cx,
+                window,
+                desktop: desktop.expect("desktop root"),
+                _proxy: proxy,
+            }
+        }
+
+        fn dump(&mut self) -> Value {
+            let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            self.cx.run_until_parked();
+            let desktop = self.desktop.clone();
+            self.cx.read_entity(&desktop, |d, cx| d.dump(cx))
+        }
+
+        fn wait(&mut self, within: Duration, done: impl Fn(&Value) -> bool) -> Value {
+            let deadline = Instant::now() + within;
+            loop {
+                let d = self.dump();
+                if done(&d) {
+                    return d;
+                }
+                assert!(Instant::now() < deadline, "capture wait timed out");
+                std::thread::sleep(Duration::from_millis(50));
+                self.cx.advance_clock(Duration::from_millis(50));
+            }
+        }
+
+        fn click(&mut self, id: &str) {
+            self.dump();
+            let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                drive::press_id(window, id, MouseButton::Left, cx)
+            });
+            self.cx.run_until_parked();
+        }
+
+        fn park_mouse(&mut self) {
+            let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: point(px(720.0), px(450.0)),
+                        pressed_button: None,
+                        modifiers: Modifiers::default(),
+                    }),
+                    cx,
+                );
+            });
+            self.cx.run_until_parked();
+        }
+
+        fn set_volt(&mut self, os: Mode) {
+            let desktop = self.desktop.clone();
+            let nav = self.cx.read_entity(&desktop, |d, _| d.navigation.clone());
+            self.cx.update_entity(&nav, |n, cx| {
+                n.set_appearance(|a| a.set_theme(ThemeMode::Volt), cx);
+            });
+            self.cx.update_entity(&desktop, |d, cx| {
+                d.set_os_appearance(os, cx);
+            });
+            self.cx.run_until_parked();
+            self.dump();
+        }
+
+        fn set_pre_fix_status_volt(&mut self, os: Mode) {
+            self.set_volt(os);
+            let mut t = Tokens::volt(os);
+            let v4 = Tokens::for_mode(os);
+            t.info = v4.info;
+            t.brand = v4.brand;
+            t.brand_soft = v4.brand_soft;
+            let desktop = self.desktop.clone();
+            self.cx.update_entity(&desktop, |d, cx| {
+                d.install_tokens_for_capture(os, t, cx);
+            });
+            self.cx.run_until_parked();
+            self.dump();
+        }
+
+        fn save(&mut self, path: &Path) {
+            self.cx.advance_clock(Duration::from_millis(150));
+            self.dump();
+            let image = self
+                .cx
+                .capture_screenshot(self.window.into())
+                .expect("render offscreen screenshot");
+            save_png(&image, path);
+        }
+
+        fn save_volt_pair(&mut self, out: &Path, name: &str) {
+            self.set_volt(Mode::Dark);
+            self.save(&out.join("dark").join(format!("{name}.png")));
+            self.set_volt(Mode::Light);
+            self.save(&out.join("light").join(format!("{name}.png")));
+        }
+
+        fn save_status_before(&mut self, out: &Path, name: &str) {
+            self.set_pre_fix_status_volt(Mode::Dark);
+            self.save(&out.join("status").join(format!("{name}-before-dark.png")));
+            self.set_pre_fix_status_volt(Mode::Light);
+            self.save(&out.join("status").join(format!("{name}-before-light.png")));
+        }
+    }
+
+    const THEME_BASE: &str = r#"pub fn resolve_mode(dark: bool) -> &'static str {
+    if dark {
+        "dark"
+    } else {
+        "light"
+    }
+}
+
+pub fn accent_color(dark: bool) -> u32 {
+    let base = 0xececee;
+    if dark { base } else { 0x111111 }
+}
+
+pub struct Palette {
+    pub surface: u32,
+    pub accent: u32,
+}
+"#;
+
+    const THEME_EDIT: &str = r#"pub fn resolve_mode(dark: bool) -> &'static str {
+    match dark {
+        true => "volt-dark",
+        false => "volt-light",
+    }
+}
+
+pub fn accent_color(dark: bool) -> u32 {
+    match dark {
+        true => 0x2f7bff,
+        false => 0x1f63e6,
+    }
+}
+
+pub struct Palette {
+    pub surface: u32,
+    pub accent: u32,
+    pub info: u32,
+}
+"#;
+
+    const CAPTURE_CLAUDE: &str = r#"#!/bin/sh
+if [ "$1" = --version ]; then
+  echo '2.1.322 (Claude Code)'
+  exit 0
+fi
+sid=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --session-id) sid="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+turn=0
+while IFS= read -r line; do
+  case "$line" in
+    *control_response*|*'"subtype":"initialize"'*) continue ;;
+  esac
+  turn=$((turn + 1))
+  [ "$turn" = 1 ] && printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-opus-4-6","tools":[]}\n' "$sid"
+  case "$line" in
+    *ASK_PERMISSION*)
+      printf '{"type":"control_request","request_id":"req-%s","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"cargo xtask lint"}}}\n' "$turn"
+      IFS= read -r _ || break
+      ;;
+  esac
+  printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Volt dark and light palettes are verified across all 180 contrast pairs. Review (teal-cyan) and brand (violet) are cleanly separated from the electric blue accent, and legacy unpicked profiles migrate to Volt while explicit System choices stay untouched."}]},"session_id":"%s"}\n' "$sid"
+  printf '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"%s","num_turns":%s,"total_cost_usd":0.01,"usage":{"input_tokens":420,"output_tokens":64,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"modelUsage":{"claude-opus-4-6":{"contextWindow":200000}}}\n' "$sid" "$turn"
+done
+"#;
+
+    pub fn run(io: &Io) {
+        let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/design/volt");
+        let sandbox = Sandbox::new();
+        sandbox.stage_tool("claude", CAPTURE_CLAUDE);
+        let mut j = Journey::new("volt_capture", &sandbox);
+        let repo = sandbox.fixture_repo(
+            "hyprlayer",
+            &[
+                ("README.md", "# Hyprlayer\n\nDesktop orchestrator.\n"),
+                ("src/theme.rs", THEME_BASE),
+            ],
+        );
+        let server = io.handle().block_on(Server::start(&sandbox));
+        let client = server.client();
+
+        let mut setup_shell = CaptureShell::open(io, &sandbox, "setup", true);
+        setup_shell.wait(SETTLE, |d| {
+            d["setup"]["step"] == json!(1)
+                && d["setup"]["state"]["loading"] == json!(false)
+                && d["setup"]["state"]["linking"] == json!(false)
+        });
+        setup_shell.save_volt_pair(&out, "09-setup");
+        drop(setup_shell);
+
+        let project = io
+            .handle()
+            .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+
+        let ws_plan = io.handle().block_on(create_workstream(
+            &mut j,
+            &client,
+            &project,
+            "Audit contrast across status tokens",
+        ));
+        let ws_impl = io.handle().block_on(create_workstream(
+            &mut j,
+            &client,
+            &project,
+            "Add Volt dark and light palettes",
+        ));
+        let ws_wait = io.handle().block_on(create_workstream(
+            &mut j,
+            &client,
+            &project,
+            "Migrate unpicked users to Volt",
+        ));
+        let ws_review = io.handle().block_on(create_workstream(
+            &mut j,
+            &client,
+            &project,
+            "Separate review and info hues",
+        ));
+        let ws_merged = io.handle().block_on(create_workstream(
+            &mut j,
+            &client,
+            &project,
+            "Fix terminal restart race",
+        ));
+
+        let id_plan = text(&ws_plan, "/item/id");
+        let id_impl = text(&ws_impl, "/item/id");
+        let id_wait = text(&ws_wait, "/item/id");
+        let id_review = text(&ws_review, "/item/id");
+        let id_merged = text(&ws_merged, "/item/id");
+        let branch_impl = text(&ws_impl, "/item/branch");
+
+        let wt_review = PathBuf::from(text(&ws_review, "/item/worktreePath"));
+        std::fs::write(wt_review.join("src/theme.rs"), THEME_EDIT).expect("write diff edit");
+
+        let s_wait_id = io.handle().block_on(async {
+            let (s_impl, _, _, _) = client
+                .start_stage_session_stream(
+                    id_impl.clone(),
+                    Stage::Implement,
+                    "Add Volt tokens and terminal palette".into(),
+                    vec![],
+                    StreamStartOpts {
+                        harness: Some(Harness::Claude),
+                        ..StreamStartOpts::default()
+                    },
+                )
+                .await
+                .expect("start impl session");
+            let _ = client.launch_and_converse(s_impl.id.clone()).await;
+
+            let (s_wait, _, _, _) = client
+                .start_stage_session_stream(
+                    id_wait.clone(),
+                    Stage::Implement,
+                    "ASK_PERMISSION Run cargo xtask lint before committing".into(),
+                    vec![],
+                    StreamStartOpts {
+                        harness: Some(Harness::Claude),
+                        ..StreamStartOpts::default()
+                    },
+                )
+                .await
+                .expect("start wait session");
+            let _ = client.launch_and_converse(s_wait.id.clone()).await;
+
+            let (s_rev, _, _, _) = client
+                .start_stage_session_stream(
+                    id_review.clone(),
+                    Stage::Validate,
+                    "Check review column and code highlight separation".into(),
+                    vec![],
+                    StreamStartOpts {
+                        harness: Some(Harness::Claude),
+                        ..StreamStartOpts::default()
+                    },
+                )
+                .await
+                .expect("start review session");
+            let _ = client.launch_and_converse(s_rev.id.clone()).await;
+
+            let _ = client
+                .add_review_comment(AddReviewCommentRequest {
+                    workstream_id: id_review.clone(),
+                    path: "src/theme.rs".into(),
+                    side: ReviewSide::Modified,
+                    line: 10,
+                    anchor_text: String::new(),
+                    body: "Electric blue accent reads cleanly next to the violet function name."
+                        .into(),
+                    parent_id: None,
+                    reply_to_note_id: None,
+                })
+                .await;
+
+            let docs = [
+                (
+                    "plan",
+                    "Volt default theme rollout",
+                    "---\ntitle: Volt default theme rollout\ntype: plan\nstatus: draft\nticket: HL-751\nauthor: lead\n---\n\n# Volt Default Theme\n\nSwitch new installs and unpicked profiles to **Volt** while preserving explicit choices.\n\n## Palette Check\n\n```rust\npub fn volt_accent(dark: bool) -> u32 {\n    if dark { 0x2f7bff } else { 0x1f63e6 }\n}\n```\n\n- Keep `info` teal-cyan so Review does not collide with Implementing.\n- Keep `brand` violet so functions stand apart from keywords.\n",
+                ),
+                (
+                    "research",
+                    "Contrast audit on near-black and steel surfaces",
+                    "---\ntitle: Contrast audit on near-black and steel surfaces\ntype: research\nstatus: active\n---\n\nMeasured every surface pair for 4.5:1 text and 3:1 control edges.\n",
+                ),
+                (
+                    "handoff",
+                    "Quick settings theme picker handoff",
+                    "---\ntitle: Quick settings theme picker handoff\ntype: handoff\nstatus: active\n---\n\nReplaced the three-segment bar with a Theme dropdown so Volt never switches off accidentally.\n",
+                ),
+                (
+                    "pr",
+                    "PR #745 Fix terminal agent restarts",
+                    "---\ntitle: PR #745 Fix terminal agent restarts\ntype: pr\nstatus: implemented\n---\n\nMerged to main.\n",
+                ),
+            ];
+            for (kind, title, body) in docs {
+                let created = j
+                    .call(
+                        &client,
+                        Request::CreateDoc {
+                            input: CreateDocumentRequest {
+                                project_repo_path: Some(project.clone()),
+                                scope: "shared".into(),
+                                doc_type: kind.into(),
+                                title: title.into(),
+                                date: "2026-12-29".into(),
+                                ticket: None,
+                                tags: vec![],
+                            },
+                        },
+                    )
+                    .await
+                    .expect("create doc");
+                let doc_id = text(&created, "/id");
+                let resolved = j
+                    .call(&client, Request::ResolveDocPath { id: doc_id })
+                    .await
+                    .expect("resolve doc");
+                std::fs::write(PathBuf::from(text(&resolved, "")), body).expect("write doc");
+            }
+            let _ = client
+                .message_lead(
+                    project.clone(),
+                    "Summarize Volt rollout readiness and contrast checks for PR #751.".into(),
+                )
+                .await;
+            s_wait.id
+        });
+
+        let mut shell = CaptureShell::open(io, &sandbox, "main", false);
+        let tile = format!("projects:{project}");
+        shell.wait(SETTLE, |d| painted(d, &tile));
+        shell.click(&tile);
+        let card_review = format!("card:{id_review}");
+        shell.wait(SETTLE, |d| painted(d, &card_review));
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f64()
+            * 1000.0;
+        let entry = |ws_id: &str, title: &str, pr: u32, state: MergeEntryState| MergeEntry {
+            workstream_id: ws_id.into(),
+            title: title.into(),
+            pr_number: pr,
+            pr_url: format!("https://github.com/BrightBlock/hyprlayer-app/pull/{pr}"),
+            method: MergeMethod::Squash,
+            state,
+            group_id: None,
+            stacked_on: None,
+            places: MergePlaces::default(),
+            agent_fixing_since: None,
+            github_checks_pending: false,
+            last_failure: None,
+        };
+        let merge_line = MergeLine {
+            project_path: project.clone(),
+            target: "main".into(),
+            state: MergeLineState::Running,
+            groups: vec![],
+            in_line: vec![
+                entry(
+                    &id_review,
+                    "Separate review and info hues",
+                    751,
+                    MergeEntryState::Checking {
+                        since: now - 45_000.0,
+                    },
+                ),
+                entry(
+                    &id_plan,
+                    "Audit contrast across status tokens",
+                    752,
+                    MergeEntryState::Waiting { place: 2 },
+                ),
+            ],
+            out: vec![entry(
+                &id_merged,
+                "Fix terminal restart race",
+                745,
+                MergeEntryState::Merged {
+                    at: now - 120_000.0,
+                },
+            )],
+        };
+        let nav = shell
+            .cx
+            .read_entity(&shell.desktop, |d, _| d.navigation.clone());
+        shell.cx.update_entity(&nav, |n, cx| {
+            n.services.merge_lines.update(cx, |ml, cx| {
+                ml.set_test_state(
+                    Some(TestMergeState {
+                        enabled: true,
+                        lines: HashMap::from([(project.clone(), vec![merge_line.clone()])]),
+                        previews: HashMap::new(),
+                        methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
+                        refuse_next: None,
+                        actions: vec![],
+                    }),
+                    cx,
+                );
+            });
+        });
+        shell.cx.run_until_parked();
+        shell.park_mouse();
+        shell.save_volt_pair(&out, "03-merge-queue");
+
+        let board_only = MergeLine {
+            in_line: vec![],
+            ..merge_line
+        };
+        shell.cx.update_entity(&nav, |n, cx| {
+            n.services.merge_lines.update(cx, |ml, cx| {
+                ml.set_test_state(
+                    Some(TestMergeState {
+                        enabled: true,
+                        lines: HashMap::from([(project.clone(), vec![board_only])]),
+                        previews: HashMap::new(),
+                        methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
+                        refuse_next: None,
+                        actions: vec![],
+                    }),
+                    cx,
+                );
+            });
+        });
+        shell.cx.run_until_parked();
+        shell.park_mouse();
+        shell.save_volt_pair(&out, "01-board");
+        shell.save_status_before(&out, "board");
+        let _ = std::fs::copy(
+            out.join("dark/01-board.png"),
+            out.join("status/board-after-dark.png"),
+        );
+        let _ = std::fs::copy(
+            out.join("light/01-board.png"),
+            out.join("status/board-after-light.png"),
+        );
+
+        shell.cx.update_entity(&nav, |n, cx| {
+            n.state.lead_panel_hidden = false;
+            n.open_lead(&project, cx);
+        });
+        shell.wait(SETTLE, |d| {
+            painted(d, "lead-dock-expand") || painted(d, "lead-dock-panel")
+        });
+        if painted(&shell.dump(), "lead-dock-expand") {
+            shell.click("lead-dock-expand");
+        }
+        shell.wait(SETTLE, |d| {
+            d["shell"]["lead"]["dock"] == json!("open")
+                && painted(d, "lead-dock-panel")
+                && d["shell"]["lead"]["chat"].as_array().is_some_and(|rows| {
+                    rows.iter().any(|r| {
+                        r["text"]
+                            .as_str()
+                            .is_some_and(|s| s.contains("Volt dark and light"))
+                    })
+                })
+        });
+        shell.park_mouse();
+        shell.save_volt_pair(&out, "02-lead");
+
+        shell.click("rail-library");
+        shell.wait(SETTLE, |d| {
+            d["shell"]["library"]["list"]["total"]
+                .as_u64()
+                .is_some_and(|n| n >= 3)
+        });
+        let doc_click = shell.dump()["shell"]["library"]["list"]["rows"]
+            .as_array()
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|r| r["title"] == json!("Volt default theme rollout"))
+                    .and_then(|r| r["id"].as_str())
+                    .map(|id| format!("library-row:{id}"))
+            });
+        if let Some(row_id) = doc_click {
+            shell.click(&row_id);
+        }
+        shell.cx.advance_clock(Duration::from_millis(300));
+        shell.save_volt_pair(&out, "04-library");
+
+        shell.cx.update_entity(&nav, |n, cx| {
+            n.go(Route::Settings, cx);
+        });
+        shell.wait(SETTLE, |d| painted(d, "settings-nav:appearance"));
+        shell.click("settings-nav:appearance");
+        shell.wait(SETTLE, |d| painted(d, "settings:theme:volt"));
+        shell.save_volt_pair(&out, "05-settings");
+
+        shell.click("quick-settings");
+        shell.wait(SETTLE, |d| painted(d, "quick-settings:panel"));
+        shell.save_volt_pair(&out, "05b-quick-settings");
+        shell.click("quick-settings");
+
+        shell.cx.update_entity(&nav, |n, cx| {
+            n.open_tab(
+                &id_wait,
+                TabSpec::keyed(SESSION, s_wait_id.clone(), "Implement"),
+                cx,
+            );
+        });
+        shell.wait(SETTLE, |d| {
+            d["session"]["state"] == json!("awaiting_permission")
+                || d["painted"].as_array().is_some_and(|ids| {
+                    ids.iter()
+                        .any(|id| id.as_str().is_some_and(|s| s.starts_with("permission:")))
+                })
+        });
+        shell.save_volt_pair(&out, "06-permission");
+
+        shell.cx.update_entity(&nav, |n, cx| {
+            if let Some(w) = n.workstream(&id_review, cx) {
+                request_open_at(
+                    &w.item,
+                    Goto {
+                        file: Some("src/theme.rs".into()),
+                        ..Goto::default()
+                    },
+                    cx,
+                );
+            }
+        });
+        shell.wait(SETTLE, |d| !d["shell"]["review"].is_null());
+        shell.save_volt_pair(&out, "07-diff");
+        shell.save_status_before(&out, "diff");
+        let _ = std::fs::copy(
+            out.join("dark/07-diff.png"),
+            out.join("status/diff-after-dark.png"),
+        );
+        let _ = std::fs::copy(
+            out.join("light/07-diff.png"),
+            out.join("status/diff-after-light.png"),
+        );
+
+        let opened = shell.cx.update_entity(&nav, |n, cx| {
+            n.open_terminal(
+                &id_impl,
+                Kind::Shell {
+                    workstream: id_impl.clone(),
+                },
+                cx,
+            )
+        });
+        assert!(opened, "open terminal tab");
+        let term_id = shell.wait(SETTLE, |d| {
+            d["shell"]["tabs"]["panes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+                .any(|t| {
+                    t["kind"] == json!("terminal") && t["view"]["frames"].as_u64().unwrap_or(0) > 0
+                })
+        });
+        let tid = term_id["shell"]["tabs"]["panes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+            .find(|t| t["kind"] == json!("terminal"))
+            .and_then(|t| t["key"].as_str())
+            .and_then(|k| k.split_once('@').map(|(_, id)| id.to_string()));
+        if let Some(tid) = tid {
+            let script = sandbox.root.join("volt-demo.sh");
+            let body = format!(
+                "#!/bin/sh\nclear\nprintf '\\033[1;34mvolt\\033[0m \\033[36m~/hyprlayer\\033[0m \\033[35m({branch_impl})\\033[0m\\n'\nprintf '\\033[32m✓\\033[0m cargo fmt --all --check\\n'\nprintf '\\033[32m✓\\033[0m cargo clippy --workspace --all-targets\\n'\nprintf '\\033[32m✓\\033[0m cargo xtask lint (ground fill contrast ok)\\n'\nprintf '\\033[33m!\\033[0m contrast audit: 180/180 pairs pass (text >= 4.5:1, controls >= 3.0:1)\\n'\nprintf '\\033[31m-\\033[0m previous default: System (#ececee / #111111)\\n'\nprintf '\\033[32m+\\033[0m new default: Volt   \\033[1;34maccent\\033[0m · \\033[36minfo\\033[0m · \\033[35mbrand\\033[0m\\n'\nprintf '\\033[90m19:15:00 ready for review\\033[0m\\n'\n"
+            );
+            std::fs::write(&script, body).expect("write terminal demo script");
+            let cmd = format!("export PS1='volt$ '; sh '{}'\n", script.display());
+            let _ = io
+                .handle()
+                .block_on(client.terminal_write(tid, keystrokes(&cmd)));
+            shell.wait(SETTLE, |d| {
+                d["shell"]["tabs"]["panes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+                    .filter(|t| t["kind"] == json!("terminal"))
+                    .any(|t| {
+                        t["view"]["painted"].as_array().is_some_and(|rows| {
+                            rows.iter()
+                                .any(|r| r.as_str().is_some_and(|s| s.contains("ready for review")))
+                                && rows
+                                    .iter()
+                                    .any(|r| r.as_str().is_some_and(|s| s.starts_with("volt$")))
+                        })
+                    })
+            });
+        }
+        shell.save_volt_pair(&out, "08-terminal");
+    }
 }
 
 /// Clicks that change server settings, each read back over the test's own client.

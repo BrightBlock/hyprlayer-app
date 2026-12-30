@@ -29,6 +29,54 @@ pub fn for_named(t: &Tokens) -> TerminalTheme {
     from_tokens(t, token(t.accent), true)
 }
 
+pub fn for_volt(mode: Mode, t: &Tokens) -> TerminalTheme {
+    let ansi = match mode {
+        Mode::Dark => [
+            token(t.edge),
+            token(t.bad),
+            token(t.ok),
+            token(t.warn),
+            token(t.accent),
+            hex(0xc084fc),
+            token(t.info),
+            token(t.ink),
+            hex(0x737d88),
+            token(t.bad_ink),
+            hex(0x7be05e),
+            hex(0xffd15c),
+            token(t.accent_hover),
+            hex(0xd5a8ff),
+            hex(0x5de0e4),
+            hex(0xffffff),
+        ],
+        Mode::Light => [
+            token(t.ink),
+            token(t.diff_del),
+            token(t.ok),
+            token(t.warn_ink),
+            token(t.accent),
+            hex(0x6b28c9),
+            hex(0x08656e),
+            token(t.ink_dim),
+            token(t.ink_dim),
+            hex(0xb80020),
+            hex(0x1b662f),
+            hex(0x785500),
+            hex(0x1744b8),
+            hex(0x5b21b6),
+            hex(0x086058),
+            token(t.ink_2),
+        ],
+    };
+    TerminalTheme {
+        foreground: token(t.ink),
+        background: token(t.surface),
+        cursor: token(t.accent),
+        ansi,
+        dark: mode == Mode::Dark,
+    }
+}
+
 fn from_tokens(t: &Tokens, magenta: Rgb, dark: bool) -> TerminalTheme {
     TerminalTheme {
         foreground: token(t.ink),

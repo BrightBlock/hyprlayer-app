@@ -22,10 +22,10 @@ use hyprlayer_ui::button::click;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::popover::{bar_panel, end_aligned};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::segmented::{pick, segmented};
+use hyprlayer_ui::segmented::pick;
 use hyprlayer_ui::select::{Choice, Menus, select};
 use hyprlayer_ui::switch::track;
-use hyprlayer_ui::theme::{Ground, tokens};
+use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _, chord_hint};
 use serde_json::{Value, json};
@@ -50,8 +50,8 @@ pub use links::{Destination, register};
 const ID: &str = "quick-settings";
 const PANEL: &str = "quick-settings:panel";
 const HARNESS: &str = "quick-settings:harness";
+const APPEARANCE: &str = "quick-settings:appearance";
 const GEAR: f32 = 26.0;
-const APPEARANCE: [(&str, &str); 3] = [("light", "Light"), ("dark", "Dark"), ("system", "Auto")];
 
 struct Workshop {
     agents: Entity<Query<(), Vec<AgentFile>>>,
@@ -380,7 +380,7 @@ impl QuickSettings {
             "toursOpen": self.tours_open && self.shown(cx),
             "expanded": self.expanded(cx),
             "chord": self.chord(cx),
-            "appearance": appearance(self.theme(cx)),
+            "appearance": self.theme(cx).id(),
             "serverStats": toggles.server_stats,
             "autoUpdate": toggles.server_auto_update,
             "server": store.view().map(|s| json!({
@@ -393,16 +393,6 @@ impl QuickSettings {
             "error": self.error(cx).map(|e| e.message),
             "links": links,
         })
-    }
-}
-
-/// `appearanceSegment`: the other themes select no segment.
-fn appearance(theme: ThemeMode) -> Option<&'static str> {
-    match theme {
-        ThemeMode::Light => Some("light"),
-        ThemeMode::Dark => Some("dark"),
-        ThemeMode::System => Some("system"),
-        _ => None,
     }
 }
 
@@ -483,30 +473,39 @@ impl QuickSettings {
     }
 
     fn appearance_row(&self, cx: &App) -> Div {
+        let t = tokens(cx);
         let nav = self.nav.clone();
+        let theme = self.theme(cx);
+        let show_omarchy = self
+            .nav
+            .upgrade()
+            .is_some_and(|n| n.read(cx).omarchy.is_some())
+            || theme == ThemeMode::Omarchy;
+        let choices = ThemeMode::ALL
+            .into_iter()
+            .filter(|m| show_omarchy || *m != ThemeMode::Omarchy)
+            .map(|m| Choice::new(m.id(), m.label()))
+            .collect();
         let set = pick(move |v, _, cx| {
-            let mode = match v {
-                "light" => ThemeMode::Light,
-                "dark" => ThemeMode::Dark,
-                _ => ThemeMode::System,
-            };
-            if let Some(nav) = nav.upgrade() {
+            if let Some(mode) = ThemeMode::ALL.into_iter().find(|m| m.id() == v)
+                && let Some(nav) = nav.upgrade()
+            {
                 nav.update(cx, |n, cx| n.set_appearance(|a| a.set_theme(mode), cx));
             }
         });
-        let value = appearance(self.theme(cx)).unwrap_or_default();
-        let row = row(cx)
-            .relative()
-            .child(div().child("Appearance"))
-            .child(segmented(
-                "quick-settings:appearance",
-                &APPEARANCE,
-                value,
-                set,
-                Ground::Panel,
-                cx,
-            ));
-        tracked("quick-settings:appearance", row)
+        let dropdown = select(APPEARANCE, theme.id(), choices, false, &self.menus, set, cx)
+            .h(zpx(24.0))
+            .px(zpx(8.0))
+            .gap(zpx(6.0))
+            .bg(t.panel)
+            .typed(Type::Ui);
+        tracked(
+            "quick-settings:appearance-row",
+            row(cx)
+                .relative()
+                .child(div().child("Theme"))
+                .child(dropdown),
+        )
     }
 
     /// `ServerBackedRows`: nothing until settings load, since a save needs their base.

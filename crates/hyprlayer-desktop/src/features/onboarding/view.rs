@@ -192,6 +192,8 @@ pub(super) fn button(
             .tab_index(0)
             .focus_visible(move |s| s.bg(hover))
             .hover(move |s| s.bg(hover))
+    } else if primary && t.accent.s > 0.25 {
+        el.border_color(t.edge).bg(t.panel_2).text_color(t.ink_dim)
     } else {
         el.opacity(0.5)
     }

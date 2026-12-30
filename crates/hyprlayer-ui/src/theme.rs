@@ -225,6 +225,7 @@ pub struct Tints {
     pub fail_card_bg: Hsla,
     pub fail_card_border: Hsla,
     pub radio_border: Hsla,
+    pub switch_track: Hsla,
     /// `--color-background`: background work.
     pub background: Hsla,
 }
@@ -328,6 +329,7 @@ impl Tokens {
                 fail_card_bg: c(0x211315),
                 fail_card_border: c(0x5a2330),
                 radio_border: c(0x48484f),
+                switch_track: c(ground::DARK.panel).blend(c(0x9a9aa3).opacity(0.55)),
                 background: c(0xa78bfa),
             },
             critters: Critters::set(CRITTERS_DARK),
@@ -400,6 +402,194 @@ impl Tokens {
         match mode {
             Mode::Dark => Self::dark(),
             Mode::Light => Self::light(),
+        }
+    }
+
+    pub fn volt(mode: Mode) -> Self {
+        match mode {
+            Mode::Dark => Self::volt_dark(),
+            Mode::Light => Self::volt_light(),
+        }
+    }
+
+    pub fn volt_dark() -> Self {
+        VOLT_DARK.tokens(Mode::Dark)
+    }
+
+    pub fn volt_light() -> Self {
+        VOLT_LIGHT.tokens(Mode::Light)
+    }
+}
+
+struct VoltSpec {
+    shades: ground::Shades,
+    edge_2: u32,
+    line_strong: u32,
+    ink: u32,
+    ink_2: u32,
+    ink_dim: u32,
+    accent: u32,
+    accent_hover: u32,
+    accent_ink: u32,
+    info: u32,
+    ok: u32,
+    warn: u32,
+    warn_ink: u32,
+    bad: u32,
+    bad_ink: u32,
+    diff_add: u32,
+    diff_del: u32,
+    brand: u32,
+    brand_soft: u32,
+    attention: u32,
+    handoff: u32,
+    ship: u32,
+    commit: u32,
+    radio_border: u32,
+    switch_track: u32,
+    nebula: [u32; 7],
+    critters: [u32; 8],
+}
+
+const VOLT_DARK: VoltSpec = VoltSpec {
+    shades: ground::VOLT_DARK,
+    edge_2: 0x1b1e21,
+    line_strong: 0x2a2d31,
+    ink: 0xf1f6f9,
+    ink_2: 0xc3cbd2,
+    ink_dim: 0x9aa2a9,
+    accent: 0x2f7bff,
+    accent_hover: 0x4c8dff,
+    accent_ink: 0x090a0b,
+    info: 0x2bc4c9,
+    ok: 0x57c23a,
+    warn: 0xf2b92f,
+    warn_ink: 0xf2b92f,
+    bad: 0xff4d68,
+    bad_ink: 0xff7389,
+    diff_add: 0x6ccf45,
+    diff_del: 0xff7389,
+    brand: 0xa38bff,
+    brand_soft: 0x56d4c8,
+    attention: 0xd4a056,
+    handoff: 0xfb923c,
+    ship: 0x34d399,
+    commit: 0x2dd4bf,
+    radio_border: 0x626b74,
+    switch_track: 0x5e6770,
+    nebula: [
+        0x141920, 0x090a0b, 0x2f7bff, 0x2bc4c9, 0xa38bff, 0x56d4c8, 0x818cf8,
+    ],
+    critters: [
+        0x2bc4c9, 0x5ca0ff, 0x9894ff, 0xb88cff, 0xe879d9, 0xff7ac6, 0xff8f7a, 0x9aa2a9,
+    ],
+};
+
+const VOLT_LIGHT: VoltSpec = VoltSpec {
+    shades: ground::VOLT_LIGHT,
+    edge_2: 0xe8ecf0,
+    line_strong: 0xc8d0d8,
+    ink: 0x0e1318,
+    ink_2: 0x2a3139,
+    ink_dim: 0x535e69,
+    accent: 0x1f63e6,
+    accent_hover: 0x1853c4,
+    accent_ink: 0xffffff,
+    info: 0x0a737d,
+    ok: 0x24660c,
+    warn: 0xe0a400,
+    warn_ink: 0x6b4d00,
+    bad: 0xef0028,
+    bad_ink: 0xb80020,
+    diff_add: 0x2c6f10,
+    diff_del: 0xc4001f,
+    brand: 0x6244d6,
+    brand_soft: 0x0a7169,
+    attention: 0xb45309,
+    handoff: 0xb83b0a,
+    ship: 0x047353,
+    commit: 0x0e726a,
+    radio_border: 0x7f8a96,
+    switch_track: 0x808b96,
+    nebula: [
+        0xe9eef4, 0xf4f6f8, 0x1f63e6, 0x0a737d, 0x6244d6, 0x0a7169, 0x7c3aed,
+    ],
+    critters: [
+        0x0a737d, 0x2368a2, 0x5556c9, 0x7a56c9, 0xa94a9c, 0xc24f93, 0xc9604c, 0x535e69,
+    ],
+};
+
+impl VoltSpec {
+    fn tokens(&self, mode: Mode) -> Tokens {
+        let panel = hex3(self.shades.panel);
+        let ink_dim = hex3(self.ink_dim);
+        let accent = hex3(self.accent);
+        let accent_soft = mix(accent, panel, 0.08);
+        let ink_4 = rgb3(mix(ink_dim, panel, 0.725));
+        let stages = Stages {
+            research: c(self.info),
+            working: c(self.accent),
+            commit: c(self.commit),
+            ship: c(self.ship),
+            handoff: c(self.handoff),
+            ..Stages::of(mode)
+        };
+        let tints = match mode {
+            Mode::Dark => Tints {
+                diff_add: c(self.diff_add),
+                diff_del: c(self.diff_del),
+                q_card_bg: c(0x1b1912),
+                q_card_border: c(0x4a3d1d),
+                q_label: c(0xf2c14e),
+                fail_card_bg: c(0x1f1215),
+                fail_card_border: c(0x5a2330),
+                radio_border: c(self.radio_border),
+                switch_track: c(self.switch_track),
+                background: c(0xa78bfa),
+            },
+            Mode::Light => Tints {
+                diff_add: c(self.diff_add),
+                diff_del: c(self.diff_del),
+                radio_border: c(self.radio_border),
+                switch_track: c(self.switch_track),
+                ..Tints::light()
+            },
+        };
+        Tokens {
+            surface: c(self.shades.surface),
+            surface_2: c(self.shades.surface_2),
+            panel: c(self.shades.panel),
+            panel_2: c(self.shades.panel_2),
+            edge: c(self.shades.edge),
+            edge_2: c(self.edge_2),
+            line_strong: c(self.line_strong),
+            ink: c(self.ink),
+            ink_2: c(self.ink_2),
+            ink_dim: c(self.ink_dim),
+            ink_4,
+            accent: c(self.accent),
+            accent_hover: c(self.accent_hover),
+            accent_ink: c(self.accent_ink),
+            accent_soft: rgb3(accent_soft),
+            info: c(self.info),
+            ok: c(self.ok),
+            warn: c(self.warn),
+            warn_ink: c(self.warn_ink),
+            bad: c(self.bad),
+            bad_ink: c(self.bad_ink),
+            diff_add: c(self.diff_add),
+            diff_del: c(self.diff_del),
+            brand: c(self.brand),
+            brand_soft: c(self.brand_soft),
+            attention: c(self.attention),
+            handoff: c(self.handoff),
+            ship: c(self.ship),
+            commit: c(self.commit),
+            stages,
+            nebula: Nebula::of(hex7(self.nebula)),
+            tints,
+            critters: Critters::set(self.critters),
+            cursor: Cursor::of(c(self.accent), c(self.ink), ink_4),
         }
     }
 }
@@ -523,6 +713,7 @@ impl Tints {
             fail_card_bg: c(0xfff7f8),
             fail_card_border: c(0xf6c9d1),
             radio_border: c(0xc9c9c9),
+            switch_track: c(ground::LIGHT.panel).blend(c(0x5e5e5e).opacity(0.267)),
             background: c(0x6d28d9),
         }
     }
@@ -538,6 +729,7 @@ impl Tints {
             fail_card_bg: rgb3(mix(p.bad, p.panel, 0.06)),
             fail_card_border: rgb3(mix(p.bad, p.panel, 0.28)),
             radio_border: rgb3(p.ink_dim).opacity(0.5),
+            switch_track: rgb3(p.panel).blend(rgb3(p.ink_dim).opacity(0.55)),
             background: c(0xa78bfa),
         }
     }
@@ -606,7 +798,10 @@ impl Tokens {
             stages,
             nebula: Nebula::of(p.nebula),
             tints: if light {
-                Tints::light()
+                Tints {
+                    switch_track: rgb3(p.panel).blend(rgb3(p.ink_dim).opacity(0.267)),
+                    ..Tints::light()
+                }
             } else {
                 Tints::derived(p)
             },

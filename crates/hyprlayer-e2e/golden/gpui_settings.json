@@ -131,7 +131,7 @@
       "guards": [
         {
           "evidence": {
-            "choice": "system",
+            "choice": "volt",
             "explicit": false,
             "fallback": {
               "modeMatch": true,
@@ -139,7 +139,7 @@
               "tokensMatch": true
             }
           },
-          "guard": "uninstalling Omarchy returns an unpicked choice to system and paints OS colors",
+          "guard": "uninstalling Omarchy returns an unpicked choice to Volt and paints Volt OS colors",
           "ok": true
         },
         {
@@ -214,6 +214,7 @@
         {
           "evidence": {
             "offered": [
+              "volt",
               "system",
               "omarchy",
               "light",
@@ -224,7 +225,7 @@
               "matrix"
             ]
           },
-          "guard": "all eight are offered, Omarchy included, in THEMES' order",
+          "guard": "all nine are offered, Volt and Omarchy included, in THEMES' order",
           "ok": true
         },
         {
@@ -355,6 +356,19 @@
         },
         {
           "evidence": {
+            "colors": {
+              "modeMatch": true,
+              "terminalMatch": true,
+              "tokensMatch": true
+            },
+            "explicit": true,
+            "resolved": "volt"
+          },
+          "guard": "Volt follows the OS appearance, and an explicit pick stops Omarchy taking over",
+          "ok": true
+        },
+        {
+          "evidence": {
             "explicit": true,
             "resolved": "light"
           },
@@ -362,7 +376,7 @@
           "ok": true
         }
       ],
-      "step": "each of the eight themes applies from Appearance"
+      "step": "each of the nine themes applies from Appearance"
     },
     {
       "guards": [
@@ -794,6 +808,71 @@
         }
       ],
       "step": "the CLI's config is never written"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "dark": {
+              "accent": "#2f7bff",
+              "choice": "volt",
+              "explicit": false,
+              "resolved": "volt",
+              "surface": "#090a0b"
+            },
+            "light": {
+              "accent": "#1f63e6",
+              "choice": "volt",
+              "explicit": false,
+              "resolved": "volt",
+              "surface": "#f4f6f8"
+            }
+          },
+          "guard": "a fresh install defaults to Volt, not explicit, and paints Volt Light and Volt Dark as OS mode changes",
+          "ok": true
+        }
+      ],
+      "step": "a new install opens in Volt and follows OS light and dark"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "choice": "volt",
+            "explicit": false,
+            "sansFont": "geist",
+            "serverStats": true,
+            "zoom": 1
+          },
+          "guard": "a saved pre-Volt file with explicit false moves to Volt and keeps zoom, font and toggles",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "choice": "system",
+            "explicit": true,
+            "resolved": "light",
+            "sansFont": "geist",
+            "serverStats": true,
+            "zoom": 1
+          },
+          "guard": "a saved pre-Volt file with explicit true stays on System and keeps zoom, font and toggles",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "futureFallback": "volt",
+            "olderAppReads": true,
+            "sansFont": "geist",
+            "serverStats": true,
+            "voltSaved": true,
+            "zoom": 2
+          },
+          "guard": "an explicit Volt file parses under the pre-Volt schema, and an unknown future theme keeps other settings",
+          "ok": true
+        }
+      ],
+      "step": "saved pre-Volt settings move unpicked users to Volt, keep explicit System, and stay readable by older apps"
     }
   ]
 }

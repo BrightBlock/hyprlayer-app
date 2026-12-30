@@ -284,6 +284,7 @@ impl Desktop {
                 let os = Mode::from_appearance(window.appearance());
                 if os != this.os {
                     this.os = os;
+                    this.navigation.update(cx, |n, _| n.os = os);
                     this.restyle(cx);
                 }
             }),
@@ -478,6 +479,26 @@ impl Desktop {
     fn look(&self, cx: &App) -> Look {
         let nav = self.navigation.read(cx);
         appearance::look(nav.appearance.theme, self.os, nav.omarchy.as_ref())
+    }
+
+    #[cfg(any(debug_assertions, feature = "drive-bridge", feature = "render-capture"))]
+    pub fn set_os_appearance(&mut self, os: Mode, cx: &mut Context<Self>) {
+        if self.os != os {
+            self.os = os;
+            self.navigation.update(cx, |n, _| n.os = os);
+            self.restyle(cx);
+        }
+    }
+
+    #[cfg(feature = "render-capture")]
+    pub fn install_tokens_for_capture(
+        &mut self,
+        mode: Mode,
+        tokens: hyprlayer_ui::theme::Tokens,
+        cx: &mut Context<Self>,
+    ) {
+        theme::install(mode, tokens, cx);
+        cx.notify();
     }
 
     /// The only applier: the window's tokens, the text size and the server's terminal colours.

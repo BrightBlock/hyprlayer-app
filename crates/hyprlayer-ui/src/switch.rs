@@ -8,18 +8,13 @@ use gpui::{
 
 use crate::button::Click;
 use crate::scale::zpx;
-use crate::theme::{Mode, mode, tokens};
+use crate::theme::tokens;
 use crate::track::tracked;
 use crate::type_scale::{Type, Typed as _};
 
 /// The 34×18 switch track and knob, shared by `switch`, `toggle`, and `toggle_row`.
 pub fn track(on: bool, cx: &App) -> Div {
     let t = tokens(cx);
-    // `--color-track`: ink-dim over the panel, lighter on a light theme.
-    let off = match mode(cx) {
-        Mode::Light => 0.267,
-        Mode::Dark => 0.55,
-    };
     div()
         .flex_none()
         .w(zpx(34.0))
@@ -28,11 +23,7 @@ pub fn track(on: bool, cx: &App) -> Div {
         .flex()
         .when(on, |el| el.justify_end())
         .rounded_full()
-        .bg(if on {
-            t.accent
-        } else {
-            t.panel.blend(t.ink_dim.opacity(off))
-        })
+        .bg(if on { t.accent } else { t.tints.switch_track })
         .child(div().size(zpx(12.0)).rounded_full().bg(t.accent_ink))
 }
 

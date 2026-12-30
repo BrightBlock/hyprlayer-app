@@ -412,6 +412,7 @@ pub struct Navigation {
     pub state: HostState,
     store: ClientState,
     pub appearance: Appearance,
+    pub os: hyprlayer_ui::theme::Mode,
     /// The detected Omarchy palette, which the `omarchy` mode paints with; `Desktop` follows it.
     pub omarchy: Option<hyprlayer_core::omarchy::OmarchyTheme>,
     pub settings_view: Option<Entity<SettingsPage>>,
@@ -838,6 +839,7 @@ impl Navigation {
             state,
             store,
             appearance,
+            os: hyprlayer_ui::theme::Mode::from_appearance(window.appearance()),
             omarchy: None,
             settings_view: None,
             library: Library::default(),

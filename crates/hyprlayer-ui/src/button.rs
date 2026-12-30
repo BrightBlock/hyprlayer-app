@@ -67,9 +67,14 @@ pub fn bare(id: impl Into<ElementId>, variant: Variant, ground: Ground, cx: &App
 /// The webview's `disabled:opacity-50` on an accent fill. GPUI fades each primitive on its own, so
 /// element opacity would leave the label lighter than the group fade does.
 pub fn faded_primary<E: Styled>(el: E, cx: &App) -> E {
-    el.bg(tokens(cx).accent.opacity(0.5))
-        .border_color(gpui::transparent_black())
-        .text_color(faded_ink(cx))
+    let t = tokens(cx);
+    if t.accent.s > 0.25 {
+        el.bg(t.panel_2).border_color(t.edge).text_color(t.ink_dim)
+    } else {
+        el.bg(t.accent.opacity(0.5))
+            .border_color(gpui::transparent_black())
+            .text_color(faded_ink(cx))
+    }
 }
 
 fn faded_ink(cx: &App) -> Hsla {
