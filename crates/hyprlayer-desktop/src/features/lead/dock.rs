@@ -811,7 +811,8 @@ impl LeadDockView {
             this.follow_lead_question(cx);
             let now = tab.read(cx).emptied_lead();
             if std::mem::replace(&mut emptied, now) != now {
-                if !tab.read(cx).leads() {
+                let tab = tab.read(cx);
+                if tab.session_id().is_some() && !tab.leads() {
                     this.dock.chat = None;
                     this.follow_lead_question(cx);
                 }
