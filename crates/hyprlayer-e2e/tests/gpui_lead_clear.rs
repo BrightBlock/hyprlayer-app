@@ -1,5 +1,5 @@
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::Focusable as _;
 use hyprlayer_core::models::{AgentControlLevel, PermissionMode};
@@ -509,17 +509,21 @@ async fn heard_by(c: &RpcClient, workstream: &str, part: &str) -> Vec<(Session, 
     heard
 }
 
-fn hearers(io: &Io, client: &RpcClient, workstream: &str, part: &str) -> Vec<(Session, usize)> {
-    io.handle().block_on(async {
-        let deadline = tokio::time::Instant::now() + SETTLE;
-        while heard_by(client, workstream, part).await.is_empty()
-            && tokio::time::Instant::now() < deadline
-        {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        heard_by(client, workstream, part).await
-    })
+// WHY: a send can take more than one step in the window, so the window that sends keeps running.
+fn hearers(
+    from: &mut Shell,
+    io: &Io,
+    client: &RpcClient,
+    workstream: &str,
+    part: &str,
+) -> Vec<(Session, usize)> {
+    let heard = || io.handle().block_on(heard_by(client, workstream, part));
+    let deadline = Instant::now() + SETTLE;
+    while heard().is_empty() && Instant::now() < deadline {
+        from.wait(Duration::from_millis(100), |_| false);
+    }
+    pump(from, 1);
+    heard()
 }
 
 fn only(heard: &[(Session, usize)], lead: bool) -> Option<&Session> {
@@ -647,7 +651,7 @@ fn gpui_lead_clear_sends() {
 
     j.step("the desktop that cleared sends first, then the second one sends what it kept");
     send_typed(&mut shell, "E2E_FROM_A");
-    let from_a = hearers(&io, &client, &lead_ws, "E2E_FROM_A");
+    let from_a = hearers(&mut shell, &io, &client, &lead_ws, "E2E_FROM_A");
     let second = only(&from_a, true)
         .map(|s| s.id.clone())
         .unwrap_or_default();
@@ -655,7 +659,7 @@ fn gpui_lead_clear_sends() {
     other.wait(SETTLE, |d| seated(d).as_deref() == Some(&second));
     focus_composer(&mut other);
     other.key("enter");
-    let from_b = hearers(&io, &client, &lead_ws, "E2E_QUEUED");
+    let from_b = hearers(&mut other, &io, &client, &lead_ws, "E2E_QUEUED");
     let (one_tab, _) = other.wait(SETTLE, |d| {
         tab_keys(d).iter().filter(|k| **k == second).count() == 1 && blank_text(d).is_empty()
     });
@@ -694,7 +698,7 @@ fn gpui_lead_clear_sends() {
     });
     shell.link().stalled.store(false, Relaxed);
     next_lead(&mut shell, &second);
-    let quick = hearers(&io, &client, &lead_ws, "E2E_QUICK");
+    let quick = hearers(&mut shell, &io, &client, &lead_ws, "E2E_QUICK");
     let third = only(&quick, true).map(|s| s.id.clone()).unwrap_or_default();
     j.alias(&third, "$LEAD_THREE");
     let (bound, _) = shell.wait(SETTLE, |d| live(d, &third));
@@ -747,7 +751,7 @@ fn gpui_lead_clear_sends() {
     });
     focus_composer(&mut shell);
     shell.key("enter");
-    let started = hearers(&io, &client, &lead_ws, "E2E_UNANSWERED");
+    let started = hearers(&mut shell, &io, &client, &lead_ws, "E2E_UNANSWERED");
     let fourth = only(&started, true).cloned();
     let fourth_id = fourth.as_ref().map(|s| s.id.clone()).unwrap_or_default();
     j.alias(&fourth_id, "$LEAD_FOUR");
@@ -780,7 +784,7 @@ fn gpui_lead_clear_sends() {
     };
     io.handle().block_on(lead_on(&mut j, false));
     send_typed(&mut shell, "E2E_OFF");
-    let off = hearers(&io, &client, &lead_ws, "E2E_OFF");
+    let off = hearers(&mut shell, &io, &client, &lead_ws, "E2E_OFF");
     if let Some(chat) = only(&off, false) {
         j.alias(&chat.id, "$NORMAL_CHAT");
     }
@@ -1067,7 +1071,7 @@ fn gpui_lead_clear_tabs() {
         ]);
         let said = format!("E2E_TAB_{}_{stopped}", runs.to_uppercase());
         send_typed(&mut shell, &said);
-        let heard = hearers(&io, &client, &lead_ws, &said);
+        let heard = hearers(&mut shell, &io, &client, &lead_ws, &said);
         let agent = only(&heard, false).cloned();
         let id = agent.as_ref().map(|s| s.id.clone()).unwrap_or_default();
         j.alias(&id, format!("$AGENT_{}_{stopped}", runs.to_uppercase()));
@@ -1108,7 +1112,7 @@ fn gpui_lead_clear_tabs() {
             .wait(SETTLE, |d| d["shell"]["controls"]["harness"] == "codex")
             .0;
     send_typed(&mut shell, "E2E_CODEX_TAB");
-    let heard = hearers(&io, &client, &lead_ws, "E2E_CODEX_TAB");
+    let heard = hearers(&mut shell, &io, &client, &lead_ws, "E2E_CODEX_TAB");
     let agent = only(&heard, false).cloned();
     let id = agent.as_ref().map(|s| s.id.clone()).unwrap_or_default();
     j.alias(&id, "$AGENT_CODEX");
@@ -1145,7 +1149,7 @@ fn gpui_lead_clear_tabs() {
     let before = mode(&other.dump());
     other.link().stalled.store(true, Relaxed);
     send_typed(&mut shell, "E2E_NEXT");
-    let next = hearers(&io, &client, &lead_ws, "E2E_NEXT");
+    let next = hearers(&mut shell, &io, &client, &lead_ws, "E2E_NEXT");
     let second = only(&next, true).map(|s| s.id.clone()).unwrap_or_default();
     j.alias(&second, "$LEAD_TWO");
     let shown = shell.wait(START, |d| live(d, &second)).0;
@@ -1191,7 +1195,7 @@ fn gpui_lead_clear_tabs() {
     let (agrees, _) = shell.wait(SETTLE, |d| mode(d) == "default");
     focus_composer(&mut other);
     other.key("enter");
-    let sent = hearers(&io, &client, &lead_ws, "E2E_RACE");
+    let sent = hearers(&mut other, &io, &client, &lead_ws, "E2E_RACE");
     j.guard(
         "it shows the Lead's own chat and mode, a pick there changes that Lead, and the message goes to it",
         follows
@@ -1216,13 +1220,13 @@ fn gpui_lead_clear_tabs() {
     let (moved, _) = shell.wait(START, |d| live(d, &third));
     io.handle().block_on(stop(&client, &third));
     let moved = moved && shell.wait(SETTLE, |d| !live(d, &third)).0;
-    let mut other = other.reopen(&io, &sandbox);
+    let mut other = other.reopen_as(&io, &sandbox, "w2", |c| c);
     other.nav(|n, _, cx| n.go(Route::workstream(&shop, &lead_ws), cx));
     let (follows, d) = other.wait(SETTLE, |d| {
         tab_keys(d).contains(&third) && blank(d).is_none() && mode(d) == "bypassPermissions"
     });
     send_typed(&mut other, "E2E_STOPPED");
-    let heard = hearers(&io, &client, &lead_ws, "E2E_STOPPED");
+    let heard = hearers(&mut other, &io, &client, &lead_ws, "E2E_STOPPED");
     let ran = modes_run(&sandbox, &third);
     j.guard(
         "the emptied tab opens the stopped Lead's chat after a restart, and that Lead runs again as shown",
@@ -1246,7 +1250,7 @@ fn gpui_lead_clear_tabs() {
     shell.type_text("E2E_DROPPED");
     shell.link().stalled.store(true, Relaxed);
     shell.key("enter");
-    let got = hearers(&io, &client, &lead_ws, "E2E_DROPPED");
+    let got = hearers(&mut shell, &io, &client, &lead_ws, "E2E_DROPPED");
     let fourth = only(&got, true).map(|s| s.id.clone()).unwrap_or_default();
     j.alias(&fourth, "$LEAD_FOUR");
     shell.link().cut(true);
@@ -1263,7 +1267,7 @@ fn gpui_lead_clear_tabs() {
     shell.key("enter");
     let (taken, _) = shell.wait(SETTLE, |d| !typed(d));
     pump(&mut shell, 2);
-    let retried = hearers(&io, &client, &lead_ws, "E2E_DROPPED");
+    let retried = hearers(&mut shell, &io, &client, &lead_ws, "E2E_DROPPED");
     j.guard(
         "sending it again leaves it in that Lead's chat once",
         confirmed
@@ -1335,7 +1339,7 @@ fn gpui_lead_clear_tabs() {
     });
     focus_composer(&mut shell);
     shell.key("enter");
-    hearers(&io, &client, &lead_ws, "E2E_BOUND");
+    hearers(&mut shell, &io, &client, &lead_ws, "E2E_BOUND");
     let got = received(&sandbox, &sixth, "E2E_BOUND", &fifth);
     j.guard(
         "the tab opens that Lead's chat with the doc still attached, and the Lead gets it with the text",
@@ -1370,7 +1374,7 @@ fn gpui_lead_clear_tabs() {
     });
     focus_composer(&mut shell);
     shell.key("enter");
-    hearers(&io, &client, &lead_ws, "E2E_JOINED");
+    hearers(&mut shell, &io, &client, &lead_ws, "E2E_JOINED");
     let got = received(&sandbox, &seventh, "E2E_JOINED", &sixth);
     j.guard(
         "that tab takes the doc with the text, and the Lead gets both",
@@ -1423,7 +1427,7 @@ fn gpui_lead_clear_tabs() {
             .0;
     focus_composer(&mut shell);
     shell.key("enter");
-    let heard = hearers(&io, &client, &lead_ws, "E2E_REMOVED");
+    let heard = hearers(&mut shell, &io, &client, &lead_ws, "E2E_REMOVED");
     let eighth = only(&heard, true).map(|s| s.id.clone()).unwrap_or_default();
     j.alias(&eighth, "$LEAD_EIGHT");
     let got = received(&sandbox, &eighth, "E2E_REMOVED", &seventh);
@@ -1453,7 +1457,7 @@ fn gpui_lead_clear_tabs() {
     shell.key("enter");
     let last = next_lead_id(&io, &client, &shop, &eighth);
     j.alias(&last, "$LEAD_NINE");
-    hearers(&io, &client, &lead_ws, "E2E_DOCK_DOC");
+    hearers(&mut shell, &io, &client, &lead_ws, "E2E_DOCK_DOC");
     let got = received(&sandbox, &last, "E2E_DOCK_DOC", &eighth);
     j.guard(
         "the ask bar shows the doc with the draft, and the next Lead gets both",

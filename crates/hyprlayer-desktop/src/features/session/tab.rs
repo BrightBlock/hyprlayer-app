@@ -875,14 +875,14 @@ impl SessionTab {
         // WHY: the board's dock drops the chat with its Lead and gives its ask bar the keyboard.
         let docked = self.docked(cx);
         let lead = self.place.spec.lead;
-        self.reset(clearing.focus && !docked, lead, window, cx);
+        self.reset(clearing.focus && docked.is_none(), lead, window, cx);
         self.build(false, window, cx);
         (clearing.then)(self, window, cx);
         let Some(composer) = self.composer(cx) else {
             return;
         };
-        if docked && !composer.read(cx).sends_after_clear() {
-            self.offer_to_dock(&composer, window, cx);
+        if let Some(project) = docked.filter(|_| !composer.read(cx).sends_after_clear()) {
+            self.offer_to_dock(project, &composer, window, cx);
         }
         // WHY: a send reads this tab's picks, so it waits for this update to end.
         let tab = cx.weak_entity();
@@ -902,16 +902,18 @@ impl SessionTab {
         }
     }
 
-    fn docked(&self, cx: &App) -> bool {
-        let project = &self.place.project;
-        (self.shared.navigation.upgrade()).is_some_and(|nav| {
-            let nav = nav.read(cx);
-            nav.route == Route::project(project) && nav.state.lead.expanded.contains(project)
-        })
+    // WHY: the dock can build a new Lead's tab before its workstream is listed, so `place.project` can be empty.
+    fn docked(&self, cx: &App) -> Option<String> {
+        let project = &self.lead_here(cx)?.project_path;
+        let nav = self.shared.navigation.upgrade()?;
+        let nav = nav.read(cx);
+        (nav.route == Route::project(project) && nav.state.lead.expanded.contains(project))
+            .then(|| project.clone())
     }
 
     fn offer_to_dock(
         &self,
+        project: String,
         composer: &Entity<Composer>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -919,7 +921,6 @@ impl SessionTab {
         let Some(nav) = self.shared.navigation.upgrade() else {
             return;
         };
-        let project = self.place.project.clone();
         if composer.read(cx).draft(cx).is_blank() {
             return;
         }
