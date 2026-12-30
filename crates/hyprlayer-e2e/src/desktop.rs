@@ -850,6 +850,14 @@ impl Shell {
         ]);
     }
 
+    pub fn copy_across(&mut self, from: Point<Pixels>, to: Point<Pixels>) -> String {
+        self.cx
+            .write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+        self.drag(from, to);
+        self.key(if mac() { "cmd-c" } else { "ctrl-c" });
+        self.clipboard_text().unwrap_or_default()
+    }
+
     pub fn double_click(&mut self, at: Point<Pixels>) {
         let (button, modifiers) = (MouseButton::Left, Modifiers::default());
         self.input((1..=2).flat_map(|click_count| {

@@ -542,6 +542,21 @@
         }
       ],
       "step": "sequential calls, each its own assistant message with a task update between, fold into one counted row"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "closed": "Asks for <notes> &",
+            "grew": 0.0,
+            "half": "Asks for <not",
+            "whole": "Asks for <notes> & tags export"
+          },
+          "guard": "the half-arrived tag and the whole one read as written on a row that keeps its height, and bold stays bold",
+          "ok": true
+        }
+      ],
+      "step": "a tag the chat doesn't render shows as written, from its first characters on"
     }
   ]
 }

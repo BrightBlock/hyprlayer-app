@@ -93,6 +93,9 @@ fn activity(dump: &Value, workstream: &str) -> Value {
     dump["shell"]["rowActivity"][workstream].clone()
 }
 
+const ASKED_TEXT: &str = "<notes>\n  <item>One</item>\n</notes>\n\nPlease add `GET /v1/orders`.";
+const ASKED: &str = "Asks for <notes> & tags export. <!-- And a key. -->";
+
 #[test]
 fn gpui_lead_reviews() {
     let io = Io::start();
@@ -132,8 +135,8 @@ fn gpui_lead_reviews() {
         "message_lead",
         json!({
             "project": "orders-api",
-            "summary": "Asks for `GET /v1/orders` with paging.",
-            "text": "The order history page needs a list endpoint.\n\nPlease add `GET /v1/orders`.",
+            "summary": ASKED,
+            "text": ASKED_TEXT,
         }),
     )));
     let (first_id, thread) = (text(&first, "/id"), text(&first, "/threadId"));
@@ -152,6 +155,12 @@ fn gpui_lead_reviews() {
         docked && quiet && shown && clear
             && button.zip(open_in).is_none_or(|(b, o)| b.right() <= o.left()),
         json!({ "quietBefore": quiet, "asks": asks(&d), "clearOfDock": clear }),
+    );
+    let written = reviews(&d)["reads"][&first_id]["summary"].clone();
+    j.guard(
+        "the card shows every word of the message, tags and comments too",
+        written == ASKED,
+        json!({ "reads": written }),
     );
     j.guard(
         "the asking project's Lead row needs the user",
@@ -202,6 +211,12 @@ fn gpui_lead_reviews() {
     let full = shell.click(&format!("lead-review:{first_id}:full"));
     let allow = shell.click(&format!("lead-review:{first_id}:allow"));
     let d = shell.dump();
+    let written = reviews(&d)["reads"][&first_id]["text"].clone();
+    j.guard(
+        "the full text shows a block of tags as its lines were written",
+        written == "<notes>\n  <item>One</item>\n</notes>\nPlease add GET /v1/orders.",
+        json!({ "reads": written }),
+    );
     let only_first = painted(&d, &format!("lead-review:{first_id}:allow"))
         && !painted(&d, &format!("lead-review:{second_id}:allow"));
     j.guard(

@@ -145,12 +145,11 @@ pub(super) fn prose(
     cx: &App,
 ) -> Option<Div> {
     store.get(key).map(|state| {
-        div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .child(markdown::view_typed(state, ty, cx).mt(-markdown::lead(text)))
+        div().w_full().min_w_0().flex().flex_col().child(
+            markdown::view_typed(state, ty, cx)
+                .markdown_extensions(markdown::every_word())
+                .mt(-markdown::lead(text)),
+        )
     })
 }
 
@@ -796,6 +795,10 @@ impl LeadReviews {
                 "full": self.full.contains_key(&r.message.id),
                 "allowRest": self.allow_rest.contains(&r.message.id),
             })).collect::<Vec<_>>(),
+            "reads": self.list(cx).iter().map(|r| (r.message.id.clone(), json!({
+                "summary": self.prose.reads(&format!("summary:{}", r.message.id), cx),
+                "text": self.prose.reads(&format!("text:{}", r.message.id), cx),
+            }))).collect::<serde_json::Map<_, _>>(),
             "error": self.failed.as_ref().map(|(_, e)| e.message.clone()),
         })
     }
