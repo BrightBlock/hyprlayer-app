@@ -226,8 +226,8 @@ pub static STEPS: &[Step] = &[
         title: "Meet your Lead Engineer",
         body: concat!(
             "Every project gets a Lead Engineer: an engineering lead you talk to. Tell it what you want, and it gets ",
-            "the work done through other agents.\n\nIt never writes code itself. It plans the work, starts an agent for ",
-            "each piece, keeps an eye on them, and comes to you when it needs a decision."
+            "the work done through other agents.\n\nIt makes only small changes itself. It plans the work, starts an agent for ",
+            "each bigger piece, keeps an eye on them, and comes to you when it needs a decision."
         ),
         note: Some(
             "If you’ve only run one agent at a time before, you’ll now ask for outcomes and leave the agents to the Lead.",
