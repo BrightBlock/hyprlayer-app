@@ -293,10 +293,13 @@ impl AgentControlService<'_> {
         let terminal_id = terminal.terminal_id();
         let user = matches!(cause, ResumeCause::User | ResumeCause::Reopen);
         let _slot = match &row.spawned_by {
-            Some(parent) => Some(
-                self.admit_child(parent, "the agent that spawned it")
-                    .await?,
-            ),
+            Some(parent) => {
+                let seat = self.hold_lead_of(parent).await?;
+                Some(
+                    self.admit_child(seat, parent, "the agent that spawned it")
+                        .await?,
+                )
+            }
             None => None,
         };
         // WHY: the CLIs' own folders can be slow or never answer, so they are read before the workstream's

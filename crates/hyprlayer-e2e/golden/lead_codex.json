@@ -605,6 +605,137 @@
           },
           "guard": "the commit is refused and the Lead's script never runs",
           "ok": true
+        }
+      ],
+      "step": "the project's hook runs a script the Lead rewrote to escape its worktree"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "commit": "ok",
+            "movedOn": false,
+            "sits": true
+          },
+          "guard": "it leads again, and commits in the worktree the archived Lead owned",
+          "ok": true
+        }
+      ],
+      "step": "the Lead that sits is archived, and you send to the first Lead's old chat"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "firstCreates": "ok",
+            "firstRuns": true,
+            "firstSits": true,
+            "secondRefused": [
+              true,
+              true,
+              true
+            ]
+          },
+          "guard": "the first Lead still sits, runs and starts work, and the reopened one is told another Lead leads",
+          "ok": true
+        }
+      ],
+      "step": "the second Lead's old chat is reopened, and nothing is sent yet"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "afterFailure": {
+              "child": "ok",
+              "commit": "ok",
+              "runs": true,
+              "sits": true
+            },
+            "afterStale": {
+              "child": "ok",
+              "commit": "ok",
+              "runs": true,
+              "sits": true
+            },
+            "stale": "stale_transcript",
+            "unstarted": true
+          },
+          "guard": "after each, the first Lead still sits and runs, and reaches its agent and its worktree",
+          "ok": true
+        }
+      ],
+      "step": "the server turns down two sends to that chat: one from a stale transcript, one that needs an engine that can't start"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "commit": "ok",
+            "firstRuns": false,
+            "movedOn": false,
+            "secondRuns": true,
+            "sits": true
+          },
+          "guard": "it takes over: it commits in the same worktree, and the first Lead is stopped",
+          "ok": true
+        }
+      ],
+      "step": "you send to the second Lead's old chat"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "firstRuns": false,
+            "sameLead": true
+          },
+          "guard": "the same Lead carries on, and no other starts",
+          "ok": true
+        }
+      ],
+      "step": "you stop it and message the Lead, on the same engine setting"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": true,
+            "secondCreates": "ok",
+            "secondSits": true
+          },
+          "guard": "the archived Lead answers, and the one that sits still leads",
+          "ok": true
+        }
+      ],
+      "step": "Lead is switched off, and you send to the archived Lead's old chat"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "restored": {
+              "listed": true,
+              "saysReplaced": false,
+              "second": {
+                "child": "ok",
+                "commit": "ok",
+                "runs": true,
+                "sits": true
+              }
+            },
+            "sent": {
+              "movedOn": false,
+              "third": {
+                "child": "ok",
+                "commit": "ok",
+                "runs": true,
+                "sits": true
+              }
+            }
+          },
+          "guard": "the Lead that sits keeps the seat until the restored one gets a message",
+          "ok": true
         },
         {
           "evidence": true,
@@ -612,7 +743,7 @@
           "ok": true
         }
       ],
-      "step": "the project's hook runs a script the Lead rewrote to escape its worktree"
+      "step": "you restore the archived Lead's chat, then send to it"
     }
   ]
 }

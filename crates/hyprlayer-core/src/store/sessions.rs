@@ -4,7 +4,7 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, params};
 use serde::{Deserialize, Serialize};
 
-use super::lead_handoffs::{self, LeadHandoff};
+use super::lead_handoffs::{self, LeadHandoff, another_lead_sits};
 use super::partial_replies::drop_reply_pieces;
 use super::session_event_codec::{decode_raw_event, encode_raw_event};
 use super::{Db, now_ms};
@@ -817,9 +817,12 @@ impl Db {
     pub fn set_session_person_stopped(&self, id: &str, stopped: bool) -> Result<()> {
         self.with(|conn| {
             if !stopped {
+                // WHY: this mark also says a Lead was replaced, so a relaunch alone would seat it again.
                 return conn
                     .execute(
-                        "UPDATE sessions SET person_stopped_at = NULL WHERE id = ?1",
+                        "UPDATE sessions SET person_stopped_at = NULL
+                          WHERE id = ?1 AND NOT EXISTS(
+                                SELECT 1 FROM lead_handoffs WHERE from_session = ?1 AND reverted = 0)",
                         params![id],
                     )
                     .map(drop);
@@ -845,11 +848,27 @@ impl Db {
     pub fn set_session_archived(&self, id: &str, archived: bool) -> Result<()> {
         self.with(|conn| {
             conn.execute(
-                "UPDATE sessions SET archived_at = CASE WHEN ?2 THEN COALESCE(archived_at, ?3) END
+                "UPDATE sessions SET lead_waits = 0,
+                        archived_at = CASE WHEN ?2 THEN COALESCE(archived_at, ?3) END
                   WHERE id = ?1",
                 params![id, archived, now_ms()],
             )?;
             Ok(())
+        })?;
+        self.bump_session_events_rev();
+        Ok(())
+    }
+
+    // WHY: an archived Lead that came back to the list would sit in place of the one that leads.
+    pub fn relist_session(&self, id: &str) -> Result<()> {
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let stays = another_lead_sits(&tx, id)?;
+            tx.execute(
+                "UPDATE sessions SET archived_at = NULL WHERE id = ?1 AND NOT (origin = 'lead' AND ?2)",
+                params![id, stays],
+            )?;
+            tx.commit()
         })?;
         self.bump_session_events_rev();
         Ok(())

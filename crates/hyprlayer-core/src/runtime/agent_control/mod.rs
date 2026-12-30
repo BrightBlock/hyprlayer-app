@@ -12,7 +12,7 @@ pub(crate) mod lead_sandbox;
 pub(crate) mod lead_scripts;
 mod lead_threads;
 mod lead_worktrees;
-mod leads;
+pub(crate) mod leads;
 pub(crate) mod links;
 pub(crate) mod notices;
 mod opencode_store;

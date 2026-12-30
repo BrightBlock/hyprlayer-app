@@ -251,6 +251,8 @@
 "crates/hyprlayer-server/assets/agent-control/SKILL.md" = ["pty_hook_signals", "agent_control_read", "agent_spawn_in_cli", "agent_breadth", "lead_codex", "gpui_session"]
 "crates/hyprlayer-e2e/src/leads.rs" = ["leads_across_projects", "gpui_lead_reviews"]
 "crates/hyprlayer-core/src/runtime/agent_control/leads.rs" = ["lead_codex", "lead_old_claude", "lead_stage_spawn", "agent_child_notices", "agent_spawn_and_message", "gpui_board_lead", "gpui_lead_ask", "lead_codex_sign_in", "gpui_lead_codex_sign_in", "leads_across_projects"]
+"crates/hyprlayer-core/src/runtime/agent_control/lead_worktrees.rs" = ["lead_codex", "lead_old_claude", "lead_stage_spawn", "agent_child_notices", "agent_spawn_and_message", "gpui_board_lead", "gpui_lead_ask", "lead_codex_sign_in", "gpui_lead_codex_sign_in", "leads_across_projects", "agent_person_stop", "merge_line"]
+"crates/hyprlayer-core/src/store/lead_handoffs.rs" = ["lead_codex", "lead_old_claude", "lead_stage_spawn", "agent_child_notices", "agent_spawn_and_message", "gpui_board_lead", "gpui_lead_ask", "lead_codex_sign_in", "gpui_lead_codex_sign_in", "leads_across_projects", "agent_person_stop", "merge_line"]
 "crates/hyprlayer-core/src/runtime/sessions/lead_codex_home.rs" = ["lead_codex", "lead_codex_sign_in", "gpui_lead_codex_sign_in"]
 "crates/hyprlayer-core/src/runtime/lead_dirs.rs" = ["lead_codex", "lead_codex_sign_in", "lead_stage_spawn", "gpui_board_lead"]
 "crates/hyprlayer-core/src/settings.rs" = ["gpui_settings", "lead_codex", "agent_child_notices", "gpui_board_lead", "leads_across_projects"]

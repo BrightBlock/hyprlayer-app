@@ -7,7 +7,7 @@ use hyprlayer_models::{
     LeadThread, LeadThreadBrief, PermissionMode, RuntimeEvent, UiRequest,
 };
 
-use super::leads::{LeadMessage as LeadTurn, LeadSeat};
+use super::leads::LeadMessage as LeadTurn;
 use super::{AgentControlService, AgentIdentity, blocking, denied};
 use crate::error::{CoreError, Result};
 use crate::runtime::lead_dirs;
@@ -271,8 +271,7 @@ impl AgentControlService<'_> {
             false => None,
         };
         match seat {
-            Some(LeadSeat { lead, sitting, .. }) if sitting.as_deref() == Some(&lead) => Ok(()),
-            Some(_) => Err(denied("another Lead has taken over this project")),
+            Some(seat) => seat.check(),
             None => Err(denied("only a project's Lead may do this")),
         }
     }
