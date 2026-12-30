@@ -673,6 +673,228 @@ fn gpui_merge_line() {
         }),
     );
 
+    j.step("merge number keeps at least 6px from the neighbour card without shifting cards when a queue starts or ends");
+    shell.resize(1440.0, 900.0);
+    let empty_state = || TestMergeState {
+        enabled: true,
+        lines: HashMap::new(),
+        previews: HashMap::new(),
+        methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
+        refuse_next: None,
+        actions: Vec::new(),
+    };
+    seed_merge_state(&mut shell, Some(empty_state()));
+    shell.next_frames(3);
+    let rev_card_key = format!("card:{}", ws[2].id);
+    let before_card = shell
+        .bounds_of(&rev_card_key)
+        .expect("review card before queue");
+
+    let mut line_now = sample_needs_ok_line(&project, &ws, now_ms());
+    seed_merge_state(
+        &mut shell,
+        Some(TestMergeState {
+            enabled: true,
+            lines: HashMap::from([(project.clone(), vec![line_now.clone()])]),
+            previews: HashMap::new(),
+            methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
+            refuse_next: None,
+            actions: Vec::new(),
+        }),
+    );
+    shell.next_frames(3);
+    let queued_card = shell
+        .bounds_of(&rev_card_key)
+        .expect("review card with queue");
+    let wait_card = shell
+        .bounds_of(&format!("card:{}", ws[0].id))
+        .expect("waiting card with queue");
+    let num1 = shell
+        .bounds_of(&format!("merge-number:{}:1", ws[0].id))
+        .expect("merge number 1 bounds");
+    let num3 = shell
+        .bounds_of(&format!("merge-number:{}:3", ws[2].id))
+        .expect("merge number 3 bounds");
+    let impl_col = shell
+        .bounds_of("column:implementing")
+        .expect("implementing col");
+    let neighbor_gap_1440 = f32::from(num3.left() - wait_card.right());
+    let own_gap_1440 = f32::from(queued_card.left() - num3.right());
+    let waiting_neighbor_gap = f32::from(num1.left() - impl_col.right());
+    let waiting_own_gap = f32::from(wait_card.left() - num1.right());
+
+    seed_merge_state(&mut shell, Some(empty_state()));
+    shell.next_frames(3);
+    let after_card = shell
+        .bounds_of(&rev_card_key)
+        .expect("review card after queue");
+    let no_card_shift = (f32::from(queued_card.origin.x) - f32::from(before_card.origin.x)).abs()
+        < 0.5
+        && (f32::from(queued_card.size.width) - f32::from(before_card.size.width)).abs() < 0.5
+        && (f32::from(after_card.origin.x) - f32::from(before_card.origin.x)).abs() < 0.5
+        && (f32::from(after_card.size.width) - f32::from(before_card.size.width)).abs() < 0.5;
+
+    let mut two_digit_entries: Vec<MergeEntry> = (0..9)
+        .map(|i| MergeEntry {
+            workstream_id: format!("pad-{i}"),
+            title: format!("Pad {i}"),
+            pr_number: 900 + i,
+            pr_url: format!("https://github.com/e2e/demo/pull/{}", 900 + i),
+            method: MergeMethod::Squash,
+            state: MergeEntryState::Waiting { place: i + 1 },
+            group_id: None,
+            stacked_on: None,
+            places: MergePlaces {
+                next: false,
+                after: Vec::new(),
+            },
+            agent_fixing_since: None,
+            github_checks_pending: false,
+            last_failure: None,
+        })
+        .collect();
+    two_digit_entries.push(line_now.in_line[0].clone());
+    two_digit_entries.push(line_now.in_line[2].clone());
+    line_now.in_line = two_digit_entries;
+    seed_merge_state(
+        &mut shell,
+        Some(TestMergeState {
+            enabled: true,
+            lines: HashMap::from([(project.clone(), vec![line_now.clone()])]),
+            previews: HashMap::new(),
+            methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
+            refuse_next: None,
+            actions: Vec::new(),
+        }),
+    );
+    shell.next_frames(3);
+    let wait_card_10 = shell
+        .bounds_of(&format!("card:{}", ws[0].id))
+        .expect("waiting card 10");
+    let rev_card_11 = shell.bounds_of(&rev_card_key).expect("review card 11");
+    let num11 = shell
+        .bounds_of(&format!("merge-number:{}:11", ws[2].id))
+        .expect("merge number 11 bounds");
+    let two_digit_neighbor_gap = f32::from(num11.left() - wait_card_10.right());
+    let two_digit_own_gap = f32::from(rev_card_11.left() - num11.right());
+
+    shell.nav(|n, _, cx| {
+        n.set_appearance(
+            |a| {
+                a.text_size = hyprlayer_desktop::appearance::TextSize::Larger;
+                a.zoom = a.zoom_step(true);
+            },
+            cx,
+        );
+    });
+    shell.next_frames(3);
+    shell.nav(|n, _, cx| {
+        n.board.read(cx).set_scroll_offsets(-300.0, 0.0);
+    });
+    shell.next_frames(3);
+    let zoom_scale = 1.2_f32;
+    let wait_card_zoom = shell
+        .bounds_of(&format!("card:{}", ws[0].id))
+        .expect("waiting card zoomed");
+    let rev_card_zoom = shell.bounds_of(&rev_card_key).expect("review card zoomed");
+    let num11_zoom = shell
+        .bounds_of(&format!("merge-number:{}:11", ws[2].id))
+        .expect("merge number 11 zoomed");
+    let zoom_neighbor_gap = f32::from(num11_zoom.left() - wait_card_zoom.right());
+    let zoom_own_gap = f32::from(rev_card_zoom.left() - num11_zoom.right());
+    let zoom_two_digit_clear = zoom_neighbor_gap >= 4.0 * zoom_scale && zoom_own_gap >= 0.0;
+
+    shell.nav(|n, _, cx| {
+        n.set_appearance(
+            |a| {
+                a.text_size = hyprlayer_desktop::appearance::TextSize::Default;
+                a.zoom = 0;
+            },
+            cx,
+        );
+    });
+    shell.resize(1180.0, 620.0);
+    seed_merge_state(
+        &mut shell,
+        Some(TestMergeState {
+            enabled: true,
+            lines: HashMap::from([(
+                project.clone(),
+                vec![sample_needs_ok_line(&project, &ws, now_ms())],
+            )]),
+            previews: HashMap::new(),
+            methods: HashMap::from([(project.clone(), MergeMethod::Squash)]),
+            refuse_next: None,
+            actions: Vec::new(),
+        }),
+    );
+    shell.next_frames(3);
+    shell.nav(|n, _, cx| {
+        n.board.read(cx).set_scroll_offsets(-300.0, 0.0);
+    });
+    shell.next_frames(3);
+    let rev_card_min = shell.bounds_of(&rev_card_key).expect("review card min win");
+    let wait_card_min = shell
+        .bounds_of(&format!("card:{}", ws[0].id))
+        .expect("waiting card min win");
+    let num3_min = shell
+        .bounds_of(&format!("merge-number:{}:3", ws[2].id))
+        .expect("merge number 3 min win");
+    let min_window_neighbor_gap = f32::from(num3_min.left() - wait_card_min.right());
+    let min_window_own_gap = f32::from(rev_card_min.left() - num3_min.right());
+
+    seed_merge_state(&mut shell, None);
+    shell.nav(|n, _, cx| {
+        n.board.read(cx).set_scroll_offsets(0.0, 0.0);
+    });
+    shell.resize(1440.0, 900.0);
+    shell.next_frames(3);
+
+    j.note(
+        "mergeNumberGaps",
+        json!({
+            "beforeX": f32::from(before_card.origin.x),
+            "queuedX": f32::from(queued_card.origin.x),
+            "afterX": f32::from(after_card.origin.x),
+            "num3Width": f32::from(num3.size.width),
+            "num11Width": f32::from(num11.size.width),
+            "num11ZoomWidth": f32::from(num11_zoom.size.width),
+            "neighborGap1440": neighbor_gap_1440,
+            "ownGap1440": own_gap_1440,
+            "waitingNeighborGap": waiting_neighbor_gap,
+            "waitingOwnGap": waiting_own_gap,
+            "minWindowNeighborGap": min_window_neighbor_gap,
+            "minWindowOwnGap": min_window_own_gap,
+            "twoDigitNeighborGap": two_digit_neighbor_gap,
+            "twoDigitOwnGap": two_digit_own_gap,
+            "zoomNeighborGap": zoom_neighbor_gap,
+            "zoomOwnGap": zoom_own_gap,
+        }),
+    );
+    j.guard(
+        "merge number keeps >= 6px from neighbour card, sits closer to its own card, and never shifts cards",
+        no_card_shift
+            && neighbor_gap_1440 >= 6.0
+            && own_gap_1440 >= 2.0
+            && neighbor_gap_1440 > own_gap_1440
+            && waiting_neighbor_gap >= 6.0
+            && waiting_own_gap >= 2.0
+            && min_window_neighbor_gap >= 6.0
+            && min_window_own_gap >= 2.0
+            && two_digit_neighbor_gap >= 5.0
+            && two_digit_own_gap >= 1.0
+            && zoom_two_digit_clear,
+        json!({
+            "noCardShift": no_card_shift,
+            "neighborGap1440Ok": neighbor_gap_1440 >= 6.0,
+            "ownGap1440Ok": own_gap_1440 >= 2.0 && neighbor_gap_1440 > own_gap_1440,
+            "waitingNeighborGapOk": waiting_neighbor_gap >= 6.0 && waiting_own_gap >= 2.0,
+            "minWindowGapOk": min_window_neighbor_gap >= 6.0 && min_window_own_gap >= 2.0,
+            "twoDigitClear": two_digit_neighbor_gap >= 5.0 && two_digit_own_gap >= 1.0,
+            "zoomTwoDigitClear": zoom_two_digit_clear,
+        }),
+    );
+
     j.step("cards held for a failing check, between two under test and one that waits");
     let held_at = now_ms();
     let red = || MergeEntryState::Blocked {
@@ -1807,6 +2029,9 @@ fn gpui_merge_line() {
         .bounds_of(&first_off_card)
         .is_some_and(|b| (f32::from(b.origin.y) - f32::from(off_top_y)).abs() < 2.0);
     seed_merge_state(&mut shell, None);
+    shell.nav(|n, _, cx| {
+        n.board.read(cx).set_scroll_offsets(0.0, 0.0);
+    });
     shell.resize(1440.0, 900.0);
     shell.next_frames(4);
     shell.wait(SETTLE, |d| {

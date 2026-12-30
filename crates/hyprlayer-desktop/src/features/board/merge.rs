@@ -34,9 +34,9 @@ use crate::state::merge_line::{
     has_waiting_entries, number_waiting,
 };
 
-pub(super) const LINE_GUTTER: f32 = 20.0;
-pub(super) const GUTTER_PULL: f32 = 20.0;
-const LINE_CENTER_X: f32 = -11.0;
+pub(super) const LINE_GUTTER: f32 = 24.0;
+pub(super) const GUTTER_PULL: f32 = LINE_GUTTER;
+const LINE_CENTER_X: f32 = -12.0;
 const BAR_TOP: f32 = 10.0;
 const BAR_H: f32 = 34.0;
 const DOT_CENTER_Y: f32 = BAR_TOP + BAR_H / 2.0;
@@ -1240,7 +1240,7 @@ pub(super) fn render_detail_popover(
             gpui::size(px(220.0), px(90.0)),
         )
     });
-    let gap_left = zpx(28.0).to_pixels(rem);
+    let gap_left = zpx(super::COLUMN_GAP).to_pixels(rem);
     let gap_right = zpx(12.0).to_pixels(rem);
     let room_left = (card_bounds.left() - gap_left - margin).max(px(0.0));
     let room_right = (viewport.width - card_bounds.right() - gap_right - margin).max(px(0.0));
