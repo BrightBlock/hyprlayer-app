@@ -493,6 +493,7 @@ impl AgentControlService<'_> {
                 session_id: None,
                 terminal_id: None,
                 from_lead: false,
+                about: None,
             },
         });
     }

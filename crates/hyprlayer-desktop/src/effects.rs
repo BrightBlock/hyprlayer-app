@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 pub use crate::notify::Refused;
+use crate::notify::Target;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
@@ -43,7 +44,7 @@ pub enum Effect {
         title: String,
         body: String,
         #[serde(skip_serializing_if = "Option::is_none")]
-        workstream_id: Option<String>,
+        target: Option<Target>,
     },
     Quit,
 }
@@ -202,20 +203,20 @@ pub fn fail_opens(on: bool, cx: &mut App) {
 pub fn notify(
     title: String,
     body: String,
-    workstream_id: Option<String>,
+    target: Option<Target>,
     cx: &mut App,
 ) -> Task<Result<(), Refused>> {
     match cx.default_global::<Effects>() {
         Effects::Act { identifier } => {
             let identifier = identifier.clone();
-            post(identifier, title, body, workstream_id, cx)
+            post(identifier, title, body, target, cx)
         }
         Effects::Record { .. } => Task::ready(
             try_run(
                 Effect::Notify {
                     title,
                     body,
-                    workstream_id,
+                    target,
                 },
                 cx,
             )
@@ -266,8 +267,8 @@ fn perform(effect: Effect, identifier: &str, cx: &mut App) -> Result<(), String>
         Effect::Notify {
             title,
             body,
-            workstream_id,
-        } => post(identifier.to_string(), title, body, workstream_id, cx).detach(),
+            target,
+        } => post(identifier.to_string(), title, body, target, cx).detach(),
         Effect::Quit => cx.quit(),
     }
     Ok(())
@@ -278,11 +279,11 @@ fn post(
     identifier: String,
     title: String,
     body: String,
-    workstream_id: Option<String>,
+    target: Option<Target>,
     cx: &App,
 ) -> Task<Result<(), Refused>> {
     cx.background_executor().spawn(async move {
-        crate::notify::send(&identifier, &title, &body, workstream_id.as_deref())
+        crate::notify::send(&identifier, &title, &body, target)
             .inspect_err(|e| log::warn!("could not post a notification: {e}"))
     })
 }

@@ -180,6 +180,11 @@ impl Composer {
         self.input.update(cx, |s, cx| s.focus(window, cx));
     }
 
+    pub fn asking(&self, cx: &App) -> Option<(String, gpui::FocusHandle)> {
+        let question = self.question.as_ref()?.read(cx);
+        Some((question.request_id().to_string(), question.focus.clone()))
+    }
+
     pub fn input_focused(&self, window: &Window, cx: &App) -> bool {
         self.input
             .read(cx)

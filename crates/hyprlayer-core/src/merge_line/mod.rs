@@ -25,6 +25,8 @@ pub struct Line {
     pub hold: Option<Hold>,
     #[serde(default)]
     pub owe: Owe,
+    #[serde(default)]
+    pub ok_asked: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -199,6 +201,13 @@ pub struct Shown {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct NeedsUser {
+    pub workstream_id: String,
+    pub title: &'static str,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Check {
     pub approved: Option<String>,
     pub changed: Option<String>,
@@ -237,17 +246,18 @@ impl Entry {
 }
 
 impl Group {
-    pub fn approval(&self) -> MergeApproval {
-        let heads: Vec<String> = self
-            .steps
-            .iter()
+    pub fn heads(&self) -> Vec<String> {
+        (self.steps.iter())
             .map(|s| format!("{}@{}", s.pr, s.head))
-            .collect();
+            .collect()
+    }
+
+    pub fn approval(&self) -> MergeApproval {
         MergeApproval(format!(
             "{}:{}:{}",
             self.id,
             self.steps.last().map_or("", |s| &s.tree),
-            heads.join(",")
+            self.heads().join(",")
         ))
     }
 }
@@ -307,11 +317,37 @@ impl Line {
             stop: None,
             hold: None,
             owe: Owe::Nothing,
+            ok_asked: Vec::new(),
         }
     }
 
     pub fn takes(&self, repo: &Repository) -> bool {
         self.repo == *repo || (self.watched().is_empty() && self.ask.is_none())
+    }
+
+    pub fn newly_needs_user(&self, before: Option<&Line>) -> Option<NeedsUser> {
+        if let Some(stop) = &self.stop {
+            let known = (before.and_then(|line| line.stop.as_ref()))
+                .is_some_and(|was| was.reason == stop.reason && was.shown == stop.shown);
+            let item = self.entries.first().or(self.out.first())?;
+            return (!known).then(|| NeedsUser {
+                workstream_id: item.workstream_id.clone(),
+                title: "Merge queue stopped",
+                body: format!("{}: {}", item.title, stop.reason.label(&self.target)),
+            });
+        }
+        let group = (self.group.as_ref())
+            .filter(|group| matches!(group.phase, Phase::Passed { wants_ok: true, .. }))
+            .filter(|_| before.is_none_or(|line| line.ok_asked != self.ok_asked))?;
+        let item = self.entry(&group.steps.first()?.workstream_id)?;
+        Some(NeedsUser {
+            workstream_id: item.workstream_id.clone(),
+            title: "Merge queue needs your OK",
+            body: match group.steps.len() {
+                1 => format!("{} is ready to merge.", item.title),
+                n => format!("{} and {} more are ready to merge.", item.title, n - 1),
+            },
+        })
     }
 
     pub fn is_empty(&self) -> bool {

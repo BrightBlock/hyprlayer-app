@@ -221,6 +221,7 @@ pub struct LeadReviews {
     prose: markdown::Store,
     open: bool,
     open_next: bool,
+    first: Option<String>,
     button: FocusHandle,
     focus: FocusHandle,
     card: FocusHandle,
@@ -248,6 +249,7 @@ impl LeadReviews {
             prose: markdown::Store::default(),
             open: false,
             open_next: false,
+            first: None,
             button: cx.focus_handle().tab_index(0).tab_stop(true),
             focus: cx.focus_handle(),
             card: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -310,6 +312,14 @@ impl LeadReviews {
         }
     }
 
+    pub(crate) fn open_at(&mut self, message: String, cx: &mut Context<Self>) {
+        if self.list(cx).iter().any(|r| r.message.id == message) {
+            self.first = Some(message);
+            self.open_next = true;
+            cx.notify();
+        }
+    }
+
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.list(cx).is_empty() {
             return;
@@ -322,6 +332,7 @@ impl LeadReviews {
 
     pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
+        self.first = None;
         if self.focus.contains_focused(window, cx) {
             self.give_back_focus(window, cx);
         }
@@ -678,7 +689,8 @@ impl LeadReviews {
 
     fn render_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = tokens(cx);
-        let list = self.list(cx).to_vec();
+        let mut list = self.list(cx).to_vec();
+        list.sort_by_key(|r| self.first.as_ref() != Some(&r.message.id));
         let items: Vec<AnyElement> = (list.iter())
             .map(|review| self.item(review, false, None, cx))
             .collect();

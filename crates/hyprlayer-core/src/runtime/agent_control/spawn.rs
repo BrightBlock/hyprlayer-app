@@ -534,7 +534,10 @@ impl AgentControlService<'_> {
                     .await
                     .is_ok());
         if counted {
-            self.admit_hop(session_id, &target.workstream_id, &session_label(&target))
+            let agent = AgentCaller::Session {
+                session_id: session_id.to_string(),
+            };
+            self.admit_hop(&agent, &target.workstream_id, &session_label(&target))
                 .await?;
         }
         if !sessions.is_live(session_id).await {
@@ -1033,7 +1036,9 @@ impl AgentControlService<'_> {
         }
         if !identity.lead {
             self.admit_hop(
-                terminal_id,
+                &AgentCaller::Terminal {
+                    terminal_id: terminal_id.to_string(),
+                },
                 &target.agent.workstream_id,
                 &target.agent.engine_id,
             )
@@ -1109,8 +1114,14 @@ impl AgentControlService<'_> {
         self.check_workstream(identity, &row.workstream_id).await?;
         self.check_descendant(identity, terminal_id, false).await?;
         if !identity.lead {
-            self.admit_hop(terminal_id, &row.workstream_id, &row.engine_id)
-                .await?;
+            self.admit_hop(
+                &AgentCaller::Terminal {
+                    terminal_id: terminal_id.to_string(),
+                },
+                &row.workstream_id,
+                &row.engine_id,
+            )
+            .await?;
         }
         let label = self.caller_label(identity).await;
         let headed = pipeline::headed(&header(identity, &label), text);

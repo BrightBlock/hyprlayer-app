@@ -422,7 +422,7 @@ pub struct Navigation {
     /// Open tabs' views by (workstream, tab id); dropped when the tab closes.
     views: HashMap<(String, u32), AnyView>,
     /// The focused pane's shown tab, which holds keyboard focus.
-    shown: Option<(String, u32)>,
+    pub(crate) shown: Option<(String, u32)>,
     /// Dedicated projects/workstreams sidebar entity.
     pub sidebar: Entity<Sidebar>,
     pub(crate) sidebar_drawer: Entity<SidebarDrawer>,
@@ -797,20 +797,17 @@ impl Navigation {
             cx,
         );
         let mut clicks = crate::notify::clicks();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             loop {
-                let workstream_id = match clicks.recv().await {
-                    Ok(id) => id,
+                let target = match clicks.recv().await {
+                    Ok(target) => target,
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => return,
                 };
-                let opened = this.update(cx, |this, cx| {
-                    this.open_workstream(&workstream_id, cx);
-                    (this.lead_reviews).update(cx, |r, cx| r.open_for(&workstream_id, cx));
+                let opened = this.update_in(cx, |this, window, cx| {
                     cx.activate(true);
-                    if let Some(win) = cx.active_window() {
-                        let _ = win.update(cx, |_, window, _| window.activate_window());
-                    }
+                    window.activate_window();
+                    this.open_target(target, cx);
                 });
                 if opened.is_err() {
                     return;

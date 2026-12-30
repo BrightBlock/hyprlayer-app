@@ -357,22 +357,28 @@ impl AgentControlService<'_> {
     }
 
     /// Refuses an agent turn into `target_id` past the limit, telling the user once; `record_hop` counts a delivered one.
-    async fn admit_hop(&self, target_id: &str, workstream_id: &str, label: &str) -> Result<()> {
+    async fn admit_hop(
+        &self,
+        target: &AgentCaller,
+        workstream_id: &str,
+        label: &str,
+    ) -> Result<()> {
         let max = self.max_hops().await;
-        match self.runtime.agent_hops.admit(target_id, max) {
+        match self.runtime.agent_hops.admit(target.id(), max) {
             Hop::Within => return Ok(()),
             Hop::Refused { first: true } => {
                 let _ = self.runtime.events.send(RuntimeEvent::UiRequested {
                     request: UiRequest::Notify {
                         workstream_id: workstream_id.to_string(),
-                        title: "An agent needs you".into(),
+                        title: format!("{label} needs a reply"),
                         body: format!(
-                            "{label} got {max} agent messages in a row. Reply to it to let agents continue."
+                            "It got {max} agent messages in a row. Reply to it so agents can write to it again."
                         ),
                         // Not an ask: no stream fold raises it, so every desktop must.
                         session_id: None,
                         terminal_id: None,
                         from_lead: false,
+                        about: Some(target.into()),
                     },
                 });
             }
@@ -416,12 +422,14 @@ impl AgentControlService<'_> {
                 session_id: None,
                 terminal_id: None,
                 from_lead: identity.lead,
+                about: Some((&identity.caller).into()),
             },
         });
     }
 
-    pub fn request_attention(&self, identity: &AgentIdentity, reason: String) {
-        self.notify(identity, "An agent needs you".into(), reason);
+    pub async fn request_attention(&self, identity: &AgentIdentity, reason: String) {
+        let label = self.caller_label(identity).await;
+        self.notify(identity, format!("{label} needs you"), reason);
     }
 
     /// The caller's project: its workstreams (archived too) and its thoughts mapping.

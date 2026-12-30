@@ -3112,7 +3112,8 @@ impl Dispatch for Server {
         let identity = self.agent_identity("request_attention")?;
         self.runtime
             .agent_control()
-            .request_attention(&identity, reason);
+            .request_attention(&identity, reason)
+            .await;
         Ok(())
     }
 

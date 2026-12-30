@@ -858,6 +858,33 @@ impl Shell {
         }
         self.cx.run_until_parked();
     }
+
+    pub fn is_active(&mut self) -> bool {
+        self.cx
+            .update_window(self.window.into(), |_, window, _| window.is_window_active())
+            .unwrap_or(false)
+    }
+
+    pub fn click_notification(&mut self, title: &str) -> Value {
+        let dump = self.dump();
+        let target = (dump["effects"].as_array().into_iter().flatten().rev())
+            .find(|e| {
+                e["op"] == "notify" && e["title"].as_str().is_some_and(|t| t.ends_with(title))
+            })
+            .map(|e| e["target"].clone())
+            .unwrap_or_default();
+        if let Ok(target) = serde_json::from_value(target.clone()) {
+            hyprlayer_desktop::notify::click(target);
+        }
+        target
+    }
+
+    pub fn on_screen(&mut self, id: &str, within: &str) -> bool {
+        let edges = self.bounds_of(id).zip(self.bounds_of(within));
+        edges.is_some_and(|(b, w)| {
+            b.top() >= w.top() && b.bottom() <= w.bottom() && b.size.height > gpui::px(0.)
+        })
+    }
 }
 
 pub fn landed(id: &str, aim: Option<Aim>) -> bool {
