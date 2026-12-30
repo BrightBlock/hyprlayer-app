@@ -220,7 +220,10 @@ pub fn web_button_state(
         .rounded(zpx(3.0))
         .border_1()
         .font_weight(FontWeight::MEDIUM)
-        .when(!inert, |b| b.cursor_pointer())
+        .when(!inert, |b| {
+            b.cursor_pointer()
+                .on_any_mouse_down(|_, window, _| window.prevent_default())
+        })
         .when(inert, |b| b.opacity(0.5));
     let (border, bg, ink, hover) = match look {
         Look::Ghost => (t.edge, Some(t.panel_2), t.ink, t.edge.opacity(0.6)),

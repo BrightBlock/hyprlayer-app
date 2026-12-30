@@ -451,11 +451,13 @@ impl Composer {
                     cx,
                 )
                 .when(!disabled, |b| {
-                    b.on_click(move |_, _, cx| {
-                        if let Some(model) = &model {
-                            model.update(cx, |m, cx| m.pull_now(cx));
-                        }
-                    })
+                    b.tab_index(0)
+                        .focus_visible(move |s| s.bg(t.edge.opacity(0.6)))
+                        .on_click(move |_, _, cx| {
+                            if let Some(model) = &model {
+                                model.update(cx, |m, cx| m.pull_now(cx));
+                            }
+                        })
                 });
                 tracked("composer:pull", b).into_any_element()
             };

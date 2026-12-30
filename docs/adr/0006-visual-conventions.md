@@ -760,6 +760,9 @@ other animated property still repaints on the main thread each frame.
   utility overrides it.
 - **`Toggle` is the exception.** Its track's colour is its state, so it keeps
   `peer-focus-visible:ring-2`.
+- **Slanted main buttons are also an exception.** Their accent fill has no hover surface to shift
+  to, so keyboard focus draws a 2px slanted outline outside the button at 3:1 or higher contrast
+  against the ground behind it (`theme::focus_ring`).
 
 ### Native alerts (2026-10-16)
 

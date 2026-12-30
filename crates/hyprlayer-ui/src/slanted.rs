@@ -3,10 +3,11 @@ use std::rc::Rc;
 
 use gpui::{
     AbsoluteLength, AnyElement, App, Bounds, CursorStyle, DefiniteLength, DispatchPhase, Display,
-    Element, ElementId, FocusHandle, GlobalElementId, Hitbox, Hsla, InspectorElementId,
-    InteractiveElement, Interactivity, LayoutId, Length, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels, Point, Rems,
-    StatefulInteractiveElement, StyleRefinement, Styled, Visibility, Window, point, px, rems, rgba,
+    Element, ElementId, FocusHandle, Global, GlobalElementId, Hitbox, Hsla, InspectorElementId,
+    InteractiveElement, Interactivity, KeyBinding, LayoutId, Length, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, NoAction, ParentElement, PathBuilder, Pixels, Point, Rems,
+    StatefulInteractiveElement, StyleRefinement, Styled, Visibility, WeakFocusHandle, Window,
+    point, px, rems, rgba,
 };
 
 use crate::scale::{BASE_REM, zpx};
@@ -18,6 +19,47 @@ const SLANT_PAD_RATIO: f32 = 0.55;
 const MIN_SLANT_PAD: f32 = 4.5;
 const RING_GAP: f32 = 2.0;
 const RING_WIDTH: f32 = 2.0;
+const KEY_CONTEXT: &str = "SlantedButton";
+
+#[derive(Default)]
+struct SlantFocusRegistry {
+    handles: Vec<WeakFocusHandle>,
+}
+
+impl Global for SlantFocusRegistry {}
+
+#[derive(Default)]
+struct SlantKeysBound;
+
+impl Global for SlantKeysBound {}
+
+fn ensure_keys(cx: &mut App) {
+    if cx.has_global::<SlantKeysBound>() {
+        return;
+    }
+    cx.set_global(SlantKeysBound);
+    cx.bind_keys([KeyBinding::new("enter", NoAction, Some(KEY_CONTEXT))]);
+}
+
+fn register_auto_focus(handle: &FocusHandle, cx: &mut App) {
+    let registry = cx.default_global::<SlantFocusRegistry>();
+    registry.handles.retain(|w| w.upgrade().is_some());
+    if !registry
+        .handles
+        .iter()
+        .any(|w| w.upgrade().is_some_and(|h| h == *handle))
+    {
+        registry.handles.push(handle.downgrade());
+    }
+}
+
+pub(crate) fn is_auto_focus(handle: &FocusHandle, cx: &App) -> bool {
+    cx.try_global::<SlantFocusRegistry>().is_some_and(|r| {
+        r.handles
+            .iter()
+            .any(|w| w.upgrade().is_some_and(|h| h == *handle))
+    })
+}
 
 #[derive(Clone)]
 struct SlantSpec {
@@ -77,7 +119,7 @@ impl ButtonFrame {
         };
         frame.apply_slant_text_and_cursor(cx);
         if !inert {
-            frame = frame.on_mouse_down(MouseButton::Left, |_, window, _| {
+            frame = frame.on_any_mouse_down(|_, window, _| {
                 window.prevent_default();
             });
         }
@@ -325,27 +367,37 @@ impl Element for ButtonFrame {
     ) -> Self::PrepaintState {
         let focus = match &self.slant {
             Some(spec) if !spec.inert => {
+                let mut auto = false;
                 let handle = match &spec.focus_handle {
                     Some(handle) => Some(handle.clone()),
-                    None => window.with_optional_element_state::<SlantState, _>(
-                        global_id,
-                        |state, _| {
-                            let mut state = state.map(Option::unwrap_or_default);
-                            let handle = state.as_mut().map(|s| {
-                                s.focus
-                                    .get_or_insert_with(|| {
-                                        cx.focus_handle().tab_index(0).tab_stop(true)
-                                    })
-                                    .clone()
-                            });
-                            (handle, state)
-                        },
-                    ),
+                    None => {
+                        auto = true;
+                        window.with_optional_element_state::<SlantState, _>(
+                            global_id,
+                            |state, _| {
+                                let mut state = state.map(Option::unwrap_or_default);
+                                let handle = state.as_mut().map(|s| {
+                                    s.focus
+                                        .get_or_insert_with(|| {
+                                            cx.focus_handle().tab_index(0).tab_stop(true)
+                                        })
+                                        .clone()
+                                });
+                                (handle, state)
+                            },
+                        )
+                    }
                 };
                 if let Some(handle) = &handle {
-                    self.interactivity = FocusBind(std::mem::take(&mut self.interactivity))
-                        .track_focus(handle)
-                        .0;
+                    let bound =
+                        FocusBind(std::mem::take(&mut self.interactivity)).track_focus(handle);
+                    self.interactivity = if auto {
+                        ensure_keys(cx);
+                        register_auto_focus(handle, cx);
+                        bound.key_context(KEY_CONTEXT).0
+                    } else {
+                        bound.0
+                    };
                 }
                 handle
             }
@@ -409,6 +461,9 @@ impl Element for ButtonFrame {
                     (cells, state)
                 });
             let visible = self.interactivity.base_style.visibility != Some(Visibility::Hidden);
+            if spec.inert {
+                pressed_cell.set(false);
+            }
             let hovered = !spec.inert
                 && !cx.has_active_drag()
                 && !window.last_input_was_touch()
@@ -469,33 +524,34 @@ impl Element for ButtonFrame {
             if !spec.inert
                 && let Some(hitbox) = prepaint.hitbox.clone()
             {
+                let view = window.current_view();
                 let h_box = hitbox.clone();
                 let h_cell = hovered_cell.clone();
-                window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, _| {
+                window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture {
                         let now = h_box.is_hovered(window);
                         if now != h_cell.get() {
                             h_cell.set(now);
-                            window.refresh();
+                            cx.notify(view);
                         }
                     }
                 });
                 let d_box = hitbox.clone();
                 let d_cell = pressed_cell.clone();
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture
                         && event.button == MouseButton::Left
                         && d_box.is_hovered(window)
                         && !d_cell.get()
                     {
                         d_cell.set(true);
-                        window.refresh();
+                        cx.notify(view);
                     }
                 });
                 let u_cell = pressed_cell;
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _| {
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture && u_cell.replace(false) {
-                        window.refresh();
+                        cx.notify(view);
                     }
                 });
             }
