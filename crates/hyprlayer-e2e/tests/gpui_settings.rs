@@ -487,6 +487,21 @@ fn gpui_settings() {
         let clicked = shell.click(&format!("settings:theme:{id}"));
         let (applied, d) = shell.wait(SETTLE, |d| theme(d)["choice"] == json!(id));
         let t = theme(&d);
+        let (code_number, code_constant, warn_hex) = shell.cx.read(|cx| {
+            let ht = &gpui_component::Theme::global(cx).highlight_theme;
+            let color_of = |name: &str| {
+                ht.style(name)
+                    .and_then(|s| s.color)
+                    .map(hyprlayer_ui::theme::rgb_hex)
+            };
+            (
+                color_of("number"),
+                color_of("constant"),
+                hyprlayer_ui::theme::rgb_hex(hyprlayer_ui::theme::tokens(cx).warn),
+            )
+        });
+        let code_literals_match_warn = code_number.as_deref() == Some(warn_hex.as_str())
+            && code_constant.as_deref() == Some(warn_hex.as_str());
         j.guard(
             &format!("{id} paints its palette"),
             clicked
@@ -495,8 +510,9 @@ fn gpui_settings() {
                 && t["resolved"] == json!(resolved)
                 && t["surface"].as_str().map(str::to_lowercase) == surface
                 && t["accent"].as_str().map(str::to_lowercase) == accent
-                && t["titleBar"] == t["surface"],
-            json!({ "theme": t }),
+                && t["titleBar"] == t["surface"]
+                && code_literals_match_warn,
+            json!({ "theme": t, "codeLiteralsMatchWarn": code_literals_match_warn }),
         );
     }
     shell.click("settings:theme:volt");

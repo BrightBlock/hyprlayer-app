@@ -103,6 +103,7 @@
         },
         {
           "evidence": {
+            "codeLiteralsMatchWarn": true,
             "theme": {
               "accent": "#111111",
               "choice": "light",
@@ -122,6 +123,7 @@
         },
         {
           "evidence": {
+            "codeLiteralsMatchWarn": true,
             "theme": {
               "accent": "#d97757",
               "choice": "claude",
@@ -141,6 +143,7 @@
         },
         {
           "evidence": {
+            "codeLiteralsMatchWarn": true,
             "theme": {
               "accent": "#ececee",
               "choice": "dark",
@@ -160,6 +163,7 @@
         },
         {
           "evidence": {
+            "codeLiteralsMatchWarn": true,
             "theme": {
               "accent": "#cb4b16",
               "choice": "solarized",
@@ -179,6 +183,7 @@
         },
         {
           "evidence": {
+            "codeLiteralsMatchWarn": true,
             "theme": {
               "accent": "#66c4ff",
               "choice": "cobalt",
@@ -198,6 +203,7 @@
         },
         {
           "evidence": {
+            "codeLiteralsMatchWarn": true,
             "theme": {
               "accent": "#3fb950",
               "choice": "matrix",
@@ -217,6 +223,7 @@
         },
         {
           "evidence": {
+            "codeLiteralsMatchWarn": true,
             "theme": {
               "accent": "#7aa2f7",
               "choice": "omarchy",
