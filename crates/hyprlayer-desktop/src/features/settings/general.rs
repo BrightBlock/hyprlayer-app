@@ -341,18 +341,18 @@ fn harness_picker(
                         .justify_center()
                         .gap(zpx(6.0))
                         .rounded(zpx(3.0))
-                        .bg(t.panel)
+                        .border_1()
                         .typed(Type::Body)
                         .cursor_pointer()
                         .map(|el| {
                             if selected {
-                                el.border_2()
-                                    .border_color(t.ink)
+                                el.border_color(t.accent)
+                                    .bg(t.panel_2)
                                     .text_color(t.ink)
-                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
                             } else {
-                                el.border_1()
-                                    .border_color(t.edge)
+                                el.border_color(t.edge)
+                                    .bg(t.panel)
                                     .text_color(t.ink_2)
                                     .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
                             }

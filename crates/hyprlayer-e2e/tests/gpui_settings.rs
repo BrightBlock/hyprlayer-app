@@ -330,90 +330,73 @@ fn gpui_settings() {
         json!({ "unloaded": unloaded, "landed": early.get(), "drained": drained }),
     );
 
-    j.step("an Omarchy palette takes over the default System mode");
-    let (ready, d) = shell.wait(SETTLE, |d| d["connection"]["state"] == json!("connected"));
-    j.guard(
-        "a user who never picked a theme follows Omarchy",
-        ready
-            && theme(&d)["choice"] == json!("omarchy")
-            && theme(&d)["explicit"] == json!(false)
-            && theme(&d)["resolved"] == json!("omarchy")
-            && theme(&d)["surface"].as_str().map(str::to_lowercase) == omarchy_surface,
-        json!({ "theme": theme(&d) }),
-    );
-    let (tokyo_ok, tokyo_evidence) = omarchy_colors_report(&shell, &palette);
-    j.guard(
-        "Omarchy paints every UI token, component color, and terminal ANSI palette for tokyo-night",
-        tokyo_ok,
-        tokyo_evidence,
-    );
-
-    j.step("live Omarchy palette reload switches UI and terminal colors including light mode");
-    stage_omarchy_theme(&omarchy_dir, "flexoki-light");
-    let flexoki_palette = omarchy::status(Some(&omarchy_dir))
-        .theme
-        .expect("flexoki-light fixture resolves");
-    let (reloaded, d) = shell.wait(SETTLE, |d| {
-        theme(d)["omarchy"] == json!("flexoki-light") && theme(d)["mode"] == json!("light")
-    });
-    let (flexoki_ok, flexoki_evidence) = omarchy_colors_report(&shell, &flexoki_palette);
-    j.guard(
-        "live reload applies flexoki-light in light mode across UI tokens, chrome, and terminal colors",
-        reloaded
-            && flexoki_ok
-            && theme(&d)["choice"] == json!("omarchy")
-            && theme(&d)["explicit"] == json!(false)
-            && theme(&d)["resolved"] == json!("omarchy")
-            && theme(&d)["surface"] == json!("#fffcf0")
-            && theme(&d)["panel"] == json!("#f2efe4")
-            && theme(&d)["ink"] == json!("#100f0f")
-            && theme(&d)["accent"] == json!("#205ea6")
-            && theme(&d)["titleBar"] == json!("#fffcf0"),
-        json!({
-            "theme": theme(&d),
-            "colors": flexoki_evidence,
-        }),
-    );
-
     j.step(
-        "removing Omarchy reverts an unpicked theme to OS colors, and restoring re-applies Omarchy",
+        "an Omarchy desktop opens in Volt on frame 1 and ignores Omarchy reloads while unpicked",
     );
-    std::fs::remove_file(omarchy_dir.join("theme.name")).expect("uninstall Omarchy theme");
-    let (removed, d) = shell.wait(SETTLE, |d| {
-        theme(d)["omarchy"].is_null() && theme(d)["choice"] == json!("volt")
+    let (ready, d) = shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected") && !d["lists"]["projects"].is_null()
     });
-    let unpicked_os = if theme(&d)["mode"] == json!("dark") {
+    let init_os = if theme(&d)["mode"] == json!("dark") {
         "dark"
     } else {
         "light"
     };
-    let (os_ok, os_evidence) = volt_colors_report(&shell, unpicked_os);
+    let (init_volt_ok, init_volt_evidence) = volt_colors_report(&shell, init_os);
+    let init_frames = shell.cx.read(hyprlayer_ui::theme::frame_themes);
+    let init_frame1_volt = init_frames
+        .first()
+        .is_some_and(|f| f.frame == 1 && f.choice == "volt" && f.resolved == "volt");
+    let init_bad = frame_mismatches(&init_frames);
     j.guard(
-        "uninstalling Omarchy returns an unpicked choice to Volt and paints Volt OS colors",
-        removed
-            && os_ok
+        "a user who never picked a theme opens in Volt on frame 1 even when Omarchy is installed",
+        ready
+            && init_volt_ok
+            && init_frame1_volt
+            && init_bad.is_empty()
+            && theme(&d)["choice"] == json!("volt")
             && theme(&d)["explicit"] == json!(false)
-            && theme(&d)["resolved"] == json!("volt"),
-        json!({
-            "choice": theme(&d)["choice"],
-            "explicit": theme(&d)["explicit"],
-            "fallback": os_evidence,
-        }),
-    );
-    stage_omarchy_theme(&omarchy_dir, "tokyo-night");
-    let (restored, d) = shell.wait(SETTLE, |d| {
-        theme(d)["omarchy"] == json!("tokyo-night") && theme(d)["choice"] == json!("omarchy")
-    });
-    let (restored_ok, restored_evidence) = omarchy_colors_report(&shell, &palette);
-    j.guard(
-        "restoring Omarchy re-engages tokyo-night for an unpicked user",
-        restored
-            && restored_ok
-            && theme(&d)["explicit"] == json!(false)
-            && theme(&d)["resolved"] == json!("omarchy"),
+            && theme(&d)["resolved"] == json!("volt")
+            && theme(&d)["omarchy"] == json!("tokyo-night"),
         json!({
             "theme": theme(&d),
-            "colors": restored_evidence,
+            "frame1Volt": init_frame1_volt,
+            "bad": init_bad,
+            "volt": init_volt_evidence,
+        }),
+    );
+
+    let mut last_renders = shell.dump()["renders"].as_u64().unwrap_or(0);
+    for _ in 0..10 {
+        let (_, d) = shell.wait(Duration::from_secs(2), |_| false);
+        let now = d["renders"].as_u64().unwrap_or(0);
+        if now == last_renders {
+            break;
+        }
+        last_renders = now;
+    }
+    let renders_before = shell.dump()["renders"].as_u64().unwrap_or(0);
+    stage_omarchy_theme(&omarchy_dir, "flexoki-light");
+    let (saw_flexoki, d_flexoki) =
+        shell.wait(SETTLE, |d| theme(d)["omarchy"] == json!("flexoki-light"));
+    let renders_after_flexoki = d_flexoki["renders"].as_u64().unwrap_or(0);
+    stage_omarchy_theme(&omarchy_dir, "tokyo-night");
+    let (saw_tokyo, d_tokyo) = shell.wait(SETTLE, |d| theme(d)["omarchy"] == json!("tokyo-night"));
+    let renders_after_tokyo = d_tokyo["renders"].as_u64().unwrap_or(0);
+    j.guard(
+        "changing the Omarchy theme while in Volt keeps Volt and repaints nothing",
+        saw_flexoki
+            && saw_tokyo
+            && renders_after_flexoki == renders_before
+            && renders_after_tokyo == renders_before
+            && theme(&d_flexoki)["choice"] == json!("volt")
+            && theme(&d_flexoki)["explicit"] == json!(false)
+            && theme(&d_flexoki)["resolved"] == json!("volt")
+            && theme(&d_tokyo)["choice"] == json!("volt")
+            && theme(&d_tokyo)["resolved"] == json!("volt"),
+        json!({
+            "repaintsOnFlexoki": renders_after_flexoki.saturating_sub(renders_before),
+            "repaintsOnTokyo": renders_after_tokyo.saturating_sub(renders_before),
+            "themeAfter": theme(&d_tokyo),
         }),
     );
 
@@ -665,7 +648,7 @@ fn gpui_settings() {
         json!({ "settled": settled, "landed": middle.get() }),
     );
 
-    j.step("explicit Omarchy keeps its choice and falls back to OS colors when uninstalled");
+    j.step("explicit Omarchy follows live reloads, falls back on uninstall without losing the pick, and resumes on restore");
     shell.click("settings-nav:appearance");
     let (appearance_open, _) = shell.wait(SETTLE, |d| painted(d, "settings:theme:omarchy"));
     let picked = shell.click("settings:theme:omarchy");
@@ -674,7 +657,43 @@ fn gpui_settings() {
             && theme(d)["explicit"] == json!(true)
             && theme(d)["resolved"] == json!("omarchy")
     });
-    let (active_ok, _) = omarchy_colors_report(&shell, &palette);
+    let (tokyo_ok, tokyo_evidence) = omarchy_colors_report(&shell, &palette);
+    j.guard(
+        "Omarchy paints every UI token, component color, and terminal ANSI palette for tokyo-night",
+        appearance_open && picked && omarchy_active && tokyo_ok,
+        tokyo_evidence,
+    );
+
+    shell.cx.update(hyprlayer_ui::theme::clear_frame_themes);
+    stage_omarchy_theme(&omarchy_dir, "flexoki-light");
+    let flexoki_palette = omarchy::status(Some(&omarchy_dir))
+        .theme
+        .expect("flexoki-light fixture resolves");
+    let (reloaded, d_flex) = shell.wait(SETTLE, |d| {
+        theme(d)["omarchy"] == json!("flexoki-light") && theme(d)["mode"] == json!("light")
+    });
+    let (flexoki_ok, flexoki_evidence) = omarchy_colors_report(&shell, &flexoki_palette);
+    let flex_bad = frame_mismatches(&shell.cx.read(hyprlayer_ui::theme::frame_themes));
+    j.guard(
+        "live reload applies flexoki-light in light mode across UI tokens, chrome, and terminal colors",
+        reloaded
+            && flexoki_ok
+            && flex_bad.is_empty()
+            && theme(&d_flex)["choice"] == json!("omarchy")
+            && theme(&d_flex)["explicit"] == json!(true)
+            && theme(&d_flex)["resolved"] == json!("omarchy")
+            && theme(&d_flex)["surface"] == json!("#fffcf0")
+            && theme(&d_flex)["panel"] == json!("#f2efe4")
+            && theme(&d_flex)["ink"] == json!("#100f0f")
+            && theme(&d_flex)["accent"] == json!("#205ea6")
+            && theme(&d_flex)["titleBar"] == json!("#fffcf0"),
+        json!({
+            "theme": theme(&d_flex),
+            "bad": flex_bad,
+            "colors": flexoki_evidence,
+        }),
+    );
+
     std::fs::remove_file(omarchy_dir.join("theme.name")).expect("remove Omarchy theme.name");
     let (dropped, d_drop) = shell.wait(SETTLE, |d| theme(d)["omarchy"].is_null());
     let drop_os = if theme(&d_drop)["mode"] == json!("dark") {
@@ -683,22 +702,29 @@ fn gpui_settings() {
         "light"
     };
     let (drop_ok, drop_evidence) = os_fallback_report(&shell, drop_os);
+    stage_omarchy_theme(&omarchy_dir, "tokyo-night");
+    let (resumed, d_resumed) = shell.wait(SETTLE, |d| {
+        theme(d)["omarchy"] == json!("tokyo-night") && theme(d)["resolved"] == json!("omarchy")
+    });
+    let (resumed_ok, _) = omarchy_colors_report(&shell, &palette);
     j.guard(
-        "an explicit Omarchy selection retains its choice and renders OS colors after uninstall",
-        appearance_open
-            && picked
-            && omarchy_active
-            && active_ok
-            && dropped
+        "an explicit Omarchy selection retains its choice, falls back on uninstall, and resumes on restore",
+        dropped
             && drop_ok
+            && resumed
+            && resumed_ok
             && theme(&d)["resolved"] == json!("omarchy")
             && theme(&d_drop)["choice"] == json!("omarchy")
             && theme(&d_drop)["explicit"] == json!(true)
-            && theme(&d_drop)["resolved"] == json!(drop_os),
+            && theme(&d_drop)["resolved"] == json!(drop_os)
+            && theme(&d_resumed)["choice"] == json!("omarchy")
+            && theme(&d_resumed)["explicit"] == json!(true)
+            && theme(&d_resumed)["resolved"] == json!("omarchy"),
         json!({
             "choice": theme(&d_drop)["choice"],
             "explicit": theme(&d_drop)["explicit"],
             "fallback": drop_evidence,
+            "resumed": theme(&d_resumed)["resolved"],
         }),
     );
 
@@ -910,6 +936,96 @@ fn gpui_settings() {
     );
 
     unknown.quit();
+
+    j.step("saved v0.10/v0.11 Omarchy files move auto-assigned users to Volt and keep explicit Omarchy");
+    std::fs::write(
+        &state_path,
+        serde_json::to_string(&json!({
+            "appearance": {
+                "theme": "omarchy",
+                "explicit": false,
+                "zoom": 1,
+                "text_size": "default",
+                "sans_font": "geist",
+                "mono_font": "jetbrains-mono",
+                "terminal_font_size": 12
+            },
+            "toggles": { "server_stats": true, "server_auto_update": true }
+        }))
+        .expect("encode auto-assigned Omarchy state"),
+    )
+    .expect("write auto-assigned Omarchy state");
+    let mut omarchy_auto = Shell::open_with(&io, &sandbox, "proxy-11", Some(omarchy_dir.clone()));
+    let (auto_ready, d_auto) = omarchy_auto.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected") && !d["lists"]["projects"].is_null()
+    });
+    let auto_frames = omarchy_auto.cx.read(hyprlayer_ui::theme::frame_themes);
+    let auto_all_volt = !auto_frames.is_empty()
+        && auto_frames[0].frame == 1
+        && auto_frames
+            .iter()
+            .all(|f| f.choice == "volt" && f.resolved == "volt");
+    let auto_bad = frame_mismatches(&auto_frames);
+    omarchy_auto.quit();
+
+    std::fs::write(
+        &state_path,
+        serde_json::to_string(&json!({
+            "appearance": {
+                "theme": "omarchy",
+                "explicit": true,
+                "zoom": 1,
+                "text_size": "default",
+                "sans_font": "geist",
+                "mono_font": "jetbrains-mono",
+                "terminal_font_size": 12
+            },
+            "toggles": { "server_stats": true, "server_auto_update": true }
+        }))
+        .expect("encode explicit Omarchy state"),
+    )
+    .expect("write explicit Omarchy state");
+    let mut omarchy_picked = Shell::open_with(&io, &sandbox, "proxy-12", Some(omarchy_dir.clone()));
+    let (picked_ready, d_picked) = omarchy_picked.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected") && !d["lists"]["projects"].is_null()
+    });
+    let (picked_colors_ok, _) = omarchy_colors_report(&omarchy_picked, &palette);
+    let picked_frames = omarchy_picked.cx.read(hyprlayer_ui::theme::frame_themes);
+    let picked_all_omarchy = !picked_frames.is_empty()
+        && picked_frames[0].frame == 1
+        && picked_frames
+            .iter()
+            .all(|f| f.choice == "omarchy" && f.resolved == "omarchy");
+    let picked_bad = frame_mismatches(&picked_frames);
+    omarchy_picked.quit();
+
+    j.guard(
+        "auto-assigned Omarchy moves to Volt on frame 1 while explicit Omarchy stays on Omarchy on frame 1",
+        auto_ready
+            && auto_all_volt
+            && auto_bad.is_empty()
+            && theme(&d_auto)["choice"] == json!("volt")
+            && theme(&d_auto)["explicit"] == json!(false)
+            && theme(&d_auto)["omarchy"] == json!("tokyo-night")
+            && picked_ready
+            && picked_colors_ok
+            && picked_all_omarchy
+            && picked_bad.is_empty()
+            && theme(&d_picked)["choice"] == json!("omarchy")
+            && theme(&d_picked)["explicit"] == json!(true)
+            && theme(&d_picked)["resolved"] == json!("omarchy"),
+        json!({
+            "autoChoice": theme(&d_auto)["choice"],
+            "autoExplicit": theme(&d_auto)["explicit"],
+            "autoAllVolt": auto_all_volt,
+            "autoBad": auto_bad,
+            "pickedChoice": theme(&d_picked)["choice"],
+            "pickedExplicit": theme(&d_picked)["explicit"],
+            "pickedResolved": theme(&d_picked)["resolved"],
+            "pickedAllOmarchy": picked_all_omarchy,
+            "pickedBad": picked_bad,
+        }),
+    );
 
     frame_theme_consistency(&mut j, &io, &sandbox, &client, &project);
     j.finish();
@@ -1484,7 +1600,16 @@ mod volt_capture {
                 if done(&d) {
                     return d;
                 }
-                assert!(Instant::now() < deadline, "capture wait timed out");
+                if Instant::now() >= deadline {
+                    let chips: Vec<&str> = d["painted"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v.as_str())
+                        .filter(|s| s.starts_with("sidebar-chip:"))
+                        .collect();
+                    panic!("capture wait timed out; sidebar chips={chips:?}");
+                }
                 std::thread::sleep(Duration::from_millis(50));
                 self.cx.advance_clock(Duration::from_millis(50));
             }
@@ -1555,6 +1680,28 @@ mod volt_capture {
             self.save(&out.join("dark").join(format!("{name}.png")));
             self.set_volt(Mode::Light);
             self.save(&out.join("light").join(format!("{name}.png")));
+        }
+
+        fn save_critters_today(&mut self, out: &Path, name: &str) {
+            for (os, tag) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
+                self.set_volt(os);
+                let mut t = Tokens::volt(os);
+                t.critters = Tokens::for_mode(os).critters;
+                let desktop = self.desktop.clone();
+                self.cx.update_entity(&desktop, |d, cx| {
+                    d.install_tokens_for_capture(os, t, cx);
+                });
+                self.cx.run_until_parked();
+                self.dump();
+                self.save(&out.join("critters").join(format!("{name}-today-{tag}.png")));
+            }
+        }
+
+        fn save_critters_volt(&mut self, out: &Path, name: &str) {
+            for (os, tag) in [(Mode::Dark, "dark"), (Mode::Light, "light")] {
+                self.set_volt(os);
+                self.save(&out.join("critters").join(format!("{name}-volt-{tag}.png")));
+            }
         }
 
         fn save_status_before(&mut self, out: &Path, name: &str) {
@@ -1629,6 +1776,13 @@ while IFS= read -r line; do
       printf '{"type":"control_request","request_id":"req-%s","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"cargo xtask lint"}}}\n' "$turn"
       IFS= read -r _ || break
       ;;
+    *STAY_WORKING*)
+      printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Working through the palette verification..."}]},"session_id":"%s"}\n' "$sid"
+      sleep 300
+      ;;
+    *FAIL_TURN*)
+      exit 1
+      ;;
   esac
   printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Volt dark and light palettes are verified across all 180 contrast pairs. Review (teal-cyan) and brand (violet) are cleanly separated from the electric blue accent, and legacy unpicked profiles migrate to Volt while explicit System choices stay untouched."}]},"session_id":"%s"}\n' "$sid"
   printf '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"%s","num_turns":%s,"total_cost_usd":0.01,"usage":{"input_tokens":420,"output_tokens":64,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"modelUsage":{"claude-opus-4-6":{"contextWindow":200000}}}\n' "$sid" "$turn"
@@ -1657,6 +1811,16 @@ done
                 && d["setup"]["state"]["linking"] == json!(false)
         });
         setup_shell.save_volt_pair(&out, "09-setup");
+        setup_shell.click("setup-next");
+        setup_shell.wait(SETTLE, |d| {
+            d["setup"]["step"] == json!(2) && painted(d, "setup-lead:claude")
+        });
+        setup_shell.save_volt_pair(&out, "09b-setup-lead");
+        setup_shell.click("setup-next");
+        setup_shell.wait(SETTLE, |d| {
+            d["setup"]["step"] == json!(3) && painted(d, "setup-mode:create")
+        });
+        setup_shell.save_volt_pair(&out, "09c-setup-thoughts");
         drop(setup_shell);
 
         let project = io
@@ -1701,10 +1865,85 @@ done
         let id_merged = text(&ws_merged, "/item/id");
         let branch_impl = text(&ws_impl, "/item/branch");
 
+        let mut covered = std::collections::HashSet::new();
+        for id in [&id_plan, &id_impl, &id_wait, &id_review, &id_merged] {
+            covered.insert(hyprlayer_ui::critter::seed(id) % 8);
+        }
+        let extra_titles = [
+            "Tune diff highlight contrast",
+            "Polish setup choice cards",
+            "Verify zero-flash launch",
+            "Sync quick settings picker",
+            "Update left rail active bar",
+            "Refine sidebar critter hues",
+            "Check Omarchy fallback",
+            "Audit disabled button states",
+            "Verify light terminal ANSI",
+            "Document Volt tokens",
+            "Review focus ring edges",
+            "Tighten card hover tint",
+            "Check board card spacing",
+            "Inspect review popover",
+            "Validate setup step rail",
+            "Verify dark code comments",
+            "Check terminal cursor hue",
+            "Audit switch track contrast",
+            "Test system light switch",
+            "Verify diff gutter greens",
+            "Check modal scrim alpha",
+            "Review library syntax colors",
+            "Polish lead panel border",
+            "Verify rail indicator bar",
+        ];
+        let mut extra_ids = Vec::new();
+        for idx in 0..64 {
+            if covered.len() == 8 && extra_ids.len() >= 3 {
+                break;
+            }
+            let base = extra_titles[idx % extra_titles.len()];
+            let title = if idx < extra_titles.len() {
+                base.to_string()
+            } else {
+                format!("{base} {}", idx / extra_titles.len() + 1)
+            };
+            let ws = io
+                .handle()
+                .block_on(create_workstream(&mut j, &client, &project, &title));
+            let wid = text(&ws, "/item/id");
+            let bucket = hyprlayer_ui::critter::seed(&wid) % 8;
+            if covered.insert(bucket) || extra_ids.len() < 3 {
+                extra_ids.push(wid);
+            } else {
+                let _ = io.handle().block_on(client.archive_workstream(wid, true));
+            }
+        }
+        assert_eq!(
+            covered.len(),
+            8,
+            "all 8 critter buckets should be represented"
+        );
+        let id_working = extra_ids[0].clone();
+        let id_failed = extra_ids[1].clone();
+
         let wt_review = PathBuf::from(text(&ws_review, "/item/worktreePath"));
         std::fs::write(wt_review.join("src/theme.rs"), THEME_EDIT).expect("write diff edit");
 
         let s_wait_id = io.handle().block_on(async {
+            let (s_working, _, _, _) = client
+                .start_stage_session_stream(
+                    id_working.clone(),
+                    Stage::Implement,
+                    "STAY_WORKING Check all eight critter colors".into(),
+                    vec![],
+                    StreamStartOpts {
+                        harness: Some(Harness::Claude),
+                        ..StreamStartOpts::default()
+                    },
+                )
+                .await
+                .expect("start working session");
+            let _ = client.launch_and_converse(s_working.id.clone()).await;
+
             let (s_impl, _, _, _) = client
                 .start_stage_session_stream(
                     id_impl.clone(),
@@ -1987,6 +2226,60 @@ done
         shell.save_volt_pair(&out, "05b-quick-settings");
         shell.click("quick-settings");
 
+        shell.click("settings-nav:general");
+        shell.wait(SETTLE, |d| {
+            painted(d, "settings:general:default-harness:claude")
+        });
+        shell.save_volt_pair(&out, "05c-settings-general");
+
+        let _ = shell
+            .cx
+            .update_window(shell.window.into(), |_, window, cx| {
+                nav.update(cx, |n, cx| n.project_settings(&project, window, cx));
+            });
+        shell.wait(SETTLE, |d| painted(d, "psettings-nav:icon"));
+        shell.click("psettings-nav:icon");
+        shell.wait(SETTLE, |d| painted(d, "icon-choice:letters"));
+        shell.click("icon-choice:letters");
+        shell.wait(SETTLE, |d| painted(d, "icon-color:slate"));
+        shell.save_volt_pair(&out, "05d-project-icon-swatches");
+        shell.click("icon-choice:glyph");
+        shell.wait(SETTLE, |d| painted(d, "icon-glyph:code"));
+        shell.save_volt_pair(&out, "05e-project-icon-glyphs");
+        let _ = shell
+            .cx
+            .update_window(shell.window.into(), |_, window, cx| {
+                gpui_component::WindowExt::close_dialog(window, cx);
+            });
+        shell.cx.run_until_parked();
+
+        let s_failed_id = io.handle().block_on(async {
+            let (s_failed, _, _, _) = client
+                .start_stage_session_stream(
+                    id_failed.clone(),
+                    Stage::Validate,
+                    "FAIL_TURN Verify clippy on Volt theme".into(),
+                    vec![],
+                    StreamStartOpts {
+                        harness: Some(Harness::Claude),
+                        ..StreamStartOpts::default()
+                    },
+                )
+                .await
+                .expect("start failed session");
+            let _ = client.launch_and_converse(s_failed.id.clone()).await;
+            s_failed.id
+        });
+        let chip_failed = format!("sidebar-chip:{id_failed}:FAILED");
+        shell.cx.update_entity(&nav, |n, cx| {
+            n.open_tab(
+                &id_failed,
+                TabSpec::keyed(SESSION, s_failed_id.clone(), "Validate"),
+                cx,
+            );
+        });
+        shell.wait(SETTLE, |d| painted(d, &chip_failed));
+
         shell.cx.update_entity(&nav, |n, cx| {
             n.open_tab(
                 &id_wait,
@@ -2001,7 +2294,14 @@ done
                         .any(|id| id.as_str().is_some_and(|s| s.starts_with("permission:")))
                 })
         });
+        let chip_working = format!("sidebar-chip:{id_working}:WORKING");
+        let chip_needs_you = format!("sidebar-chip:{id_wait}:NEEDS YOU");
+        shell.wait(SETTLE, |d| {
+            painted(d, &chip_working) && painted(d, &chip_needs_you) && painted(d, &chip_failed)
+        });
         shell.save_volt_pair(&out, "06-permission");
+        shell.save_critters_today(&out, "sidebar");
+        shell.save_critters_volt(&out, "sidebar");
 
         shell.cx.update_entity(&nav, |n, cx| {
             if let Some(w) = n.workstream(&id_review, cx) {
@@ -2026,6 +2326,11 @@ done
             out.join("light/07-diff.png"),
             out.join("status/diff-after-light.png"),
         );
+
+        shell.click("review-submit");
+        shell.wait(SETTLE, |d| painted(d, "review-submit-popover"));
+        shell.save_volt_pair(&out, "07b-review-submit");
+        shell.click("review-submit-cancel");
 
         let opened = shell.cx.update_entity(&nav, |n, cx| {
             n.open_terminal(

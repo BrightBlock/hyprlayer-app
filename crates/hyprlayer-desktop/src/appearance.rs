@@ -2,7 +2,7 @@
 //! modes, zoom at 1.2^level, text size, the Interface and Code fonts and the terminal font size.
 
 use gpui::Pixels;
-use hyprlayer_core::omarchy::{OmarchyStatus, OmarchyTheme};
+use hyprlayer_core::omarchy::OmarchyTheme;
 use hyprlayer_models::TerminalTheme;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::scale::BASE_REM;
@@ -171,7 +171,6 @@ pub const TERMINAL_FONT_DEFAULT: u8 = 12;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Appearance {
     pub theme: ThemeMode,
-    /// The user picked `theme`; until then a detected Omarchy palette takes over `system`.
     pub explicit: bool,
     pub zoom: u8,
     pub text_size: TextSize,
@@ -249,7 +248,7 @@ impl<'de> Deserialize<'de> for Appearance {
         let stored = StoredAppearance::deserialize(d)?;
         let theme = match (stored.theme_v2, stored.theme, stored.explicit) {
             (Some(t), _, _) => t,
-            (None, ThemeMode::System, false) => ThemeMode::Volt,
+            (None, ThemeMode::System | ThemeMode::Omarchy, false) => ThemeMode::Volt,
             (None, t, _) => t,
         };
         Ok(Self {
@@ -369,18 +368,6 @@ impl Appearance {
     pub fn set_theme(&mut self, theme: ThemeMode) {
         self.theme = theme;
         self.explicit = true;
-    }
-
-    /// `refreshOmarchyTheme`'s mode moves; the caller keeps the palette.
-    pub fn follow_omarchy(&mut self, status: &OmarchyStatus) {
-        if self.explicit {
-            return;
-        }
-        self.theme = match (status.installed, &status.theme, self.theme) {
-            (false, _, ThemeMode::Omarchy) => ThemeMode::Volt,
-            (true, Some(_), ThemeMode::Volt | ThemeMode::System) => ThemeMode::Omarchy,
-            (_, _, theme) => theme,
-        };
     }
 }
 

@@ -281,7 +281,7 @@ fn ring(color: Hsla) -> Vec<BoxShadow> {
 }
 
 fn rail_pills(group: SharedString, state: TileState, dragging: bool, t: Tokens) -> Vec<Div> {
-    let pill = |height: f32| {
+    let pill = |height: f32, color: Hsla| {
         div()
             .absolute()
             .left_0()
@@ -289,12 +289,16 @@ fn rail_pills(group: SharedString, state: TileState, dragging: bool, t: Tokens) 
             .w(zpx(4.0))
             .h(zpx(height))
             .rounded_r(zpx(4.0))
-            .bg(t.ink)
+            .bg(color)
     };
-    let hover = (!dragging).then(|| pill(16.0).invisible().group_hover(group, |s| s.visible()));
+    let hover = (!dragging).then(|| {
+        pill(16.0, t.ink)
+            .invisible()
+            .group_hover(group, |s| s.visible())
+    });
     match state {
-        TileState::Active => vec![pill(32.0)],
-        TileState::Activity => std::iter::once(pill(8.0)).chain(hover).collect(),
+        TileState::Active => vec![pill(32.0, t.accent)],
+        TileState::Activity => std::iter::once(pill(8.0, t.ink)).chain(hover).collect(),
         TileState::Rest => hover.into_iter().collect(),
     }
 }
@@ -1118,7 +1122,7 @@ impl Sidebar {
             t,
         );
         let id = SharedString::from(key.clone());
-        let el = row::row(id, t.ink, active, lambda, lines, t).on_click(move |_, _, cx| {
+        let el = row::row(id, t.accent, active, lambda, lines, t).on_click(move |_, _, cx| {
             let _ = nav.update(cx, |this, cx| this.open_lead(&path, cx));
         });
         tracked(key.clone(), anchor(key, el, cx)).into_any_element()

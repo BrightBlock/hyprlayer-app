@@ -19,180 +19,51 @@
       "guards": [
         {
           "evidence": {
+            "bad": [],
+            "frame1Volt": true,
             "theme": {
-              "accent": "#7aa2f7",
-              "choice": "omarchy",
+              "accent": "#1f63e6",
+              "choice": "volt",
               "explicit": false,
-              "ink": "#c0caf5",
-              "mode": "dark",
-              "omarchy": "tokyo-night",
-              "panel": "#13141c",
-              "resolved": "omarchy",
-              "surface": "#0e0e14",
-              "titleBar": "#0e0e14"
-            }
-          },
-          "guard": "a user who never picked a theme follows Omarchy",
-          "ok": true
-        },
-        {
-          "evidence": {
-            "componentMatch": true,
-            "modeMatch": true,
-            "terminalDark": true,
-            "terminalMatch": true,
-            "tokens": {
-              "accent": "#7aa2f7",
-              "accentHover": "#7094e1",
-              "accentInk": "#0e0e14",
-              "accentSoft": "#22293d",
-              "bad": "#ef5350",
-              "brand": "#7aa2f7",
-              "brandSoft": "#449dab",
-              "diffAdd": "#9ece6a",
-              "diffDel": "#ef5350",
-              "edge": "#3b3e4f",
-              "edge2": "#2e313f",
-              "info": "#7aa2f7",
-              "ink": "#c0caf5",
-              "ink2": "#a2abd3",
-              "ink4": "#595f7c",
-              "inkDim": "#747ca0",
-              "lineStrong": "#3b3e4f",
-              "ok": "#9ece6a",
-              "panel": "#13141c",
-              "panel2": "#1a1b26",
-              "surface": "#0e0e14",
-              "warn": "#e0af68"
-            },
-            "tokensMatch": true
-          },
-          "guard": "Omarchy paints every UI token, component color, and terminal ANSI palette for tokyo-night",
-          "ok": true
-        }
-      ],
-      "step": "an Omarchy palette takes over the default System mode"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
-            "colors": {
-              "componentMatch": true,
-              "modeMatch": true,
-              "terminalDark": false,
-              "terminalMatch": true,
-              "tokens": {
-                "accent": "#205ea6",
-                "accentHover": "#000000",
-                "accentInk": "#fffcf0",
-                "accentSoft": "#e5e6e0",
-                "bad": "#ef0028",
-                "brand": "#205ea6",
-                "brandSoft": "#2d7b74",
-                "diffAdd": "#69772f",
-                "diffDel": "#ef0028",
-                "edge": "#bbb9b1",
-                "edge2": "#cdcac1",
-                "info": "#206eec",
-                "ink": "#100f0f",
-                "ink2": "#383735",
-                "ink4": "#97958e",
-                "inkDim": "#74736d",
-                "lineStrong": "#bbb9b1",
-                "ok": "#69772f",
-                "panel": "#f2efe4",
-                "panel2": "#e6e4d9",
-                "surface": "#fffcf0",
-                "warn": "#8d6f13"
-              },
-              "tokensMatch": true
-            },
-            "theme": {
-              "accent": "#205ea6",
-              "choice": "omarchy",
-              "explicit": false,
-              "ink": "#100f0f",
+              "ink": "#0e1318",
               "mode": "light",
-              "omarchy": "flexoki-light",
-              "panel": "#f2efe4",
-              "resolved": "omarchy",
-              "surface": "#fffcf0",
-              "titleBar": "#fffcf0"
-            }
-          },
-          "guard": "live reload applies flexoki-light in light mode across UI tokens, chrome, and terminal colors",
-          "ok": true
-        }
-      ],
-      "step": "live Omarchy palette reload switches UI and terminal colors including light mode"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
-            "choice": "volt",
-            "explicit": false,
-            "fallback": {
+              "omarchy": "tokyo-night",
+              "panel": "#ffffff",
+              "resolved": "volt",
+              "surface": "#f4f6f8",
+              "titleBar": "#f4f6f8"
+            },
+            "volt": {
               "modeMatch": true,
               "terminalMatch": true,
               "tokensMatch": true
             }
           },
-          "guard": "uninstalling Omarchy returns an unpicked choice to Volt and paints Volt OS colors",
+          "guard": "a user who never picked a theme opens in Volt on frame 1 even when Omarchy is installed",
           "ok": true
         },
         {
           "evidence": {
-            "colors": {
-              "componentMatch": true,
-              "modeMatch": true,
-              "terminalDark": true,
-              "terminalMatch": true,
-              "tokens": {
-                "accent": "#7aa2f7",
-                "accentHover": "#7094e1",
-                "accentInk": "#0e0e14",
-                "accentSoft": "#22293d",
-                "bad": "#ef5350",
-                "brand": "#7aa2f7",
-                "brandSoft": "#449dab",
-                "diffAdd": "#9ece6a",
-                "diffDel": "#ef5350",
-                "edge": "#3b3e4f",
-                "edge2": "#2e313f",
-                "info": "#7aa2f7",
-                "ink": "#c0caf5",
-                "ink2": "#a2abd3",
-                "ink4": "#595f7c",
-                "inkDim": "#747ca0",
-                "lineStrong": "#3b3e4f",
-                "ok": "#9ece6a",
-                "panel": "#13141c",
-                "panel2": "#1a1b26",
-                "surface": "#0e0e14",
-                "warn": "#e0af68"
-              },
-              "tokensMatch": true
-            },
-            "theme": {
-              "accent": "#7aa2f7",
-              "choice": "omarchy",
+            "repaintsOnFlexoki": 0,
+            "repaintsOnTokyo": 0,
+            "themeAfter": {
+              "accent": "#1f63e6",
+              "choice": "volt",
               "explicit": false,
-              "ink": "#c0caf5",
-              "mode": "dark",
+              "ink": "#0e1318",
+              "mode": "light",
               "omarchy": "tokyo-night",
-              "panel": "#13141c",
-              "resolved": "omarchy",
-              "surface": "#0e0e14",
-              "titleBar": "#0e0e14"
+              "panel": "#ffffff",
+              "resolved": "volt",
+              "surface": "#f4f6f8",
+              "titleBar": "#f4f6f8"
             }
           },
-          "guard": "restoring Omarchy re-engages tokyo-night for an unpicked user",
+          "guard": "changing the Omarchy theme while in Volt keeps Volt and repaints nothing",
           "ok": true
         }
       ],
-      "step": "removing Omarchy reverts an unpicked theme to OS colors, and restoring re-applies Omarchy"
+      "step": "an Omarchy desktop opens in Volt on frame 1 and ignores Omarchy reloads while unpicked"
     },
     {
       "guards": [
@@ -783,19 +654,105 @@
       "guards": [
         {
           "evidence": {
+            "componentMatch": true,
+            "modeMatch": true,
+            "terminalDark": true,
+            "terminalMatch": true,
+            "tokens": {
+              "accent": "#7aa2f7",
+              "accentHover": "#7094e1",
+              "accentInk": "#0e0e14",
+              "accentSoft": "#22293d",
+              "bad": "#ef5350",
+              "brand": "#7aa2f7",
+              "brandSoft": "#449dab",
+              "diffAdd": "#9ece6a",
+              "diffDel": "#ef5350",
+              "edge": "#3b3e4f",
+              "edge2": "#2e313f",
+              "info": "#7aa2f7",
+              "ink": "#c0caf5",
+              "ink2": "#a2abd3",
+              "ink4": "#595f7c",
+              "inkDim": "#747ca0",
+              "lineStrong": "#3b3e4f",
+              "ok": "#9ece6a",
+              "panel": "#13141c",
+              "panel2": "#1a1b26",
+              "surface": "#0e0e14",
+              "warn": "#e0af68"
+            },
+            "tokensMatch": true
+          },
+          "guard": "Omarchy paints every UI token, component color, and terminal ANSI palette for tokyo-night",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "bad": [],
+            "colors": {
+              "componentMatch": true,
+              "modeMatch": true,
+              "terminalDark": false,
+              "terminalMatch": true,
+              "tokens": {
+                "accent": "#205ea6",
+                "accentHover": "#000000",
+                "accentInk": "#fffcf0",
+                "accentSoft": "#e5e6e0",
+                "bad": "#ef0028",
+                "brand": "#205ea6",
+                "brandSoft": "#2d7b74",
+                "diffAdd": "#69772f",
+                "diffDel": "#ef0028",
+                "edge": "#bbb9b1",
+                "edge2": "#cdcac1",
+                "info": "#206eec",
+                "ink": "#100f0f",
+                "ink2": "#383735",
+                "ink4": "#97958e",
+                "inkDim": "#74736d",
+                "lineStrong": "#bbb9b1",
+                "ok": "#69772f",
+                "panel": "#f2efe4",
+                "panel2": "#e6e4d9",
+                "surface": "#fffcf0",
+                "warn": "#8d6f13"
+              },
+              "tokensMatch": true
+            },
+            "theme": {
+              "accent": "#205ea6",
+              "choice": "omarchy",
+              "explicit": true,
+              "ink": "#100f0f",
+              "mode": "light",
+              "omarchy": "flexoki-light",
+              "panel": "#f2efe4",
+              "resolved": "omarchy",
+              "surface": "#fffcf0",
+              "titleBar": "#fffcf0"
+            }
+          },
+          "guard": "live reload applies flexoki-light in light mode across UI tokens, chrome, and terminal colors",
+          "ok": true
+        },
+        {
+          "evidence": {
             "choice": "omarchy",
             "explicit": true,
             "fallback": {
               "modeMatch": true,
               "terminalMatch": true,
               "tokensMatch": true
-            }
+            },
+            "resumed": "omarchy"
           },
-          "guard": "an explicit Omarchy selection retains its choice and renders OS colors after uninstall",
+          "guard": "an explicit Omarchy selection retains its choice, falls back on uninstall, and resumes on restore",
           "ok": true
         }
       ],
-      "step": "explicit Omarchy keeps its choice and falls back to OS colors when uninstalled"
+      "step": "explicit Omarchy follows live reloads, falls back on uninstall without losing the pick, and resumes on restore"
     },
     {
       "guards": [
@@ -873,6 +830,26 @@
         }
       ],
       "step": "saved pre-Volt settings move unpicked users to Volt, keep explicit System, and stay readable by older apps"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "autoAllVolt": true,
+            "autoBad": [],
+            "autoChoice": "volt",
+            "autoExplicit": false,
+            "pickedAllOmarchy": true,
+            "pickedBad": [],
+            "pickedChoice": "omarchy",
+            "pickedExplicit": true,
+            "pickedResolved": "omarchy"
+          },
+          "guard": "auto-assigned Omarchy moves to Volt on frame 1 while explicit Omarchy stays on Omarchy on frame 1",
+          "ok": true
+        }
+      ],
+      "step": "saved v0.10/v0.11 Omarchy files move auto-assigned users to Volt and keep explicit Omarchy"
     },
     {
       "guards": [

@@ -9,7 +9,7 @@ use gpui::{
 };
 use gpui_component::WindowExt as _;
 use hyprlayer_client::setup::{AutoOpenConfig, AutoOpenStatus, SetupStart, should_auto_open};
-use hyprlayer_core::omarchy::OmarchyStatus;
+use hyprlayer_core::omarchy::{OmarchyStatus, OmarchyTheme};
 use hyprlayer_core::runtime::projects::{BootstrapResult, ConfigSummary};
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::runtime::setup::SetupStatus;
@@ -21,7 +21,7 @@ use hyprlayer_ui::track::{Anchors, Tracker};
 use hyprlayer_ui::type_scale::{Type, Typed as _, set_text_scale};
 use serde_json::{Value, json};
 
-use crate::appearance::{self, Look};
+use crate::appearance::{self, Look, ThemeMode};
 use crate::config::Config;
 use crate::connection::{Connection, Focused, Status};
 use crate::events::Topic;
@@ -109,14 +109,12 @@ impl Desktop {
         let os = Mode::from_appearance(window.appearance());
         let omarchy_dir = config.omarchy.clone();
         let host = config.target.profile_id();
-        let mut store = ClientState::load(&config.paths.config, &host, io.clone());
-        let mut look_as = store.appearance();
-        let status = omarchy_dir.as_deref().map(omarchy::read);
-        if let Some(status) = &status {
-            look_as.follow_omarchy(status);
-            store.save_appearance(&look_as);
-        }
-        let omarchy = status.and_then(|s| s.theme);
+        let store = ClientState::load(&config.paths.config, &host, io.clone());
+        let look_as = store.appearance();
+        let omarchy = omarchy_dir
+            .as_deref()
+            .map(omarchy::read)
+            .and_then(|s| s.theme);
         let look = appearance::look(look_as.theme, os, omarchy.as_ref());
         look_as.apply_fonts();
         theme::install(look.mode, look.tokens, cx);
@@ -515,18 +513,33 @@ impl Desktop {
         cx.notify();
     }
 
-    /// `refreshOmarchyTheme`.
     fn follow(&mut self, status: OmarchyStatus, cx: &mut Context<Self>) {
+        let mut active_omarchy = false;
+        let mut changed = false;
         self.navigation.update(cx, |n, cx| {
-            n.set_appearance(|a| a.follow_omarchy(&status), cx);
-            n.omarchy = match (status.installed, status.theme) {
+            let next = match (status.installed, status.theme) {
                 (false, _) => None,
-                // A palette that fails to parse, often mid-write, keeps the last one.
-                (true, None) => n.omarchy.take(),
+                (true, None) => return,
                 (true, Some(theme)) => Some(theme),
             };
+            if same_omarchy(n.omarchy.as_ref(), next.as_ref()) {
+                return;
+            }
+            changed = true;
+            active_omarchy = n.appearance.theme == ThemeMode::Omarchy;
+            let showing_theme_list = n.quick_settings.read(cx).shown(cx)
+                || (n.route == Route::Settings
+                    && n.settings_view.as_ref().is_some_and(|v| {
+                        v.read(cx).section == crate::navigation::SettingsSection::Appearance
+                    }));
+            n.omarchy = next;
+            if active_omarchy || showing_theme_list {
+                cx.notify();
+            }
         });
-        self.restyle(cx);
+        if changed && active_omarchy {
+            self.restyle(cx);
+        }
     }
 
     fn project_rows(&self, cx: &App) -> Option<Rows> {
@@ -658,6 +671,22 @@ impl Desktop {
                 "terminalFontSize": look_as.terminal_font_size,
             },
         })
+    }
+}
+
+fn same_omarchy(a: Option<&OmarchyTheme>, b: Option<&OmarchyTheme>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.name == b.name
+                && a.mode == b.mode
+                && a.tokens.len() == b.tokens.len()
+                && a.tokens
+                    .iter()
+                    .zip(&b.tokens)
+                    .all(|(x, y)| x.name == y.name && x.value == y.value)
+        }
+        _ => false,
     }
 }
 

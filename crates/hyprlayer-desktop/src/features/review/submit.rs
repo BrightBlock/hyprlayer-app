@@ -276,7 +276,7 @@ impl Submit {
         let radios = options.into_iter().map(|(v, label, detail, disabled)| {
             let on = v == self.verdict;
             let id = format!("review-verdict:{}", verdict_name(v));
-            let (edge, panel, ink_dim) = (t.edge, t.panel_2, t.ink_dim);
+            let (edge, panel) = (t.edge, t.panel_2);
             tracked(
                 id.clone(),
                 div()
@@ -290,7 +290,7 @@ impl Submit {
                     .rounded(zpx(4.))
                     .border_1()
                     .border_color(if on {
-                        ink_dim.opacity(0.7)
+                        t.accent
                     } else {
                         gpui::transparent_black()
                     })
@@ -307,7 +307,7 @@ impl Submit {
                             .flex_none()
                             .size(zpx(14.))
                             .rounded_full()
-                            .border_color(if on { t.ink } else { t.ink_4 })
+                            .border_color(if on { t.accent } else { t.tints.radio_border })
                             .map(|d| if on { d.border_4() } else { d.border_1() }),
                     )
                     .child(

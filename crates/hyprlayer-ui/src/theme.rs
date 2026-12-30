@@ -481,7 +481,7 @@ const VOLT_DARK: VoltSpec = VoltSpec {
         0x141920, 0x090a0b, 0x2f7bff, 0x2bc4c9, 0xa38bff, 0x56d4c8, 0x818cf8,
     ],
     critters: [
-        0x2bc4c9, 0x5ca0ff, 0x9894ff, 0xb88cff, 0xe879d9, 0xff7ac6, 0xff8f7a, 0x9aa2a9,
+        0x8fd6ff, 0x27cbd8, 0x32b59a, 0x828cff, 0xac7cff, 0xde78df, 0xf47db4, 0x98a8b9,
     ],
 };
 
@@ -497,7 +497,7 @@ const VOLT_LIGHT: VoltSpec = VoltSpec {
     accent_ink: 0xffffff,
     info: 0x0a737d,
     ok: 0x24660c,
-    warn: 0xe0a400,
+    warn: 0xb45309,
     warn_ink: 0x6b4d00,
     bad: 0xef0028,
     bad_ink: 0xb80020,
@@ -515,7 +515,7 @@ const VOLT_LIGHT: VoltSpec = VoltSpec {
         0xe9eef4, 0xf4f6f8, 0x1f63e6, 0x0a737d, 0x6244d6, 0x0a7169, 0x7c3aed,
     ],
     critters: [
-        0x0a737d, 0x2368a2, 0x5556c9, 0x7a56c9, 0xa94a9c, 0xc24f93, 0xc9604c, 0x535e69,
+        0x278bc4, 0x007c8a, 0x147864, 0x5654c4, 0x7e46c4, 0xa83ea6, 0xc4387a, 0x5c6b7c,
     ],
 };
 
@@ -528,7 +528,7 @@ impl VoltSpec {
         let ink_4 = rgb3(mix(ink_dim, panel, 0.725));
         let stages = Stages {
             research: c(self.info),
-            working: c(self.accent),
+            working: c(self.info),
             commit: c(self.commit),
             ship: c(self.ship),
             handoff: c(self.handoff),

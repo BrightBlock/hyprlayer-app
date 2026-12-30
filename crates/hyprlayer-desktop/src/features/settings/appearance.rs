@@ -60,7 +60,7 @@ fn swatch(mode: ThemeMode, os: Mode, omarchy: Option<&OmarchyTheme>) -> [Hsla; 3
         ThemeMode::Cobalt => Tokens::derived(&Named::Cobalt.palette(), false),
         ThemeMode::Matrix => Tokens::derived(&Named::Matrix.palette(), false),
         ThemeMode::Solarized => Tokens::derived(&Named::Solarized.palette(), false),
-        ThemeMode::Omarchy => omarchy.map_or_else(Tokens::dark, crate::omarchy::tokens),
+        ThemeMode::Omarchy => omarchy.map_or_else(|| Tokens::for_mode(os), crate::omarchy::tokens),
         ThemeMode::Dark => Tokens::dark(),
     };
     [t.surface, t.panel_2, t.accent]
