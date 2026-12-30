@@ -45,6 +45,36 @@
       "guards": [
         {
           "evidence": {
+            "autostartPointed": true,
+            "connected": true,
+            "recorded": true,
+            "secondConnected": true
+          },
+          "guard": "the kept older server serves, the failed build is recorded, autostart moves to it, and a second start reuses it",
+          "ok": true
+        }
+      ],
+      "step": "starting with no swap record falls back to the kept older server and points autostart at it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "autostartRestored": true,
+            "blocked": true,
+            "mayUpdate": true,
+            "noRecord": true
+          },
+          "guard": "both failures leave no failed record and restore autostart so the profile is not pinned",
+          "ok": true
+        }
+      ],
+      "step": "when both the own build and the kept fallback fail with no record, no failed record is left and autostart points back"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "error": true,
             "failedFast": true
           },

@@ -55,7 +55,7 @@ impl LeadPost {
         Some(wake)
     }
 
-    fn posting(&self, project: &str) -> bool {
+    pub(super) fn posting(&self, project: &str) -> bool {
         self.rounds().contains_key(project)
     }
 

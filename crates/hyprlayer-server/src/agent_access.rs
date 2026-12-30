@@ -523,6 +523,9 @@ pub(crate) async fn authorize(
         }
         Access::Full(scope) => {
             control.require_full(identity).await?;
+            if identity.lead {
+                control.check_sitting_lead(identity).await?;
+            }
             scope
         }
         Access::Excluded(reason) => {

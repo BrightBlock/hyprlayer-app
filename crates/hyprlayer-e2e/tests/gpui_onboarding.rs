@@ -471,6 +471,7 @@ fn gpui_onboarding() {
             && setup(d)["state"]["cli"]["state"] == json!("Missing")
             && setup(d)["state"]["git"]["state"] == json!("Missing")
             && setup(d)["state"]["methods"].is_array()
+            && painted(d, &format!("setup-install:{PM_ID}"))
     });
     j.guard(
         "the wizard opens at CLIs over no sidebar or status bar, with Next off",

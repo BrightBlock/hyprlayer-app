@@ -57,6 +57,7 @@ fn login(args: &[String]) {
         &json!({
             "home": home(),
             "argv": args,
+            "pid": std::process::id(),
             "ended": held.as_ref().map(|meta| match meta.file_type().is_symlink() {
                 true => "through a link",
                 false => "its own",

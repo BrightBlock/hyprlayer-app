@@ -162,7 +162,10 @@ impl AgentControlService<'_> {
                 ),
             });
         }
-        let admission = self.admit_child(&identity.caller, "this agent").await?;
+        let seat = self.hold_lead_seat(&identity.caller).await?;
+        let admission = self
+            .admit_child(seat, &identity.caller, "this agent")
+            .await?;
         let own = self
             .mode_of(identity)
             .await
@@ -208,8 +211,12 @@ impl AgentControlService<'_> {
         })
     }
 
-    pub(super) async fn admit_child(&self, parent: &AgentCaller, whose: &str) -> Result<Admission> {
-        let seat = self.hold_lead_seat(parent).await?;
+    pub(super) async fn admit_child(
+        &self,
+        seat: Option<OwnedMutexGuard<()>>,
+        parent: &AgentCaller,
+        whose: &str,
+    ) -> Result<Admission> {
         let slot = self.runtime.agent_spawn_locks.acquire(parent.id()).await;
         let control = self.runtime.settings.get().await.agent_control;
         let lead = control.lead();
@@ -238,12 +245,16 @@ impl AgentControlService<'_> {
     ) -> Result<Option<Admission>> {
         Ok(match self.spawner_of(target) {
             Some(parent) if asker == Some(&parent) => {
-                Some(self.admit_child(&parent, "this agent").await?)
+                let seat = self.hold_lead_seat(&parent).await?;
+                Some(self.admit_child(seat, &parent, "this agent").await?)
             }
-            Some(parent) => Some(
-                self.admit_child(&parent, "the agent that spawned it")
-                    .await?,
-            ),
+            Some(parent) => {
+                let seat = self.hold_lead_of(&parent).await?;
+                Some(
+                    self.admit_child(seat, &parent, "the agent that spawned it")
+                        .await?,
+                )
+            }
             None => None,
         })
     }
