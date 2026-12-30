@@ -1,28 +1,42 @@
 <p align="center">
-  <img src="docs/assets/mark.svg" width="56" alt="" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.webp" />
+    <img src="docs/assets/banner-light.webp" width="1012" alt="Hyprlayer. A multi-agent orchestrator for Claude Code, Codex, and Antigravity. Build features at scale." />
+  </picture>
 </p>
 
 <h1 align="center">Hyprlayer</h1>
 
 <p align="center">
-  <strong>A multi-agent orchestrator for Claude Code, Codex, and Antigravity.<br />Build features at scale.</strong>
-</p>
-
-<p align="center">
   <a href="https://hyprlayer.dev">Website</a> ·
-  <a href="https://hyprlayer.dev/desktop/install">Install</a> ·
+  <a href="#install">Install</a> ·
   <a href="https://hyprlayer.dev/cli/getting-started/installation">Docs</a> ·
   <a href="https://github.com/BrightBlock/hyprlayer-app/releases">Changelog</a> ·
   <a href="https://discord.gg/QFyX2FVkZM">Discord</a>
 </p>
 
-![The Lead Engineer in Hyprlayer summing up seven pull requests built by Claude Code, Codex, Antigravity, and OpenCode agents, with the new tests in each](docs/assets/hero.png)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/lead-engineer-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/lead-engineer-light.webp" />
+    <img src="docs/assets/lead-engineer-light.webp" width="1012" alt="The Lead Engineer in Hyprlayer summing up seven pull requests built by Claude Code, Codex, Antigravity, and OpenCode agents, with the new tests in each" />
+  </picture>
+</p>
 
 Hyprlayer Desktop is powered by a Lead Engineer. Describe the feature you want, and it spins up the
 workstreams, orchestrates the agents, and manages shipping, so you don't have to be the glue or the
 plumber hooking it all together.
 
 ## The Lead Engineer
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/control-room-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/control-room-light.webp" />
+    <img src="docs/assets/control-room-light.webp" width="1012" alt="The view from a control room over a station hall: trains at their platforms, each with a blue line along its side. One is pulling out, with a burst of blue light behind it." />
+  </picture>
+</p>
 
 You describe a feature to the Lead like you would to another engineer. It splits the work into
 workstreams, starts Claude Code, Codex, Antigravity, or OpenCode on each one, and checks what they
@@ -34,11 +48,25 @@ starts. It asks you before a force-push or a deploy.
 
 ## Merge queue
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/train-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/train-light.webp" />
+    <img src="docs/assets/train-light.webp" width="1012" alt="The whole train from the side in the station hall: the engine and three cars coupled behind it, with one blue line running through all four. Markers above it number them 01 to 04: stacked PRs in merge order." />
+  </picture>
+</p>
+
 Big features are hard to review in one PR. The Lead breaks them into smaller stacked PRs that are
 easier to verify, and the merge queue merges them in the right order. You could wire that up with a
 few agents yourself, but it's a pain. This works out of the box.
 
-![The merge queue: four pull requests merged, two waiting on one click, one next in line](docs/assets/shots/merge-queue.png)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/merge-queue-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/merge-queue-light.webp" />
+    <img src="docs/assets/merge-queue-light.webp" width="658" alt="The merge queue: four pull requests merged, two waiting on one click, one next in line" />
+  </picture>
+</p>
 
 ## Built-in MCP server
 
@@ -47,6 +75,14 @@ it too. A Claude Code agent can hand a piece of work to Codex and check on it. Y
 they can do: Off, Read, or Full.
 
 ## Knowledge graph
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/knowledge-graph-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/knowledge-graph-light.webp" />
+    <img src="docs/assets/knowledge-graph-light.webp" width="1012" alt="The knowledge graph: research, plans, PRs, and handoffs drawn as points joined by blue lines" />
+  </picture>
+</p>
 
 Research, plans, PRs, and handoffs link to each other, and together they make up a graph. Any agent
 or teammate can read it, so Codex can pick up what Claude Code learned.
