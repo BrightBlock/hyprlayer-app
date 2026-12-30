@@ -192,6 +192,7 @@ impl HostsLayer {
             (Some(_), false) => sign_in_action(code.as_deref()),
         };
         let attempting = hosts.connection.read(cx).attempting();
+        let install_pending = show_install && !hosts.install.done && hosts.install.info.is_none();
         let needs_install = show_install
             && !hosts.install.done
             && matches!(
@@ -200,8 +201,10 @@ impl HostsLayer {
             );
         let sign_in_slanted = sign_in.is_some();
         let install_slanted = !sign_in_slanted && needs_install;
-        let update_slanted = !sign_in_slanted && !install_slanted && show_update;
-        let relaunch_slanted = !sign_in_slanted && !install_slanted && !update_slanted;
+        let update_slanted =
+            !sign_in_slanted && !install_slanted && !install_pending && show_update;
+        let relaunch_slanted =
+            !sign_in_slanted && !install_slanted && !install_pending && !update_slanted;
         let work = hosts.work_label();
         let file = hosts.file.clone();
         let local_failed =
@@ -320,6 +323,7 @@ impl HostsLayer {
                             },
                         )
                         .tab_stop(true)
+                        .reserve_slant(true)
                         .render(Some(Box::new(|_, _, cx| crate::relaunch::relaunch(cx))), cx),
                     )
                 })
