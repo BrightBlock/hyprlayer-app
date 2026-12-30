@@ -713,7 +713,7 @@ impl BoardView {
         let id = &w.item.id;
         if let Some(matched) = state.merge_entry {
             let foot = merge_foot(matched, now_ms());
-            return merge::render_merge_foot(&foot, id, connected, board, &t);
+            return merge::render_merge_foot(&foot, id, connected, board, &t, cx);
         }
         let mono = || div().font_family(fonts::MONO).typed(Type::Meta);
         let left: Vec<AnyElement> = if waiting {

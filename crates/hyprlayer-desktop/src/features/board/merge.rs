@@ -168,6 +168,7 @@ pub(super) fn render_merge_foot(
     connected: bool,
     board: WeakEntity<BoardView>,
     t: &Tokens,
+    cx: &App,
 ) -> AnyElement {
     let is_resume = matches!(foot.right, MergeCardRight::Resume { .. });
     let left: AnyElement = if foot.detail_trigger {
@@ -258,26 +259,20 @@ pub(super) fn render_merge_foot(
             let key = format!("card-merge-ok:{workstream_id}");
             let element_id =
                 SharedString::from(format!("card-merge-ok:{workstream_id}:{}", approval.0));
-            let ship = t.ship;
             Some(
                 tracked(
                     key,
-                    div()
-                        .id(element_id)
+                    hyprlayer_ui::button::ButtonFrame::slanted_ship(element_id, 22.0, false, cx)
                         .ml_auto()
                         .flex_none()
                         .relative()
                         .px(zpx(8.0))
                         .py(zpx(3.0))
-                        .rounded(zpx(4.0))
-                        .border_1()
-                        .border_color(ship.opacity(0.5))
-                        .bg(ship.opacity(0.15))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .typed(Type::UiSm)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(ship)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(ship.opacity(0.25)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
