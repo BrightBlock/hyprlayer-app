@@ -545,6 +545,7 @@ impl PlanView {
             Ground::Panel,
             cx,
         )
+        .no_tab_stop()
         .typed(Type::UiSm)
         .font_weight(FontWeight::SEMIBOLD);
         let go = match (&spec, self.building()) {

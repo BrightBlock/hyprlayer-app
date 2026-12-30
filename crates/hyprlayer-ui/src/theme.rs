@@ -698,7 +698,15 @@ pub fn scrim(cx: &App) -> Hsla {
 
 pub fn focus_ring(t: &Tokens) -> Hsla {
     const CONTRAST: f32 = 3.0;
-    let grounds = [t.surface, t.panel, t.panel_2];
+    let grounds = [
+        t.surface,
+        t.panel,
+        t.panel_2,
+        t.tints.q_card_bg,
+        t.tints.fail_card_bg,
+        t.accent_soft,
+        t.panel.blend(t.accent.opacity(0.1)),
+    ];
     let passes = |c: Hsla| grounds.iter().all(|g| contrast(c, *g) >= CONTRAST);
     if passes(t.accent) {
         return t.accent;

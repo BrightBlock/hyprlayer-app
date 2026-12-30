@@ -198,7 +198,9 @@ pub(super) fn button(
     if enabled {
         el.cursor_pointer()
             .tab_index(0)
-            .on_any_mouse_down(|_, window, _| window.prevent_default())
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                window.prevent_default()
+            })
             .focus_visible(move |s| s.bg(hover))
             .hover(move |s| s.bg(hover))
     } else if primary {

@@ -573,6 +573,7 @@ impl PlanView {
         };
         // `size="sm"` with `h-[26px]`.
         let el = button("plan-approve", label, Variant::Primary, Ground::Panel, cx)
+            .no_tab_stop()
             .h(zpx(26.0))
             .px(zpx(8.0))
             .typed(Type::UiSm)

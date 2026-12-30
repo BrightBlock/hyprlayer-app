@@ -7,7 +7,8 @@ use crate::scale::zpx;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FontWeight, InteractiveElement, IntoElement as _,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement as _, Styled, Window, div,
+    MouseButton, ParentElement, SharedString, Stateful, StatefulInteractiveElement as _, Styled,
+    Window, div,
 };
 use gpui_component::Sizable as _;
 use gpui_component::button::Button;
@@ -275,7 +276,7 @@ pub fn web_button_state(
         .font_weight(FontWeight::MEDIUM)
         .when(!inert, |b| {
             b.cursor_pointer()
-                .on_any_mouse_down(|_, window, _| window.prevent_default())
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         })
         .when(inert, |b| b.opacity(0.5));
     let (border, bg, ink, hover) = match look {
@@ -878,7 +879,7 @@ impl Btn {
             .when(!inert, |el| {
                 el.when(!is_accent, |el| {
                     el.cursor_pointer()
-                        .on_any_mouse_down(|_, window, _| window.prevent_default())
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 })
                 .on_click(on_click)
             })
