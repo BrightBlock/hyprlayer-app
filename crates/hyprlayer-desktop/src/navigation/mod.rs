@@ -460,6 +460,7 @@ pub struct Navigation {
     pub session_controls: Entity<crate::features::statusbar::SessionControls>,
     pub server_status: Entity<crate::features::statusbar::ServerStatus>,
     pub server_popover: Entity<crate::features::statusbar::ServerPopover>,
+    pub(crate) branch_copied: Option<(String, Task<()>)>,
     pub toast: Option<toast::Shown>,
     /// When the link dropped, for the bar's "offline · Ns".
     pub lost_at: Option<Instant>,
@@ -895,6 +896,7 @@ impl Navigation {
             session_controls,
             server_status,
             server_popover,
+            branch_copied: None,
             toast: None,
             lost_at: None,
             route_read: 0,
