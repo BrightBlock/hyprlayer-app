@@ -19,6 +19,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
 const BRANCH_RESERVE: f32 = 120.0;
+const BRANCH_MIN_PROTECT: f32 = 44.0;
 const BREATHING_ROOM: f32 = 24.0;
 const BRANCH_COPIED_FOR: Duration = Duration::from_millis(1500);
 
@@ -189,6 +190,19 @@ impl Navigation {
         cx.notify();
     }
 
+    fn branch_copied_shown(&self, cx: &App) -> bool {
+        let Some((copied, _)) = &self.branch_copied else {
+            return false;
+        };
+        self.route
+            .item()
+            .and_then(|id| self.workstream(id, cx))
+            .filter(|w| {
+                w.item.worktree_mode != hyprlayer_models::WorktreeMode::Folder && w.git.exists
+            })
+            .is_some_and(|w| w.git.branch.as_deref().unwrap_or("detached") == copied)
+    }
+
     /// `RepoStatus`: a git workstream's branch and its uncommitted diff, as two items of the bar's
     /// row: the branch truncates down to its icon, the counts keep their width.
     fn render_repo(&self, cx: &Context<Self>) -> Vec<AnyElement> {
@@ -207,11 +221,7 @@ impl Navigation {
             .branch_copied
             .as_ref()
             .is_some_and(|(copied, _)| copied == &branch);
-        let tooltip_text = if copied {
-            "Copied".to_string()
-        } else {
-            branch.clone()
-        };
+        let tip_branch = branch.clone();
         let copy_text = branch.clone();
         let diff = self.bar_shows(Drops::Diff).then(|| {
             tracked(
@@ -250,7 +260,7 @@ impl Navigation {
                     .rounded(zpx(3.0))
                     .cursor_pointer()
                     .hover(move |s| s.bg(t.panel_2))
-                    .tooltip(tip(tooltip_text))
+                    .when(!copied, |el| el.tooltip(tip(tip_branch)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.copy_branch(copy_text.clone(), cx);
                     }))
@@ -278,10 +288,11 @@ impl Navigation {
         outdated: bool,
         workstream: Option<&str>,
         cx: &App,
-    ) -> u32 {
+    ) -> (u32, f32, f32) {
         let gap = 12.0;
         let inner = (self.page_width() - 24.0).max(0.0);
         let mut left = gap + BREATHING_ROOM;
+        let mut left_min = gap;
         if !practice
             && let Some(w) = (self.route.item())
                 .and_then(|id| self.workstream(id, cx))
@@ -292,6 +303,7 @@ impl Navigation {
             let branch = w.git.branch.as_deref().unwrap_or("detached");
             let natural = 30.0 + measure_text(branch, Type::Meta, None, window);
             left += natural.min(BRANCH_RESERVE) + gap;
+            left_min += natural.min(BRANCH_MIN_PROTECT) + gap;
             if self.bar_shows(Drops::Diff) {
                 let diff_w = measure_text(
                     &format!("+{}", compact(w.git.additions)),
@@ -306,6 +318,7 @@ impl Navigation {
                         window,
                     );
                 left += diff_w + gap;
+                left_min += diff_w + gap;
             }
         }
         if let Some(step) = self
@@ -321,14 +334,18 @@ impl Navigation {
                 + 6.0
                 + measure_text(&step, Type::Meta, None, window);
             left += tour_w + gap;
+            left_min += tour_w + gap;
         }
         if !practice {
-            left += self
+            let controls_w = self
                 .session_controls
                 .read(cx)
                 .reserved_width(self, window, cx);
+            left += controls_w;
+            left_min += controls_w;
             if self.scripts_workstream(cx).is_some() {
                 left += 30.0;
+                left_min += 30.0;
             }
         }
         let mut sync_chrome = 9.0;
@@ -352,7 +369,8 @@ impl Navigation {
                     window,
                 );
         }
-        (inner - left - sync_chrome).max(0.0).floor() as u32
+        let budget = (inner - left - sync_chrome).max(0.0).floor() as u32;
+        (budget, inner, left_min + sync_chrome)
     }
 
     pub fn render_status_bar(
@@ -380,10 +398,10 @@ impl Navigation {
             self.session_controls.update(cx, |c, _| c.sync_props(props));
         }
         let stats_enabled = self.toggles().server_stats;
-        let budget = if stats_enabled && !practice {
+        let (budget, inner, min_left_for_model) = if !practice {
             self.server_budget(window, practice, outdated, workstream.as_deref(), cx)
         } else {
-            0
+            (0, 0.0, 0.0)
         };
         let server_props = ServerStatusProps {
             show_label: self.bar_shows(Drops::ServerLabel),
@@ -396,10 +414,12 @@ impl Navigation {
             budget,
         };
         let server_entity = self.server_status.clone();
-        let stats_shown =
+        let (stats_shown, server_used_w) =
             server_entity.update(cx, |s, cx| s.sync_and_plan(self, server_props, window, cx));
+        let protect_model =
+            !practice && (stats_shown || min_left_for_model + server_used_w + 4.0 <= inner);
         let controls = control_props.take().map(|mut props| {
-            props.protect_model = stats_shown;
+            props.protect_model = protect_model;
             let entity = self.session_controls.clone();
             entity.update(cx, |c, cx| {
                 c.sync_props(props);
@@ -407,6 +427,31 @@ impl Navigation {
             })
         });
         let server = self.server_status.clone();
+        let branch_copied_tip = (!practice && self.branch_copied_shown(cx)).then(|| {
+            hyprlayer_ui::popover::layer(
+                hyprlayer_ui::popover::Layer::Page,
+                div()
+                    .absolute()
+                    .left(zpx(12.0))
+                    .bottom(zpx(38.0))
+                    .child(tracked(
+                        "tooltip:Copied",
+                        div()
+                            .relative()
+                            .bg(t.panel)
+                            .border_1()
+                            .border_color(t.edge)
+                            .rounded(zpx(4.0))
+                            .shadow_md()
+                            .px(zpx(8.0))
+                            .py(zpx(2.0))
+                            .typed(Type::UiSm)
+                            .text_color(t.ink)
+                            .whitespace_nowrap()
+                            .child("Copied"),
+                    )),
+            )
+        });
         let repo = if practice {
             Vec::new()
         } else {
@@ -498,6 +543,7 @@ impl Navigation {
                         .child(div().flex().items_center().children(sessions).child(server))
                         .children(update),
                 ))
+                .children(branch_copied_tip)
                 .children(popover.map(|p| {
                     hyprlayer_ui::popover::layer(
                         hyprlayer_ui::popover::Layer::Page,

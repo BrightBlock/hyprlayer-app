@@ -252,11 +252,12 @@
         {
           "evidence": {
             "copied": true,
-            "copiedTip": true,
+            "copiedCleared": true,
+            "copiedImmediate": true,
             "hoverHasFull": true,
             "resetTip": true
           },
-          "guard": "with stats off, hovering the branch shows the full name and clicking copies the full name with Copied feedback",
+          "guard": "with stats off, hovering the branch shows the full name and clicking copies the full name with immediate Copied feedback that clears with the tick",
           "ok": true
         }
       ],
@@ -426,14 +427,20 @@
       "guards": [
         {
           "evidence": {
+            "branchCopiedImmediateOn": true,
             "branchCopiedOn": true,
-            "branchCopiedTipOn": true,
             "branchHoverOn": true,
             "cases": [
               {
                 "branchKept": true,
                 "inside": true,
                 "modelKept": true,
+                "modelOffWhole": true,
+                "modelOnWhole": true,
+                "offLabelShown": true,
+                "offNameShown": true,
+                "onLabelShown": true,
+                "onNameShown": true,
                 "overlaps": [],
                 "tooltipFull": true,
                 "width": 1400.0
@@ -442,6 +449,12 @@
                 "branchKept": true,
                 "inside": true,
                 "modelKept": true,
+                "modelOffWhole": true,
+                "modelOnWhole": true,
+                "offLabelShown": true,
+                "offNameShown": true,
+                "onLabelShown": true,
+                "onNameShown": true,
                 "overlaps": [],
                 "tooltipFull": true,
                 "width": 1280.0
@@ -450,6 +463,12 @@
                 "branchKept": true,
                 "inside": true,
                 "modelKept": true,
+                "modelOffWhole": true,
+                "modelOnWhole": true,
+                "offLabelShown": true,
+                "offNameShown": true,
+                "onLabelShown": true,
+                "onNameShown": true,
                 "overlaps": [],
                 "tooltipFull": true,
                 "width": 1180.0
@@ -458,12 +477,46 @@
                 "branchKept": true,
                 "inside": true,
                 "modelKept": true,
+                "modelOffWhole": true,
+                "modelOnWhole": true,
+                "offLabelShown": true,
+                "offNameShown": false,
+                "onLabelShown": true,
+                "onNameShown": false,
                 "overlaps": [],
                 "tooltipFull": true,
                 "width": 1000.0
+              },
+              {
+                "branchKept": true,
+                "inside": true,
+                "modelKept": true,
+                "modelOffWhole": true,
+                "modelOnWhole": true,
+                "offLabelShown": false,
+                "offNameShown": false,
+                "onLabelShown": false,
+                "onNameShown": false,
+                "overlaps": [],
+                "tooltipFull": true,
+                "width": 860.0
               }
             ],
             "noFlicker": true,
+            "offLabelOrder": [
+              [
+                true,
+                true
+              ],
+              [
+                true,
+                false
+              ],
+              [
+                false,
+                false
+              ]
+            ],
             "order": [
               [
                 true,
@@ -509,7 +562,7 @@
               ]
             ]
           },
-          "guard": "branch keeps >= 120px and model stays uncut while stats show, meters drop whole in order, branch hover/copy works with stats on, tooltip stays full, and dragging across an edge does not flicker",
+          "guard": "server name and label yield before the model shrinks (stats on and off), meters drop whole in order, branch hover/copy works with immediate Copied feedback, tooltip stays full, and dragging across an edge does not flicker",
           "ok": true
         }
       ],
