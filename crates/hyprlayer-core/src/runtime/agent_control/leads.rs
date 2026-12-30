@@ -1,5 +1,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use hyprlayer_models::{AgentCaller, ClientRef, Harness, LeadView, RuntimeEvent, WorktreeMode};
 use tokio::sync::OwnedMutexGuard;
@@ -15,7 +17,7 @@ use crate::runtime::sessions::{
 };
 use crate::runtime::workstreams::{CreateWorkstreamRequest, ListWorkstreamsRequest};
 use crate::settings::LeadSettings;
-use crate::store::{Session, Workstream};
+use crate::store::{Db, Session, Workstream};
 
 #[derive(Default)]
 pub(super) struct LeadMessage<'a> {
@@ -24,6 +26,47 @@ pub(super) struct LeadMessage<'a> {
     pub(super) prompt: Option<&'a str>,
     pub(super) nonce: Option<&'a str>,
     pub(super) context: SendContext,
+    pub(super) written_in: Option<Session>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ClaimedSeats(Arc<Mutex<HashSet<String>>>);
+
+impl ClaimedSeats {
+    pub(super) fn contains(&self, lead: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(lead)
+    }
+}
+
+// WHY: nothing moves for a send that is turned down, so the seat is claimed before and taken at acceptance.
+#[derive(Debug, Clone)]
+pub struct SeatClaim(Arc<Claim>);
+
+#[derive(Debug)]
+struct Claim {
+    project: String,
+    lead: String,
+    changed: AtomicBool,
+    claimed: ClaimedSeats,
+}
+
+impl SeatClaim {
+    fn changed(&self) -> bool {
+        self.0.changed.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.claimed
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.lead);
+    }
 }
 
 pub(super) const LEAD_TITLE: &str = "Lead Engineer";
@@ -82,7 +125,7 @@ impl AgentControlService<'_> {
         let lead = self.runtime.settings.get().await.agent_control.lead();
         let replaced = lead_links
             .iter()
-            .filter(|l| lead.enabled && Some(&l.id) != session_id.as_ref())
+            .filter(|l| lead.enabled && sitting.is_none_or(|sits| l.started_at < sits.started_at))
             .map(|l| l.id.clone())
             .collect::<BTreeSet<_>>()
             .into_iter()
@@ -253,15 +296,21 @@ impl AgentControlService<'_> {
         if let Some(row) = sessions.get(session_id).await?.filter(|row| row.lead) {
             let main = self.runtime.workstreams().find(&row.workstream_id).await?;
             let _one_lead = self.lock_lead(&main.project_path).await;
+            let row = sessions.get(session_id).await?.unwrap_or(row);
             let settings = self.runtime.settings.get().await.agent_control.lead();
-            let sitting = self
-                .sitting_lead(&main.id)
-                .await?
-                .filter(|_| settings.enabled && main.lead);
-            let replaced = sitting.as_ref().is_some_and(|lead| lead.id != session_id);
-            let switching = sitting.as_ref().is_some_and(|lead| {
-                lead.id == session_id && lead.harness != settings.harness(&main.project_path)
-            });
+            let leads = settings.enabled && main.lead;
+            let sitting = self.sitting_lead(&main.id).await?.filter(|_| leads);
+            let sits = sitting.as_ref().is_some_and(|lead| lead.id == session_id);
+            // WHY: an older Lead sits only when it was itself reopened, so the later chat wins.
+            let takes_over = match &sitting {
+                Some(lead) => row.archived_at.is_none() && lead.started_at < row.started_at,
+                None => leads,
+            } && sessions.is_live(session_id).await;
+            let leading = sits || takes_over;
+            let replaced = sitting.is_some() && !leading;
+            let switching = leading
+                && row.archived_at.is_none()
+                && row.harness != settings.harness(&main.project_path);
             if replaced || switching {
                 // The reply names the successor only once it has the message, so this session
                 // is held as busy meanwhile. A replaced one takes nothing, so its base is moot.
@@ -285,7 +334,11 @@ impl AgentControlService<'_> {
                     let (db, id) = (self.runtime.db.clone(), session_id.to_string());
                     blocking(move || db.retire_lead(&id)).await?;
                 }
-                let (previous, main_id) = (sitting, main.id.clone());
+                let (previous, written_in) = match sits || replaced {
+                    true => (sitting, None),
+                    false => (sitting, Some(row)),
+                };
+                let main_id = main.id.clone();
                 let result = self
                     .deliver_lead(
                         main,
@@ -300,6 +353,7 @@ impl AgentControlService<'_> {
                                 base_rev: None,
                                 ..context
                             },
+                            written_in,
                         },
                     )
                     .await;
@@ -313,20 +367,32 @@ impl AgentControlService<'_> {
                 // whether or not the Lead that sits took the message. Taking back a handoff that
                 // never launched can seat it again.
                 let seated = self.sitting_lead(&main_id).await?.map(|lead| lead.id);
-                if replaced
+                if !sits
                     && seated.as_deref() != Some(session_id)
                     && sessions.is_live(session_id).await
                     && let Err(error) = sessions.kill(session_id).await
                 {
-                    tracing::warn!(session = %session_id, %error, "failed to stop a replaced Lead");
+                    tracing::warn!(session = %session_id, %error, "failed to stop a Lead that does not sit");
                 }
                 return result.map(Some);
             }
             self.note_human_turn(session_id);
-            return sessions
+            let seat = leading.then(|| self.claim_seat(&main.project_path, session_id));
+            let context = SendContext {
+                seat: seat.clone(),
+                ..context
+            };
+            let sent = sessions
                 .send(session_id, text, docs, prompt, nonce, context)
-                .await
-                .map(|()| None);
+                .await;
+            if seat.is_some_and(|seat| seat.changed()) {
+                self.deliver_held_notices(session_id).await;
+                // WHY: it was running before it sat, so its launch retried no other Lead's message.
+                if !self.runtime.lead_post.posting(&main.project_path) {
+                    self.post_lead_messages(&main.project_path);
+                }
+            }
+            return sent.map(|()| None);
         }
         self.note_human_turn(session_id);
         sessions
@@ -348,6 +414,7 @@ impl AgentControlService<'_> {
             prompt,
             nonce,
             context,
+            written_in,
         } = message;
         let project_path = main.project_path.clone();
         let mode = settings.permission_mode();
@@ -355,9 +422,9 @@ impl AgentControlService<'_> {
         let sessions = self.runtime.sessions();
         let mut previous = previous;
         // A Lead that never ran is no handoff source: the seat goes back to the Lead before it.
-        while let Some(never_ran) =
-            previous.take_if(|p| p.harness != harness && p.provider_session_id.is_none())
-        {
+        while let Some(never_ran) = previous.take_if(|p| {
+            written_in.is_none() && p.harness != harness && p.provider_session_id.is_none()
+        }) {
             if sessions.is_live(&never_ran.id).await {
                 previous = Some(never_ran);
                 break;
@@ -365,8 +432,12 @@ impl AgentControlService<'_> {
             self.retire(&project_path, &never_ran.id).await?;
             previous = self.sitting_lead(&main.id).await?;
         }
-        if let Some(session) = previous.clone().filter(|s| s.harness == harness) {
+        if let Some(session) = previous
+            .clone()
+            .filter(|s| written_in.is_none() && s.harness == harness)
+        {
             let id = session.id.clone();
+            let seat = self.claim_seat(&project_path, &id);
             {
                 let op = sessions.op_lock(&id).await;
                 let _resuming = op.lock().await;
@@ -374,16 +445,25 @@ impl AgentControlService<'_> {
                     .await?;
             }
             self.note_turn_by(context.author.as_ref(), &id);
-            sessions
-                .send(&id, text, docs, prompt, nonce, context)
-                .await?;
-            return Ok(id);
+            let context = SendContext {
+                seat: Some(seat.clone()),
+                ..context
+            };
+            let sent = sessions.send(&id, text, docs, prompt, nonce, context).await;
+            if seat.changed() {
+                self.deliver_held_notices(&id).await;
+            }
+            return sent.map(|()| id);
         }
         sessions.check_new_lead_sign_in(harness).await?;
         // With no Lead sitting, the new one takes over what the last archived Lead still holds.
         let from = match &previous {
             Some(previous) => Some(previous.id.clone()),
             None => self.archived_lead(&main.id).await?,
+        };
+        let background = match written_in.as_ref().or(previous.as_ref()) {
+            Some(chat) => Some(self.predecessor_context(chat).await?),
+            None => None,
         };
         let chosen = settings.launch_model(harness, &self.runtime.settings.get().await.providers);
         let mut started = sessions
@@ -406,14 +486,15 @@ impl AgentControlService<'_> {
             .await?;
         let id = started.session.id.clone();
         let handoff = started.handoff.take();
+        let _seat = self.claim_seat(&project_path, &id);
         // Before the launch, so a codex sandbox opens the worktrees it takes over.
         if let Some(handoff) = &handoff {
-            self.relink(&project_path, &handoff.from, &id);
+            self.relink(&project_path, std::slice::from_ref(&handoff.from), &id);
         }
-        if let Some(previous) = &previous {
+        if let Some(background) = &background {
             started.launch.frame_prompt(
                 "You take over as this project's Lead Engineer from your predecessor on another engine. The agents it started and the worktrees it owned are now yours.",
-                &self.predecessor_context(previous).await?,
+                background,
             );
         }
         let launched = sessions
@@ -422,17 +503,90 @@ impl AgentControlService<'_> {
         match (&launched, handoff) {
             // So the next message switches again, from the Lead that still works.
             (Err(_), Some(_)) => self.retire(&project_path, &id).await?,
-            (Ok(()), Some(handoff)) => {
-                if sessions.is_live(&handoff.from).await
-                    && let Err(error) = sessions.kill(&handoff.from).await
-                {
-                    tracing::warn!(session = %handoff.from, %error, "failed to stop previous Lead after handoff");
+            (Ok(()), handoff) => {
+                let changed = self.take_seat(&project_path, &id).await.unwrap_or_else(|error| {
+                    tracing::warn!(session = %id, %error, "failed to gather what earlier Leads held");
+                    false
+                });
+                self.stop_other_leads(&project_path, &id).await;
+                if handoff.is_some() || changed {
+                    self.deliver_held_notices(&id).await;
                 }
-                self.deliver_held_notices(&id).await;
             }
-            _ => {}
+            (Err(_), None) => {}
         }
         launched.map(|()| id)
+    }
+
+    fn claim_seat(&self, project: &str, lead: &str) -> SeatClaim {
+        let claimed = self.runtime.claimed_seats.clone();
+        claimed
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(lead.to_string());
+        SeatClaim(Arc::new(Claim {
+            project: project.to_string(),
+            lead: lead.to_string(),
+            changed: AtomicBool::new(false),
+            claimed,
+        }))
+    }
+
+    pub(crate) async fn take_claimed_seat(&self, SeatClaim(claim): &SeatClaim) -> Result<()> {
+        let changed = self.take_seat(&claim.project, &claim.lead).await?;
+        claim.changed.store(changed, Ordering::Release);
+        self.stop_other_leads(&claim.project, &claim.lead).await;
+        Ok(())
+    }
+
+    pub(crate) async fn restore_lead(&self, lead: &Session) -> Result<()> {
+        let main = (self.runtime.workstreams().find(&lead.workstream_id)).await?;
+        let changed = self
+            .change_seat(&main.project_path, &lead.id, Db::restore_lead)
+            .await?;
+        if changed && self.runtime.sessions().is_live(&lead.id).await {
+            self.deliver_held_notices(&lead.id).await;
+        }
+        Ok(())
+    }
+
+    async fn take_seat(&self, project: &str, lead: &str) -> Result<bool> {
+        self.change_seat(project, lead, Db::seat_lead).await
+    }
+
+    async fn change_seat(
+        &self,
+        project: &str,
+        lead: &str,
+        change: fn(&Db, &str) -> Result<Option<Vec<String>>>,
+    ) -> Result<bool> {
+        let (db, id) = (self.runtime.db.clone(), lead.to_string());
+        let changing = self.runtime.lead_clearance.write().await;
+        let from = blocking(move || change(&db, &id)).await?;
+        drop(changing);
+        if let Some(from) = &from {
+            self.relink(project, from, lead);
+        }
+        Ok(from.is_some())
+    }
+
+    async fn stop_other_leads(&self, project: &str, lead: &str) {
+        let sessions = self.runtime.sessions();
+        let (db, path) = (self.runtime.db.clone(), project.to_string());
+        let leads = blocking(move || db.project_lead_ids(&path))
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%project, %error, "failed to look for Leads that no longer sit");
+                HashSet::new()
+            });
+        for other in leads.iter().filter(|id| *id != lead) {
+            if sessions.is_live(other).await
+                && let Err(error) = sessions.kill(other).await
+            {
+                tracing::warn!(session = %other, %error, "failed to stop a Lead that no longer sits");
+            }
+        }
     }
 
     /// For a caller holding the session's op lock.
@@ -516,6 +670,17 @@ impl AgentControlService<'_> {
         &self,
         caller: &AgentCaller,
     ) -> Result<Option<OwnedMutexGuard<()>>> {
+        let held = self.hold_lead_of(caller).await?;
+        if let Some(seat) = self.lead_seat(caller).await? {
+            seat.check()?;
+        }
+        Ok(held)
+    }
+
+    pub(crate) async fn hold_lead_of(
+        &self,
+        caller: &AgentCaller,
+    ) -> Result<Option<OwnedMutexGuard<()>>> {
         let AgentCaller::Session { session_id } = caller else {
             return Ok(None);
         };
@@ -524,14 +689,7 @@ impl AgentControlService<'_> {
             return Ok(None);
         };
         let workstream = self.runtime.workstreams().find(&lead.workstream_id).await?;
-        let held = self.lock_lead(&workstream.project_path).await;
-        let db = self.runtime.db.clone();
-        match blocking(move || db.lead_replacement(&lead.id)).await? {
-            Some(_) => Err(super::denied(
-                "another Lead has taken over this project, so this one can start nothing new",
-            )),
-            None => Ok(Some(held)),
-        }
+        Ok(Some(self.lock_lead(&workstream.project_path).await))
     }
 
     /// What the previous Lead last summed up and said, for a successor that shares no transcript.
@@ -574,18 +732,21 @@ impl AgentControlService<'_> {
         drop(changing);
         if let Some(back) = back {
             self.deliver_held_notices(&back).await;
-            self.relink(project, never_ran, &back);
+            self.relink(project, &[never_ran.to_string()], &back);
         }
         Ok(())
     }
 
-    fn relink(&self, project: &str, from: &str, to: &str) {
+    fn relink(&self, project: &str, from: &[String], to: &str) {
         let caller = |id: &str| AgentCaller::Session {
             session_id: id.to_string(),
         };
-        let (from, to) = (caller(from), caller(to));
-        self.runtime.agent_links.reparent(&from, &to);
-        self.runtime.pty_agents.reparent(&from, &to);
+        let to = caller(to);
+        for from in from {
+            let from = caller(from);
+            self.runtime.agent_links.reparent(&from, &to);
+            self.runtime.pty_agents.reparent(&from, &to);
+        }
         let _ = self.runtime.events.send(RuntimeEvent::WorkstreamsChanged {
             project_path: project.to_string(),
         });
@@ -595,7 +756,7 @@ impl AgentControlService<'_> {
     /// what an earlier Lead spawned is the seat's; empty for any other caller.
     pub(super) async fn seat_leads(&self, caller: &AgentCaller) -> Result<HashSet<String>> {
         match self.lead_seat(caller).await? {
-            Some(seat) if seat.sitting.as_deref() == Some(&seat.lead) => {
+            Some(seat) if seat.sits() => {
                 let db = self.runtime.db.clone();
                 blocking(move || db.project_lead_ids(&seat.project)).await
             }
@@ -737,6 +898,26 @@ pub(super) struct LeadSeat {
     pub(super) lead: String,
     project: String,
     pub(super) sitting: Option<String>,
+}
+
+impl LeadSeat {
+    pub(super) fn sits(&self) -> bool {
+        self.sitting.as_deref() == Some(&self.lead)
+    }
+
+    pub(super) fn check(&self) -> Result<()> {
+        match &self.sitting {
+            _ if self.sits() => Ok(()),
+            Some(_) => Err(super::denied(
+                "another Lead leads this project now, so this one can change nothing; leave the \
+                 work to that Lead",
+            )),
+            None => Err(super::denied(
+                "this Lead does not lead the project now; it leads again once the user sends a \
+                 message in its chat",
+            )),
+        }
+    }
 }
 
 /// A Lead another has taken over from never sits again, even once its successor is archived.
