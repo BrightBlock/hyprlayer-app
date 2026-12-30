@@ -5,8 +5,7 @@
 <h1 align="center">Hyprlayer</h1>
 
 <p align="center">
-  <strong>Orchestrate your coding agents. Or let them do it.</strong><br />
-  A desktop app for running Claude Code, Codex, Antigravity, and OpenCode side by side.
+  <strong>A multi-agent orchestrator for Claude Code, Codex, and Antigravity.<br />Build features at scale.</strong>
 </p>
 
 <p align="center">
@@ -18,6 +17,40 @@
 </p>
 
 ![The Lead Engineer in Hyprlayer summing up seven pull requests built by Claude Code, Codex, Antigravity, and OpenCode agents, with the new tests in each](docs/assets/hero.png)
+
+Hyprlayer Desktop is powered by a Lead Engineer. Describe the feature you want, and it spins up the
+workstreams, orchestrates the agents, and manages shipping, so you don't have to be the glue or the
+plumber hooking it all together.
+
+## The Lead Engineer
+
+You describe a feature to the Lead like you would to another engineer. It splits the work into
+workstreams, starts Claude Code, Codex, Antigravity, or OpenCode on each one, and checks what they
+did. When the work passes, it opens the PRs and puts them in the merge queue in order. You give the
+OK to merge.
+
+You set the rules for how you develop, test, and ship, and the Lead passes them to every agent it
+starts. It asks you before a force-push or a deploy.
+
+## Merge queue
+
+Big features are hard to review in one PR. The Lead breaks them into smaller stacked PRs that are
+easier to verify, and the merge queue merges them in the right order. You could wire that up with a
+few agents yourself, but it's a pain. This works out of the box.
+
+![The merge queue: four pull requests merged, two waiting on one click, one next in line](docs/assets/shots/merge-queue.png)
+
+## Built-in MCP server
+
+Hyprlayer has an MCP server built in, and that's how the Lead controls the app. Your other agents can
+use it too. A Claude Code agent can hand a piece of work to Codex and check on it. You choose how much
+they can do: Off, Read, or Full.
+
+## Knowledge graph
+
+Research, plans, PRs, and handoffs are files that link to each other with `related` tags, and together
+they make up a graph. Any agent or teammate can read it, so Codex can pick up what Claude Code learned.
+The files live in git by default, or in Obsidian, Notion, or Anytype.
 
 ## Install
 
