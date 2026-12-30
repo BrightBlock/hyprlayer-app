@@ -309,22 +309,7 @@
             "ask": "",
             "composer": "E2E_ON",
             "confirmed": true,
-            "steps": [
-              {
-                "age": true,
-                "dock": "open",
-                "ended": false,
-                "oldChat": true,
-                "reply": true
-              },
-              {
-                "age": false,
-                "dock": "open",
-                "ended": false,
-                "oldChat": false,
-                "reply": false
-              }
-            ]
+            "wrongSteps": []
           },
           "guard": "the panel goes from the old chat to the empty one in one step, and the keyboard is in it before and after the next Lead starts",
           "ok": true
