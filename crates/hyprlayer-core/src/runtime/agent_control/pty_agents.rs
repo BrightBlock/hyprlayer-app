@@ -1599,7 +1599,7 @@ impl PtyAgents {
         }
         if asking(entry.agent.state) && !asking(before.state) {
             entry.ask += 1;
-            self.notify_asking(&entry.agent);
+            self.notify_asking(entry);
         }
         // WHY: a count alone waits for the next change, so counting adds no events.
         let counted_only = PtyAgent {
@@ -1707,7 +1707,7 @@ impl PtyAgents {
         }
     }
 
-    fn notify_asking(&self, agent: &PtyAgent) {
+    fn notify_asking(&self, Entry { agent, session, .. }: &Entry) {
         let asked = agent.activity.as_deref().unwrap_or_default();
         let question = (asked.strip_prefix("AskUserQuestion").map(str::trim))
             .or((agent.state == PtyAgentState::AwaitingQuestion).then_some(""));
@@ -1718,27 +1718,20 @@ impl PtyAgents {
             (None, call) => ("needs permission", call, call.split_whitespace().next()),
         };
         let name = agent.title.as_ref().unwrap_or(&agent.engine_id);
-        let (title, body) = (format!("{name} {need}"), body.to_string());
-        let tool = tool.map(str::to_string);
-        let workstream_id = agent.workstream_id.clone();
-        let terminal_id = agent.terminal_id.clone();
-        let own = agent.spawned_by.is_none();
-        let (events, terminals) = (self.events.clone(), self.terminals.clone());
-        tokio::spawn(async move {
-            let terminal = terminals.get(&terminal_id).await.filter(|_| own);
-            let driver = terminal.and_then(|t| t.driver());
-            let _ = events.send(RuntimeEvent::UiRequested {
-                request: UiRequest::Notify {
-                    workstream_id,
-                    title,
-                    body,
-                    session_id: None,
-                    terminal_id: Some(terminal_id),
-                    from_lead: false,
-                    about: None,
-                    asking: Some(Asking { driver, tool }),
-                },
-            });
+        let _ = self.events.send(RuntimeEvent::UiRequested {
+            request: UiRequest::Notify {
+                workstream_id: agent.workstream_id.clone(),
+                title: format!("{name} {need}"),
+                body: body.into(),
+                session_id: None,
+                terminal_id: Some(agent.terminal_id.clone()),
+                from_lead: false,
+                about: None,
+                asking: Some(Asking {
+                    driver: session.driver().filter(|_| agent.spawned_by.is_none()),
+                    tool: tool.map(str::to_string),
+                }),
+            },
         });
     }
 

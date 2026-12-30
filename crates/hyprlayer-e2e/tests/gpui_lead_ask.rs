@@ -14,6 +14,7 @@ use hyprlayer_core::models::goal::{Goal, GoalCheck, GoalLimits, GoalSource, Goal
 use hyprlayer_core::models::{AgentControlLevel, LogCursor, PtyAgentState};
 use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
 use hyprlayer_core::{Harness, Stage};
+use hyprlayer_desktop::features::library::DOC;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::navigation::{Navigation, Route};
 use hyprlayer_desktop::notify::{self, Target};
@@ -1244,6 +1245,23 @@ fn gpui_lead_ask() {
     );
     j.step("a goal cancelled from the Lead's panel goes back to the panel, with the text it was opened from");
     let drafted = |d: &Value| lead(d)["composer"].clone();
+    let lead_ws = (io.handle().block_on(client.list_leads()))
+        .expect("list_leads")
+        .into_iter()
+        .find(|l| l.project_path == project)
+        .and_then(|l| l.workstream_id)
+        .expect("the Lead's workstream");
+    // WHY: with no tab left there, closing the goal's own tab already lands on the panel.
+    let doc_ws = lead_ws.clone();
+    shell.nav(move |n, _, cx| n.open_tab(&doc_ws, TabSpec::keyed(DOC, "notes.md", "Notes"), cx));
+    shell.wait(SETTLE, |d| !d["shell"]["route"]["workstream"].is_null());
+    let board = project.clone();
+    shell.nav(move |n, window, cx| n.open_lead(&board, window, cx));
+    shell.wait(SETTLE, |d| d["shell"]["route"]["workstream"].is_null());
+    if phase(&shell.dump()) != "open" {
+        shell.click("lead-dock-expand");
+        shell.wait(SETTLE, |d| phase(d) == "open");
+    }
     shell.wait(SETTLE, |d| painted(d, "composer:goal"));
     shell.click("composer:input");
     shell.type_text("Count to three");
@@ -1262,6 +1280,10 @@ fn gpui_lead_ask() {
         form && back && kept == "Count to three",
         json!({ "form": form, "back": back, "text": kept }),
     );
+    shell.nav(move |n, _, cx| n.open_tab(&lead_ws, TabSpec::keyed(DOC, "notes.md", "Notes"), cx));
+    shell.wait(SETTLE, |d| !d["shell"]["route"]["workstream"].is_null());
+    shell.chord("tab.close");
+    shell.wait(SETTLE, |d| d["shell"]["route"]["workstream"].is_null());
     shell.click("lead-dock-minimize");
     shell.wait(SETTLE, |d| phase(d) == "closed");
 
