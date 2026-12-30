@@ -142,9 +142,10 @@ impl Onboarding {
         );
         let installing = self.clis.installing();
         let conflicts = unsettled_conflicts(&status);
-        let has_methods_error = (!self.clis.cli_methods_loading
-            && matches!(self.clis.cli_methods, Some(Err(_))))
-            || (!self.clis.tool_methods_loading && matches!(self.clis.tool_methods, Some(Err(_))));
+        let methods_loading = self.clis.methods_loading;
+        let has_methods_error = !methods_loading
+            && (matches!(self.clis.cli_methods, Some(Err(_)))
+                || matches!(self.clis.tool_methods, Some(Err(_))));
         let has_bottom_box = !conflicts.is_empty()
             || self.clis.backup_notice.is_some()
             || has_methods_error
@@ -305,7 +306,7 @@ impl Onboarding {
         }
 
         let self_update_ready = plan.can_self_update_cli
-            && !self.clis.cli_methods_loading
+            && !self.clis.methods_loading
             && self.clis.cli_methods.is_some();
         let heading = if plan.update_only && self_update_ready {
             "Update Hyprlayer CLI"
@@ -600,7 +601,7 @@ impl Onboarding {
                 .child("Waiting")
                 .into_any_element()
         } else if is_missing {
-            if has_installer {
+            if has_installer || self.clis.methods_loading {
                 div()
                     .typed(Type::Ui)
                     .text_color(t.ink_dim)
@@ -916,7 +917,7 @@ impl Onboarding {
     }
 
     fn render_methods_error(&self, t: Tokens, cx: &mut Context<Self>) -> Option<Div> {
-        let cli_err = (!self.clis.cli_methods_loading)
+        let cli_err = (!self.clis.methods_loading)
             .then(|| {
                 self.clis
                     .cli_methods
@@ -924,7 +925,7 @@ impl Onboarding {
                     .and_then(|r| r.as_ref().err())
             })
             .flatten();
-        let tool_err = (!self.clis.tool_methods_loading)
+        let tool_err = (!self.clis.methods_loading)
             .then(|| {
                 self.clis
                     .tool_methods

@@ -277,6 +277,7 @@ async fn lead_codex_sign_in() {
     let _ = vanished.cancel_stream(vanished_stream).await;
     drop(_vanished_term);
     drop(vanished);
+    last_login_ended(&sandbox).await;
 
     let (first_tid, _first_stream, mut first_term) = c
         .spawn_lead_codex_sign_in_stream(100, 30)
@@ -391,7 +392,7 @@ async fn lead_codex_sign_in() {
     codex_lead_stub::set_control(&sandbox, "login-hold-after-save");
     let logins_before = codex_lead_stub::logins(&sandbox).len();
     let cancelled = server.client();
-    let (cancel_tid, cancel_stream, cancel_term) = cancelled
+    let (_, cancel_stream, cancel_term) = cancelled
         .spawn_lead_codex_sign_in_stream(100, 30)
         .await
         .expect("start sign-in that saves then cancels");
@@ -399,7 +400,7 @@ async fn lead_codex_sign_in() {
     let _ = cancelled.cancel_stream(cancel_stream).await;
     drop(cancel_term);
     drop(cancelled);
-    wait_for_terminal_gone(&c, &cancel_tid).await;
+    last_login_ended(&sandbox).await;
     codex_lead_stub::clear_control(&sandbox, "login-hold-after-save");
     let status_after_cancel = status(&mut j, &c, &next).await;
     let next_press_exit = sign_in(&c).await;
@@ -824,15 +825,19 @@ async fn wait_for_auth_newer(path: &Path, before: Option<std::time::SystemTime>)
     }
 }
 
-async fn wait_for_terminal_gone(c: &RpcClient, terminal_id: &str) {
-    let deadline = tokio::time::Instant::now() + IO;
-    while tokio::time::Instant::now() < deadline {
-        if c.terminal_resize(terminal_id.to_string(), 100, 30)
-            .await
-            .is_err()
-        {
-            return;
-        }
+// WHY: a held login gives up by itself after 30 s, so a longer wait would not show that the cancel ended it.
+async fn last_login_ended(sandbox: &Sandbox) {
+    let pid = codex_lead_stub::logins(sandbox)
+        .last()
+        .and_then(|login| login["pid"].as_u64())
+        .and_then(|pid| u32::try_from(pid).ok())
+        .expect("a login that started");
+    let deadline = tokio::time::Instant::now() + IO / 2;
+    while hyprlayer_e2e::shell::alive(pid) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the cancelled login still runs"
+        );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
