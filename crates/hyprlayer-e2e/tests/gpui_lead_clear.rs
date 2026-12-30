@@ -856,6 +856,7 @@ fn gpui_lead_clear_sends() {
             })
             .0;
         pump(&mut shell, 2);
+        shell.click("composer:input");
         let waits = held.is_none_or(|held| {
             goal_stub::control_for(&sandbox, &sitting, "queue", "");
             type_lines(&mut shell, "E2E_BUSY");
@@ -906,6 +907,7 @@ fn gpui_lead_clear_sends() {
     j.step("a kept draft's dock is minimized, the board is left and shown again, and the dock is opened");
     let draft = "E2E_BACK one\n- two";
     pump(&mut shell, 2);
+    shell.click("composer:input");
     type_lines(&mut shell, draft);
     let confirmed = clear(&mut shell);
     let (stays, _) = kept_in_dock(&mut shell, draft);
@@ -1577,7 +1579,9 @@ fn gpui_lead_clear_tabs() {
         }),
     );
 
-    j.step("a chat with a handoff and a draft is cleared on the board, and sent from the ask bar");
+    j.step(
+        "a chat with a handoff and a draft is cleared on the board, and the draft is sent there",
+    );
     let (bound, _) = shell.wait(START, |d| live(d, &eighth));
     let wrote = write_handoff(&io, &mut j, at, &eighth);
     shell.nav(|n, _, cx| n.go(Route::project(&shop), cx));

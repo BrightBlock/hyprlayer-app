@@ -359,7 +359,7 @@
           "ok": true
         }
       ],
-      "step": "a chat with a handoff and a draft is cleared on the board, and sent from the ask bar"
+      "step": "a chat with a handoff and a draft is cleared on the board, and the draft is sent there"
     },
     {
       "guards": [
