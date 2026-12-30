@@ -135,7 +135,7 @@ Paths are `crates/hyprlayer-core/src/` unless they name another crate.
 | `Retry` | `post_next`, once `was_handed` says the harness no longer has the message, or `read_by` names that Lead |
 | `WaitTimeout` | `post_next`, once its 60 s wait window passes while a busy Lead still holds `was_handed`: returns `Posted::Waiting` so `round` resets `tries` and keeps waiting without sending twice |
 | `moved`, `ChooseEngine` | `set_lead_harness`. `clear_letter` compares the engine as well as the session |
-| `taking`, `TakeSeat`, `SeatDone`, `SeatBack` | `deliver_lead`: `prepare_start_with` seats the new row, the launch, then the old harness is stopped, or `retire` gives the seat back. The two that move the seat hold `lead_clearance` for writing |
+| `taking`, `TakeSeat`, `SeatDone`, `SeatBack` | `deliver_lead`: `prepare_start_with` seats the new row, the launch, then the old harness is stopped, or `retire` gives the seat back. The two that move the seat hold `lead_clearance` for writing. A person's send into a reopened Lead's chat moves the seat the same way (`take_seat`, `runtime/agent_control/leads.rs`), to a Lead that already runs, stops the others and starts a `round` |
 | `seen`, `CountRead` | `lead_messages.read_by`, written by `note_letter_read`; `post_next` counts it once that Lead sits again |
 | `LeadDies`, `SwitchEngine`, `ServerDies` | the harness exits; `deliver_lead` seats a new row on another engine, in one step; the server is killed. `flight` is a `round`, which is in memory |
 | `Answer` | `update_lead_handover`, which refuses a handover that is waiting, declined or still on its way; `done` and `removed` also come from `queue_moved` |

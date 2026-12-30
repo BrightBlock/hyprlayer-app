@@ -1,0 +1,44 @@
+{
+  "scenario": "restart_after_a_failed_archive",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agents": 1
+          },
+          "guard": "the archive fails, and one agent runs on the conversation: the relaunch's",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "restart": "agent control refused this: that agent keeps no conversation to restart"
+          },
+          "guard": "the Restart is refused",
+          "ok": true
+        }
+      ],
+      "step": "a tab's relaunch, then a Restart, wait on an archive that ends the agent and fails"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agents": 0,
+            "restart": "agent control refused this: an archive of its workstream ended it, so there is nothing to resume"
+          },
+          "guard": "the Restart says why it is refused, and starts nothing",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "agents": 1
+          },
+          "guard": "a relaunch then brings the conversation back",
+          "ok": true
+        }
+      ],
+      "step": "a Restart alone waits on an archive that ends its agent and fails"
+    }
+  ]
+}

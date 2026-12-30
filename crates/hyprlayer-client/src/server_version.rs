@@ -103,6 +103,17 @@ pub fn newest_usable<'a>(installed: impl IntoIterator<Item = &'a str>) -> Option
         .map(|(_, name)| name)
 }
 
+pub fn newest_older_usable<'a>(
+    own: &str,
+    installed: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    newest_usable(
+        installed
+            .into_iter()
+            .filter(|name| exact_fit_against(Some(name), own) == Fit::Older),
+    )
+}
+
 /// The newest installed dev build that the commit count puts ahead of `own`. Only a dev
 /// build asks: a release app always starts the server it ships.
 pub fn newer_dev_build<'a>(

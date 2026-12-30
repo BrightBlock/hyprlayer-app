@@ -22,6 +22,9 @@ enum Design {
     WritesHandoffAfterRow,
     HandsOverFromUnlaunched,
     DropsReportsToStoppedLeads,
+    SeatsOnRelaunch,
+    SeatsBeforeAccepting,
+    SeatsOnRestore,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +33,7 @@ enum Actor {
     Crashes,
     LaunchFails,
     Resumes,
+    Restores,
 }
 
 #[derive(Debug)]
@@ -62,6 +66,7 @@ struct Lead {
     engine: Engine,
     archived: bool,
     person_stopped: bool,
+    waits: bool,
     has_no_turn: bool,
     live: bool,
     has_run: bool,
@@ -85,6 +90,7 @@ pub struct LeadHandoff {
     last_engine: Option<Engine>,
     unasked: bool,
     lost: bool,
+    moved_early: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +106,7 @@ pub enum Action {
     PersonResumes(Row),
     RestartLead,
     PersonSends,
+    SendTurnedDown,
     Redirect(Relaunch),
     MarkPrevStopped,
     MoveHoldings,
@@ -112,8 +119,22 @@ pub enum Action {
     LeadExits(Row),
     PersonStops(Row),
     Archive(Row),
+    Restore(Row),
     LeadSpawns { lead: Row, kid: usize },
     ChildReports(usize),
+}
+
+impl Design {
+    fn predates_take_seat(self) -> bool {
+        matches!(
+            self,
+            Self::SeatsOnRelaunch
+                | Self::SeatsReplacedRows
+                | Self::ArchivesRunningLeads
+                | Self::LeavesReplacedRowRunning
+                | Self::WritesHandoffAfterRow
+        )
+    }
 }
 
 impl Consts {
@@ -139,13 +160,6 @@ impl Lead {
     fn can_be_revived(&self) -> bool {
         !self.archived && self.has_run && !self.person_stopped
     }
-
-    fn launch(&mut self) {
-        self.person_stopped &= self.live;
-        self.live = true;
-        self.has_run = true;
-        self.has_no_turn = false;
-    }
 }
 
 impl LeadHandoff {
@@ -157,7 +171,7 @@ impl LeadHandoff {
         &mut self.leads[usize::from(row) - 1]
     }
 
-    fn existing(&self) -> impl DoubleEndedIterator<Item = Row> {
+    fn existing(&self) -> impl DoubleEndedIterator<Item = Row> + use<> {
         1..=self.rows
     }
 
@@ -179,6 +193,7 @@ impl LeadHandoff {
     fn newest_lead(&self, design: Design) -> Option<Row> {
         self.existing().rev().find(|row| {
             !self.lead(*row).archived
+                && !self.lead(*row).waits
                 && (design == Design::SeatsReplacedRows || self.replacement(*row).is_none())
         })
     }
@@ -192,6 +207,55 @@ impl LeadHandoff {
         match design {
             Design::AdoptsFromNobody => None,
             _ => self.existing().rev().find(left_something),
+        }
+    }
+
+    fn launch(&mut self, design: Design, row: Row) {
+        let keeps_mark = self.lead(row).live
+            || (!design.predates_take_seat() && self.replacement(row).is_some());
+        let lead = self.lead_mut(row);
+        lead.person_stopped &= keeps_mark;
+        lead.live = true;
+        lead.has_run = true;
+        lead.has_no_turn = false;
+    }
+
+    fn take_seat(&mut self, design: Design, row: Row) {
+        if design.predates_take_seat() {
+            return;
+        }
+        let lead = self.lead_mut(row);
+        lead.person_stopped &= lead.handed_to.is_empty() && !lead.waits;
+        lead.waits = false;
+        lead.handed_to = Set::EMPTY;
+        lead.archived = false;
+        for other in self.existing().filter(|other| *other != row) {
+            if self.lead(other).archived && design == Design::AdoptsFromNobody {
+                continue;
+            }
+            let Lead {
+                archived, waits, ..
+            } = *self.lead(other);
+            if archived || waits || self.replacement(other).is_some() {
+                self.move_holdings(design, other, row);
+            } else {
+                self.lead_mut(other).person_stopped = true;
+                self.hand_over(design, other, row);
+            }
+        }
+    }
+
+    fn stop_others(&mut self, design: Design, row: Row) {
+        let spared = match design {
+            Design::KeepsPreviousRunning => self.previous,
+            _ => None,
+        };
+        for other in self.existing() {
+            let is_told = [self.previous, self.sent_into].contains(&Some(other));
+            let stops = is_told || !design.predates_take_seat();
+            if other != row && spared != Some(other) && stops {
+                self.stop(Some(other));
+            }
         }
     }
 
@@ -242,6 +306,9 @@ impl LeadHandoff {
     ) -> Option<()> {
         match (previous, relaunch) {
             (Some(row), _) if self.lead(row).engine == self.setting => {
+                if consts.design == Design::SeatsBeforeAccepting {
+                    self.take_seat(consts.design, row);
+                }
                 self.relaunch(consts, row, sent_into, relaunch)
             }
             (_, Relaunch::Fails) => None,
@@ -253,7 +320,16 @@ impl LeadHandoff {
                 self.sent_into = sent_into;
                 Some(())
             }
-            (_, Relaunch::Works) => self.start_new_lead(consts.design, previous, sent_into),
+            (_, Relaunch::Works) => {
+                if let Some(row) = previous
+                    && consts.design == Design::SeatsBeforeAccepting
+                {
+                    self.take_seat(consts.design, row);
+                }
+                let from = previous.or_else(|| self.adoptee(consts.design));
+                self.unasked |= previous.is_some() && self.last_engine == Some(self.setting);
+                self.start_new_lead(consts.design, from, sent_into)
+            }
         }
     }
 
@@ -267,11 +343,12 @@ impl LeadHandoff {
         let replaced = sent_into.filter(|into| *into != row);
         match relaunch {
             Relaunch::Works => {
-                let lead = self.lead_mut(row);
-                lead.launch();
-                lead.archived = false;
+                self.launch(consts.design, row);
+                self.lead_mut(row).archived = false;
                 self.wakes.remove(row);
-                self.stop(replaced);
+                self.sent_into = sent_into;
+                self.take_seat(consts.design, row);
+                self.stop_others(consts.design, row);
                 self.reports_held.remove(row);
                 self.last_engine = Some(self.lead(row).engine);
             }
@@ -295,6 +372,7 @@ impl LeadHandoff {
             let source_lead = self.lead_mut(source);
             source_lead.handed_to.remove(row);
             source_lead.person_stopped = false;
+            source_lead.waits = false;
             self.move_holdings(design, row, source);
             self.tell_if_running(source);
         }
@@ -304,14 +382,12 @@ impl LeadHandoff {
     fn start_new_lead(
         &mut self,
         design: Design,
-        previous: Option<Row>,
+        from: Option<Row>,
         sent_into: Option<Row>,
     ) -> Option<()> {
         if usize::from(self.rows) >= ROWS {
             return None;
         }
-        let from = previous.or_else(|| self.adoptee(design));
-        self.unasked |= previous.is_some() && self.last_engine == Some(self.setting);
         self.rows += 1;
         let new = self.rows;
         self.lead_mut(new).engine = self.setting;
@@ -340,34 +416,100 @@ impl LeadHandoff {
         let lead = self.lead_mut(previous);
         lead.handed_to.remove(new);
         lead.person_stopped = false;
+        lead.waits = false;
         self.tell_if_running(previous);
-        self.stop_after_failure(design, self.sent_into);
+        let seat = self.newest_lead(design);
+        self.stop_after_failure(design, self.sent_into.filter(|into| Some(*into) != seat));
         self.settle();
+    }
+
+    fn takes_over(&self, into: Row, sitting: Option<Row>) -> bool {
+        let Lead { live, archived, .. } = *self.lead(into);
+        live && sitting.is_none_or(|lead| !archived && lead < into)
+    }
+
+    fn seat_early(&mut self, design: Design, into: Row) {
+        if design == Design::SeatsBeforeAccepting {
+            self.take_seat(design, into);
+            self.stop_others(design, into);
+        }
     }
 
     fn person_sends(&mut self, consts: &Consts) -> Option<()> {
         let into = self.sent_into?;
-        match self.newest_lead(consts.design) {
-            Some(sitting) if sitting != into => {
-                if consts.design != Design::LeavesReplacedRowRunning {
+        let design = consts.design;
+        let sitting = self.newest_lead(design);
+        let Lead { live, archived, .. } = *self.lead(into);
+        let sits = sitting == Some(into);
+        let leading = sits || self.takes_over(into, sitting);
+        let runs = sitting.filter(|lead| *lead != into && self.lead(*lead).live);
+        if leading {
+            self.seat_early(design, into);
+        }
+        match sitting {
+            Some(sitting) if !leading => {
+                if design != Design::LeavesReplacedRowRunning {
                     self.lead_mut(into).person_stopped = true;
                 }
                 self.phase = Phase::Redirect;
                 self.previous = Some(sitting);
             }
-            Some(sitting) if self.lead(sitting).engine != self.setting => {
-                self.last_engine = Some(self.lead(sitting).engine);
-                return self.deliver(consts, Some(sitting), None, Relaunch::Works);
+            _ if leading && !archived && self.lead(into).engine != self.setting => {
+                self.last_engine = Some(self.lead(into).engine);
+                if sits || design == Design::SeatsBeforeAccepting {
+                    self.sent_into = None;
+                    self.deliver(consts, Some(into), None, Relaunch::Works)?;
+                } else {
+                    let from = sitting.or_else(|| self.adoptee(design));
+                    self.start_new_lead(design, from, Some(into))?;
+                }
+                self.moved_early |= runs.is_some_and(|lead| !self.lead(lead).live);
             }
             _ => {
-                let lead = self.lead_mut(into);
-                lead.archived = false;
-                lead.has_no_turn = false;
-                self.last_engine = Some(lead.engine);
-                self.phase = Phase::Idle;
-                self.sent_into = None;
+                self.last_engine = Some(self.lead(into).engine);
+                if live {
+                    self.take_seat(design, into);
+                    self.stop_others(design, into);
+                    self.tell_if_running(into);
+                    let lead = self.lead_mut(into);
+                    lead.archived = false;
+                    lead.has_no_turn = false;
+                }
+                self.settle();
             }
         }
+        Some(())
+    }
+
+    fn restore(&mut self, design: Design, row: Row) {
+        let sitting = self.newest_lead(design);
+        if design == Design::SeatsOnRestore {
+            self.lead_mut(row).archived = false;
+        } else if sitting.is_some() || self.replacement(row).is_some() {
+            let lead = self.lead_mut(row);
+            lead.archived = false;
+            lead.waits = sitting.is_some();
+            lead.person_stopped = true;
+        } else {
+            self.take_seat(design, row);
+            self.tell_if_running(row);
+            self.last_engine = Some(self.lead(row).engine);
+        }
+        self.moved_early |= sitting.is_some() && self.newest_lead(design) != sitting;
+    }
+
+    fn send_turned_down(&mut self, design: Design) -> Option<()> {
+        let into = self.sent_into.filter(|into| self.lead(*into).live)?;
+        let sitting = self.newest_lead(design);
+        if sitting != Some(into) && !self.takes_over(into, sitting) {
+            return None;
+        }
+        let before = *self;
+        self.seat_early(design, into);
+        let still_runs = |lead| self.lead(lead).live == before.lead(lead).live;
+        self.moved_early |= self.newest_lead(design) != sitting
+            || self.holders != before.holders
+            || !sitting.is_none_or(still_runs);
         Some(())
     }
 
@@ -458,9 +600,8 @@ impl LeadHandoff {
             Action::PersonResumes(row) => {
                 let was_running = self.lead(row).live;
                 let may_crash = consts.has(Actor::Crashes) && self.crashes < MAX_CRASHES;
-                let lead = self.lead_mut(row);
-                lead.launch();
-                lead.has_no_turn = !was_running && may_crash;
+                self.launch(design, row);
+                self.lead_mut(row).has_no_turn = !was_running && may_crash;
                 self.reports_held.remove(row);
                 self.wakes.remove(row);
                 self.phase = Phase::PersonSend;
@@ -473,11 +614,12 @@ impl LeadHandoff {
                 if !self.lead(row).has_run {
                     self.last_engine = Some(self.lead(row).engine);
                 }
-                self.lead_mut(row).launch();
+                self.launch(design, row);
                 self.reports_held.remove(row);
                 self.wakes.remove(row);
             }
             Action::PersonSends => self.person_sends(consts)?,
+            Action::SendTurnedDown => self.send_turned_down(design)?,
             Action::MarkPrevStopped => {
                 self.lead_mut(self.previous?).person_stopped = true;
                 self.phase = Phase::Stopped;
@@ -492,10 +634,8 @@ impl LeadHandoff {
                 lead.live = true;
                 lead.has_run = true;
                 self.last_engine = Some(lead.engine);
-                if design != Design::KeepsPreviousRunning {
-                    self.stop(self.previous);
-                }
-                self.stop(self.sent_into);
+                self.take_seat(design, new);
+                self.stop_others(design, new);
                 self.reports_held.remove(new);
                 self.settle();
             }
@@ -524,10 +664,17 @@ impl LeadHandoff {
                 if runs || self.is_starting(row) {
                     return None;
                 }
-                self.lead_mut(row).archived = true;
+                let lead = self.lead_mut(row);
+                lead.archived = true;
+                lead.waits = false;
             }
+            Action::Restore(row) => self.restore(design, row),
             Action::LeadSpawns { lead, kid } => {
-                if self.replacement(lead).is_some() {
+                let refused = match design.predates_take_seat() {
+                    true => self.replacement(lead).is_some(),
+                    false => self.newest_lead(design) != Some(lead),
+                };
+                if refused {
                     return None;
                 }
                 self.holders[kid] = Some(lead);
@@ -535,6 +682,13 @@ impl LeadHandoff {
             Action::ChildReports(kid) => self.child_reports(design, kid)?,
         }
         Some(())
+    }
+
+    fn spawns(&self, out: &mut Vec<Action>) {
+        for kid in (0..KIDS).filter(|kid| self.holders[*kid].is_none()) {
+            let live = self.existing().filter(|row| self.lead(*row).live);
+            out.extend(live.map(|lead| Action::LeadSpawns { lead, kid }));
+        }
     }
 
     fn phase_actions(&self, consts: &Consts, out: &mut Vec<Action>) {
@@ -546,14 +700,9 @@ impl LeadHandoff {
                     out.extend(self.existing().map(Action::PersonResumes));
                     out.push(Action::RestartLead);
                 }
-                for kid in 0..KIDS {
-                    if self.holders[kid].is_some() {
-                        out.push(Action::ChildReports(kid));
-                    } else {
-                        let live = self.existing().filter(|row| self.lead(*row).live);
-                        out.extend(live.map(|lead| Action::LeadSpawns { lead, kid }));
-                    }
-                }
+                let started = (0..KIDS).filter(|kid| self.holders[*kid].is_some());
+                out.extend(started.map(Action::ChildReports));
+                self.spawns(out);
             }
             Phase::Prepared => out.push(Action::MarkPrevStopped),
             Phase::Stopped => out.push(Action::MoveHoldings),
@@ -564,7 +713,10 @@ impl LeadHandoff {
                 }
             }
             Phase::Failed => out.push(Action::TakeBack),
-            Phase::PersonSend => out.push(Action::PersonSends),
+            Phase::PersonSend => {
+                out.extend([Action::PersonSends, Action::SendTurnedDown]);
+                self.spawns(out);
+            }
             Phase::Redirect => out.extend(RELAUNCHES.map(Action::Redirect)),
             Phase::Retired => out.extend(RELAUNCHES.map(Action::Redeliver)),
         }
@@ -642,6 +794,11 @@ impl Model for LeadHandoff {
             },
         },
         Rule {
+            name: "NothingMovesEarly",
+            means: "Nothing moves for a send that is turned down, the Lead that sits runs on until the new one has started, and restoring an archived chat never unseats it.",
+            holds: |s, _| !s.moved_early,
+        },
+        Rule {
             name: "IncidentUnreachable",
             means: "No handoff begins from a stale codex Lead while the setting and the Lead last talked to are both claude and the newer claude Lead is stopped and archived.",
             holds: |s, _| {
@@ -678,6 +835,7 @@ impl Model for LeadHandoff {
             last_engine: None,
             unasked: false,
             lost: false,
+            moved_early: false,
         };
         [Engine::Claude, Engine::Codex].map(start).to_vec()
     }
@@ -703,6 +861,10 @@ impl Model for LeadHandoff {
             if consts.has(Actor::Archives) && !lead.archived {
                 out.push(Action::Archive(row));
             }
+            let unlocked = matches!(self.phase, Phase::Idle | Phase::PersonSend);
+            if consts.has(Actor::Restores) && lead.archived && unlocked {
+                out.push(Action::Restore(row));
+            }
         }
     }
 
@@ -723,7 +885,7 @@ impl Model for LeadHandoff {
             }
             let redirected_to = self.previous.filter(|_| self.phase == Phase::Redirect);
             let in_flight = [redirected_to, self.new, self.sent_into].contains(&Some(row));
-            if old.archived && !old.live && !in_flight {
+            if old.archived && !old.live && !in_flight && !consts.has(Actor::Restores) {
                 lead.has_run = false;
                 lead.person_stopped &= !old.handed_to.is_empty()
                     || consts.design == Design::DropsReportsToStoppedLeads;
@@ -746,6 +908,7 @@ impl Model for LeadHandoff {
             Action::PersonResumes(_) => "you reopen a Lead's chat to send to it",
             Action::RestartLead => "you restart the Lead that sits",
             Action::PersonSends => "the server takes your send",
+            Action::SendTurnedDown => "the server turns your send down",
             Action::Redirect(Relaunch::Works) => "your message goes to the Lead that sits",
             Action::Redirect(Relaunch::Fails) => {
                 "your message goes to the Lead that sits, and it fails to start"
@@ -761,6 +924,7 @@ impl Model for LeadHandoff {
             Action::LeadExits(_) => "a Lead exits",
             Action::PersonStops(_) => "you stop a Lead",
             Action::Archive(_) => "you archive a Lead",
+            Action::Restore(_) => "you restore an archived Lead's chat",
             Action::LeadSpawns { .. } => "a Lead starts an agent",
             Action::ChildReports(_) => "an agent reports and revives its Lead",
         }
@@ -813,6 +977,7 @@ const SEAT_RULES: &[&str] = &[
     "HoldingsFollowSeat",
     "SeatedLeadHolds",
     "ReportsKept",
+    "NothingMovesEarly",
 ];
 
 const SEAT_RULES_AND_THE_INCIDENT: &[&str] = &[
@@ -822,6 +987,7 @@ const SEAT_RULES_AND_THE_INCIDENT: &[&str] = &[
     "HoldingsFollowSeat",
     "SeatedLeadHolds",
     "ReportsKept",
+    "NothingMovesEarly",
     "IncidentUnreachable",
 ];
 
@@ -837,7 +1003,7 @@ fn config(name: &'static str, design: Design, actors: &'static [Actor]) -> Box<d
 }
 
 pub fn checks() -> Vec<Box<dyn Check>> {
-    use Actor::{Archives, Crashes, LaunchFails, Resumes};
+    use Actor::{Archives, Crashes, LaunchFails, Restores, Resumes};
     use Design::Current;
     vec![
         config("current-calm", Current, &[]),
@@ -870,6 +1036,16 @@ pub fn checks() -> Vec<Box<dyn Check>> {
             Current,
             &[Archives, LaunchFails, Resumes],
         ),
+        config(
+            "current-archive_restore_resume",
+            Current,
+            &[Archives, Restores, Resumes],
+        ),
+        config(
+            "current-archive_crash_launchfail_restore",
+            Current,
+            &[Archives, Crashes, LaunchFails, Restores],
+        ),
         config("seat_any-archive", Design::SeatsReplacedRows, &[Archives]),
         config(
             "archive_live-archive",
@@ -883,6 +1059,21 @@ pub fn checks() -> Vec<Box<dyn Check>> {
             &[LaunchFails, Resumes],
         ),
         config("keep_from-calm", Design::KeepsPreviousRunning, &[]),
+        config(
+            "relaunch_seats-archive_launchfail_resume",
+            Design::SeatsOnRelaunch,
+            &[Archives, LaunchFails, Resumes],
+        ),
+        config(
+            "early_seat-archive_launchfail_resume",
+            Design::SeatsBeforeAccepting,
+            &[Archives, LaunchFails, Resumes],
+        ),
+        config(
+            "restore_seats-archive_restore_resume",
+            Design::SeatsOnRestore,
+            &[Archives, Restores, Resumes],
+        ),
         config("no_move-calm", Design::MovesNoHoldings, &[]),
         config(
             "split_start-crash",
