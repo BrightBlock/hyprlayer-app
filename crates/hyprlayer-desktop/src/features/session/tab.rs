@@ -678,6 +678,7 @@ impl SessionTab {
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.keep_dock(true, cx);
         self.clearing = Some(Clearing {
             lead,
             cleared: false,
@@ -711,6 +712,7 @@ impl SessionTab {
 
     fn clear_failed(&mut self, error: UiError, cx: &mut Context<Self>) {
         self.clearing = None;
+        self.keep_dock(false, cx);
         match self.composer(cx) {
             Some(composer) => composer.update(cx, |c, cx| c.release_unsent(error, cx)),
             None => self.fail(&error, cx),
@@ -855,6 +857,7 @@ impl SessionTab {
         kinds::request(&self.place, Change::Close, cx);
         // WHY: the close is only queued, and the Leads can list again before it.
         self.set_lead(false, window, cx);
+        cx.notify();
         true
     }
 
@@ -872,17 +875,19 @@ impl SessionTab {
             return;
         };
         self.take_unsent(window, cx);
-        // WHY: the board's dock drops the chat with its Lead and gives its ask bar the keyboard.
-        let docked = self.docked(cx);
         let lead = self.place.spec.lead;
-        self.reset(clearing.focus && docked.is_none(), lead, window, cx);
+        self.reset(false, lead, window, cx);
         self.build(false, window, cx);
         (clearing.then)(self, window, cx);
-        let Some(composer) = self.composer(cx) else {
+        let composer = self.composer(cx);
+        let unsent = (composer.as_ref()).is_some_and(|c| !c.read(cx).draft(cx).is_blank());
+        self.keep_dock(unsent, cx);
+        let Some(composer) = composer else {
             return;
         };
-        if let Some(project) = docked.filter(|_| !composer.read(cx).sends_after_clear()) {
-            self.offer_to_dock(project, &composer, window, cx);
+        // WHY: with nothing unsent the board's dock closes and gives its ask bar the keyboard.
+        if clearing.focus && (unsent || !self.docked(cx)) {
+            composer.update(cx, |c, cx| c.focus(window, cx));
         }
         // WHY: a send reads this tab's picks, so it waits for this update to end.
         let tab = cx.weak_entity();
@@ -903,39 +908,40 @@ impl SessionTab {
     }
 
     // WHY: the dock can build a new Lead's tab before its workstream is listed, so `place.project` can be empty.
-    fn docked(&self, cx: &App) -> Option<String> {
-        let project = &self.lead_here(cx)?.project_path;
-        let nav = self.shared.navigation.upgrade()?;
-        let nav = nav.read(cx);
-        (nav.route == Route::project(project) && nav.state.lead.expanded.contains(project))
-            .then(|| project.clone())
+    fn lead_project(&self, cx: &App) -> Option<String> {
+        self.lead_here(cx).map(|lead| lead.project_path.clone())
     }
 
-    fn offer_to_dock(
-        &self,
-        project: String,
-        composer: &Entity<Composer>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(nav) = self.shared.navigation.upgrade() else {
-            return;
-        };
-        if composer.read(cx).draft(cx).is_blank() {
-            return;
+    fn docked(&self, cx: &App) -> bool {
+        let shown = self.shared.navigation.upgrade().zip(self.lead_project(cx));
+        shown.is_some_and(|(nav, project)| {
+            let nav = nav.read(cx);
+            nav.route == Route::project(&project) && nav.state.lead.expanded.contains(&project)
+        })
+    }
+
+    fn keep_dock(&self, open: bool, cx: &mut Context<Self>) {
+        let shown = self.shared.navigation.upgrade().zip(self.lead_project(cx));
+        if let Some((nav, project)) = shown {
+            cx.defer(move |cx| nav.update(cx, |n, cx| n.keep_lead_dock(&project, open, cx)));
         }
-        let text = (composer.update(cx, |c, cx| c.take_draft(window, cx))).into_text();
-        kinds::request(&self.place, Change::DropDocs(HANDOFF), cx);
-        window.defer(cx, move |window, cx| {
-            nav.update(cx, |n, cx| {
-                let typed = n
-                    .lead_ask(cx)
-                    .map(|a| a.read(cx).input.read(cx).value().to_string())
-                    .unwrap_or_default();
-                let text = drafts::ahead_of([text.as_str()], &typed);
-                n.offer_lead_draft(&project, &text, window, cx);
-            });
-        });
+    }
+
+    pub fn is_clearing(&self, lead: &LeadView) -> bool {
+        let id = self.session_id();
+        let replaced = id.is_some_and(|id| lead.replaced.iter().any(|r| r == id));
+        self.clearing.is_some() || (self.place.spec.lead && replaced)
+    }
+
+    pub fn holds_draft(&self, cx: &App) -> bool {
+        self.composer(cx)
+            .is_none_or(|c| !c.read(cx).draft(cx).is_blank())
+    }
+
+    // WHY: an emptied tab in General opens the next Lead's chat itself, so the dock leaves it in place.
+    pub fn awaits_lead(&self, cx: &App) -> bool {
+        let general = (self.pending.as_ref()).is_none_or(|c| c.read(cx).stage() == Stage::General);
+        self.emptied_lead() && (general || self.holds_draft(cx))
     }
 
     /// `onAttachHandoffDoc`: the newest handoff the session wrote joins the tab's docs, unless

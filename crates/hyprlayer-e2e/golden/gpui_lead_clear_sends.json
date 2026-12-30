@@ -165,15 +165,83 @@
       "guards": [
         {
           "evidence": {
-            "ask": "E2E_DOCKED",
+            "bound": true,
             "confirmed": true,
-            "opened": true
+            "got": [
+              "E2E_DOCKED one\ntwo\n- three E2E_MORE"
+            ],
+            "opened": true,
+            "ready": true,
+            "shown": "E2E_DOCKED one\ntwo\n- three",
+            "staysOpen": true,
+            "waits": true
           },
-          "guard": "the draft moves to the board's ask bar",
+          "guard": "the dock stays open on it as typed, takes more, and the next Lead gets exactly that",
           "ok": true
         }
       ],
-      "step": "a draft is left in the Lead's chat on the board, and the chat is cleared there"
+      "step": "a draft with a list is left in the board's dock, and the chat is cleared there"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "bound": true,
+            "confirmed": true,
+            "got": [
+              "E2E_WAITED one\n\n- two\n- three E2E_MORE"
+            ],
+            "opened": true,
+            "ready": true,
+            "shown": "E2E_WAITED one\n\n- two\n- three",
+            "staysOpen": true,
+            "waits": true
+          },
+          "guard": "the dock stays open on it as typed, takes more, and the next Lead gets exactly that",
+          "ok": true
+        }
+      ],
+      "step": "a message with line breaks waits in the board's dock, and the chat is cleared there"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "bound": true,
+            "confirmed": true,
+            "got": [
+              "E2E_BOTH one\n- two\n\nE2E_DRAFT three\nfour E2E_MORE"
+            ],
+            "opened": true,
+            "ready": true,
+            "shown": "E2E_BOTH one\n- two\n\nE2E_DRAFT three\nfour",
+            "staysOpen": true,
+            "waits": true
+          },
+          "guard": "the dock stays open on it as typed, takes more, and the next Lead gets exactly that",
+          "ok": true
+        }
+      ],
+      "step": "the same with a draft too, and the chat is cleared from another client"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "again": true,
+            "back": true,
+            "confirmed": true,
+            "docked": true,
+            "got": [
+              "E2E_BACK one\n- two"
+            ],
+            "staysOpen": true
+          },
+          "guard": "the draft is there each time, and the next Lead gets it as typed",
+          "ok": true
+        }
+      ],
+      "step": "a kept draft's dock is minimized, the board is left and shown again, and the dock is opened"
     },
     {
       "guards": [

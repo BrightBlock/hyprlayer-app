@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
@@ -817,26 +818,126 @@ fn gpui_lead_clear_sends() {
         json!({ "read": read, "still": still }),
     );
 
-    j.step("a draft is left in the Lead's chat on the board, and the chat is cleared there");
-    let docked = io.handle().block_on(message_lead(&mut j, &client, &shop));
-    j.alias(&docked, "$LEAD_FIVE");
+    let mut sitting = io.handle().block_on(message_lead(&mut j, &client, &shop));
+    j.alias(&sitting, "$LEAD_FIVE");
     shell.nav(|n, _, cx| n.go(Route::project(&shop), cx));
     let opened = shell.wait(SETTLE, |d| painted(d, "lead-dock")).0
         && shell
-            .wait(START, |d| seated(d).as_deref() == Some(&docked))
+            .wait(START, |d| seated(d).as_deref() == Some(&sitting))
             .0
-        && shell.click("lead-dock-expand")
-        && shell.wait(SETTLE, |d| painted(d, "composer:clear")).0;
-    shell.wait(Duration::from_secs(1), |_| false);
-    shell.type_text("E2E_DOCKED");
+        && shell.click("lead-dock-expand");
+    for (step, elsewhere, held, typed, alias) in [
+        (
+            "a draft with a list is left in the board's dock, and the chat is cleared there",
+            false,
+            None,
+            Some("E2E_DOCKED one\ntwo\n- three"),
+            "$LEAD_DOCKED",
+        ),
+        (
+            "a message with line breaks waits in the board's dock, and the chat is cleared there",
+            false,
+            Some("E2E_WAITED one\n\n- two\n- three"),
+            None,
+            "$LEAD_WAITED",
+        ),
+        (
+            "the same with a draft too, and the chat is cleared from another client",
+            true,
+            Some("E2E_BOTH one\n- two"),
+            Some("E2E_DRAFT three\nfour"),
+            "$LEAD_BOTH",
+        ),
+    ] {
+        j.step(step);
+        let ready = shell
+            .wait(START, |d| {
+                painted(d, "composer:clear") && lead(d)["dock"] == "open"
+            })
+            .0;
+        pump(&mut shell, 2);
+        let waits = held.is_none_or(|held| {
+            goal_stub::control_for(&sandbox, &sitting, "queue", "");
+            type_lines(&mut shell, "E2E_BUSY");
+            shell.key("enter");
+            io.handle()
+                .block_on(arrives(&client, &sitting, "E2E_BUSY", SETTLE));
+            type_lines(&mut shell, held);
+            shell.key("enter");
+            shell.wait(SETTLE, |d| painted_as(d, "queued:").is_some()).0
+        });
+        type_lines(&mut shell, typed.unwrap_or_default());
+        let confirmed = match elsewhere {
+            true => (io.handle().block_on(client.clear_lead(sitting.clone()))).is_ok(),
+            false => clear(&mut shell),
+        };
+        let kept = [held, typed].into_iter().flatten().collect::<Vec<_>>();
+        let kept = kept.join("\n\n");
+        let (stays, shown) = kept_in_dock(&mut shell, &kept);
+        shell.type_text(" E2E_MORE");
+        shell.key("enter");
+        let next = next_lead(&mut shell, &sitting);
+        j.alias(&next, alias);
+        hearers(&mut shell, &io, &client, &lead_ws, "E2E_MORE");
+        let got = said_to(&sandbox, &next);
+        let (bound, _) = shell.wait(SETTLE, |d| {
+            lead(d)["dock"] == "open"
+                && seated(d).as_deref() == Some(&next)
+                && painted(d, "composer:clear")
+        });
+        j.guard(
+            "the dock stays open on it as typed, takes more, and the next Lead gets exactly that",
+            opened
+                && ready
+                && waits
+                && confirmed
+                && stays
+                && shown == kept
+                && got == [format!("{kept} E2E_MORE")]
+                && bound,
+            json!({
+                "opened": opened, "ready": ready, "waits": waits, "confirmed": confirmed,
+                "staysOpen": stays, "shown": shown, "got": got, "bound": bound,
+            }),
+        );
+        sitting = next;
+    }
+
+    j.step("a kept draft's dock is minimized, the board is left and shown again, and the dock is opened");
+    let draft = "E2E_BACK one\n- two";
+    pump(&mut shell, 2);
+    type_lines(&mut shell, draft);
     let confirmed = clear(&mut shell);
-    let (moved, d) = shell.wait(SETTLE, |d| {
-        seated(d).is_none() && lead(d)["ask"] == "E2E_DOCKED"
+    let (stays, _) = kept_in_dock(&mut shell, draft);
+    shell.nav(|n, _, cx| n.go(Route::project(&orders), cx));
+    shell.wait(SETTLE, |d| painted(d, "lead-dock"));
+    shell.nav(|n, _, cx| n.go(Route::project(&shop), cx));
+    let (back, _) = shell.wait(SETTLE, |d| {
+        lead(d)["dock"] == "open" && lead(d)["composer"] == draft
     });
+    let docked = shell.click("lead-dock-minimize")
+        && (shell.wait(SETTLE, |d| {
+            lead(d)["dock"] == "closed" && lead(d)["ask"] == ""
+        }))
+        .0;
+    let again = shell.click("lead-dock-expand")
+        && (shell.wait(SETTLE, |d| {
+            lead(d)["dock"] == "open" && lead(d)["composer"] == draft
+        }))
+        .0;
+    pump(&mut shell, 1);
+    shell.key("enter");
+    let next = next_lead(&mut shell, &sitting);
+    j.alias(&next, "$LEAD_BACK");
+    hearers(&mut shell, &io, &client, &lead_ws, "E2E_BACK");
+    let got = said_to(&sandbox, &next);
     j.guard(
-        "the draft moves to the board's ask bar",
-        opened && confirmed && moved,
-        json!({ "opened": opened, "confirmed": confirmed, "ask": lead(&d)["ask"] }),
+        "the draft is there each time, and the next Lead gets it as typed",
+        confirmed && stays && back && docked && again && got == [draft],
+        json!({
+            "confirmed": confirmed, "staysOpen": stays, "back": back, "docked": docked,
+            "again": again, "got": got,
+        }),
     );
     shell.quit();
 
@@ -983,6 +1084,42 @@ fn received(sandbox: &Sandbox, session: &str, said: &str, lead: &str) -> Value {
         .map(|line| line.contains(&handoff_path(lead)))
         .collect();
     json!(reads)
+}
+
+fn said_to(sandbox: &Sandbox, session: &str) -> Vec<String> {
+    goal_stub::stdin(sandbox, session)
+        .iter()
+        .filter(|line| line["type"] == "user")
+        .map(|line| text(line, "/message/content"))
+        .collect()
+}
+
+fn type_lines(shell: &mut Shell, typed: &str) {
+    for (i, line) in typed.split('\n').enumerate() {
+        if i > 0 {
+            shell.key("shift-enter");
+        }
+        shell.type_text(line);
+    }
+}
+
+fn painted_as<'a>(d: &'a Value, prefix: &str) -> Option<&'a str> {
+    (d["painted"].as_array().into_iter().flatten()).find_map(|id| id.as_str()?.strip_prefix(prefix))
+}
+
+fn kept_in_dock(shell: &mut Shell, draft: &str) -> (bool, String) {
+    let closed = Cell::new(false);
+    let watch = |d: &Value| closed.set(closed.get() || lead(d)["dock"] != "open");
+    let (emptied, _) = shell.wait(SETTLE, |d| {
+        watch(d);
+        seated(d).is_none() && !painted(d, "composer:clear") && lead(d)["composer"] == draft
+    });
+    let (_, d) = shell.wait(Duration::from_secs(2), |d| {
+        watch(d);
+        false
+    });
+    let seen = emptied && painted(&d, "composer:input") && !painted(&d, "composer:clear");
+    (seen && !closed.get(), text(lead(&d), "/composer"))
 }
 
 fn composer_mode(shell: &mut Shell, to: &str) -> bool {
@@ -1448,23 +1585,30 @@ fn gpui_lead_clear_tabs() {
         && shell.click("lead-dock-expand")
         && shell.wait(SETTLE, |d| painted(d, "composer:clear")).0;
     pump(&mut shell, 1);
-    shell.type_text("E2E_DOCK_DOC");
+    type_lines(&mut shell, "E2E_DOCK_DOC one\n- two");
     let promised = clear_with_handoff(&mut shell);
-    let (moved, _) = shell.wait(SETTLE, |d| {
-        let ask = lead(d)["ask"].as_str().unwrap_or_default();
-        seated(d).is_none() && ask.contains("E2E_DOCK_DOC") && ask.contains(&handoff_path(&eighth))
-    });
+    let (stays, shown) = kept_in_dock(&mut shell, "E2E_DOCK_DOC one\n- two");
+    let d = shell.dump();
+    let doc = painted_as(&d, "doc-chip:").unwrap_or_default().to_string();
+    shell.type_text(" E2E_MORE");
     shell.key("enter");
-    let last = next_lead_id(&io, &client, &shop, &eighth);
+    let last = next_lead(&mut shell, &eighth);
     j.alias(&last, "$LEAD_NINE");
-    hearers(&mut shell, &io, &client, &lead_ws, "E2E_DOCK_DOC");
-    let got = received(&sandbox, &last, "E2E_DOCK_DOC", &eighth);
+    hearers(&mut shell, &io, &client, &lead_ws, "E2E_MORE");
+    let whole = format!("E2E_DOCK_DOC one\n- two E2E_MORE\n\nRelevant documents:\n- {doc}");
+    let got = said_to(&sandbox, &last);
     j.guard(
-        "the ask bar shows the doc with the draft, and the next Lead gets both",
-        bound && wrote && opened && promised && moved && got == json!([true]),
+        "the dock stays open with the draft and the doc, and the next Lead gets exactly both",
+        bound
+            && wrote
+            && opened
+            && promised
+            && stays
+            && doc.ends_with(&handoff_path(&eighth))
+            && got == [whole],
         json!({
             "bound": bound, "wrote": wrote, "opened": opened, "promised": promised,
-            "moved": moved, "gotDoc": got,
+            "staysOpen": stays, "shown": shown, "got": got,
         }),
     );
     shell.quit();

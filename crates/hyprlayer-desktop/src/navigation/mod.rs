@@ -2202,11 +2202,8 @@ impl Navigation {
         let Some(path) = self.route.project_path().map(str::to_string) else {
             return;
         };
-        if self
-            .lead_for(&path, cx)
-            .and_then(|l| l.session_id)
-            .is_none()
-        {
+        let started = (self.lead_for(&path, cx)).is_some_and(|l| l.session_id.is_some());
+        if !started && !self.state.lead.emptied.contains(&path) {
             return;
         }
         let expanded = matches!(

@@ -17,6 +17,8 @@ pub struct Dock {
     /// Not kept across launches: an expanded dock covers the board, so each launch opens on it.
     #[serde(skip)]
     pub expanded: BTreeSet<String>,
+    #[serde(skip)]
+    pub emptied: BTreeSet<String>,
     pub width: f32,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub collapsed_sections: BTreeSet<String>,
@@ -26,6 +28,7 @@ impl Default for Dock {
     fn default() -> Self {
         Self {
             expanded: BTreeSet::new(),
+            emptied: BTreeSet::new(),
             width: WIDTH_DEFAULT,
             collapsed_sections: BTreeSet::new(),
         }
@@ -51,6 +54,13 @@ impl Dock {
             self.expanded.insert(project.to_string());
         } else {
             self.expanded.remove(project);
+        }
+    }
+
+    pub fn set_emptied(&mut self, project: &str, emptied: bool) -> bool {
+        match emptied {
+            true => self.emptied.insert(project.to_string()),
+            false => self.emptied.remove(project),
         }
     }
 

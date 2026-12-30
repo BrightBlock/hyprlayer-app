@@ -346,15 +346,16 @@
         {
           "evidence": {
             "bound": true,
-            "gotDoc": [
-              true
+            "got": [
+              "E2E_DOCK_DOC one\n- two E2E_MORE\n\nRelevant documents:\n- $SANDBOX/home/code/shop/thoughts/shared/handoffs/$LEAD_EIGHT.md"
             ],
-            "moved": true,
             "opened": true,
             "promised": true,
+            "shown": "E2E_DOCK_DOC one\n- two",
+            "staysOpen": true,
             "wrote": true
           },
-          "guard": "the ask bar shows the doc with the draft, and the next Lead gets both",
+          "guard": "the dock stays open with the draft and the doc, and the next Lead gets exactly both",
           "ok": true
         }
       ],

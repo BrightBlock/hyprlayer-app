@@ -34,11 +34,6 @@ impl Draft {
     fn paths(&self) -> Vec<String> {
         self.files.iter().map(|f| f.path.clone()).collect()
     }
-
-    pub fn into_text(self) -> String {
-        let paths = self.paths();
-        hyprlayer_core::pipeline::append_docs(self.text, &paths)
-    }
 }
 
 #[derive(Clone)]
@@ -489,7 +484,7 @@ impl Composer {
             .filter(|a| a.draft == self.draft(cx))
     }
 
-    pub fn take_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Draft {
+    fn take_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Draft {
         let draft = self.draft(cx);
         self.attachments.clear();
         self.set_text("", 0, window, cx);
