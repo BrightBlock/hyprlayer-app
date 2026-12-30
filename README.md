@@ -137,10 +137,11 @@ sudo zypper install ./hyprlayer-desktop-<version>.x86_64.rpm   # openSUSE
 The Linux packages need a recent glibc: Ubuntu 24.04, Debian 13, Fedora 40, or
 newer.
 
-### The CLI (optional)
+### The CLI
 
-Install the [hyprlayer CLI](https://hyprlayer.dev/cli/getting-started/installation)
-if you want the same workflow's slash commands in your terminal.
+The app needs the [hyprlayer CLI](https://hyprlayer.dev/cli/getting-started/installation)
+and installs it for you during setup. It also gives you the same workflow's slash
+commands in your terminal. To install it yourself:
 
 ```sh
 brew install brightblock/tap/hyprlayer   # macOS
