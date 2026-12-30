@@ -499,7 +499,7 @@ PASS PtyResume.NoResumeWhenArchived
 PASS PtyResume.NoResumeOfIdle
 PASS PtyResume.NoResumeOverHeld
 PASS PtyResume.ExitedStaysDown
-FAIL PtyResume.NothingHangs  # real, open: a desktop relaunch holds the workstream's lock and waits for the terminal's; a resume holds the terminal's and waits for the workstream's
+PASS PtyResume.NothingHangs
 PASS PtyResume-nowait.TypeOK
 PASS PtyResume-nowait.NoDoubleResume
 PASS PtyResume-nowait.ResumeBounded
@@ -507,23 +507,23 @@ PASS PtyResume-nowait.NoResumeWhenArchived
 PASS PtyResume-nowait.NoResumeOfIdle
 FAIL PtyResume-nowait.NoResumeOverHeld  # the launch before let_go: a Restart's resume meets "open in another app"
 PASS PtyResume-nowait.ExitedStaysDown
-FAIL PtyResume-nowait.NothingHangs  # as in PtyResume
+PASS PtyResume-nowait.NothingHangs
 PASS PtyResume-rolledback.TypeOK
-FAIL PtyResume-rolledback.NoDoubleResume  # real, open: a resume past its row check waits out an archive that drops the row and rolls back, and launches beside the desktop's new agent
+PASS PtyResume-rolledback.NoDoubleResume
 PASS PtyResume-rolledback.ResumeBounded
 PASS PtyResume-rolledback.NoResumeWhenArchived
-FAIL PtyResume-rolledback.NoResumeOfIdle  # the same: it nudges by the row it read before the archive
+PASS PtyResume-rolledback.NoResumeOfIdle
 PASS PtyResume-rolledback.NoResumeOverHeld
-FAIL PtyResume-rolledback.ExitedStaysDown  # the same: the desktop's new agent exited meanwhile
-FAIL PtyResume-rolledback.NothingHangs  # as in PtyResume
-PASS PtyResume-fixed.TypeOK
-PASS PtyResume-fixed.NoDoubleResume
-PASS PtyResume-fixed.ResumeBounded
-PASS PtyResume-fixed.NoResumeWhenArchived
-PASS PtyResume-fixed.NoResumeOfIdle
-PASS PtyResume-fixed.NoResumeOverHeld
-PASS PtyResume-fixed.ExitedStaysDown
-PASS PtyResume-fixed.NothingHangs
+PASS PtyResume-rolledback.ExitedStaysDown
+PASS PtyResume-rolledback.NothingHangs
+PASS PtyResume-crossed.TypeOK
+FAIL PtyResume-crossed.NoDoubleResume  # the locks before #740 and #741: a resume past its row check waits out an archive that drops the row and rolls back, and launches beside the desktop's new agent
+PASS PtyResume-crossed.ResumeBounded
+PASS PtyResume-crossed.NoResumeWhenArchived
+FAIL PtyResume-crossed.NoResumeOfIdle  # the same: it nudges by the row it read before the archive
+PASS PtyResume-crossed.NoResumeOverHeld
+FAIL PtyResume-crossed.ExitedStaysDown  # the same: the desktop's new agent exited meanwhile
+FAIL PtyResume-crossed.NothingHangs  # a desktop relaunch holds the workstream's lock and waits for the terminal's; a resume holds the terminal's and waits for the workstream's
 PASS SessionSync.TypeOK
 PASS SessionSync.NoSkippedSeq
 PASS SessionSync.ClientsConverge

@@ -118,7 +118,7 @@ impl Onboarding {
                 ))
                 .child(tracked(
                     "setup-next",
-                    cta("setup-next", can_next, t)
+                    cta("setup-next", can_next, cx)
                         .when(can_next, |el| {
                             el.on_click(cx.listener(|this, _, window, cx| this.next(window, cx)))
                         })
@@ -223,6 +223,8 @@ impl Onboarding {
                 .child(spinner(t))
                 .child("Installing…")
                 .into_any_element()
+        } else if self.clis.methods_loading {
+            div().into_any_element()
         } else if has_installer {
             let id = format!("setup-lead-install:{}", harness.as_str());
             tracked(

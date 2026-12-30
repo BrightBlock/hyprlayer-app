@@ -598,7 +598,7 @@ impl Lead {
                         button(
                             "settings:agent-control:rules:draft:add",
                             "Add",
-                            Variant::Primary,
+                            Variant::Accent,
                             Ground::Panel,
                             cx,
                         )

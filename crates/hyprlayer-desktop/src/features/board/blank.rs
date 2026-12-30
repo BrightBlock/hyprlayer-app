@@ -1,12 +1,11 @@
-//! `NoWorktreeBlank` on `BlankState` and `BlankArt`: the board of a project with no workstream.
-
 use gpui::{
     AnyElement, App, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
     Window, div,
 };
 use hyprlayer_models::ProjectSource;
-use hyprlayer_ui::art::{self, blank_art};
+use hyprlayer_ui::blank::{self, Blank as Page};
+use hyprlayer_ui::button;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Tokens, tokens};
@@ -77,6 +76,7 @@ fn cta(id: &'static str, label: &'static str, lead: Option<Key>) -> Stateful<Div
             .rounded(zpx(3.0))
             .border_1()
             .cursor_pointer()
+            .tab_index(0)
             .typed(Type::Body)
             .font_weight(FontWeight::SEMIBOLD)
             .children(lead.map(|k| icon(k, Size::Sm)))
@@ -150,7 +150,6 @@ impl BoardView {
                     .mt(zpx(26.0))
                     .flex()
                     .items_center()
-                    .justify_center()
                     .typed(Type::Ui)
                     .text_color(t.ink_dim)
                     .children(chord.clone().map(|c| kbd(c, t)))
@@ -159,15 +158,15 @@ impl BoardView {
         });
         let lead = (!blank.folder).then_some(Key::Branch);
         let nav_new = self.nav.clone();
-        let new = cta("board-blank-new", blank.action(), lead)
-            .px(zpx(16.0))
-            .border_color(t.accent)
-            .bg(t.accent)
-            .text_color(t.accent_ink)
-            .hover(move |s| s.bg(t.accent_hover))
-            .on_click(move |_, window, cx| {
-                let _ = nav_new.update(cx, |n, cx| n.new_workstream(window, cx));
-            });
+        let new = tracked(
+            "board-blank-new",
+            button::cta("board-blank-new", true, cx)
+                .children(lead.map(|k| icon(k, Size::Sm)))
+                .child(blank.action())
+                .on_click(move |_, window, cx| {
+                    let _ = nav_new.update(cx, |n, cx| n.new_workstream(window, cx));
+                }),
+        );
         let nav_restore = self.nav.clone();
         let restore = (blank.archived > 0).then(|| {
             cta("board-blank-restore", "Restore an archived one", None)
@@ -175,6 +174,7 @@ impl BoardView {
                 .border_color(t.edge)
                 .bg(t.panel.opacity(0.7))
                 .text_color(t.ink_2)
+                .focus_visible(move |s| s.bg(t.edge.opacity(0.6)))
                 .hover(move |s| s.bg(t.edge.opacity(0.6)))
                 .on_click(move |_, window, cx| {
                     let _ = nav_restore.update(cx, |n, cx| n.open_archive(window, cx));
@@ -183,59 +183,44 @@ impl BoardView {
         let [first, second] = blank.title();
         tracked(
             "board-blank",
-            div()
-                .relative()
-                .size_full()
-                .flex()
-                .items_center()
-                .overflow_hidden()
-                .bg(t.surface)
-                .child(blank_art("board-blank-art", art::SESSION, t))
-                .child(
-                    div()
-                        .relative()
-                        .mx_auto()
-                        .max_w(zpx(680.0))
-                        .px(zpx(40.0))
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .text_center()
-                        .child(tracked(
-                            "board-blank-title",
-                            div()
-                                .relative()
-                                .w_full()
-                                .mb(zpx(18.0))
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .typed(Type::Display)
-                                .text_color(t.ink)
-                                .child(first)
-                                .child(second),
-                        ))
-                        .child(tracked(
-                            "board-blank-lede",
-                            div()
-                                .relative()
-                                .mb(zpx(30.0))
-                                .max_w(zpx(520.0))
-                                .typed(Type::BodyLg)
-                                .text_color(t.ink_dim)
-                                .child(blank.lede()),
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .gap(zpx(10.0))
-                                .child(new)
-                                .children(restore),
-                        )
-                        .children(hint),
-                ),
+            div().relative().size_full().child(Page::new(
+                "board-blank-page",
+                blank::STATION,
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(tracked(
+                        "board-blank-title",
+                        div()
+                            .relative()
+                            .mb(zpx(18.0))
+                            .flex()
+                            .flex_col()
+                            .typed(Type::Display)
+                            .text_color(t.ink)
+                            .child(first)
+                            .child(second),
+                    ))
+                    .child(tracked(
+                        "board-blank-lede",
+                        div()
+                            .relative()
+                            .mb(zpx(30.0))
+                            .typed(Type::BodyLg)
+                            .text_color(t.ink_dim)
+                            .child(blank.lede()),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(zpx(10.0))
+                            .child(new)
+                            .children(restore),
+                    )
+                    .children(hint),
+            )),
         )
         .into_any_element()
     }

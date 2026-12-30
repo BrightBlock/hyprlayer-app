@@ -907,7 +907,14 @@ impl LibraryPage {
 
     /// Unscoped, so an empty project keeps the nav and its scope picker.
     pub fn blank(&self, cx: &App) -> bool {
-        !self.configured(cx) || self.totals.read(cx).last().is_some_and(|c| c.total == 0)
+        let empty = match self.totals.read(cx).last() {
+            Some(count) => count.total == 0,
+            None => self
+                .nav
+                .upgrade()
+                .is_some_and(|n| n.read(cx).dashboard.read(cx).has_no_docs(cx)),
+        };
+        !self.configured(cx) || empty
     }
 
     /// `resolveSyncProjectPath`: where the blank state's prompts start a workstream.

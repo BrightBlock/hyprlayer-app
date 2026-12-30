@@ -225,7 +225,7 @@ impl Keyboard {
                         })
                         .child(tracked(
                             key("save"),
-                            button(key("save"), "Save", Variant::Primary, Ground::Panel, cx)
+                            button(key("save"), "Save", Variant::Accent, Ground::Panel, cx)
                                 .h(zpx(32.0))
                                 .typed(Type::Body)
                                 .font_weight(gpui::FontWeight::MEDIUM)

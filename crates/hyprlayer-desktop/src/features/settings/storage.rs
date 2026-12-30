@@ -433,7 +433,7 @@ impl Storage {
                     .text_color(t.warn_ink)
                     .child(RESTART_NOTE),
             )
-            .child(ui::primary(
+            .child(hyprlayer_ui::button::square_primary_button(
                 "settings:storage:restart",
                 "Restart server",
                 false,

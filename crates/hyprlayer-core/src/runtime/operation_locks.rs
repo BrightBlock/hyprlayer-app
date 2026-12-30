@@ -4,6 +4,10 @@ use std::sync::{Arc, Mutex as StdMutex, Weak};
 
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
+use crate::store::Workstream;
+
+pub(crate) type HeldWorkstream = (Workstream, OwnedMutexGuard<()>);
+
 /// Per-key async mutexes for workstream lifecycle transactions, keyed by
 /// project path and by workstream id. Entries are held only by `Weak`
 /// references between checkouts, so a project or workstream that stops being
@@ -16,6 +20,9 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 /// is enforced in one place rather than re-derived at each call site.
 #[derive(Default)]
 pub(crate) struct WorkstreamLocks {
+    // WHY: a resume holds its terminal's lock while it waits for the workstream's, so the terminal's
+    // always comes first: waiting for it with a project's or workstream's lock held can hang both.
+    terminals: StdMutex<HashMap<String, Weak<AsyncMutex<()>>>>,
     projects: StdMutex<HashMap<String, Weak<AsyncMutex<()>>>>,
     workstreams: StdMutex<HashMap<String, Weak<AsyncMutex<()>>>>,
 }
@@ -64,9 +71,28 @@ pub(crate) struct WorkstreamLockGuard {
     _workstream: Option<OwnedMutexGuard<()>>,
 }
 
+// WHY: not reentrant, so whatever needs it held takes this instead of locking again.
+pub(crate) struct TerminalLock {
+    terminal_id: String,
+    _held: OwnedMutexGuard<()>,
+}
+
+impl TerminalLock {
+    pub(crate) fn terminal_id(&self) -> &str {
+        &self.terminal_id
+    }
+}
+
 impl WorkstreamLocks {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) async fn lock_terminal(&self, terminal_id: &str) -> TerminalLock {
+        TerminalLock {
+            terminal_id: terminal_id.to_string(),
+            _held: checkout(&self.terminals, terminal_id).lock_owned().await,
+        }
     }
 
     /// Locks only the project key. Used for the one-active-in-place guard,

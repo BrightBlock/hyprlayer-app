@@ -506,6 +506,7 @@ const MIGRATIONS: &[&str] = &[
         asked_at   REAL NOT NULL
     );
     ",
+    "ALTER TABLE sessions ADD COLUMN lead_waits INTEGER NOT NULL DEFAULT 0;",
 ];
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {

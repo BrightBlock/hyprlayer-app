@@ -6,13 +6,13 @@ use gpui::{
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task as GpuiTask, Window,
     div,
 };
+use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{Disableable as _, Sizable as _};
 use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_core::models::TurnKind;
-use hyprlayer_ui::button::primary as primary_button;
+use hyprlayer_ui::button::{Look, Scale, web_button_state};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size, icon, spinner, work_pulse};
 use hyprlayer_ui::popover::{popover, trigger as menu_tile};
@@ -410,31 +410,51 @@ impl Composer {
     pub(super) fn notice_view(
         &self,
         notice: &Notice,
-        window: &Window,
+        _window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let t = tokens(cx);
-        let arrow = icon(Key::ArrowDown, Size::Xs).for_control(Size::Sm, window);
         let model = self.session.clone();
-        let pull = move |label: &str, primary: bool, disabled: bool, cx: &App| {
-            let model = model.clone();
-            let b = Button::new("composer:pull")
-                .relative()
-                .when(primary, |b| b.icon(arrow.clone()))
-                .label(label.to_string())
-                .small()
-                .on_click(move |_, _, cx| {
-                    if let Some(model) = &model {
-                        model.update(cx, |m, cx| m.pull_now(cx));
-                    }
+        let pull =
+            move |label: &str, primary: bool, disabled: bool, cx: &App| -> gpui::AnyElement {
+                let model = model.clone();
+                let b = if primary {
+                    hyprlayer_ui::button::sm(hyprlayer_ui::button::with_icon(
+                        "composer:pull",
+                        Key::ArrowDown,
+                        label.to_string(),
+                        hyprlayer_ui::button::Variant::Ghost,
+                        hyprlayer_ui::theme::Ground::Panel,
+                        cx,
+                    ))
+                    .when(disabled, |b| b.inert(true, cx))
+                    .when(!disabled, |b| {
+                        b.on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                            window.prevent_default()
+                        })
+                    })
+                } else {
+                    web_button_state(
+                        "composer:pull",
+                        label.to_string(),
+                        Look::Ghost,
+                        Scale::Sm,
+                        false,
+                        disabled,
+                        cx,
+                    )
+                }
+                .when(!disabled, |b| {
+                    b.tab_index(0)
+                        .focus_visible(move |s| s.bg(t.edge.opacity(0.6)))
+                        .on_click(move |_, _, cx| {
+                            if let Some(model) = &model {
+                                model.update(cx, |m, cx| m.pull_now(cx));
+                            }
+                        })
                 });
-            let b = if primary {
-                primary_button(b, disabled, cx)
-            } else {
-                b.disabled(disabled)
+                tracked("composer:pull", b).into_any_element()
             };
-            tracked("composer:pull", b)
-        };
         let line = || {
             div()
                 .mb(zpx(8.))

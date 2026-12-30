@@ -34,6 +34,7 @@ use super::agent_control::pty_agents::{
 use super::agent_control::{
     AgentControlEndpoint, AgentIdentity, antigravity, inject, resume, spawn,
 };
+use super::operation_locks::{HeldWorkstream, TerminalLock};
 use super::sessions::lead_codex_home::{ActiveSignIn, LeadCodexHomes};
 
 type CodexGateCell = tokio::sync::OnceCell<CodexGate>;
@@ -142,7 +143,12 @@ pub struct LaunchAgentRequest {
     pub rows: u16,
     pub lineage: Option<PtyLineage>,
     /// A stored agent to resume in place, under its own terminal id.
-    pub resume_of: Option<PtyAgentRow>,
+    pub resume_of: Option<ResumeInPlace>,
+}
+
+pub struct ResumeInPlace {
+    pub(crate) row: PtyAgentRow,
+    pub(crate) held: HeldWorkstream,
 }
 
 /// The restart nudge a desktop's resuming launch takes over from a stopped agent it replaced.
@@ -338,16 +344,17 @@ impl TerminalService<'_> {
 
     pub async fn close(&self, req: CloseTerminalRequest) -> Result<()> {
         ensure_running(self.runtime)?;
-        let _resume = self
+        let terminal = self
             .runtime
-            .pty_resume_locks
-            .acquire(&req.terminal_id)
+            .workstream_locks
+            .lock_terminal(&req.terminal_id)
             .await;
-        self.end_agent(&req.terminal_id, Ended::Closed).await
+        self.end_agent(&terminal, Ended::Closed).await
     }
 
     /// Kills it and drops its row, so no server resumes it; the caller holds its resume lock.
-    async fn end_agent(&self, terminal_id: &str, why: Ended) -> Result<()> {
+    async fn end_agent(&self, terminal: &TerminalLock, why: Ended) -> Result<()> {
+        let terminal_id = terminal.terminal_id();
         if let Some(s) = self.runtime.terminals.remove(terminal_id).await {
             s.kill();
         }
@@ -382,34 +389,68 @@ impl TerminalService<'_> {
 
     /// A launch resuming a conversation a stored agent holds replaces that agent, so two never
     /// share it; returns its row and any restart nudge it still owed.
-    async fn supersede(
-        &self,
-        ws: &Workstream,
-        engine_id: &str,
-        session_id: &str,
-    ) -> Result<Option<Superseded>> {
-        let db = self.runtime.db.clone();
-        let (ws_id, engine, sid) = (ws.id.clone(), engine_id.to_string(), session_id.to_string());
-        let Some(row) = blocking(move || db.pty_agent_holding(&ws_id, &engine, &sid)).await? else {
-            return Ok(None);
-        };
-        let _resume = self
-            .runtime
-            .pty_resume_locks
-            .acquire(&row.terminal_id)
-            .await;
+    async fn supersede(&self, terminal: TerminalLock, row: PtyAgentRow) -> Result<Superseded> {
         let live = self.runtime.pty_agents.snapshot(&row.terminal_id).is_some();
         tracing::info!(
             "terminal {}: replaced by a new launch resuming its conversation",
             row.terminal_id
         );
-        self.end_agent(&row.terminal_id, Ended::Superseded).await?;
+        self.end_agent(&terminal, Ended::Superseded).await?;
         let owed = row.needs_restart_resume() && (!live || row.resumes > 0);
         let nudge = owed.then(|| match row.working {
             true => SupersededNudge::MidTurn,
             false => SupersededNudge::Background(row.pending_tasks.clone()),
         });
-        Ok(Some(Superseded { row, nudge }))
+        Ok(Superseded { row, nudge })
+    }
+
+    async fn conversation_holder(&self, req: &LaunchAgentRequest) -> Result<Option<PtyAgentRow>> {
+        let Some(sid) = req
+            .session
+            .session_id
+            .clone()
+            .filter(|_| req.session.resume)
+        else {
+            return Ok(None);
+        };
+        let (agents, db) = (self.runtime.pty_agents.clone(), self.runtime.db.clone());
+        let (ws, engine) = (req.workstream_id.clone(), req.engine_id.clone());
+        blocking(move || {
+            agents.flush_store();
+            db.pty_agent_holding(&ws, &engine, &sid)
+        })
+        .await
+    }
+
+    async fn hold_for_launch(
+        &self,
+        req: &LaunchAgentRequest,
+    ) -> Result<(HeldWorkstream, Option<(TerminalLock, PtyAgentRow)>)> {
+        let mut holder = self.conversation_holder(req).await?;
+        loop {
+            let terminal = match &holder {
+                Some(row) => Some(
+                    self.runtime
+                        .workstream_locks
+                        .lock_terminal(&row.terminal_id)
+                        .await,
+                ),
+                None => None,
+            };
+            let held = self
+                .runtime
+                .workstreams()
+                .hold_unarchived(&req.workstream_id)
+                .await?;
+            holder = self.conversation_holder(req).await?;
+            let Some(row) = &holder else {
+                return Ok((held, None));
+            };
+            // WHY: another launch took the conversation meanwhile, and its terminal's lock comes first too.
+            if let Some(terminal) = terminal.filter(|t| t.terminal_id() == row.terminal_id) {
+                return Ok((held, Some((terminal, row.clone()))));
+            }
+        }
     }
 
     pub async fn open_cli(&self, req: OpenCliTerminalRequest) -> Result<TerminalAttachment> {
@@ -575,14 +616,16 @@ impl TerminalService<'_> {
     /// that can runs its TUI over an app-server of its own, which carries the hooks and MCP instead.
     pub async fn launch_agent(
         &self,
-        req: LaunchAgentRequest,
+        mut req: LaunchAgentRequest,
     ) -> Result<(TerminalAttachment, PtyLaunched)> {
         ensure_running(self.runtime)?;
-        let (ws, _held) = self
-            .runtime
-            .workstreams()
-            .hold_unarchived(&req.workstream_id)
-            .await?;
+        let (resume_of, (ws, _held), holder) = match req.resume_of.take() {
+            Some(ResumeInPlace { row, held }) => (Some(row), held, None),
+            None => {
+                let (held, holder) = self.hold_for_launch(&req).await?;
+                (None, held, holder)
+            }
+        };
         self.runtime
             .skills()
             .repair_links(Path::new(&ws.worktree_path))
@@ -593,12 +636,9 @@ impl TerminalService<'_> {
             return Err(CoreError::TerminalCommandEmpty);
         }
         engine.command = self.runnable(engine.command).await;
-        let resume_of = req.resume_of;
-        let superseded = match req.session.session_id.as_deref() {
-            Some(sid) if req.session.resume && resume_of.is_none() => {
-                self.supersede(&ws, &engine.id, sid).await?
-            }
-            _ => None,
+        let superseded = match holder {
+            Some((terminal, row)) => Some(self.supersede(terminal, row).await?),
+            None => None,
         };
         let (superseded_nudge, superseded) =
             superseded.map_or((None, None), |s| (s.nudge, Some(s.row)));

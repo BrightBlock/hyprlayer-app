@@ -145,10 +145,10 @@ names, so each rule is checked per provider.
   person's Restart (`AgentControlService::restart_pty_agent`, whose
   `end_running` kills a running agent and waits out its exit watcher before
   the relaunch takes the same id). Each resume
-  goes through `resume_pty`, which takes the terminal's lock in
-  `pty_resume_locks`, re-checks the row and liveness, and launches while still
-  holding it. `launch_agent`'s `hold_unarchived` refuses an archived
-  workstream. The agent's own turns and background tasks move `working`,
+  goes through `resume_pty`, which takes the terminal's lock
+  (`WorkstreamLocks::lock_terminal`), re-checks the row and liveness, and launches while still
+  holding it. `hold_unarchived` then takes the workstream's lock and refuses an archived
+  workstream, and the row is read once more under both. The agent's own turns and background tasks move `working`,
   `pending_tasks` and `resumes` as `pty_agents::next_saved` writes them: a
   turn's end zeroes `resumes` only once no task is pending, and a restart
   resumes an agent that was mid-turn or waiting on background work
@@ -163,7 +163,8 @@ names, so each rule is checked per provider.
   takes, the terminal's and the workstream's, and an archive that ends the agents under the
   second. `PtyResume-nowait` (`Design::LaunchesOverAnEndedProcess`) is the design before that wait, and breaks
   `NoResumeOverHeld`. In `-rolledback` an archive can fail after it dropped the rows.
-  `-fixed` has the same archive, with findings 51 and 52 fixed, and passes every rule.
+  `-crossed` (`Design::CrossesItsLocksAndTrustsItsFirstRead`) has the same archive and the design before
+  findings 51 and 52 were fixed, and breaks four rules.
 - `session_sync.rs` covers one desktop following one session's log: the actor
   storing events under consecutive seqs, `LiveAttachment::deliver` and its
   `Lagged` slot, `forward_session`'s re-attach, and the desktop's
@@ -514,7 +515,7 @@ States of each config:
 | `OpenCodeTurns` | 19,452,553, `-command` 2,099,334, `-commandmoved` 7,318,151, `-death` 1,122,043, `-gap` 541,623, `-moved` 4,049,225, `-now` 2,226,374, `-nowgap` 476,780, `-stop` 699,346, `-takeback` 796,837, `-takecommand` 1,030,478, `-three` 1,905,908, `-twogaps` 626,324 |
 | `AgyTurns` | 5,468,411, `-stops` 5,502,226, `-steered` 232,197, `-twice` 122,630, `-agents` 183,267, `-nosender` 30,938, `-late` 429,485 |
 | `RestartWake` | 1,010 |
-| `PtyResume` | 1,175,405, `-nowait` 3,048,728, `-rolledback` 2,621,124, `-fixed` 1,702,644 |
+| `PtyResume` | 1,327,877, `-nowait` 3,426,326, `-rolledback` 1,702,644, `-crossed` 2,621,124 |
 | `SessionSync` | 3,926,831, `-restart` 6,783,584 |
 | `LeadNotices` | 487,668 |
 | `StartCrashes` | 227, `-main` 506 |
@@ -810,7 +811,7 @@ which changes nothing, so it is no step.
 
 ## Known findings (the baseline in `expected.txt`)
 
-Six are open: 50, by design, and 51 to 55. The rest are fixed.
+Four are open: 50, by design, and 53 to 55. The rest are fixed.
 
 Findings 1 to 5 and 17 are claude's (`SessionTurns`) and the shared models'; 6 to
 11, 19 and 33 are codex's; 21 to 30 and 36 are OpenCode 2's; 51 and 52 are the PTY agents'; 53 is antigravity's; 54 and 55 are the desktop's (`KeptSends`). Each path was walked step by step against the
@@ -1438,19 +1439,21 @@ When one of these is fixed in the code, change the model to match, run
     you resume. The chat shows a message that the agent never read. The same code serves every
     harness. Model only.
 
-51. **Open (found by the model, read in the code): `PtyResume.NothingHangs`: a launch and a resume wait for each other's lock.**
-    A desktop that relaunches a terminal agent's conversation takes the workstream's lock
-    (`launch_agent`, terminals.rs:584), then the terminal's (`supersede`, terminals.rs:398).
-    `resume_pty` and `restart_pty_agent` (agent_control/resume.rs:167, 191) take the terminal's, then the
-    workstream's, as `relaunch` calls `launch_agent`. Neither wait has a timeout. When they cross, both hang
-    until the server restarts, and so does everything else that needs that workstream, its archive included.
-    `PtyResume-fixed` takes the terminal's lock first everywhere. Model only.
+51. **Fixed (reproduced by `restart_crosses_a_relaunch`): `PtyResume.NothingHangs`: a launch and a resume waited for each other's lock.**
+    A desktop that relaunched a terminal agent's conversation took the workstream's lock
+    (`launch_agent`), then the terminal's (`supersede`). `resume_pty` and `restart_pty_agent` took the terminal's,
+    then the workstream's. When they crossed, both hung until the server restarted, and so did everything else that
+    needed that workstream, its archive included. Now the terminal's comes first everywhere:
+    `hold_for_launch` (terminals.rs) finds the conversation's row, takes its terminal's lock, then the workstream's,
+    and reads the row again. If another terminal holds the conversation by then, it lets both go and starts over.
+    `PtyResume-crossed` keeps the old order.
 
-52. **Open (found by the model, read in the code): `PtyResume-rolledback.NoDoubleResume`, `NoResumeOfIdle`, `ExitedStaysDown`: a resume goes by a row that is gone.**
-    `resume_pty` reads the agent's row before it waits for the workstream's lock, and never again. An archive that
-    holds that lock can drop the row and then fail and roll back. A desktop starts a new agent on the
-    conversation, and the resume starts a second one beside it, or nudges or brings back an agent that was idle or
-    had exited. `PtyResume-fixed` refuses a resume whose row went while it waited. Model only.
+52. **Fixed (reproduced by `restart_after_a_failed_archive`): `PtyResume-rolledback.NoDoubleResume`, `NoResumeOfIdle`, `ExitedStaysDown`: a resume went by a row that was gone.**
+    `resume_pty` read the agent's row before it waited for the workstream's lock, and never again. An archive that
+    held that lock could drop the row and then fail and roll back. A desktop started a new agent on the
+    conversation, and the resume started a second one beside it, or nudged or brought back an agent that was idle or
+    had exited. Now `relaunch` (agent_control/resume.rs) takes the workstream's lock itself, reads the row
+    again under both and refuses when it is gone. `PtyResume-crossed` keeps the old read.
 
 53. **Open (found by the model, read in the code): `AgyTurns-late.StoppedStaysStopped`: a relaunch forgets a Stop stored just before it.**
     A Stop is stored while an earlier relaunch's `Relaunched` still waits in the actor's queue, so its
@@ -1761,11 +1764,12 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 | `Restart` | `server_stopping` keeps the row; every process and caller dies with the server. The next server's `prune_app_servers` reaps leftover app-servers and, when it waits, sees them exit before it resumes anything |
 | `PassCheck` | `resume_after_restart` reads the rows, then `restart_skip`, before the lock. An archived row is forgotten, an idle one comes back as `ResumeCause::Reopen`, one past the bound is reported and settled (`not_resumed` clears `working` and its tasks) |
 | `PassLock`, `PassRecheck` | `resume_pty` under the terminal's lock: live, a closed tab's row gone, or skipped again. `Skip::Exited` leaves down a row that was brought back after `PassCheck` and exited again |
-| `PassHold`, `MsgHold`, `DeskHold`, `UserHold` | `hold_unarchived` at the top of `launch_agent` (`terminals.rs:584`): takes the workstream's lock, refuses an archived one, and keeps the lock through the spawn |
+| `PassHold`, `MsgHold`, `UserHold` | `relaunch` with the terminal's lock held: `hold_unarchived` takes the workstream's lock and refuses an archived one, then `row` reads the row again and a gone one is refused. The CLIs' folders (`resumable`, `resolved_last_reply`) are read before that lock, and a row that names another conversation by then lets it go and reads them again. `launch_agent` gets the lock in `ResumeInPlace` and keeps it through the spawn |
+| `DeskLock`, `DeskHold` | `hold_for_launch`, at the top of `launch_agent`: the lock of the terminal whose row holds the conversation, if any, then `hold_unarchived`, then the row again. A row on another terminal by then sends it back to `DeskWant` |
 | `PassLaunch` | `relaunch`: for a restart `record_pty_resume`, `launch_agent`, then the nudge. A reopen records no resume and sends no first turn |
 | `MsgWant` to `MsgLaunch` | `send_pty_message` to an exited agent: `stored()` finds the row, marked exited or not. Under the lock, a live one gets the message as any live agent does (`Resumed::Live`); a gone or archived one is refused |
-| `DeskWant` to `DeskLaunch` | a desktop's launch with resume and this conversation's id (a reload whose attach failed). `supersede` ends the holder and deletes its row under the lock; a nudge it still owed moves on (`SupersededNudge`), mid-turn or for its background tasks. The launch itself runs after the lock is let go |
-| `UserWant` to `UserLaunch` | `restart_pty_agent`. Refused with no row (a closed tab, an unhooked agent) or in an archived workstream. `end_running` kills and waits for the exit watcher's release; a codex's app-server is only stopped there and may outlive it. The relaunch uses the row read before the kill |
+| `DeskWant` to `DeskLaunch` | a desktop's launch with resume and this conversation's id (a reload whose attach failed). `supersede` ends the holder and deletes its row under both locks; a nudge it still owed moves on (`SupersededNudge`), mid-turn or for its background tasks. The launch itself runs after the terminal's lock is let go |
+| `UserWant` to `UserLaunch` | `restart_pty_agent`. Refused with no row (a closed tab, an unhooked agent) or in an archived workstream. `end_running` kills and waits for the exit watcher's release; a codex's app-server is only stopped there and may outlive it. The relaunch uses the row read again under both locks |
 | `Close` | `close` (a closed tab, `kill_agent`): `end_agent` kills, releases and forgets on one store queue, under the lock |
 | `ArchiveHold` | `archive_inner` takes the project's and the workstream's locks (`lock_pair`) and keeps them to the end |
 | `ArchiveStops` | `stop_for_archive`, then `drop_stored_agents`. `drops_the_row: false` is the failed delete that only warns: the rows stay, a killed one marked exited |
@@ -2126,7 +2130,9 @@ attachment together).
   as the rewind is asked (`KeptSends`), an older server going on with a chat whose rewind it does not know was
   asked for (its turns stay), and a rewind of a claude that has started but logged no `Init` yet.
 - `PtyResume`: three restart resumes, five server restarts and three acts (messages, desktop launches, Restarts and
-  closes); an archive fails after it dropped the rows only in `-rolledback` and `-fixed`.
+  closes); an archive fails after it dropped the rows only in `-rolledback` and `-crossed`. One desktop:
+  two that relaunch one conversation at once are `restart_crosses_a_relaunch`'s. Left out: the spawner's slot (`admit_child`),
+  which a resume takes between the two locks, so whatever holds it must not wait for a terminal's lock.
 - `HeldReads`: one message and one report, four launches, and one each of an exit, a relaunch, a person's Stop, a kill and a server
   stop. `FailedStart`: three stops of the server and two Retries. `StartCrashes`: a crash limit of three, eight launches
   and two Retries. `StopMark`: three messages, two stops, two turn ends and one restart. `LeadNotices`: three tries. `OldHarness`: four launches.
@@ -2332,6 +2338,10 @@ wrong: fix the action, re-run, and say what you changed.
      before #541, whose `restart_skip` read no `exited` flag): the pass reads
      the row, a spawner's message resumes it, it exits on its own, and the
      pass relaunches it.
+   - `PtyResume-rolledback.NothingHangs`: `takes_the_terminal_first` answers no (`launch_agent`
+     before finding 51's fix). It fails nothing else, with and without `--every-value`.
+   - `PtyResume-rolledback.NoDoubleResume`, `NoResumeOfIdle` and `ExitedStaysDown`: `hold_for_the_row`
+     never refuses (`relaunch` before finding 52's fix). It fails these three, with and without `--every-value`.
    - `PtyResume.NoDoubleResume`: `PassRecheck` drops `processes == 0` for a reopen
      (`resume_pty` without its `Resumed::Live` check): a person's Restart
      relaunches the idle agent while the pass waits on the lock, and the

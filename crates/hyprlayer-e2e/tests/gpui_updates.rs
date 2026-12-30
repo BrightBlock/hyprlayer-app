@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hyprlayer_client::update::{self, InstallSource, ReleaseChannel, UpdateConfig};
+use hyprlayer_client::update::{
+    self, Action, InstallSource, Manifest, ReleaseChannel, RpmManager, UpdateConfig,
+};
 use hyprlayer_desktop::config::Config;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{Shell, page, painted};
@@ -303,6 +305,60 @@ fn gpui_updates() {
             && painted(&d, "settings:updates:command:copy")
             && !painted(&d, "settings:updates:install"),
         json!({ "action": updates(&d)["offer"]["action"] }),
+    );
+    shell.quit();
+
+    j.step("an RPM install picks zypper on openSUSE and keeps dnf elsewhere");
+    let zypper = RpmManager::from_os_release("ID=\"opensuse-leap\"\nID_LIKE=\"suse opensuse\"\n");
+    let rpm = installed(&base, InstallSource::Rpm);
+    let mut shell = Shell::open_as(&io, &sandbox, "opensuse", |c| {
+        update::channel::save(&c.paths.config, ReleaseChannel::Rc).expect("save the channel");
+        let mut c = rpm(c);
+        c.updates.rpm_manager = zypper;
+        c
+    });
+    let (offered, _) = shell.wait(SETTLE, |d| {
+        checked(d, "rc") && !updates(d)["offer"].is_null()
+    });
+    let opened = open_settings(&mut shell);
+    let copied = shell.click("settings:updates:command:copy");
+    let d = shell.dump();
+    let rpm_url = format!("{base}assets/hyprlayer-desktop-0.10.0-rc.2.x86_64.rpm");
+    let zypper_line = format!("sudo zypper install --allow-unsigned-rpm {rpm_url}");
+    let dnf_line = format!("sudo dnf upgrade {rpm_url}");
+    let rc_manifest = Manifest::parse(manifest(&base, "0.10.0-rc.2").as_bytes()).expect("manifest");
+    let fedora_action = update::offer(
+        ReleaseChannel::Rc,
+        &RUNNING.parse().expect("semver"),
+        None,
+        Some(&rc_manifest),
+        InstallSource::Rpm,
+        RpmManager::from_os_release("ID=fedora\n"),
+    )
+    .map(|o| o.action);
+    j.guard(
+        "openSUSE gets the zypper line and copies it whole; Fedora, RHEL and unknown keep dnf",
+        offered
+            && opened
+            && copied
+            && zypper == RpmManager::Zypper
+            && RpmManager::from_os_release(
+                "ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n",
+            ) == RpmManager::Zypper
+            && RpmManager::from_os_release("ID=\"rhel\"\nID_LIKE=\"fedora\"\n") == RpmManager::Dnf
+            && RpmManager::from_os_release("") == RpmManager::Dnf
+            && updates(&d)["offer"]["action"]["kind"] == json!("command")
+            && updates(&d)["offer"]["action"]["line"] == json!(zypper_line)
+            && d["effects"] == json!([{ "op": "copy", "text": zypper_line }])
+            && fedora_action
+                == Some(Action::Command {
+                    line: dnf_line,
+                    url: rpm_url,
+                })
+            && painted(&d, "settings:updates:command")
+            && painted(&d, "settings:updates:command:copy")
+            && !painted(&d, "settings:updates:install"),
+        json!({ "action": updates(&d)["offer"]["action"], "effects": d["effects"] }),
     );
     shell.quit();
 

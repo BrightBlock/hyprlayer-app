@@ -14,7 +14,7 @@ use gpui::{
 use gpui_component::WindowExt as _;
 use gpui_component::dialog::{Dialog, DialogEntrance, DialogId};
 
-use crate::button::{Variant, button};
+use crate::button::{ButtonFrame, Variant, button};
 use crate::icon::{Key, Size as IconSize, icon};
 use crate::keys;
 use crate::scale::zpx;
@@ -59,9 +59,56 @@ pub fn open(
 ) -> DialogId {
     crate::popover::note_dialog_opened(cx);
     crate::popover::focus_under_popup(window, cx);
-    let id = window.open_dialog(cx, build);
+    let container: Rc<RefCell<Option<FocusHandle>>> = Rc::default();
+    let first = Rc::new(Cell::new(true));
+    let watch = container.clone();
+    let id = window.open_dialog(cx, move |dialog, window, cx| {
+        let dialog = build(dialog, window, cx);
+        if first.replace(false) {
+            let watch = watch.clone();
+            window.defer(cx, move |window, cx| {
+                let Some(container) = watch.borrow().clone() else {
+                    return;
+                };
+                if !container.is_focused(window) {
+                    return;
+                }
+                window.defer(cx, move |window, cx| {
+                    skip_initial_slant_focus(&container, window, cx);
+                });
+            });
+        }
+        dialog
+    });
+    *container.borrow_mut() = window.focused(cx);
     window.on_next_frame(|window, _| window.on_next_frame(cancel_waiting_tooltip));
     id
+}
+
+fn skip_initial_slant_focus(container: &FocusHandle, window: &mut Window, cx: &mut App) {
+    let mut visited = Vec::new();
+    while let Some(focused) = window.focused(cx) {
+        if !container.contains_focused(window, cx) || !crate::slanted::is_auto_focus(&focused, cx) {
+            return;
+        }
+        if visited.contains(&focused) {
+            container.focus(window, cx);
+            return;
+        }
+        visited.push(focused);
+        window.focus_next(cx);
+        while !container.contains_focused(window, cx) {
+            let cur = window.focused(cx);
+            if cur.as_ref().is_none_or(|h| visited.contains(h)) {
+                container.focus(window, cx);
+                return;
+            }
+            if let Some(h) = cur {
+                visited.push(h);
+            }
+            window.focus_next(cx);
+        }
+    }
 }
 
 // WHY: gpui keeps a tooltip waiting through a click and shows it over whatever opened, until a move
@@ -185,7 +232,28 @@ impl Buttons {
             .track_focus(&self.handles[ix])
             .focus(move |s| match variant {
                 Variant::Subtle | Variant::Ghost => s.bg(t.panel_2).border_color(t.accent),
-                Variant::Primary => s.bg(t.accent_hover),
+                Variant::Primary | Variant::Accent => s.bg(t.accent_hover),
+                Variant::Danger => s.bg(t.bad.blend(t.ink.opacity(0.25))),
+            })
+    }
+
+    pub fn bind_button(
+        &self,
+        ix: usize,
+        button: ButtonFrame,
+        variant: Variant,
+        cx: &App,
+    ) -> ButtonFrame {
+        self.bound.borrow_mut().insert(ix);
+        if button.is_slanted() {
+            return button.with_focus(&self.handles[ix], true);
+        }
+        let t = tokens(cx);
+        button
+            .track_focus(&self.handles[ix])
+            .focus(move |s| match variant {
+                Variant::Subtle | Variant::Ghost => s.bg(t.panel_2).border_color(t.accent),
+                Variant::Primary | Variant::Accent => s.bg(t.accent_hover),
                 Variant::Danger => s.bg(t.bad.blend(t.ink.opacity(0.25))),
             })
     }
@@ -237,7 +305,7 @@ pub fn ask(
         let (enter, click) = (confirm.clone(), confirm.clone());
         let chosen = buttons.clone();
         let small = |ix: usize, (id, label): (&'static str, &'static str), variant: Variant| {
-            buttons.bind(
+            buttons.bind_button(
                 ix,
                 button(id, label, variant, Ground::Panel, cx),
                 variant,

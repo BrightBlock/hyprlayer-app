@@ -545,6 +545,7 @@ impl PlanView {
             Ground::Panel,
             cx,
         )
+        .no_tab_stop()
         .typed(Type::UiSm)
         .font_weight(FontWeight::SEMIBOLD);
         let go = match (&spec, self.building()) {
@@ -552,7 +553,7 @@ impl PlanView {
                 let spec = spec.clone();
                 go.on_click(cx.listener(move |this, _, _, cx| this.approve_until(spec.clone(), cx)))
             }
-            _ => go.opacity(0.5),
+            _ => go.inert(true, cx),
         };
 
         let mut col = div()

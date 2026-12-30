@@ -21,7 +21,7 @@ use hyprlayer_models::Workstream;
 use hyprlayer_models::review::ReviewCommentState as CommentState;
 use hyprlayer_proto::WireError;
 use hyprlayer_server::rpc::WorkstreamView;
-use hyprlayer_ui::button::{Variant, bare, button, faded_primary, sm, with_icon};
+use hyprlayer_ui::button::{Variant, bare, button, sm, with_icon};
 use hyprlayer_ui::dialog::{Buttons, Size, sized};
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::keys;
@@ -292,29 +292,34 @@ pub fn ship_button(
 ) -> Option<AnyElement> {
     let (panel, gate) = super::ship_for(workstream, cx)?;
     let off = !gate.open();
-    // `Button busy`: a spinner ahead of the icon while a ship starts.
-    let busy = gate.shipping.then(|| {
+    let lead = if gate.shipping {
+        let ink = match variant {
+            Variant::Primary => hyprlayer_ui::slanted::faded_ink(&tokens(cx)),
+            _ => tokens(cx).ink_dim,
+        };
         tracked_with(
             || format!("{id}:spinner"),
-            div().relative().flex().child(hyprlayer_ui::icon::spinner(
-                IconSize::Xs,
-                tokens(cx).ink_dim,
-            )),
+            div()
+                .relative()
+                .flex()
+                .child(hyprlayer_ui::icon::spinner(IconSize::Sm, ink)),
         )
-    });
+        .into_any_element()
+    } else {
+        icon(Key::Ship, IconSize::Sm).into_any_element()
+    };
     Some(
         tracked(
             id,
             sm(bare(id, variant, Ground::Panel, cx))
-                .children(busy)
-                .child(icon(Key::Ship, IconSize::Sm))
+                .child(lead)
                 .child("Ship")
                 .children(
                     keymap::shown_chord("ws.ship", cx)
                         .map(|chord| hyprlayer_ui::type_scale::chord_hint(&chord).opacity(0.7)),
                 )
                 .when(off, |b| match variant {
-                    Variant::Primary => faded_primary(b, cx),
+                    Variant::Primary => b.inert(true, cx),
                     _ => b.opacity(0.5),
                 })
                 .when(!off, |b| {
@@ -457,6 +462,9 @@ fn check_dialog(
                 .min_w_0()
                 .items_center()
                 .gap(zpx(8.))
+                .pt(zpx(14.))
+                .pl(zpx(16.))
+                .pr(zpx(40.))
                 .typed(Type::Title)
                 .child(icon(Key::Ship, IconSize::Sm))
                 .child(
@@ -497,7 +505,7 @@ fn check_dialog(
                         .child(tracked(
                             "ship-check-cancel",
                             buttons
-                                .bind(
+                                .bind_button(
                                     CANCEL,
                                     button(
                                         "ship-check-cancel",
@@ -514,7 +522,7 @@ fn check_dialog(
                         .child(tracked(
                             "ship-check-ship",
                             buttons
-                                .bind(
+                                .bind_button(
                                     SHIP,
                                     with_icon(
                                         "ship-check-ship",
@@ -527,7 +535,7 @@ fn check_dialog(
                                     Variant::Primary,
                                     cx,
                                 )
-                                .when(working || shipping, |b| b.opacity(0.6))
+                                .when(working || shipping, |b| b.inert(true, cx))
                                 .when(!working && !shipping, |b| {
                                     b.on_click(move |e, window, cx| {
                                         if read || !matches!(e, ClickEvent::Keyboard(_)) {

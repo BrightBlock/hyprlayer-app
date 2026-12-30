@@ -22,6 +22,24 @@
       "guards": [
         {
           "evidence": {
+            "minWindowGapOk": true,
+            "neighborGap1440Ok": true,
+            "noCardShift": true,
+            "ownGap1440Ok": true,
+            "twoDigitClear": true,
+            "waitingNeighborGapOk": true,
+            "zoomTwoDigitClear": true
+          },
+          "guard": "merge number keeps >= 6px from neighbour card, sits closer to its own card, and never shifts cards",
+          "ok": true
+        }
+      ],
+      "step": "merge number keeps at least 6px from the neighbour card without shifting cards when a queue starts or ends"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "cleared": [
               1,
               2,
@@ -228,6 +246,20 @@
     },
     {
       "guards": [
+        {
+          "evidence": {
+            "menu": true
+          },
+          "guard": "right-clicking slanted Merge opens the card's context menu",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "stillWaiting": true
+          },
+          "guard": "Shift+Tab then Enter from Ask the Lead cannot reach or trigger Merge on a board card",
+          "ok": true
+        },
         {
           "evidence": {
             "checking": true,

@@ -22,8 +22,8 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::view::{
-    Shell, brand_for, button, card, check_dot, empty_dot, error_note, failed_dot, spinner,
-    terminal_box,
+    Shell, brand_for, button, card, check_dot, empty_dot, error_note, failed_dot, primary_action,
+    spinner, terminal_box,
 };
 use super::{InstallFailure, Onboarding};
 use crate::format::plural;
@@ -93,7 +93,7 @@ impl Onboarding {
                     .child(
                         div().flex().child(tracked(
                             "setup-status-retry",
-                            button("setup-status-retry", true, true, Ground::Panel, t)
+                            primary_action("setup-status-retry", true, 32.0, cx)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.refresh_status(window, cx);
                                 }))
@@ -142,9 +142,10 @@ impl Onboarding {
         );
         let installing = self.clis.installing();
         let conflicts = unsettled_conflicts(&status);
-        let has_methods_error = (!self.clis.cli_methods_loading
-            && matches!(self.clis.cli_methods, Some(Err(_))))
-            || (!self.clis.tool_methods_loading && matches!(self.clis.tool_methods, Some(Err(_))));
+        let methods_loading = self.clis.methods_loading;
+        let has_methods_error = !methods_loading
+            && (matches!(self.clis.cli_methods, Some(Err(_)))
+                || matches!(self.clis.tool_methods, Some(Err(_))));
         let has_bottom_box = !conflicts.is_empty()
             || self.clis.backup_notice.is_some()
             || has_methods_error
@@ -159,7 +160,8 @@ impl Onboarding {
                 .iter()
                 .any(|f| !matches!(f.kind, BinaryKind::Hyprlayer | BinaryKind::Git));
 
-        let header = self.render_clis_header(&plan, installing, t, cx);
+        let can_next = self.can_continue(cx);
+        let header = self.render_clis_header(&plan, installing, !can_next, t, cx);
         let cli_row = self.render_required_row(
             BinaryKind::Hyprlayer,
             &status.cli.binary.state,
@@ -264,6 +266,7 @@ impl Onboarding {
         &self,
         plan: &setup::InstallPlan,
         installing: bool,
+        slanted: bool,
         t: Tokens,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -272,7 +275,7 @@ impl Onboarding {
             .flex_wrap()
             .items_center()
             .gap(zpx(12.0))
-            .min_h(zpx(32.0))
+            .min_h(zpx(44.0))
             .pb(zpx(10.0));
 
         if installing {
@@ -305,7 +308,7 @@ impl Onboarding {
         }
 
         let self_update_ready = plan.can_self_update_cli
-            && !self.clis.cli_methods_loading
+            && !self.clis.methods_loading
             && self.clis.cli_methods.is_some();
         let heading = if plan.update_only && self_update_ready {
             "Update Hyprlayer CLI"
@@ -327,20 +330,33 @@ impl Onboarding {
         if (self.clis.failed_method.is_some() || self.clis.failed_self_update)
             && !self.clis.failures.is_empty()
         {
-            return row.child(tracked(
-                "setup-install-retry",
-                button("setup-install-retry", true, true, Ground::Panel, t)
-                    .h(zpx(34.0))
-                    .py_0()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.retry_failed_installs(window, cx);
-                    }))
-                    .child("Try again"),
-            ));
+            let el: AnyElement = if slanted {
+                tracked(
+                    "setup-install-retry",
+                    primary_action("setup-install-retry", true, 34.0, cx)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.retry_failed_installs(window, cx);
+                        }))
+                        .child("Try again"),
+                )
+                .into_any_element()
+            } else {
+                tracked(
+                    "setup-install-retry",
+                    button("setup-install-retry", false, true, Ground::Panel, t)
+                        .h(zpx(34.0))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.retry_failed_installs(window, cx);
+                        }))
+                        .child("Try again"),
+                )
+                .into_any_element()
+            };
+            return row.child(el);
         }
 
         if !plan.batch_managers.is_empty() {
-            let buttons = plan.batch_managers.iter().map(|m| {
+            let buttons = plan.batch_managers.iter().enumerate().map(|(ix, m)| {
                 let id = format!("setup-install:{}", method_key(m.id));
                 let label = if plan.update_only {
                     format!("Update with {}", m.label)
@@ -349,31 +365,58 @@ impl Onboarding {
                 };
                 let method = m.clone();
                 let enabled = plan.can_install;
-                tracked(
-                    id.clone(),
-                    button(SharedString::from(id), true, enabled, Ground::Panel, t)
-                        .h(zpx(34.0))
-                        .py_0()
-                        .when(enabled, |el| {
-                            el.on_click(cx.listener(move |this, _, window, cx| {
-                                this.start_batch_install(method.clone(), window, cx);
-                            }))
-                        })
-                        .child(label),
-                )
+                if slanted && ix == 0 {
+                    tracked(
+                        id.clone(),
+                        primary_action(SharedString::from(id), enabled, 34.0, cx)
+                            .when(enabled, |el| {
+                                el.on_click(cx.listener(move |this, _, window, cx| {
+                                    this.start_batch_install(method.clone(), window, cx);
+                                }))
+                            })
+                            .child(label),
+                    )
+                    .into_any_element()
+                } else {
+                    tracked(
+                        id.clone(),
+                        button(SharedString::from(id), false, enabled, Ground::Panel, t)
+                            .h(zpx(34.0))
+                            .when(enabled, |el| {
+                                el.on_click(cx.listener(move |this, _, window, cx| {
+                                    this.start_batch_install(method.clone(), window, cx);
+                                }))
+                            })
+                            .child(label),
+                    )
+                    .into_any_element()
+                }
             });
             row = row.child(div().flex().flex_wrap().gap(zpx(8.0)).children(buttons));
         } else if self_update_ready {
-            row = row.child(tracked(
-                "setup-cli-self-update",
-                button("setup-cli-self-update", true, true, Ground::Panel, t)
-                    .h(zpx(34.0))
-                    .py_0()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.start_cli_self_update(window, cx);
-                    }))
-                    .child("Update Hyprlayer CLI"),
-            ));
+            let el: AnyElement = if slanted {
+                tracked(
+                    "setup-cli-self-update",
+                    primary_action("setup-cli-self-update", true, 34.0, cx)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.start_cli_self_update(window, cx);
+                        }))
+                        .child("Update Hyprlayer CLI"),
+                )
+                .into_any_element()
+            } else {
+                tracked(
+                    "setup-cli-self-update",
+                    button("setup-cli-self-update", false, true, Ground::Panel, t)
+                        .h(zpx(34.0))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.start_cli_self_update(window, cx);
+                        }))
+                        .child("Update Hyprlayer CLI"),
+                )
+                .into_any_element()
+            };
+            row = row.child(el);
         }
         row
     }
@@ -600,7 +643,7 @@ impl Onboarding {
                 .child("Waiting")
                 .into_any_element()
         } else if is_missing {
-            if has_installer {
+            if has_installer || self.clis.methods_loading {
                 div()
                     .typed(Type::Ui)
                     .text_color(t.ink_dim)
@@ -916,7 +959,7 @@ impl Onboarding {
     }
 
     fn render_methods_error(&self, t: Tokens, cx: &mut Context<Self>) -> Option<Div> {
-        let cli_err = (!self.clis.cli_methods_loading)
+        let cli_err = (!self.clis.methods_loading)
             .then(|| {
                 self.clis
                     .cli_methods
@@ -924,7 +967,7 @@ impl Onboarding {
                     .and_then(|r| r.as_ref().err())
             })
             .flatten();
-        let tool_err = (!self.clis.tool_methods_loading)
+        let tool_err = (!self.clis.methods_loading)
             .then(|| {
                 self.clis
                     .tool_methods

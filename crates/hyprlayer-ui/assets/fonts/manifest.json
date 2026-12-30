@@ -247,60 +247,41 @@
     ]
   },
   {
-    "file": "HyprlayerInstrumentSerif-Regular.ttf",
-    "family": "Hyprlayer Instrument Serif",
+    "file": "HyprlayerMichromaM20-Regular.ttf",
+    "family": "Hyprlayer Michroma -20",
     "weight": 400,
     "italic": false,
-    "tracking": 0,
-    "upm": 1000,
-    "version": "Version 1.000; ttfautohint (v1.8.4.7-5d5b);gftools[0.9.27]",
+    "tracking": -20,
+    "upm": 2048,
+    "version": "Version 1.100; ttfautohint (v1.8.4.7-5d5b);gftools[0.9.29]",
     "advance": {
-      "H": 546,
-      "m": 704,
-      "o": 408,
-      "0": 460
+      "H": 2143,
+      "m": 2433,
+      "o": 1561,
+      "0": 1907
     },
     "o_box": [
-      360,
-      525
+      1410,
+      1196
     ]
   },
   {
-    "file": "HyprlayerInstrumentSerif-Italic.ttf",
-    "family": "Hyprlayer Instrument Serif",
-    "weight": 400,
-    "italic": true,
+    "file": "HyprlayerWordmark-Bold.ttf",
+    "family": "Hyprlayer Wordmark",
+    "weight": 700,
+    "italic": false,
     "tracking": 0,
     "upm": 1000,
-    "version": "Version 1.000; ttfautohint (v1.8.4.7-5d5b);gftools[0.9.27]",
+    "version": "Version 2.001",
     "advance": {
-      "H": 545,
-      "m": 745,
-      "o": 414,
-      "0": 461
+      "H": 851,
+      "m": 978,
+      "o": 692,
+      "0": 834
     },
     "o_box": [
-      373,
-      525
-    ]
-  },
-  {
-    "file": "HyprlayerInstrumentSerifM15-Regular.ttf",
-    "family": "Hyprlayer Instrument Serif -15",
-    "weight": 400,
-    "italic": false,
-    "tracking": -15,
-    "upm": 1000,
-    "version": "Version 1.000; ttfautohint (v1.8.4.7-5d5b);gftools[0.9.27]",
-    "advance": {
-      "H": 531,
-      "m": 689,
-      "o": 393,
-      "0": 445
-    },
-    "o_box": [
-      360,
-      525
+      589,
+      580
     ]
   },
   {
