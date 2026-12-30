@@ -33,19 +33,25 @@ overrides:
       - mesa-vulkan-drivers
   rpm:
     depends:
+      - libc.so.6(GLIBC_2.34)(64bit)
+      - libm.so.6(GLIBC_2.35)(64bit)
+      - libgcc_s.so.1()(64bit)
       - libz.so.1()(64bit)
-      - libxcb
-      - libxkbcommon
-      - libxkbcommon-x11
-      - libwayland-client
-      - vulkan-loader
+      - libxcb.so.1()(64bit)
+      - libxkbcommon.so.0()(64bit)
+      - libxkbcommon-x11.so.0()(64bit)
+      - libwayland-client.so.0()(64bit)
+      - libvulkan.so.1()(64bit)
       - git
     recommends:
-      - mesa-vulkan-drivers
+      - libvulkan_lvp.so()(64bit)
 
 # The real binary sits beside its server in its own dir, where the supervisor's sibling lookup finds it.
 # /usr/bin/Hyprlayer keeps 0.9.x launchers and keybinds working after an upgrade.
 contents:
+  - dst: @LINUX_LIB_DIR@
+    type: dir
+    file_info: {mode: 0755}
   - src: hyprlayer-desktop
     dst: @LINUX_LIB_DIR@/@LINUX_BIN@
     file_info: {mode: 0755}
