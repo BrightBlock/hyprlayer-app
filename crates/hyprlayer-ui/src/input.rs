@@ -87,7 +87,14 @@ impl Element for PlaceholderScope {
         cx: &mut App,
     ) -> (LayoutId, ()) {
         let previous = Theme::global(cx).colors.muted_foreground;
-        let ink = tokens(cx).ink_dim.opacity(self.alpha);
+        let t = tokens(cx);
+        let ink = if self.alpha == PLACEHOLDER_ALPHA {
+            t.tints
+                .placeholder
+                .unwrap_or_else(|| t.ink_dim.opacity(self.alpha))
+        } else {
+            t.ink_dim.opacity(self.alpha)
+        };
         Theme::global_mut(cx).colors.muted_foreground = ink;
         let id = self.el.request_layout(window, cx);
         Theme::global_mut(cx).colors.muted_foreground = previous;

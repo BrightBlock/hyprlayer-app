@@ -657,7 +657,7 @@ pub(crate) fn rail_badge(
         Mark::Done => shell(t.ok)
             .text_color(t.surface)
             .child(icon(Key::Check, Size::Xs)),
-        Mark::Failed => shell(t.bad).text_color(gpui::white()).child("!"),
+        Mark::Failed => shell(t.bad).text_color(t.danger_ink).child("!"),
     };
     Some(tracked("rail-library-sync", badge.id("rail-library-sync")).into_any_element())
 }

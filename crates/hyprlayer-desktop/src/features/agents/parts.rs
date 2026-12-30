@@ -23,11 +23,11 @@ use hyprlayer_ui::list_frame::editor_at_least;
 pub fn folder_color(folder: &str, cx: &App) -> Hsla {
     let t = tokens(cx);
     match folder {
-        "Discover" => t.stages.research,
-        "Design" => t.stages.plan,
-        "Build" => t.stages.implement,
-        "Verify" => t.stages.validate,
-        "Deliver" => t.stages.commit,
+        "Discover" => t.folder_stages.research,
+        "Design" => t.folder_stages.plan,
+        "Build" => t.folder_stages.implement,
+        "Verify" => t.folder_stages.validate,
+        "Deliver" => t.folder_stages.commit,
         _ => t.ink_dim.opacity(0.55),
     }
 }

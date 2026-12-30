@@ -333,7 +333,7 @@ impl CreateWorkstream {
         let control = div()
             .w_full()
             .child(
-                hyprlayer_ui::select::select(
+                hyprlayer_ui::select::select_always(
                     "create-prefix",
                     &form.type_prefix().unwrap_or_default(),
                     choices,

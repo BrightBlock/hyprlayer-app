@@ -22,7 +22,7 @@
             "bad": [],
             "frame1Volt": true,
             "theme": {
-              "accent": "#0b7599",
+              "accent": "#0a6888",
               "choice": "volt",
               "explicit": false,
               "ink": "#121414",
@@ -48,7 +48,7 @@
             "repaintsOnFlexoki": 0,
             "repaintsOnTokyo": 0,
             "themeAfter": {
-              "accent": "#0b7599",
+              "accent": "#0a6888",
               "choice": "volt",
               "explicit": false,
               "ink": "#121414",
@@ -795,7 +795,7 @@
               "surface": "#08090a"
             },
             "light": {
-              "accent": "#0b7599",
+              "accent": "#0a6888",
               "choice": "volt",
               "explicit": false,
               "resolved": "volt",

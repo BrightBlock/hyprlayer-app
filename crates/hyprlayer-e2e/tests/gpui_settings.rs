@@ -783,7 +783,7 @@ fn gpui_settings() {
             && theme(&d_light)["explicit"] == json!(false)
             && theme(&d_light)["resolved"] == json!("volt")
             && theme(&d_light)["surface"] == json!("#f5f6f6")
-            && theme(&d_light)["accent"] == json!("#0b7599")
+            && theme(&d_light)["accent"] == json!("#0a6888")
             && theme(&d_dark)["choice"] == json!("volt")
             && theme(&d_dark)["explicit"] == json!(false)
             && theme(&d_dark)["resolved"] == json!("volt")
@@ -1972,7 +1972,7 @@ pub struct Palette {
 pub fn accent_color(dark: bool) -> u32 {
     match dark {
         true => 0x61d6ff,
-        false => 0x0b7599,
+        false => 0x0a6888,
     }
 }
 
@@ -2197,7 +2197,7 @@ done
                 (
                     "plan",
                     "Volt default theme rollout",
-                    "---\ntitle: Volt default theme rollout\ntype: plan\nstatus: draft\nticket: https://github.com/BrightBlock/hyprlayer-app/pull/751\nauthor: lead\nrelated:\n  - https://docs.rs/gpui\n---\n\n# Volt Default Theme\n\nSwitch new installs and unpicked profiles to **Volt** while preserving explicit choices.\n\n## Palette Check\n\n```rust\npub fn volt_accent(dark: bool) -> u32 {\n    if dark { 0x61d6ff } else { 0x0b7599 }\n}\n```\n\n- Keep `info` steel blue so Review does not collide with Implementing.\n- Keep `brand` muted violet so functions stand apart from keywords.\n",
+                    "---\ntitle: Volt default theme rollout\ntype: plan\nstatus: draft\nticket: https://github.com/BrightBlock/hyprlayer-app/pull/751\nauthor: lead\nrelated:\n  - https://docs.rs/gpui\n---\n\n# Volt Default Theme\n\nSwitch new installs and unpicked profiles to **Volt** while preserving explicit choices.\n\n## Palette Check\n\n```rust\npub fn volt_accent(dark: bool) -> u32 {\n    if dark { 0x61d6ff } else { 0x0a6888 }\n}\n```\n\n- Keep `info` steel blue so Review does not collide with Implementing.\n- Keep `brand` muted violet so functions stand apart from keywords.\n",
                 ),
                 (
                     "research",

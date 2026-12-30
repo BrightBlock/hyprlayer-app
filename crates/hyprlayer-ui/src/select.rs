@@ -146,7 +146,23 @@ pub fn select(
         .iter()
         .find(|c| c.value == value)
         .map_or_else(|| value.to_string(), |c| c.label.clone());
-    select_as(id, value, label, choices, disabled, menus, on, cx)
+    select_with(id, value, label, choices, disabled, false, menus, on, cx)
+}
+
+pub fn select_always(
+    id: impl Into<SharedString>,
+    value: &str,
+    choices: Vec<Choice>,
+    disabled: bool,
+    menus: &Entity<Menus>,
+    on: Pick,
+    cx: &App,
+) -> Stateful<gpui::Div> {
+    let label = choices
+        .iter()
+        .find(|c| c.value == value)
+        .map_or_else(|| value.to_string(), |c| c.label.clone());
+    select_with(id, value, label, choices, disabled, true, menus, on, cx)
 }
 
 fn child_index(choices: &[Choice], index: usize) -> usize {
@@ -229,6 +245,21 @@ pub fn select_as(
     label: String,
     choices: Vec<Choice>,
     disabled: bool,
+    menus: &Entity<Menus>,
+    on: Pick,
+    cx: &App,
+) -> Stateful<gpui::Div> {
+    select_with(id, value, label, choices, disabled, false, menus, on, cx)
+}
+
+#[expect(clippy::too_many_arguments)]
+fn select_with(
+    id: impl Into<SharedString>,
+    value: &str,
+    label: String,
+    choices: Vec<Choice>,
+    disabled: bool,
+    fire_same: bool,
     menus: &Entity<Menus>,
     on: Pick,
     cx: &App,
@@ -320,7 +351,7 @@ pub fn select_as(
                         .map(|c| c.value.clone());
                     close_menu(&menus, cx);
                     if let Some(v) = picked
-                        && v != current_value
+                        && (fire_same || v != current_value)
                     {
                         on(&v, window, cx);
                     }
@@ -389,7 +420,7 @@ pub fn select_as(
                                 })
                                 .on_click(move |_, window, cx| {
                                     close_menu(&menus, cx);
-                                    if !selected {
+                                    if fire_same || !selected {
                                         on(&v, window, cx);
                                     }
                                 })
