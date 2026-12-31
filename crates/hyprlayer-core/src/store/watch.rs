@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hyprlayer_models::{
     GoalStatus, GoalStep, Harness, LeadQueueState, PermissionMode, Session, SessionEvent,
@@ -113,33 +113,34 @@ fn latest_open_ask(conn: &Connection, session_id: &str) -> rusqlite::Result<Opti
            FROM session_events
           WHERE session_id = ?1
             AND kind IN ('permissionAsk', 'questionAsk', 'permissionResolved', 'questionAnswered')
-          ORDER BY seq ASC",
+          ORDER BY seq DESC",
     )?;
-    let rows = stmt.query_map(params![session_id], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
-    })?;
-    let mut open: Vec<WatchOpenAsk> = Vec::new();
-    for row in rows {
-        let (payload, created_at) = row?;
+    let mut rows = stmt.query(params![session_id])?;
+    let mut resolved: HashSet<String> = HashSet::new();
+    while let Some(row) = rows.next()? {
+        let payload: String = row.get(0)?;
+        let created_at: f64 = row.get(1)?;
         let Ok(event) = decode_raw_event(&payload) else {
             continue;
         };
         match event {
-            SessionEvent::PermissionAsk { request_id, .. }
-            | SessionEvent::QuestionAsk { request_id, .. } => {
-                open.push(WatchOpenAsk {
-                    request_id,
-                    created_at,
-                });
-            }
             SessionEvent::PermissionResolved { request_id, .. }
             | SessionEvent::QuestionAnswered { request_id, .. } => {
-                open.retain(|ask| ask.request_id != request_id);
+                resolved.insert(request_id);
+            }
+            SessionEvent::PermissionAsk { request_id, .. }
+            | SessionEvent::QuestionAsk { request_id, .. } => {
+                if !resolved.contains(&request_id) {
+                    return Ok(Some(WatchOpenAsk {
+                        request_id,
+                        created_at,
+                    }));
+                }
             }
             _ => {}
         }
     }
-    Ok(open.pop())
+    Ok(None)
 }
 
 fn workstream_meta(

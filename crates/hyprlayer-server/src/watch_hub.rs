@@ -15,6 +15,7 @@ use crate::events::Clients;
 
 const COALESCE_OPEN: Duration = Duration::from_millis(250);
 const CADENCE_CLOSED: Duration = Duration::from_millis(1000);
+const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(5);
 const STALE_NOW_MS: f64 = 1000.0;
 
 #[derive(Clone, Default)]
@@ -162,7 +163,10 @@ pub(crate) fn is_relevant(event: &RuntimeEvent) -> bool {
     )
 }
 
-fn expiry_delay(next_expiry_ms: Option<f64>) -> Option<Duration> {
+fn wake_delay(next_expiry_ms: Option<f64>, last_failed: bool) -> Option<Duration> {
+    if last_failed {
+        return Some(RETRY_AFTER_FAILURE);
+    }
     let at = next_expiry_ms?;
     let remaining_ms = (at - now_ms()).max(1.0);
     Some(Duration::from_millis(remaining_ms.ceil() as u64))
@@ -175,7 +179,7 @@ async fn build_and_publish(
     tx: &watch::Sender<Option<Arc<WatchSnapshot>>>,
     last_published: &mut Option<Arc<WatchSnapshot>>,
     next_expiry_ms: &mut Option<f64>,
-    failed_logged: &mut bool,
+    last_failed: &mut bool,
 ) {
     let attended = !clients.is_unattended();
     match runtime
@@ -184,7 +188,7 @@ async fn build_and_publish(
         .await
     {
         Ok(build) => {
-            *failed_logged = false;
+            *last_failed = false;
             *next_expiry_ms = build.next_expiry_ms;
             let changed = last_published
                 .as_ref()
@@ -196,8 +200,8 @@ async fn build_and_publish(
             }
         }
         Err(e) => {
-            if !*failed_logged {
-                *failed_logged = true;
+            if !*last_failed {
+                *last_failed = true;
                 tracing::warn!("watch snapshot build failed: {e}");
             }
         }
@@ -208,9 +212,10 @@ async fn wait_for_dirty(
     events: &mut broadcast::Receiver<RuntimeEvent>,
     attended: &mut watch::Receiver<bool>,
     next_expiry_ms: Option<f64>,
+    last_failed: bool,
 ) -> bool {
-    let expiry = expiry_delay(next_expiry_ms).map(|delay| Box::pin(tokio::time::sleep(delay)));
-    let mut expiry = expiry;
+    let mut wake =
+        wake_delay(next_expiry_ms, last_failed).map(|delay| Box::pin(tokio::time::sleep(delay)));
     loop {
         tokio::select! {
             recv = events.recv() => match recv {
@@ -221,7 +226,7 @@ async fn wait_for_dirty(
             },
             res = attended.changed() => return res.is_ok(),
             () = async {
-                match expiry.as_mut() {
+                match wake.as_mut() {
                     Some(sleep) => sleep.await,
                     None => std::future::pending::<()>().await,
                 }
@@ -276,7 +281,7 @@ async fn run_hub(
 ) {
     let mut last_published: Option<Arc<WatchSnapshot>> = None;
     let mut next_expiry_ms: Option<f64> = None;
-    let mut failed_logged = false;
+    let mut last_failed = false;
 
     build_and_publish(
         &runtime,
@@ -285,12 +290,12 @@ async fn run_hub(
         &tx,
         &mut last_published,
         &mut next_expiry_ms,
-        &mut failed_logged,
+        &mut last_failed,
     )
     .await;
     let mut last_build = Instant::now();
 
-    while wait_for_dirty(&mut events, &mut attended, next_expiry_ms).await {
+    while wait_for_dirty(&mut events, &mut attended, next_expiry_ms, last_failed).await {
         let dirty_at = Instant::now();
         if !wait_coalesce(&hub, &mut events, &mut attended, last_build, dirty_at).await {
             break;
@@ -302,7 +307,7 @@ async fn run_hub(
             &tx,
             &mut last_published,
             &mut next_expiry_ms,
-            &mut failed_logged,
+            &mut last_failed,
         )
         .await;
         last_build = Instant::now();
