@@ -1462,6 +1462,20 @@ impl Navigation {
         }
     }
 
+    pub(crate) fn look(&self) -> crate::appearance::Look {
+        crate::appearance::look(
+            self.appearance.theme,
+            self.appearance.volt_tone,
+            self.appearance.critters,
+            self.os,
+            self.omarchy.as_ref(),
+        )
+    }
+
+    pub(crate) fn critter_set(&self) -> hyprlayer_ui::critter::Set {
+        self.look().critters
+    }
+
     pub(crate) fn sidebar_props(&self, cx: &App) -> SidebarProps {
         SidebarProps {
             route: self.route.clone(),
@@ -1475,6 +1489,8 @@ impl Navigation {
             practice: self.in_practice(cx),
             pins: self.state.pins.clone(),
             critter_slots: self.state.critter_slots.clone(),
+            critter_set: self.critter_set(),
+            reduce_motion: cx.reduce_motion(),
             collapsed_parents: self.state.collapsed_parents.clone(),
             archiving: self.archiving.clone(),
             tab_activity_rev: self.tab_activity_rev,

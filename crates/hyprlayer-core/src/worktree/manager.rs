@@ -1211,6 +1211,63 @@ pub async fn fetch_unattended(
     Ok(())
 }
 
+pub async fn fetch_pr_head_unattended(
+    git: &Path,
+    worktree: &Path,
+    base: Option<&str>,
+    pr_number: u32,
+    head_oid: &str,
+    overlay: &[(String, String)],
+) -> Result<()> {
+    let Some(remote) = crate::gitops::fetch_remote_for(worktree, base) else {
+        return Ok(());
+    };
+    let env = unattended(overlay);
+    let pr_ref = format!("refs/pull/{pr_number}/head");
+    let first = git_in(
+        git,
+        worktree,
+        &[
+            "-c",
+            "core.askPass=",
+            "-c",
+            "credential.interactive=never",
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            &remote,
+            &pr_ref,
+        ],
+        &env,
+    )
+    .timeout(Duration::from_secs(30))
+    .run()
+    .await;
+    if first.is_ok() {
+        return Ok(());
+    }
+    git_in(
+        git,
+        worktree,
+        &[
+            "-c",
+            "core.askPass=",
+            "-c",
+            "credential.interactive=never",
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            &remote,
+            head_oid,
+        ],
+        &env,
+    )
+    .timeout(Duration::from_secs(30))
+    .run()
+    .await?;
+    Ok(())
+}
+
 pub async fn ls_remote_unattended(
     git: &Path,
     repo: &Path,

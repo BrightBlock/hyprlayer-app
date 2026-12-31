@@ -91,6 +91,7 @@ pub const CLI_AUTO_UPDATE: &str = "cli_auto_update";
 pub const MERGE_LINE: &str = "merge_line";
 pub const SKILLS_SH_FILTERS: &str = "skills_sh_filters";
 pub const ASK_NOTICES: &str = "ask_notices";
+pub const ARCHIVE_ON_MERGE: &str = "archive_on_merge";
 pub const HELPER_AGENT_SETTINGS: &str = "helper_agent_settings";
 
 /// The hello features a peer announced.
@@ -130,6 +131,7 @@ pub struct Features {
     pub merge_line: bool,
     pub skills_sh_filters: bool,
     pub ask_notices: bool,
+    pub archive_on_merge: bool,
     pub helper_agent_settings: bool,
 }
 
@@ -169,6 +171,7 @@ impl Features {
         merge_line: true,
         skills_sh_filters: true,
         ask_notices: true,
+        archive_on_merge: true,
         helper_agent_settings: true,
     };
 
@@ -210,6 +213,7 @@ impl Features {
             merge_line: has(MERGE_LINE),
             skills_sh_filters: has(SKILLS_SH_FILTERS),
             ask_notices: has(ASK_NOTICES),
+            archive_on_merge: has(ARCHIVE_ON_MERGE),
             helper_agent_settings: has(HELPER_AGENT_SETTINGS),
         }
     }
@@ -250,6 +254,7 @@ impl Features {
             (self.merge_line, MERGE_LINE),
             (self.skills_sh_filters, SKILLS_SH_FILTERS),
             (self.ask_notices, ASK_NOTICES),
+            (self.archive_on_merge, ARCHIVE_ON_MERGE),
             (self.helper_agent_settings, HELPER_AGENT_SETTINGS),
         ]
         .into_iter()

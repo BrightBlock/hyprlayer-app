@@ -115,6 +115,8 @@ pub(crate) struct SidebarProps {
     pub practice: bool,
     pub pins: Vec<String>,
     pub critter_slots: BTreeMap<String, u8>,
+    pub critter_set: critter::Set,
+    pub reduce_motion: bool,
     pub collapsed_parents: BTreeSet<String>,
     pub archiving: BTreeSet<String>,
     pub tab_activity_rev: u64,
@@ -134,6 +136,8 @@ impl Default for SidebarProps {
             practice: false,
             pins: Vec::new(),
             critter_slots: BTreeMap::new(),
+            critter_set: critter::Set::Classic,
+            reduce_motion: false,
             collapsed_parents: BTreeSet::new(),
             archiving: BTreeSet::new(),
             tab_activity_rev: 0,
@@ -205,6 +209,7 @@ enum PanelRow {
         ws_idx: usize,
         depth: usize,
         children: usize,
+        needy: usize,
     },
     Hint,
     NoMatch(filter::FilterState),
@@ -501,6 +506,7 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscriptions = vec![
+            cx.observe(&services.connection, |_, _, cx| cx.notify()),
             cx.observe(&services.bootstrap, |this, _, cx| {
                 this.reconcile_pending_order(cx);
                 this.sync_pictures(cx);
@@ -997,7 +1003,7 @@ impl Sidebar {
             .collect();
         let lead_ws = self.lead_for(path, cx).and_then(|l| l.workstream_id);
         let ordered = pinned_first(tree(path, all, lead_ws.as_deref()), &self.props.pins);
-        let row_of = |depth: usize, w: &WorkstreamView, children: usize| {
+        let row_of = |depth: usize, w: &WorkstreamView, children: usize, needy: usize| {
             let ws_idx = *ws_by_id.get(w.item.id.as_str())?;
             Some((
                 format!("ws:{}:{depth}", w.item.id),
@@ -1005,6 +1011,7 @@ impl Sidebar {
                     ws_idx,
                     depth,
                     children,
+                    needy,
                 },
             ))
         };
@@ -1014,7 +1021,7 @@ impl Sidebar {
             let kept: Vec<(String, PanelRow)> = ordered
                 .iter()
                 .filter(|(_, w)| open == Some(w.item.id.as_str()) || self.matches(w, state, cx))
-                .filter_map(|(_, w)| row_of(0, w, 0))
+                .filter_map(|(_, w)| row_of(0, w, 0, 0))
                 .collect();
             let none = kept
                 .is_empty()
@@ -1042,6 +1049,20 @@ impl Sidebar {
                 *counts.entry(p).or_default() += 1;
                 counts
             });
+        let needy_counts: HashMap<&str, usize> = if self.props.collapsed_parents.is_empty() {
+            HashMap::new()
+        } else {
+            ordered
+                .iter()
+                .filter(|(_, w)| {
+                    self.badge(&w.item.project_path, &w.item.id, cx) == Some(SidebarBadge::NeedsYou)
+                })
+                .flat_map(|(_, w)| ancestors(w))
+                .fold(HashMap::new(), |mut counts, p| {
+                    *counts.entry(p).or_default() += 1;
+                    counts
+                })
+        };
         let hidden_parent =
             |w: &WorkstreamView| ancestors(w).any(|id| self.props.collapsed_parents.contains(id));
         let workstreams = ordered
@@ -1049,7 +1070,8 @@ impl Sidebar {
             .filter(|(_, w)| !hidden_parent(w))
             .filter_map(|(depth, w)| {
                 let children = child_counts.get(w.item.id.as_str()).copied().unwrap_or(0);
-                row_of(*depth, w, children)
+                let needy = needy_counts.get(w.item.id.as_str()).copied().unwrap_or(0);
+                row_of(*depth, w, children, needy)
             });
         let workstreams: Vec<(String, PanelRow)> = workstreams.collect();
         let hint = workstreams
@@ -1077,19 +1099,9 @@ impl Sidebar {
                 ws_idx,
                 depth,
                 children,
+                needy,
             } => match all.get(ws_idx) {
-                Some(w) => {
-                    let needy = all
-                        .iter()
-                        .filter(|_| children > 0)
-                        .filter(|d| descends_from(d, &w.item.id, all))
-                        .filter(|d| {
-                            self.badge(&d.item.project_path, &d.item.id, cx)
-                                == Some(SidebarBadge::NeedsYou)
-                        })
-                        .count();
-                    self.render_workstream_row(depth, w, children, needy, cx)
-                }
+                Some(w) => self.render_workstream_row(depth, w, children, needy, cx),
                 None => div().into_any_element(),
             },
         }
@@ -1130,7 +1142,16 @@ impl Sidebar {
             t,
         );
         let id = SharedString::from(key.clone());
-        let el = row::row(id, t.accent, active, lambda, lines, t).on_click(move |_, window, cx| {
+        let el = row::row(
+            id,
+            t.accent,
+            active,
+            self.props.critter_set,
+            lambda,
+            lines,
+            t,
+        )
+        .on_click(move |_, window, cx| {
             let _ = nav.update(cx, |this, cx| this.open_lead(&path, window, cx));
         });
         tracked(key.clone(), anchor(key, el, cx)).into_any_element()
@@ -1214,12 +1235,27 @@ impl Sidebar {
             }),
             own => own,
         };
-        let figure = match status.as_ref().map(|s| s.badge) {
-            _ if archiving => Navigation::archiving_mark(format!("archiving:{id}"), Size::Rail, &t),
-            Some(badge) if badge.running() => {
-                critter::busy(format!("workstreams-critter:{id}"), role, hue, seed, &t, cx)
-            }
-            _ => critter::critter(role, hue, &t),
+        let pose = match status.as_ref().map(|s| s.badge) {
+            Some(badge) if badge.running() => critter::Pose::Busy,
+            Some(SidebarBadge::NeedsYou) => critter::Pose::NeedsYou,
+            Some(SidebarBadge::Failed) => critter::Pose::Failed,
+            _ => critter::Pose::Rest,
+        };
+        let figure = if archiving {
+            Navigation::archiving_mark(format!("archiving:{id}"), Size::Rail, &t)
+        } else {
+            critter::sidebar(
+                critter::SidebarSpec {
+                    set: self.props.critter_set,
+                    id: format!("workstreams-critter:{id}").into(),
+                    role,
+                    pose,
+                    hue,
+                    seed,
+                    tokens: &t,
+                },
+                cx,
+            )
         };
         let count = (collapsed && children > 0).then(|| {
             div()
@@ -1257,6 +1293,7 @@ impl Sidebar {
                 SharedString::from(key.clone()),
                 hue,
                 active,
+                self.props.critter_set,
                 figure,
                 lines,
                 t,
@@ -2035,27 +2072,6 @@ impl Navigation {
             cx,
         );
     }
-}
-
-fn descends_from(w: &WorkstreamView, ancestor: &str, all: &[WorkstreamView]) -> bool {
-    let parent_of = |id: &str| {
-        all.iter()
-            .find(|x| x.item.id == id)
-            .and_then(|x| x.item.parent_workstream_id.clone())
-    };
-    let mut seen = vec![w.item.id.clone()];
-    let mut at = w.item.parent_workstream_id.clone();
-    while let Some(id) = at {
-        if id == ancestor {
-            return true;
-        }
-        if seen.contains(&id) {
-            return false;
-        }
-        at = parent_of(&id);
-        seen.push(id);
-    }
-    false
 }
 
 pub fn activity_fill(activity: Option<Activity>, t: &Tokens) -> Hsla {

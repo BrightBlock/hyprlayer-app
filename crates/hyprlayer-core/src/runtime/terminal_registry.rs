@@ -78,6 +78,16 @@ impl TerminalRegistry {
         self.live.lock().await.values().cloned().collect()
     }
 
+    pub async fn for_workstream(&self, ws: &str) -> Vec<(String, Arc<PtySession>)> {
+        self.live
+            .lock()
+            .await
+            .iter()
+            .filter(|(_, s)| s.workstream_id == ws)
+            .map(|(id, s)| (id.clone(), s.clone()))
+            .collect()
+    }
+
     pub async fn remove(&self, id: &str) -> Option<Arc<PtySession>> {
         self.live.lock().await.remove(id)
     }

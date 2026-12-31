@@ -390,6 +390,7 @@
       "guards": [
         {
           "evidence": {
+            "archiveRefusedWithBg": true,
             "heard": {
               "askClosed": false,
               "echoes": 1,

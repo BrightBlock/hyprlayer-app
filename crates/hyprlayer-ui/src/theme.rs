@@ -963,13 +963,16 @@ pub fn rgb_hex(c: Hsla) -> String {
     format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b))
 }
 
-struct Current(Mode, Tokens);
+struct Current(Mode, Tokens, u64);
 impl Global for Current {}
 
 /// Installs `t` under `mode` and points gpui-component's theme at the same tokens, so its chrome matches.
 pub fn install(mode: Mode, t: Tokens, cx: &mut App) {
     code::register_aliases();
-    cx.set_global(Current(mode, t));
+    let generation = cx
+        .try_global::<Current>()
+        .map_or(1, |c| c.2.wrapping_add(1));
+    cx.set_global(Current(mode, t, generation));
     Theme::change(
         match mode {
             Mode::Dark => ThemeMode::Dark,
@@ -1015,6 +1018,10 @@ pub fn mode(cx: &App) -> Mode {
 pub fn tokens(cx: &App) -> Tokens {
     cx.try_global::<Current>()
         .map_or_else(Tokens::dark, |c| c.1)
+}
+
+pub fn generation(cx: &App) -> u64 {
+    cx.try_global::<Current>().map_or(0, |c| c.2)
 }
 
 pub fn dialog_scrim(cx: &App) -> Hsla {

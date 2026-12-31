@@ -134,7 +134,13 @@ impl Desktop {
             .as_deref()
             .map(omarchy::read)
             .and_then(|s| s.theme);
-        let look = appearance::look(look_as.theme, look_as.volt_tone, os, omarchy.as_ref());
+        let look = appearance::look(
+            look_as.theme,
+            look_as.volt_tone,
+            look_as.critters,
+            os,
+            omarchy.as_ref(),
+        );
         look_as.apply_fonts();
         theme::install(look.mode, look.tokens, cx);
         set_text_scale(look_as.text_size.scale());
@@ -632,6 +638,7 @@ impl Desktop {
         appearance::look(
             nav.appearance.theme,
             nav.appearance.volt_tone,
+            nav.appearance.critters,
             self.os,
             nav.omarchy.as_ref(),
         )
@@ -838,6 +845,12 @@ impl Desktop {
                 "accent": rgb_hex(t.accent),
                 "titleBar": rgb_hex(gpui_component::Theme::global(cx).colors.title_bar),
             },
+            "critters": {
+                "choice": look_as.critters.id(),
+                "set": self.look(cx).critters.id(),
+                "reduceMotion": cx.reduce_motion(),
+                "cache": hyprlayer_ui::critter::cache_dump(cx),
+            },
             "zoom": {
                 "level": look_as.zoom,
                 "shown": look_as.zoom_level(),
@@ -931,17 +944,23 @@ impl Render for Desktop {
             self.navigation
                 .update(cx, |n, cx| n.set_zoom_fits(fits, cx));
         }
-        let appearance = &self.navigation.read(cx).appearance;
-        window.set_rem_size(appearance.rem_size());
+        let (rem_size, zoom) = {
+            let appearance = &self.navigation.read(cx).appearance;
+            (appearance.rem_size(), appearance.zoom_factor())
+        };
+        window.set_rem_size(rem_size);
+        let keep_scifi = self.look(cx).critters == hyprlayer_ui::critter::Set::SciFi;
+        hyprlayer_ui::critter::sync_cache(keep_scifi, window, cx);
         // Only macOS lets a window move the platform's buttons.
         #[cfg(target_os = "macos")]
         {
-            let zoom = appearance.zoom_factor();
             if zoom != self.lights_zoom {
                 self.lights_zoom = zoom;
                 window.set_traffic_light_position(crate::shell::traffic_lights(zoom));
             }
         }
+        #[cfg(not(target_os = "macos"))]
+        let _ = zoom;
         let t = tokens(cx);
         // The shell draws its own title bar; the type specimen gets a bare one.
         #[cfg(any(debug_assertions, feature = "drive-bridge"))]

@@ -162,6 +162,8 @@ pub struct PrStatus {
     pub checks: PrChecks,
     pub review_decision: Option<ReviewDecision>,
     pub reviews: Vec<PrReview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_at: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -193,6 +195,7 @@ impl PrStatus {
             checks: summarize(Vec::new()),
             review_decision: None,
             reviews: Vec::new(),
+            merged_at: None,
         }
     }
 }
@@ -237,7 +240,7 @@ macro_rules! pr_fragment {
     () => {
         "fragment Pr on PullRequest {
   number url title state reviewDecision headRefName isCrossRepository headRepositoryOwner { login }
-  isDraft baseRefName headRefOid mergeStateStatus
+  isDraft baseRefName headRefOid mergeStateStatus mergedAt
   latestReviews(first: 50) { nodes { author { login } state } }
   commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100, after: $after) {
     pageInfo { hasNextPage endCursor }
@@ -372,6 +375,8 @@ struct RawPr {
     head_ref_oid: String,
     #[serde(default)]
     merge_state_status: String,
+    #[serde(default)]
+    merged_at: Option<String>,
     #[serde(default)]
     latest_reviews: Nodes<RawReview>,
     #[serde(default)]
@@ -669,6 +674,10 @@ fn parse_pr(mut raw: RawPr) -> PrStatus {
         checks,
         review_decision,
         reviews,
+        merged_at: raw
+            .merged_at
+            .as_deref()
+            .and_then(crate::store::epoch_ms_of_utc),
         url: raw.url,
         title: raw.title,
     }

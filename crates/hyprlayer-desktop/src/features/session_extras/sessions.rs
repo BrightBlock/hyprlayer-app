@@ -96,6 +96,7 @@ enum Current {
         session: Session,
         title: String,
         live: bool,
+        background_pending: bool,
         local: bool,
     },
     Pty {
@@ -395,11 +396,17 @@ impl AgentSessions {
             .chain(nav.state.lead_chats.get(ws))
             .filter_map(|spec| spec.key.as_deref())
             .collect();
-        let live: Vec<String> = nav
-            .sessions
-            .read(cx)
-            .last()
+        let active = nav.sessions.read(cx).last();
+        let live: Vec<String> = active
             .map(|rows| rows.iter().map(|a| a.session.id.clone()).collect())
+            .unwrap_or_default();
+        let background: Vec<String> = active
+            .map(|rows| {
+                rows.iter()
+                    .filter(|a| a.background_pending)
+                    .map(|a| a.session.id.clone())
+                    .collect()
+            })
             .unwrap_or_default();
         let multiplexer = nav.app_settings(cx).is_some_and(|s| s.multiplexer.enabled);
         let bound = |terminal: &str| {
@@ -434,6 +441,7 @@ impl AgentSessions {
             .chain(sessions.into_iter().map(|s| Current::Session {
                 title: session_title(s),
                 live: live.contains(&s.id),
+                background_pending: background.contains(&s.id),
                 local: keys.contains(&s.id.as_str()),
                 session: s.clone(),
             }))
@@ -1008,6 +1016,7 @@ fn render_current_row(
             session,
             title,
             live,
+            background_pending,
             local,
         } => {
             let meta = [
@@ -1019,7 +1028,8 @@ fn render_current_row(
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join(" · ");
-            let archivable = !local && !session.working;
+            let archivable =
+                !local && !session.working && !(*live && (session.lead || *background_pending));
             let archive = archivable.then(|| {
                 let (me, sid) = (row_me.clone(), session.id.clone());
                 row_action(
@@ -1420,11 +1430,17 @@ pub fn dump(cx: &App) -> Value {
         "view": format!("{:?}", s.view).to_lowercase(),
         "workstream": s.workstream,
         "current": s.current(cx).iter().map(|r| match r {
-            Current::Session { session, live, local, .. } => json!({
+            Current::Session {
+                session,
+                live,
+                background_pending,
+                local,
+                ..
+            } => json!({
                 "key": session.id,
                 "live": live,
                 "open": local,
-                "archivable": !local && !session.working,
+                "archivable": !local && !session.working && !(*live && (session.lead || *background_pending)),
             }),
             Current::Pty { .. } | Current::Tab { .. } => json!({ "key": r.key() }),
         }).collect::<Vec<_>>(),

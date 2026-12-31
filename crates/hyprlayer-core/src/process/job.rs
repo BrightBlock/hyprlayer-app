@@ -126,6 +126,10 @@ impl JobObject {
 
     /// True once every process in the job has exited, and with it closed its handles.
     pub fn is_empty(&self) -> bool {
+        self.active_processes() == Some(0)
+    }
+
+    pub fn active_processes(&self) -> Option<u32> {
         let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: `info` matches the requested class and outlives the call.
         let ok = unsafe {
@@ -137,7 +141,7 @@ impl JobObject {
                 std::ptr::null_mut(),
             )
         };
-        ok != 0 && info.ActiveProcesses == 0
+        (ok != 0).then_some(info.ActiveProcesses)
     }
 
     pub fn members(&self) -> Vec<(u32, String)> {

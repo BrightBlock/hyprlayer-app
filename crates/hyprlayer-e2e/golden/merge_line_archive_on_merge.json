@@ -1,0 +1,92 @@
+{
+  "scenario": "merge_line_archive_on_merge",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "freshKept": true,
+            "offmergeKept": true
+          },
+          "guard": "attaching an already-merged PR and a merge from before enabling both stay active",
+          "ok": true
+        }
+      ],
+      "step": "attaching an already-merged PR to a fresh workstream leaves it active, and a merge while the setting was off stays"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answeredMidScript": true,
+            "archivedAfterAnswer": true,
+            "deferredMidScript": true,
+            "entered": true,
+            "sentMidScript": true
+          },
+          "guard": "the archive defers when a message lands during the archive script, answers it, and archives once idle",
+          "ok": true
+        }
+      ],
+      "step": "a message sent while the archive script runs defers the archive and is answered"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "archived": true,
+            "recordKept": true
+          },
+          "guard": "qmerge archives after the queue merges it and stays recorded merged in out",
+          "ok": true
+        }
+      ],
+      "step": "merge queue archives the merged workstream and keeps its merged record"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "busyArchivedAfterExit": true,
+            "busyStayed": true,
+            "idleArchived": true
+          },
+          "guard": "the idle terminal archives and the busy terminal archives only after its command exits",
+          "ok": true
+        }
+      ],
+      "step": "an idle terminal permits archiving and a foreground command delays it until exit"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "archivedWhenIdle": true,
+            "stayedWhileBusy": true
+          },
+          "guard": "waiter stays active while mid-turn and archives once idle",
+          "ok": true
+        }
+      ],
+      "step": "a busy agent defers auto-archive until it finishes its turn"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "fastrestartArchivedAfterRestart": true,
+            "fastrestartEntered": true,
+            "fastrestartStayedBeforeRestart": true,
+            "newoffArchivedAfterRestart": true,
+            "oldoffKept": true,
+            "rebusyArchivedAfterRestart": true,
+            "rebusyStayedBeforeRestart": true
+          },
+          "guard": "rebusy, fastrestart, and newoff archive after restart while oldoff merged before enabling stays active",
+          "ok": true
+        }
+      ],
+      "step": "pending busy archive, restart right after merge is seen, and merges while the server is off survive a restart"
+    }
+  ]
+}
