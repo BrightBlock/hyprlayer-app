@@ -343,6 +343,7 @@
 "crates/hyprlayer-core/src/process/mod.rs" = ["git_child_path", "gpui_cli_auto_update", "sync_on_stop", "update_on_stop", "restart_window", "goal_check_processes", "merge_line"]
 "crates/hyprlayer-core/src/process/finish.rs" = ["gpui_cli_auto_update", "sync_on_stop", "update_on_stop", "restart_window"]
 "crates/hyprlayer-core/src/runtime/projects.rs" = ["notes_folder_missing", "gpui_cli_auto_update", "project_management", "onboarding_input", "sync_on_stop", "gpui_add_project", "gpui_onboarding", "gpui_project_surfaces", "gpui_thoughts_sync", "notes_junctions", "notes_links"]
+"crates/hyprlayer-e2e/golden/missing_cli_leaves_no_config.json" = ["project_management"]
 "crates/hyprlayer-e2e/src/bin/fake_cli_pm.rs" = ["gpui_cli_auto_update", "setup_status"]
 "crates/hyprlayer-e2e/tests/gpui_cli_auto_update.rs" = ["gpui_cli_auto_update"]
 "crates/hyprlayer-e2e/golden/gpui_cli_auto_update.json" = ["gpui_cli_auto_update"]

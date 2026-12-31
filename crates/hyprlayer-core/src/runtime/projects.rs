@@ -119,6 +119,7 @@ fn validate_project_name(name: &str) -> Result<()> {
 struct ThoughtsTarget<'a> {
     dir: Option<&'a str>,
     profile: Option<&'a str>,
+    bootstrap_user: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -427,19 +428,26 @@ impl HyprlayerRuntime {
 }
 
 impl ProjectService<'_> {
-    async fn ensure_config(&self, bootstrap_user: Option<String>) -> Result<()> {
+    fn pending_bootstrap_user(&self, bootstrap_user: Option<String>) -> Result<Option<String>> {
         if self.runtime.config.exists() {
-            return Ok(());
+            return Ok(None);
         }
-        let user = bootstrap_user.unwrap_or_default();
-        if user.trim().is_empty() {
-            return Err(CoreError::BootstrapUserRequired);
+        bootstrap_user
+            .map(|user| user.trim().to_string())
+            .filter(|user| !user.is_empty())
+            .map(Some)
+            .ok_or(CoreError::BootstrapUserRequired)
+    }
+
+    fn write_bootstrap_if_needed(&self, user: Option<&str>) -> Result<()> {
+        match user {
+            Some(user) if !self.runtime.config.exists() => config::write_bootstrap_config(
+                self.runtime.config.path(),
+                user,
+                &self.runtime.environment.home_dir,
+            ),
+            _ => Ok(()),
         }
-        config::write_bootstrap_config(
-            self.runtime.config.path(),
-            &user,
-            &self.runtime.environment.home_dir,
-        )
     }
 
     async fn repos_root(&self, location: Option<&str>) -> Result<PathBuf> {
@@ -647,6 +655,13 @@ impl ProjectService<'_> {
                 });
             }
         };
+        if let Err(e) = self.write_bootstrap_if_needed(thoughts.bootstrap_user) {
+            return Err(if owned {
+                rollback_dir(repo, e).await
+            } else {
+                e
+            });
+        }
         let mapped = thoughts.dir.unwrap_or(name);
         let effective = self.runtime.config.load().await.ok().and_then(|loaded| {
             let cfg = loaded.config.thoughts.as_ref()?;
@@ -782,9 +797,9 @@ impl ProjectService<'_> {
             });
         }
 
-        self.ensure_config(bootstrap_user).await?;
-
+        self.runtime.binaries.require(BinaryKind::Hyprlayer).await?;
         let git = self.runtime.binaries.require(BinaryKind::Git).await?;
+        let bootstrap = self.pending_bootstrap_user(bootstrap_user)?;
 
         // Only a `.git` this call creates may be rolled back.
         let created = matches!(status, repos::RepoPathStatus::NonGit) && !repos::is_git_repo(repo);
@@ -808,6 +823,7 @@ impl ProjectService<'_> {
         let thoughts = ThoughtsTarget {
             dir: thoughts_dir.as_deref(),
             profile: profile.as_deref(),
+            bootstrap_user: bootstrap.as_deref(),
         };
         let result = match setup {
             Ok(()) => {
@@ -875,14 +891,13 @@ impl ProjectService<'_> {
 
     async fn provision_project(
         &self,
+        git: &Path,
         source: &str,
         name: &str,
         thoughts: ThoughtsTarget<'_>,
         kind: ProjectSource,
         location: Option<&str>,
     ) -> Result<ProjectView> {
-        let git = self.runtime.binaries.require(BinaryKind::Git).await?;
-
         let dest = self.repos_root(location).await?.join(name);
         if dest.exists() {
             return Err(CoreError::RepoAlreadyExists {
@@ -891,9 +906,9 @@ impl ProjectService<'_> {
             });
         }
 
-        repos::clone_repo(&git, source, &dest, &self.runtime.child_env().await).await?;
+        repos::clone_repo(git, source, &dest, &self.runtime.child_env().await).await?;
 
-        self.register_repo(&git, &dest, name, thoughts, kind, true)
+        self.register_repo(git, &dest, name, thoughts, kind, true)
             .await
     }
 
@@ -912,19 +927,23 @@ impl ProjectService<'_> {
             return Err(CoreError::RepoUrlRequired);
         }
 
-        self.ensure_config(bootstrap_user).await?;
-
         let name = name
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty())
             .or_else(|| repos::repo_name_from_url(&url))
             .ok_or_else(|| CoreError::RepoNameUndeducible { url: url.clone() })?;
 
+        self.runtime.binaries.require(BinaryKind::Hyprlayer).await?;
+        let git = self.runtime.binaries.require(BinaryKind::Git).await?;
+        let bootstrap = self.pending_bootstrap_user(bootstrap_user)?;
+
         let thoughts = ThoughtsTarget {
             dir: thoughts_dir.as_deref(),
             profile: profile.as_deref(),
+            bootstrap_user: bootstrap.as_deref(),
         };
         self.provision_project(
+            &git,
             &url,
             &name,
             thoughts,
@@ -1056,9 +1075,9 @@ impl ProjectService<'_> {
         };
         let name = name.trim().to_string();
         validate_project_name(&name)?;
-        self.ensure_config(bootstrap_user).await?;
-
+        self.runtime.binaries.require(BinaryKind::Hyprlayer).await?;
         let git = self.runtime.binaries.require(BinaryKind::Git).await?;
+        let bootstrap = self.pending_bootstrap_user(bootstrap_user)?;
 
         let dest = self.repos_root(location.as_deref()).await?.join(&name);
         let branch = branch
@@ -1157,6 +1176,7 @@ impl ProjectService<'_> {
         let thoughts = ThoughtsTarget {
             dir: thoughts_dir.as_deref(),
             profile: profile.as_deref(),
+            bootstrap_user: bootstrap.as_deref(),
         };
         let project = match self
             .register_repo(&git, &dest, &name, thoughts, ProjectSource::Clone, true)
@@ -1436,6 +1456,7 @@ impl ProjectService<'_> {
             .unwrap_or_else(|| format!("~/{name}-thoughts"));
 
         let root = repos::expand_user_path(&repo, Some(&self.runtime.environment.home_dir))?;
+        self.runtime.binaries.require(BinaryKind::Hyprlayer).await?;
         match classify_root(&root, DEFAULT_REPOS_DIR, DEFAULT_GLOBAL_DIR) {
             RootState::Scaffoldable | RootState::Adoptable => {
                 let git = self.runtime.binaries.require(BinaryKind::Git).await?;
