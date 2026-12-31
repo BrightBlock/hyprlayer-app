@@ -353,7 +353,7 @@ impl Render for Composer {
                 "composer:goal",
                 ghost("composer:goal")
                     .tooltip(|window, cx| Tooltip::new("Run until a goal is met").build(window, cx))
-                    .on_click(cx.listener(|this, _, window, cx| this.goal(window, cx)))
+                    .on_click(cx.listener(|this, _, _, cx| this.goal(cx)))
                     .child(icon(Key::Goal, Size::Md)),
             )
         });

@@ -1390,6 +1390,55 @@ fn gpui_transcript() {
         json!({ "groups": groups.iter().map(|g| g["text"].clone()).collect::<Vec<_>>() }),
     );
 
+    j.step("a tag the chat doesn't render shows as written, from its first characters on");
+    let reply = "Asks for <notes> & <b>tags</b> export";
+    let chunk = |text: &str| {
+        format!(
+            r#"{{"type":"stream_event","event":{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":"{text}"}}}},"session_id":"{{sid}}","parent_tool_use_id":null}}"#
+        )
+    };
+    let turn = [
+        chunk("Asks for <not"),
+        "@sleep 5000".into(),
+        chunk("es> &"),
+        "@sleep 5000".into(),
+        format!(
+            r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"{reply}"}}]}},"session_id":"{{sid}}"}}"#
+        ),
+    ];
+    goal_stub::control(&sandbox, "script", &turn.join("\n"));
+    goal_stub::control(&sandbox, "hold", "");
+    let tagged = start(&io, &mut j, &client, &shown, "E2E_TAGGED");
+    j.alias(&tagged, "$TAGGED_SESSION");
+    shell.open_session(&shown, &tagged, SETTLE);
+    shell.wait(SETTLE, |d| row_id(d, "user", "E2E_TAGGED").is_some());
+    goal_stub::control(&sandbox, "release", "");
+    let read = |shell: &mut Shell, text: &str| {
+        let (_, d) = shell.wait(SETTLE, |d| {
+            row_id(d, "assistant", text).is_some_and(|id| painted(d, &format!("row:{id}")))
+        });
+        let row = row_id(&d, "assistant", text)
+            .and_then(|id| shell.bounds_of(&format!("row:{id}")))
+            .unwrap_or_default();
+        let inset = gpui::point(gpui::px(1.), gpui::px(4.));
+        let copied = shell.copy_across(row.origin + inset, row.bottom_right() - inset);
+        (copied, f32::from(row.size.height))
+    };
+    let half = read(&mut shell, "Asks for <not");
+    let closed = read(&mut shell, "Asks for <notes>");
+    let whole = read(&mut shell, reply);
+    goal_stub::clear(&sandbox, "script");
+    goal_stub::clear(&sandbox, "hold");
+    j.guard(
+        "the half-arrived tag and the whole one read as written on a row that keeps its height, and bold stays bold",
+        half.0 == "Asks for <not"
+            && closed.0 == "Asks for <notes> &"
+            && whole.0 == "Asks for <notes> & tags export"
+            && half.1 > 0.
+            && half.1 == closed.1,
+        json!({ "half": half.0, "closed": closed.0, "whole": whole.0, "grew": closed.1 - half.1 }),
+    );
+
     shell.quit();
     j.finish();
 }

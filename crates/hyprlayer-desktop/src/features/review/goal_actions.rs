@@ -23,6 +23,7 @@ fn request(flow: &ValidateFlow, source: GoalSource, cx: &App) -> StartRequest {
         },
         findings: Vec::new(),
         with_validation: false,
+        from_tab: None,
     }
 }
 

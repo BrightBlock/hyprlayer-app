@@ -923,6 +923,7 @@ fn notify_lead_relaunch_failed(
             terminal_id: None,
             from_lead: true,
             about: None,
+            asking: None,
         },
     });
 }

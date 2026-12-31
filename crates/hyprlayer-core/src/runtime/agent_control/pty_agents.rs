@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use hyprlayer_models::{
-    ActionKind, AgentCaller, AgentSignal, AgentStatusReport, AgentTask, PermissionDecision,
+    ActionKind, AgentCaller, AgentSignal, AgentStatusReport, AgentTask, Asking, PermissionDecision,
     PermissionMode, PlanStep, PtyAgent, PtyAgentState, PtyAgentStatus, RuntimeEvent, TaskProgress,
     UiRequest,
 };
@@ -1599,7 +1599,7 @@ impl PtyAgents {
         }
         if asking(entry.agent.state) && !asking(before.state) {
             entry.ask += 1;
-            self.notify_asking(&entry.agent);
+            self.notify_asking(entry);
         }
         // WHY: a count alone waits for the next change, so counting adds no events.
         let counted_only = PtyAgent {
@@ -1707,15 +1707,15 @@ impl PtyAgents {
         }
     }
 
-    fn notify_asking(&self, agent: &PtyAgent) {
+    fn notify_asking(&self, Entry { agent, session, .. }: &Entry) {
         let asked = agent.activity.as_deref().unwrap_or_default();
         let question = (asked.strip_prefix("AskUserQuestion").map(str::trim))
             .or((agent.state == PtyAgentState::AwaitingQuestion).then_some(""));
-        let (need, body) = match (question, asked) {
-            (Some(""), _) => ("has a question", "The question is in its terminal."),
-            (Some(text), _) => ("has a question", text),
-            (None, "") => ("needs permission", "The request is in its terminal."),
-            (None, call) => ("needs permission", call),
+        let (need, body, tool) = match (question, asked) {
+            (Some(""), _) => ("has a question", "The question is in its terminal.", None),
+            (Some(text), _) => ("has a question", text, None),
+            (None, "") => ("needs permission", "The request is in its terminal.", None),
+            (None, call) => ("needs permission", call, call.split_whitespace().next()),
         };
         let name = agent.title.as_ref().unwrap_or(&agent.engine_id);
         let _ = self.events.send(RuntimeEvent::UiRequested {
@@ -1727,6 +1727,10 @@ impl PtyAgents {
                 terminal_id: Some(agent.terminal_id.clone()),
                 from_lead: false,
                 about: None,
+                asking: Some(Asking {
+                    driver: session.driver().filter(|_| agent.spawned_by.is_none()),
+                    tool: tool.map(str::to_string),
+                }),
             },
         });
     }

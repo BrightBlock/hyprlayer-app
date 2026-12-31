@@ -318,6 +318,7 @@ impl PlanView {
             },
             findings: Vec::new(),
             with_validation: false,
+            from_tab: None,
         }
     }
 }

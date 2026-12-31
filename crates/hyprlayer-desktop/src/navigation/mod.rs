@@ -48,6 +48,7 @@ use crate::features::hosts::{Hosts, HostsEvent};
 use crate::features::lead::chat::{PastLead, is_lead_title};
 use crate::features::lead::phase::{DockEvent, DockPhase};
 use crate::features::lead::reviews::LeadReviews;
+use crate::features::lead::threads::LeadThreads;
 use crate::features::lead::{LeadDockOverlay, LeadDockProps, LeadDockView};
 use crate::features::library::{Leave, Library};
 use crate::features::open_in::OpenIn;
@@ -57,6 +58,7 @@ use crate::features::projects::{RAIL_W, Sidebar, SidebarDrawer, SidebarProps};
 use crate::features::quick_settings::QuickSettings;
 use crate::features::scripts::Scripts;
 use crate::features::search::SearchPalette;
+use crate::features::session::drafts::{self, SavedDrafts};
 use crate::features::session::drawer as subagents;
 use crate::features::session::subagents::Ask;
 use crate::features::session::tab::SessionTab;
@@ -68,9 +70,10 @@ use crate::features::system::System;
 use crate::features::terminal::{AgentState, Detected, Lifecycle, RestartAsked, TerminalView};
 use crate::io::Io;
 use crate::keymap::*;
+use crate::notify::Click;
 use crate::query::{Query, fetch};
 use crate::state::{ClientState, HostState, Toggles};
-use crate::tabs::kinds::{self, Change, TabPlace};
+use crate::tabs::kinds::{self, Change, Redraft, TabPlace};
 use crate::tabs::seed::{self, Seeds};
 use crate::tabs::tree::{Dir, LEAD_CHAT, PAST_LEAD, Side, Tab, TabSpec, WsTabs};
 
@@ -358,6 +361,7 @@ pub struct Navigation {
     /// The shown workstream's newest written docs, for a tab's suggested chip.
     pub written: Option<crate::features::workstreams::Written>,
     pub lead_dock: Entity<LeadDockView>,
+    pub(crate) lead_threads: Entity<LeadThreads>,
     pub(crate) lead_overlay: Entity<LeadDockOverlay>,
     pub scripts: Entity<Scripts>,
     /// The shown workstream's PR, which archives it once merged when Archive on merge is on.
@@ -370,6 +374,7 @@ pub struct Navigation {
     pub sidebar_resize_from: Option<(f32, f32)>,
     pub(crate) panel_fold: Option<drawer::PanelFold>,
     panel_folds: usize,
+    pub(crate) early_target: Option<crate::notify::Target>,
     /// `asideViewChosen`: the person picked an aside panel this run, so auto-open leaves it alone.
     pub aside_view_chosen: bool,
     /// `autoOpened`: the sessions whose plan has already opened the aside, once each per run.
@@ -619,6 +624,7 @@ impl Navigation {
             let (scripts, reviews) = (scripts.clone(), lead_reviews.clone());
             cx.new(|cx| LeadDockView::new(nav, services, leads, scripts, reviews, window, cx))
         };
+        let lead_threads = lead_dock.read(cx).threads.clone();
         let lead_overlay = {
             let dock = lead_dock.clone();
             cx.new(|cx| LeadDockOverlay::new(dock, cx))
@@ -694,7 +700,10 @@ impl Navigation {
             }),
             cx.observe(&connection, |this, _, cx| this.follow_connection(cx)),
             cx.observe(&services.bootstrap, |_, _, cx| cx.notify()),
-            cx.observe(&workstreams, |this, _, cx| this.drop_gone_item(cx)),
+            cx.observe(&workstreams, |this, _, cx| {
+                this.drop_gone_item(cx);
+                this.open_early_target(cx);
+            }),
             cx.observe(&sessions, |this, _, cx| {
                 this.take_lead_tabs(cx);
                 this.adopt_session_titles(cx);
@@ -806,15 +815,18 @@ impl Navigation {
         let mut clicks = crate::notify::clicks();
         cx.spawn_in(window, async move |this, cx| {
             loop {
-                let target = match clicks.recv().await {
-                    Ok(target) => target,
+                let click = match clicks.recv().await {
+                    Ok(click) => click,
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => return,
                 };
-                let opened = this.update_in(cx, |this, window, cx| {
-                    cx.activate(true);
-                    window.activate_window();
-                    this.open_target(target, cx);
+                let opened = this.update_in(cx, |this, window, cx| match click {
+                    Click::Exact(target) => {
+                        cx.activate(true);
+                        window.activate_window();
+                        this.open_target(target, cx);
+                    }
+                    Click::Returned { workstream_id } => this.open_returned(&workstream_id, cx),
                 });
                 if opened.is_err() {
                     return;
@@ -897,6 +909,8 @@ impl Navigation {
             sidebar_carry: Carry::default(),
             panel_fold: None,
             panel_folds: 0,
+            early_target: None,
+            lead_threads,
             last_items: HashMap::new(),
             board,
             board_carry: Carry::default(),
@@ -1615,7 +1629,8 @@ impl Navigation {
     pub fn shows(&self, workstream: &str, tab: u32, cx: &App) -> bool {
         if matches!(tab, LEAD_CHAT | PAST_LEAD) {
             return (tab == PAST_LEAD) == self.lead_past.is_some()
-                && self.shows_lead(workstream, cx);
+                && self.shows_lead(workstream, cx)
+                && !self.lead_covered(cx);
         }
         self.route.item() == Some(workstream)
             && self
@@ -1924,6 +1939,22 @@ impl Navigation {
                     }
                     None
                 }
+                Change::Show(LEAD_CHAT | PAST_LEAD) => {
+                    let (nav, ws) = (cx.entity(), ws.to_string());
+                    // WHY: this runs in the shell's render, which can't update the panel.
+                    cx.defer(move |cx| nav.update(cx, |n, cx| n.show_lead(&ws, None, cx)));
+                    None
+                }
+                Change::Show(tab) => {
+                    if let Some(tabs) = self.state.tabs.get_mut(ws) {
+                        tabs.focus_tab(tab);
+                    }
+                    None
+                }
+                Change::Redraft(redraft) => {
+                    self.redraft(ws, redraft, cx);
+                    None
+                }
                 Change::DetachDoc(path) => {
                     if let Some(spec) = self.tab_spec_mut(ws, place.tab) {
                         spec.detach_doc(&path);
@@ -1967,6 +1998,23 @@ impl Navigation {
             self.adopt_session_titles(cx);
         }
         self.save();
+    }
+
+    fn redraft(&self, ws: &str, redraft: Redraft, cx: &mut Context<Self>) {
+        let tab = (self.state.tabs.get(ws))
+            .and_then(|tabs| tabs.tabs.iter().find(|t| t.id == redraft.tab))
+            .filter(|t| t.spec.kind == crate::tabs::tree::SESSION)
+            .map(|t| (t.spec.key.clone()).unwrap_or_else(|| drafts::tab(ws, t.id)));
+        let lead = (redraft.tab == LEAD_CHAT).then(|| drafts::tab(ws, LEAD_CHAT));
+        let Some(draft) = tab.or(redraft.session).or(lead) else {
+            return;
+        };
+        let key = drafts::key(&self.connection.read(cx).target().name(), &draft);
+        let saved = cx.global::<SavedDrafts>().0.clone();
+        // WHY: this runs in the shell's render, which can't update the composer.
+        cx.defer(move |cx| {
+            saved.update(cx, |d, cx| d.replace(&key, &redraft.was, &redraft.text, cx))
+        });
     }
 
     fn close_double(&mut self, place: &TabPlace, key: &str, cx: &App) -> Option<Tab> {

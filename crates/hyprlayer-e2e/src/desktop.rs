@@ -22,6 +22,7 @@ use hyprlayer_desktop::features::tour::release_notes::Release;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::keymap;
 use hyprlayer_desktop::navigation::Navigation;
+use hyprlayer_desktop::notify::Target as NoticeTarget;
 use hyprlayer_desktop::shell;
 use hyprlayer_desktop::tabs::tree::{SESSION, TabSpec};
 use hyprlayer_ui::track::{Aim, Tracker};
@@ -850,6 +851,14 @@ impl Shell {
         ]);
     }
 
+    pub fn copy_across(&mut self, from: Point<Pixels>, to: Point<Pixels>) -> String {
+        self.cx
+            .write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+        self.drag(from, to);
+        self.key(if mac() { "cmd-c" } else { "ctrl-c" });
+        self.clipboard_text().unwrap_or_default()
+    }
+
     pub fn double_click(&mut self, at: Point<Pixels>) {
         let (button, modifiers) = (MouseButton::Left, Modifiers::default());
         self.input((1..=2).flat_map(|click_count| {
@@ -906,7 +915,8 @@ impl Shell {
             })
             .map(|e| e["target"].clone())
             .unwrap_or_default();
-        if let Ok(target) = serde_json::from_value(target.clone()) {
+        let clicked = serde_json::from_value::<NoticeTarget>(target.clone()).ok();
+        if let Some(target) = clicked.and_then(|t| NoticeTarget::from_id(&t.to_id(1))) {
             hyprlayer_desktop::notify::click(target);
         }
         target

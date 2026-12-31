@@ -642,7 +642,7 @@ impl Composer {
     }
 
     /// `openGoalFromDraft`: a running session's goal targets it; an unstarted tab's starts one.
-    pub(super) fn goal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn goal(&mut self, cx: &mut Context<Self>) {
         if self.clearing || (self.panel.is_some() && self.session.is_none()) {
             return;
         }
@@ -666,8 +666,8 @@ impl Composer {
             target,
             findings: Vec::new(),
             with_validation: false,
+            from_tab: None,
         })));
-        self.set_text("", 0, window, cx);
     }
 }
 

@@ -530,7 +530,9 @@ impl SessionTab {
                     cx.notify();
                 }
                 ComposerEvent::Goal(start) => {
-                    let spec = GoalRequest::Start(start.clone()).tab();
+                    let mut start = start.clone();
+                    start.from_tab = Some(this.place.tab);
+                    let spec = GoalRequest::Start(start).tab();
                     kinds::request(&this.place, Change::Open(spec), cx);
                 }
                 ComposerEvent::NotStarted => cx.defer_in(window, Self::follow_seat),

@@ -108,6 +108,14 @@ pub fn display_name(name: &str, naming: Naming) -> String {
     }
 }
 
+pub fn asked_line(name: &str, target: &str, naming: Naming) -> String {
+    match (name, target) {
+        ("ExitPlanMode" | "ProposedPlan" | "plan_exit", "") => "A plan to approve".into(),
+        (_, "") => format!("{} permission", display_name(name, naming)),
+        (_, target) => format!("{} {target}", display_name(name, naming)),
+    }
+}
+
 pub fn sent_message(name: &str, input: &str) -> Option<SentMessage> {
     hyprlayer_core::tool_actions::sent_message(name, None)?;
     hyprlayer_core::tool_actions::sent_message(name, parse_input(input).as_ref())

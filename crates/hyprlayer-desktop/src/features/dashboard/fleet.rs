@@ -162,7 +162,9 @@ pub fn pending_line(entry: &SessionEntry, naming: Naming) -> String {
     };
     let summary = tools::summary(tool, input, naming);
     let label = tools::call_label(tool, input, naming);
-    if summary.is_empty() {
+    if summary.is_empty() && tools::sent_message(tool, input).is_none() {
+        tools::asked_line(tool, "", naming)
+    } else if summary.is_empty() {
         format!("{label} permission")
     } else {
         format!("{label} · {summary}")

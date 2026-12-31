@@ -476,6 +476,16 @@ pub enum NoticeAbout {
     MergeQueue { project_path: String },
 }
 
+/// WHY: set only on a notice of an agent's ask, which only the desktop driving it hears while that one is connected.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Asking {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+}
+
 impl From<&AgentCaller> for NoticeAbout {
     fn from(agent: &AgentCaller) -> Self {
         match agent.clone() {
@@ -528,6 +538,8 @@ pub enum UiRequest {
         from_lead: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         about: Option<NoticeAbout>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asking: Option<Asking>,
     },
     Reveal {
         workstream_id: String,

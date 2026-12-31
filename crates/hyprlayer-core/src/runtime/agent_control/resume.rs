@@ -761,6 +761,7 @@ fn notify_not_resumed(
             terminal_id: Some(row.terminal_id.clone()),
             from_lead: false,
             about: None,
+            asking: None,
         },
     });
 }

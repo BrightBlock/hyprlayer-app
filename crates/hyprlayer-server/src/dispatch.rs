@@ -325,6 +325,7 @@ impl Server {
         match self.viewer() {
             Some(id) => live.view(Viewer {
                 id,
+                client: self.clients.client_ref(id).map(|c| c.client_id),
                 follows: self.clients.terminal_size(id),
                 takes: self.clients.size_owner(id),
                 frames: self.clients.screen_frames(id),

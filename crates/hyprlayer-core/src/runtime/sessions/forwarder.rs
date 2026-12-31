@@ -6,7 +6,8 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use hyprlayer_models::{
-    ClientRef, ContextBreakdown, CutBy, RevisedTurn, RuntimeEvent, SessionTurns, UiRequest,
+    Asking, ClientRef, ContextBreakdown, CutBy, GoalStatus, RevisedTurn, RuntimeEvent,
+    SessionTurns, UiRequest,
     session::{PriorTurns, WITHDRAWN},
 };
 
@@ -2098,19 +2099,22 @@ impl ActorState {
 
 impl ActorState {
     fn announce_ask(&self, event: &SessionEvent) {
-        let (need, body) = match event {
+        let (need, body, tool) = match event {
             SessionEvent::PermissionAsk {
                 tool_name, input, ..
             } => (
                 "needs permission",
                 glance::activity(tool_name, crate::tool_actions::parse_input(input).as_ref()),
+                Some(tool_name.clone()),
             ),
             SessionEvent::QuestionAsk { questions, .. } => (
                 "has a question",
                 (questions.first().map(|q| q.question.clone())).unwrap_or_default(),
+                None,
             ),
             _ => return,
         };
+        let author = self.current_author().filter(|author| !author.is_agent());
         let (db, events) = (self.db.clone(), self.events.clone());
         let (session_id, workstream_id) = (self.session_id.clone(), self.workstream_id.clone());
         // Off the actor: a row read must not hold up the event stream.
@@ -2125,6 +2129,8 @@ impl ActorState {
                 }
             };
             let name = agent_label(&row);
+            let own_goal = (row.goal.as_ref()).is_some_and(|g| g.status == GoalStatus::Running);
+            let driver = author.filter(|_| !own_goal).map(|a| a.client_id);
             let _ = events.send(RuntimeEvent::UiRequested {
                 request: UiRequest::Notify {
                     workstream_id,
@@ -2134,6 +2140,7 @@ impl ActorState {
                     terminal_id: None,
                     from_lead: false,
                     about: None,
+                    asking: Some(Asking { driver, tool }),
                 },
             });
         });

@@ -57,36 +57,87 @@ pub fn send(
     imp::send(identifier, title, body, target)
 }
 
-static CLICKS: std::sync::LazyLock<tokio::sync::broadcast::Sender<Target>> =
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Click {
+    Exact(Target),
+    Returned { workstream_id: String },
+}
+
+impl Target {
+    // WHY: macOS hands back only this id, maybe to a later run or an older app, which reads what follows `:ws:`.
+    pub fn to_id(&self, nanos: u128) -> String {
+        let about = serde_json::to_string(&self.about).unwrap_or_default();
+        format!("hyprlayer:{nanos}:about:{about}:ws:{}", self.workstream_id)
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        let (head, workstream_id) = id.rsplit_once(":ws:").filter(|(_, ws)| !ws.is_empty())?;
+        let about = (head.split_once(":about:"))
+            .and_then(|(_, about)| serde_json::from_str(about).ok())
+            .unwrap_or(About::Workstream);
+        Some(Self {
+            workstream_id: workstream_id.to_string(),
+            about,
+        })
+    }
+}
+
+static CLICKS: std::sync::LazyLock<tokio::sync::broadcast::Sender<Click>> =
     std::sync::LazyLock::new(|| tokio::sync::broadcast::channel(16).0);
 
-fn click_tx() -> &'static tokio::sync::broadcast::Sender<Target> {
-    &CLICKS
+// WHY: the click that starts the app arrives before its window listens.
+static EARLY: std::sync::Mutex<Option<Click>> = std::sync::Mutex::new(None);
+
+pub fn clicks() -> tokio::sync::broadcast::Receiver<Click> {
+    let clicks = CLICKS.subscribe();
+    if let Some(early) = EARLY.lock().ok().and_then(|mut early| early.take()) {
+        let _ = CLICKS.send(early);
+    }
+    clicks
 }
 
-pub fn clicks() -> tokio::sync::broadcast::Receiver<Target> {
-    click_tx().subscribe()
+fn deliver(click: Click) {
+    if let Err(unheard) = CLICKS.send(click)
+        && let Ok(mut early) = EARLY.lock()
+    {
+        *early = Some(unheard.0);
+    }
 }
 
-/// `ROUTE_WINDOW_MS`: Windows reports no toast click, so focus soon after a post stands in for one.
+pub fn listen() {
+    #[cfg(target_os = "macos")]
+    imp::listen();
+}
+
+// WHY: Windows can lose a toast's click, so focus soon after a post opens its workstream.
 #[cfg(windows)]
 const ROUTE_WINDOW: std::time::Duration = std::time::Duration::from_secs(15);
 
 #[cfg(windows)]
-static INTENT: std::sync::Mutex<Option<(Target, std::time::Instant)>> = std::sync::Mutex::new(None);
+static INTENT: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None);
 
 pub fn window_focused() {
     #[cfg(windows)]
-    if let Some((target, at)) = INTENT.lock().ok().and_then(|mut intent| intent.take())
+    if let Some((workstream_id, at)) = INTENT.lock().ok().and_then(|mut intent| intent.take())
         && at.elapsed() <= ROUTE_WINDOW
     {
-        click(target);
+        returned(workstream_id);
     }
 }
 
+pub fn returned(workstream_id: impl Into<String>) {
+    deliver(Click::Returned {
+        workstream_id: workstream_id.into(),
+    });
+}
+
 pub fn click(target: Target) {
+    #[cfg(windows)]
+    if let Ok(mut intent) = INTENT.lock() {
+        *intent = None;
+    }
     if !target.workstream_id.is_empty() {
-        let _ = click_tx().send(target);
+        deliver(Click::Exact(target));
     }
 }
 
@@ -99,8 +150,7 @@ pub fn click_workstream(workstream_id: impl Into<String>) {
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use std::collections::VecDeque;
-    use std::sync::{Mutex, Once, mpsc};
+    use std::sync::{Once, mpsc};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use block2::{DynBlock, RcBlock};
@@ -116,23 +166,6 @@ mod imp {
     };
 
     const REPLY: Duration = Duration::from_secs(10);
-    const KEPT: usize = 256;
-
-    // WHY: the center hands back only the request's identifier; the target stays here, typed.
-    static POSTED: Mutex<VecDeque<(String, Target)>> = Mutex::new(VecDeque::new());
-
-    fn keep(id: &str, target: Target) {
-        if let Ok(mut posted) = POSTED.lock() {
-            posted.truncate(KEPT - 1);
-            posted.push_front((id.to_string(), target));
-        }
-    }
-
-    fn posted(id: &str) -> Option<Target> {
-        let posted = POSTED.lock().ok()?;
-        (posted.iter().find(|(of, _)| of == id)).map(|(_, target)| target.clone())
-    }
-
     define_class!(
         // SAFETY: NSObject has no subclassing requirements and `Delegate` has no `Drop`.
         #[unsafe(super(NSObject))]
@@ -166,7 +199,7 @@ mod imp {
                 let dismissed = unsafe { UNNotificationDismissActionIdentifier }.to_string();
                 if response.actionIdentifier().to_string() != dismissed {
                     let id = response.notification().request().identifier().to_string();
-                    if let Some(target) = posted(&id) {
+                    if let Some(target) = Target::from_id(&id) {
                         super::click(target);
                     }
                 }
@@ -197,26 +230,39 @@ mod imp {
         Refused::Failed(e.into())
     }
 
+    // WHY: an unbundled binary has no identity, and the center raises when one asks for it.
+    fn bundled() -> bool {
+        NSBundle::mainBundle().bundleIdentifier().is_some()
+    }
+
+    // WHY: macOS drops a click on an earlier run's notification unless this is set before launch ends.
+    pub fn listen() {
+        static DELEGATE: Once = Once::new();
+        if !bundled() {
+            return;
+        }
+        DELEGATE.call_once(|| {
+            let delegate = Delegate::new();
+            UNUserNotificationCenter::currentNotificationCenter()
+                .setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+            // WHY: the center holds its delegate weakly.
+            std::mem::forget(delegate);
+        });
+    }
+
     pub fn send(
         _identifier: &str,
         title: &str,
         body: &str,
         target: Option<Target>,
     ) -> Result<(), Refused> {
-        // An unbundled binary has no identity, and the center raises when one asks for it.
-        if NSBundle::mainBundle().bundleIdentifier().is_none() {
+        if !bundled() {
             return Err(failed(
                 "this process has no bundle identifier; run it inside an .app",
             ));
         }
+        listen();
         let center = UNUserNotificationCenter::currentNotificationCenter();
-        static DELEGATE: Once = Once::new();
-        DELEGATE.call_once(|| {
-            let delegate = Delegate::new();
-            center.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-            // The center holds its delegate weakly.
-            std::mem::forget(delegate);
-        });
 
         let (tx, rx) = mpsc::channel();
         let answered = RcBlock::new(move |granted: Bool, _: *mut NSError| {
@@ -240,10 +286,7 @@ mod imp {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let id = format!("hyprlayer-{nanos}");
-        if let Some(target) = target {
-            keep(&id, target);
-        }
+        let id = target.map_or_else(|| format!("hyprlayer:{nanos}"), |t| t.to_id(nanos));
         let id = NSString::from_str(&id);
         let request =
             UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None);
@@ -263,13 +306,41 @@ mod imp {
 
 #[cfg(windows)]
 mod imp {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
     use windows::{
         Data::Xml::Dom::XmlDocument,
+        Foundation::TypedEventHandler,
         UI::Notifications::{ToastNotification, ToastNotificationManager},
         core::HSTRING,
     };
 
-    use super::{Refused, Target};
+    use super::{About, Refused, Target};
+
+    const KEPT: usize = 64;
+
+    // WHY: a toast dropped here may never report its click.
+    static POSTED: Mutex<VecDeque<ToastNotification>> = Mutex::new(VecDeque::new());
+
+    fn follow(toast: &ToastNotification, target: Target) {
+        let clicked = target.clone();
+        let handler = TypedEventHandler::new(move |_, _| {
+            super::click(clicked.clone());
+            Ok(())
+        });
+        if let Err(e) = toast.Activated(&handler) {
+            log::warn!("this toast's click will not be heard: {e}");
+        }
+        if let Ok(mut posted) = POSTED.lock() {
+            posted.truncate(KEPT - 1);
+            posted.push_front(toast.clone());
+        }
+        let routed = !matches!(target.about, About::MergeQueue { .. });
+        if let (true, Ok(mut intent)) = (routed, super::INTENT.lock()) {
+            *intent = Some((target.workstream_id, std::time::Instant::now()));
+        }
+    }
 
     const POWERSHELL_AUMID: &str =
         r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe";
@@ -295,9 +366,6 @@ mod imp {
         body: &str,
         target: Option<Target>,
     ) -> Result<(), Refused> {
-        if let (Some(target), Ok(mut intent)) = (target, super::INTENT.lock()) {
-            *intent = Some((target, std::time::Instant::now()));
-        }
         // WHY: Windows drops a toast whose AUMID nothing registered; unregistered builds use PowerShell's.
         let aumid = if windows_registry::CLASSES_ROOT
             .open(format!(r"AppUserModelId\{identifier}"))
@@ -317,6 +385,9 @@ mod imp {
             .map_err(|e| Refused::Failed(e.to_string()))?;
         let toast = ToastNotification::CreateToastNotification(&doc)
             .map_err(|e| Refused::Failed(e.to_string()))?;
+        if let Some(target) = target {
+            follow(&toast, target);
+        }
         let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(aumid))
             .map_err(|e| Refused::Failed(e.to_string()))?;
         notifier

@@ -100,6 +100,16 @@ pub enum Change {
     DropDocs(&'static str),
     /// The view's own tab holds no session any more (`resetSession`).
     Unbind,
+    Show(u32),
+    Redraft(Redraft),
+}
+
+#[derive(Clone, Debug)]
+pub struct Redraft {
+    pub tab: u32,
+    pub session: Option<String>,
+    pub was: String,
+    pub text: String,
 }
 
 #[derive(Default)]

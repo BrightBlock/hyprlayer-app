@@ -428,6 +428,40 @@
           },
           "guard": "the notification says what the Lead asks, and the click raises the window on the board with the panel open and the keyboard on the question",
           "ok": true
+        }
+      ],
+      "step": "a Lead's question, clicked while another app is in front, opens the panel at the question"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "back": true,
+            "form": true,
+            "text": "Count to three"
+          },
+          "guard": "Cancel shows the Lead's chat again and keeps the text",
+          "ok": true
+        }
+      ],
+      "step": "a goal cancelled from the Lead's panel goes back to the panel, with the text it was opened from"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "opened": true,
+            "unchanged": true
+          },
+          "guard": "the focus alone opens the workstream, and a second one moves neither the tab nor the route",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "opened": true
+          },
+          "guard": "a click on a notification posted by an older version opens its workstream",
+          "ok": true
         },
         {
           "evidence": {
@@ -438,7 +472,7 @@
           "ok": true
         }
       ],
-      "step": "a Lead's question, clicked while another app is in front, opens the panel at the question"
+      "step": "coming back to the window opens the notification's workstream and changes nothing already there"
     },
     {
       "guards": [
@@ -468,6 +502,29 @@
           },
           "guard": "each ask posts exactly one notice: the chat never opened, the chat open but out of view, the Lead's panel never opened",
           "ok": true
+        }
+      ],
+      "step": "after a relaunch, an ask from an agent the person started posts once whether or not its chat was opened, and so does the Lead's question before its panel was"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "asked": true,
+            "asksOnceGone": 1,
+            "held": true,
+            "onceGone": [
+              [
+                "Own: Goal E2E needs permission",
+                "Bash echo hi"
+              ]
+            ],
+            "ran": true,
+            "ranGone": true,
+            "whileDriven": []
+          },
+          "guard": "nothing posts here while the other desktop is connected; with it gone the ask posts once",
+          "ok": true
         },
         {
           "evidence": {
@@ -490,7 +547,50 @@
           "ok": true
         }
       ],
-      "step": "after a relaunch, an ask from an agent the person started posts once whether or not its chat was opened, and so does the Lead's question before its panel was"
+      "step": "an ask in a turn another desktop drives posts only there, and everywhere once that desktop is gone"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "allowed": true,
+            "asking": true,
+            "opened": [
+              [
+                "Own: Goal E2E needs permission",
+                "Bash · echo hi"
+              ]
+            ],
+            "unopened": [
+              [
+                "Own: Goal needs an answer",
+                "Bash permission"
+              ]
+            ]
+          },
+          "guard": "the app posts it itself, once each time",
+          "ok": true
+        }
+      ],
+      "step": "a server too old to announce a goal's ask still gets it one notice, its chat never opened or out of view"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "away": [
+              [
+                "The merge queue stopped",
+                201
+              ]
+            ],
+            "onBoard": []
+          },
+          "guard": "it posts once from elsewhere, cut to 200 characters, and not at all on the board",
+          "ok": true
+        }
+      ],
+      "step": "a merge queue notice posts, except over the board it is about"
     },
     {
       "guards": [
@@ -519,6 +619,18 @@
         }
       ],
       "step": "a Lead that no longer runs restores from its log after a relaunch, and leaves focus in the ask bar"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "landed": true
+          },
+          "guard": "the click made before the window was up lands on that workstream",
+          "ok": true
+        }
+      ],
+      "step": "a click that starts the app opens its workstream once the list arrives"
     }
   ]
 }

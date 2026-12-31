@@ -140,7 +140,7 @@ pub struct LeadDockView {
     pub(crate) dock: LeadDock,
     pub(super) lead_queue: Option<(String, LeadQueue, Subscription)>,
     pub(super) lead_asks: HashMap<(String, String), Entity<super::LeadAsk>>,
-    pub(super) threads: Entity<LeadThreads>,
+    pub(crate) threads: Entity<LeadThreads>,
     pub(super) props: LeadDockProps,
     pub(super) panel_scroll: gpui::ScrollHandle,
     sync_signal: Entity<()>,

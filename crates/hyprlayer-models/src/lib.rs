@@ -25,11 +25,11 @@ pub mod workstream;
 pub use agent::{Harness, PermissionMode, Stage};
 pub use agent_control::{
     ActionCount, ActionKind, AgentCaller, AgentControlLevel, AgentSignal, AgentStatusReport,
-    AgentTask, AgentWhoami, ClaudeWorktreeAnswer, ClaudeWorktreeEvent, HostStats, LeadLaunch,
-    LeadMemoryRequest, LeadQueueItem, LeadQueueState, LeadSend, LeadView, LeadWriteScope,
-    MessageDelivery, NoticeAbout, PendingPrompt, PermissionDecision, PlanStep, PrWakeUntil,
-    PromptAnswer, PromptOption, PtyAgent, PtyAgentContext, PtyAgentState, PtyAgentStatus,
-    PtyControlOutcome, RevealTarget, ScreenAsk, ScreenPrompt, SpawnPtyAgentRequest,
+    AgentTask, AgentWhoami, Asking, ClaudeWorktreeAnswer, ClaudeWorktreeEvent, HostStats,
+    LeadLaunch, LeadMemoryRequest, LeadQueueItem, LeadQueueState, LeadSend, LeadView,
+    LeadWriteScope, MessageDelivery, NoticeAbout, PendingPrompt, PermissionDecision, PlanStep,
+    PrWakeUntil, PromptAnswer, PromptOption, PtyAgent, PtyAgentContext, PtyAgentState,
+    PtyAgentStatus, PtyControlOutcome, RevealTarget, ScreenAsk, ScreenPrompt, SpawnPtyAgentRequest,
     SpawnSessionRequest, SpawnedAgent, TOOL_TARGET_CHARS, UiRequest, WaitOutcome, WaitUntil, Wake,
     WakeCondition,
 };

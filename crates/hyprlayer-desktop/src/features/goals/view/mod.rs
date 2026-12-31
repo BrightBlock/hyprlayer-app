@@ -32,10 +32,11 @@ use super::sheet::{
 use super::{GoalRequest, StartRequest, Target};
 use crate::error::{UiError, error_banner as error_note};
 use crate::events::Topic;
+use crate::features::session::drafts;
 use crate::plan_doc::{self as doc, PlanDoc};
 use crate::query::{Query, fetch};
 use crate::services::Services;
-use crate::tabs::kinds::{self, Change, TabKind, TabPlace};
+use crate::tabs::kinds::{self, Change, Redraft, TabKind, TabPlace};
 
 pub struct GoalKind(pub Services);
 
@@ -51,6 +52,12 @@ impl TabKind for GoalKind {
             .downcast::<GoalView>()
             .map(|v| v.read(cx).dump(cx))
             .unwrap_or(Value::Null)
+    }
+
+    fn close(&self, _: &TabPlace, view: Option<&AnyView>, _archived: bool, cx: &mut App) {
+        if let Some(view) = view.and_then(|v| v.clone().downcast::<GoalView>().ok()) {
+            view.update(cx, |v, cx| v.hand_back(cx));
+        }
     }
 }
 
@@ -89,6 +96,7 @@ pub struct GoalView {
     editing: Option<u32>,
     editors: HashMap<Field, (Editor, Subscription)>,
     busy: bool,
+    settled: bool,
     error: Option<UiError>,
     _subscriptions: Vec<Subscription>,
 }
@@ -143,6 +151,7 @@ impl GoalView {
             editing: None,
             editors: HashMap::new(),
             busy: false,
+            settled: false,
             error: None,
             _subscriptions: subscriptions,
         };
@@ -361,6 +370,49 @@ impl GoalView {
 
     fn close(&self, cx: &mut App) {
         kinds::request(&self.place, Change::Close, cx);
+    }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.hand_back(cx);
+        self.close(cx);
+        if let Some(tab) = self.start().and_then(|s| s.from_tab) {
+            kinds::request(&self.place, Change::Show(tab), cx);
+        }
+    }
+
+    fn hand_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.edited() {
+            self.redraft(text, cx);
+        }
+    }
+
+    fn redraft(&mut self, text: String, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.settled, true) {
+            return;
+        }
+        let redraft = self.start().and_then(|start| {
+            Some(Redraft {
+                tab: start.from_tab?,
+                session: match &start.target {
+                    Target::Session { id } => Some(id.clone()),
+                    Target::NewSession { .. } => None,
+                },
+                was: start.text.clone().unwrap_or_default(),
+                text,
+            })
+        });
+        if let Some(redraft) = redraft {
+            kinds::request(&self.place, Change::Redraft(redraft), cx);
+        }
+    }
+
+    fn edited(&self) -> Option<String> {
+        let (form, spec) = self.form.as_ref().zip(self.spec.as_ref())?;
+        let [goal, work] = [&form.condition, &form.work_prompt].map(|t| t.trim());
+        let reworked = work != spec.work_prompt.trim() && work != goal;
+        let edited = reworked || goal != spec.condition.trim();
+        let text = drafts::ahead_of([goal], if reworked { work } else { "" });
+        (edited && !text.is_empty()).then_some(text)
     }
 
     fn title(&self) -> String {

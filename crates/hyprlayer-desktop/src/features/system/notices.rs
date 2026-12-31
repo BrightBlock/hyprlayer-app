@@ -5,11 +5,12 @@ use std::collections::HashMap;
 
 use gpui::{App, Context, Global};
 use hyprlayer_core::models::RuntimeEvent;
-use hyprlayer_models::UiRequest;
+use hyprlayer_models::{NoticeAbout, UiRequest};
 
 use crate::features::goals::notice::{self, Change};
 use crate::features::session::ask;
 use crate::features::session::tab::SessionTab;
+use crate::features::session::tools::{self, Naming};
 use crate::features::terminal::TerminalView;
 use crate::navigation::{Navigation, Route};
 use crate::notifications::{self, By, Source};
@@ -31,6 +32,7 @@ impl Navigation {
                 session_id,
                 workstream_id,
                 status,
+                step,
                 pause_reason,
                 end_reason,
                 reason,
@@ -38,6 +40,7 @@ impl Navigation {
             } => {
                 let change = Change {
                     status: *status,
+                    step: *step,
                     pause_reason: *pause_reason,
                     end_reason: *end_reason,
                     reason: reason.clone(),
@@ -53,6 +56,7 @@ impl Navigation {
                         session_id,
                         terminal_id,
                         about,
+                        asking,
                         ..
                     },
             } => {
@@ -62,9 +66,12 @@ impl Navigation {
                     || (session_id.as_deref().or(terminal_id.as_deref()))
                         .is_some_and(|id| self.on_screen(id, workstream_id, cx));
                 let settings = self.services.settings.read(cx).view();
-                let muted = terminal_id.is_some()
+                let muted = asking.is_some()
+                    && terminal_id.is_some()
                     && settings.is_some_and(|s| !s.multiplexer.notify_on_blocked);
-                if !own && !muted {
+                let seen = matches!(about, Some(NoticeAbout::MergeQueue { project_path })
+                    if self.board_in_view(project_path, cx));
+                if !own && !muted && !seen {
                     let about = (session_id
                         .clone()
                         .map(|session_id| About::Session { session_id }))
@@ -73,7 +80,12 @@ impl Navigation {
                         .map(|terminal_id| About::Terminal { terminal_id }))
                     .or(about.clone().map(About::from))
                     .unwrap_or(About::Workstream);
-                    self.agent_notice(workstream_id, title, body, about, cx);
+                    let tool = asking.as_ref().and_then(|a| a.tool.as_deref());
+                    let named = tool.and_then(|t| Some((t, body.strip_prefix(t)?.trim())));
+                    let body = named.map_or(body.clone(), |(tool, target)| {
+                        tools::asked_line(tool, target, Naming::default())
+                    });
+                    self.agent_notice(workstream_id, title, &body, about, cx);
                 }
             }
             _ => {}
@@ -102,10 +114,37 @@ impl Navigation {
         if self.on_screen(session, workstream, cx) {
             return;
         }
+        if change.asks() {
+            // WHY: a server that announces asks sent this one, and an open chat posts its own.
+            if self.server_announces_asks(cx) || self.streams(session, cx) {
+                return;
+            }
+            let tool = !body.is_empty() && !body.contains(char::is_whitespace);
+            let body = match tool {
+                true => tools::asked_line(&body, "", Naming::default()),
+                false => body,
+            };
+            let about = About::Session {
+                session_id: session.to_string(),
+            };
+            return self.agent_notice(workstream, &title, &body, about, cx);
+        }
         let about = About::Goal {
             session_id: session.to_string(),
         };
         self.agent_notice(workstream, &title, &body, about, cx);
+    }
+
+    fn server_announces_asks(&self, cx: &App) -> bool {
+        (self.services.connection.read(cx).client())
+            .is_some_and(|client| client.server_features().ask_notices)
+    }
+
+    fn board_in_view(&self, project: &str, cx: &App) -> bool {
+        notifications::window_active(cx)
+            && self.route == Route::project(project)
+            && self.lead_main_workstream(cx).is_none()
+            && !self.in_practice(cx)
     }
 
     fn on_screen(&self, id: &str, workstream: &str, cx: &App) -> bool {
@@ -177,10 +216,27 @@ impl Navigation {
             by,
             about,
         };
-        notifications::post(settings.as_ref(), from, title, body.to_string(), cx);
+        let body = notifications::brief(body).unwrap_or_default();
+        notifications::post(settings.as_ref(), from, title, body, cx);
+    }
+
+    pub(crate) fn open_returned(&mut self, ws: &str, cx: &mut Context<Self>) {
+        if self.route.item() != Some(ws) && !self.shows_lead(ws, cx) {
+            self.open_workstream(ws, cx);
+        }
+    }
+
+    pub(crate) fn open_early_target(&mut self, cx: &mut Context<Self>) {
+        if let Some(target) = self.early_target.take() {
+            self.open_target(target, cx);
+        }
     }
 
     pub(crate) fn open_target(&mut self, target: Target, cx: &mut Context<Self>) {
+        if self.workstreams.read(cx).last().is_none() {
+            self.early_target = Some(target);
+            return;
+        }
         let ws = target.workstream_id;
         if let About::MergeQueue { project_path } = target.about {
             return self.open_queue_item(&project_path, &ws, cx);

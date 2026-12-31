@@ -190,6 +190,26 @@ fn start_working(
     Some(session.id)
 }
 
+fn shown_tab(dump: &Value) -> Value {
+    let panes = dump["shell"]["tabs"]["panes"].as_array();
+    panes
+        .and_then(|panes| panes.first())
+        .and_then(|pane| {
+            let tabs = pane["tabs"].as_array()?;
+            tabs.iter().find(|t| t["id"] == pane["active"])
+        })
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn draft(dump: &Value) -> Value {
+    shown_tab(dump)["view"]["composer"]["text"].clone()
+}
+
+fn goal_form(shell: &mut Shell) -> bool {
+    shell.click("composer:goal") && shell.wait(SETTLE, |d| view(d, "goal")["ready"] == true).0
+}
+
 /// Opens a workstream from the sidebar, then its plan in the aside, through the session naming it.
 fn open_plan(shell: &mut Shell, ws: &str, anchor: &str) -> (bool, Value) {
     let row = format!("workstreams:{ws}");
@@ -230,6 +250,11 @@ fn gpui_goal_start() {
     ));
     let ws_b = text(&second, "/item/id");
     j.alias(&ws_b, "$WS_B");
+    let third = io
+        .handle()
+        .block_on(create_workstream(&mut j, &client, &project, "From a draft"));
+    let ws_c = text(&third, "/item/id");
+    j.alias(&ws_c, "$WS_C");
     let shared = io
         .handle()
         .block_on(shared_thoughts(&mut j, &client, &project));
@@ -649,10 +674,103 @@ fn gpui_goal_start() {
         }),
     );
 
+    j.step("a goal cancelled from a draft leaves the draft, its file and its cursor in the message box");
+    let row = format!("workstreams:{ws_c}");
+    shell.click(&row);
+    shell.wait(SETTLE, |d| painted(d, "composer:goal"));
+    let from = shown_tab(&shell.dump());
+    let added = shell.chord("tab.new").1;
+    let back = from["id"]
+        .as_u64()
+        .is_some_and(|id| shell.show_tab(id as u32));
+    shell.wait(SETTLE, |d| shown_tab(d)["id"] == from["id"]);
+    shell.type_text("Count to three");
+    let file = sandbox.root.join("notes.txt");
+    std::fs::write(&file, "notes").expect("write a file to attach");
+    let attached = shell.click("composer:attach")
+        && shell
+            .wait(SETTLE, |d| painted(d, "composer:attach:files"))
+            .0
+        && shell.click("composer:attach:files");
+    shell.pick_paths(vec![file]);
+    let files = |d: &Value| {
+        shown_tab(d)["view"]["composer"]["attachments"]
+            .as_array()
+            .map_or(0, Vec::len)
+    };
+    shell.wait(SETTLE, |d| files(d) == 1);
+    let opened = goal_form(&mut shell);
+    shell.click("goal-cancel");
+    let (cancelled, d) = shell.wait(SETTLE, |d| {
+        view(d, "goal").is_null() && shown_tab(d)["id"] == from["id"]
+    });
+    let kept = (draft(&d), files(&d));
+    shell.type_text("!");
+    let typed = draft(&shell.dump());
+    j.guard(
+        "Cancel goes back to the tab the goal came from, with its text and file, and typing goes on at the end",
+        added && back && attached && opened && cancelled
+            && kept == (json!("Count to three"), 1)
+            && typed == "Count to three!",
+        json!({ "cancelled": cancelled, "text": kept.0, "files": kept.1, "typedOn": typed }),
+    );
+
+    j.step("text typed in the goal form goes to the message box when its tab closes");
+    let opened = goal_form(&mut shell);
+    shell.click("goal-condition");
+    shell.key(select_all());
+    shell.key("backspace");
+    shell.type_text("Count to four");
+    shell.wait(SETTLE, |d| {
+        view(d, "goal")["fields"]["condition"] == "Count to four"
+    });
+    shell.key("escape");
+    let escaped = view(&shell.dump(), "goal")["fields"]["condition"].clone();
+    let away = from["id"]
+        .as_u64()
+        .is_some_and(|id| shell.show_tab(id as u32));
+    let form = tab_ids(&shell.dump(), |t| t["kind"] == "goal");
+    let returned = form.first().is_some_and(|tab| shell.click(tab));
+    let switched = view(&shell.dump(), "goal")["fields"]["condition"].clone();
+    let closed = shell.chord("tab.close").1;
+    shell.wait(SETTLE, |d| view(d, "goal").is_null());
+    shell.show_tab(from["id"].as_u64().unwrap_or_default() as u32);
+    let (handed, d) = shell.wait(SETTLE, |d| draft(d) == "Count to four");
+    j.guard(
+        "Escape and another tab leave the form as it was, and closing it puts its text in the message box",
+        opened && away && returned && closed && handed
+            && escaped == "Count to four"
+            && switched == "Count to four",
+        json!({ "afterEscape": escaped, "afterSwitch": switched, "text": draft(&d) }),
+    );
+
+    j.step("a goal that starts takes its draft with it");
+    let opened = goal_form(&mut shell);
+    shell.click("goal-submit");
+    let (started, _) = shell.wait(START, |d| {
+        view(d, "goal").is_null() && !session_tabs(d).is_empty()
+    });
+    let goals = io
+        .handle()
+        .block_on(client.list_goals(Some(ws_c.clone()), true))
+        .expect("list_goals");
+    if let Some(goal) = goals.first() {
+        j.alias(&goal.id, "$DRAFT_GOAL");
+        j.alias(&goal.session_id, "$DRAFT_SESSION");
+    }
+    shell.show_tab(from["id"].as_u64().unwrap_or_default() as u32);
+    let (spent, d) = shell.wait(SETTLE, |d| draft(d) == "");
+    let conditions: Vec<&str> = goals.iter().map(|g| g.condition.as_str()).collect();
+    j.guard(
+        "one goal runs from the text, and the message box it came from is empty",
+        opened && started && spent && conditions == ["Count to four"],
+        json!({ "conditions": conditions, "text": draft(&d) }),
+    );
+
     j.step("the goals stop and the sessions end");
     let failures = io.handle().block_on(async {
         let mut failures = Vec::new();
-        for ws in [&ws_a, &ws_b] {
+        for ws in [&ws_a, &ws_b, &ws_c] {
             for goal in client
                 .list_goals(Some(ws.clone()), true)
                 .await
@@ -664,7 +782,7 @@ fn gpui_goal_start() {
             }
         }
         for active in client.list_active_sessions().await.unwrap_or_default() {
-            if (active.workstream.id == ws_a || active.workstream.id == ws_b)
+            if [&ws_a, &ws_b, &ws_c].contains(&&active.workstream.id)
                 && let Err(e) = client.kill_session(active.session.id).await
             {
                 failures.push(format!("kill_session: {}", e.code));
