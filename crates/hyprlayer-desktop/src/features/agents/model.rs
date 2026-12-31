@@ -332,14 +332,39 @@ pub fn tool_summary(agent: &AgentFile) -> String {
 }
 
 pub fn tool_summary_for(agent: &AgentFile, harness: Harness) -> String {
+    if inherits_all_tools(agent) {
+        return match harness {
+            Harness::Opencode => {
+                "Inherits every tool from the session. Turn one off to restrict by permission on OpenCode".into()
+            }
+            Harness::Antigravity => {
+                "Inherits every tool from the session. Turn one off to refuse at call time on Antigravity".into()
+            }
+            Harness::Claude | Harness::Codex => tool_summary(agent),
+        };
+    }
+    if agent.tools.is_empty() {
+        return match harness {
+            Harness::Opencode => format!(
+                "0 of {} enabled · enforced by permission on OpenCode",
+                AGENT_TOOLS.len()
+            ),
+            Harness::Antigravity => format!(
+                "0 of {} enabled · refused at call time on Antigravity",
+                AGENT_TOOLS.len()
+            ),
+            Harness::Claude | Harness::Codex => tool_summary(agent),
+        };
+    }
+    let known = agent.tools.iter().filter(|t| known_tool(t)).count();
     match harness {
         Harness::Opencode => format!(
-            "{} · enforced by permission on OpenCode",
-            tool_summary(agent)
+            "{known} of {} enabled · disabled tools are enforced by permission on OpenCode",
+            AGENT_TOOLS.len()
         ),
         Harness::Antigravity => format!(
-            "{} · refused at call time on Antigravity",
-            tool_summary(agent)
+            "{known} of {} enabled · disabled tools are refused at call time on Antigravity",
+            AGENT_TOOLS.len()
         ),
         Harness::Claude | Harness::Codex => tool_summary(agent),
     }
