@@ -35,9 +35,17 @@ pub struct CustomPrompt {
     pub pinned: bool,
 }
 
+pub const AGENT_OVERLAY_VERSION: u32 = 1;
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentLibrarySettings {
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub overlay_version: u32,
     pub folders: Vec<String>,
     pub overlays: HashMap<String, AgentOverlay>,
     pub default_agent: Option<String>,
@@ -48,12 +56,26 @@ pub struct AgentLibrarySettings {
 impl Default for AgentLibrarySettings {
     fn default() -> Self {
         Self {
+            overlay_version: 0,
             folders: Vec::new(),
             overlays: HashMap::new(),
             default_agent: None,
             group_uncategorized: true,
             closed_folders: Vec::new(),
         }
+    }
+}
+
+impl AgentLibrarySettings {
+    pub fn migrate_overlays(&mut self) {
+        if self.overlay_version >= AGENT_OVERLAY_VERSION {
+            return;
+        }
+        for overlay in self.overlays.values_mut() {
+            overlay.strip_legacy_defaults();
+        }
+        self.overlays.retain(|_, overlay| !overlay.is_empty());
+        self.overlay_version = AGENT_OVERLAY_VERSION;
     }
 }
 
@@ -823,6 +845,8 @@ impl SettingsStore {
     pub fn load(dir: PathBuf) -> Self {
         let path = dir.join("settings.json");
         let mut settings = read_or_move_aside(&path);
+        // WHY: migrate old default overlays in memory without writing settings.json until an explicit Save.
+        settings.agents.migrate_overlays();
         if settings.normalize()
             && let Err(error) = persist_sync(&path, &settings)
         {
@@ -852,6 +876,7 @@ impl SettingsStore {
         let mut next = guard.clone();
         let previous_harness = next.providers.default_harness.clone();
         mutate(&mut next);
+        next.agents.migrate_overlays();
         next.refollow_title_model(previous_harness.as_deref());
         next.normalize();
         persist(&self.path, &next).await?;

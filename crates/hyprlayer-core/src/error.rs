@@ -493,6 +493,18 @@ pub enum CoreError {
     #[error("The {backend} backend does not sync through a git repository.")]
     BackendNotGit { backend: String },
 
+    #[error("Agent file {} is larger than {} MiB.", .path.display(), max_bytes / (1024 * 1024))]
+    AgentFileTooLarge { path: PathBuf, max_bytes: u64 },
+
+    #[error("Agent file {} couldn't be read: {detail}", .path.display())]
+    AgentFileMalformed { path: PathBuf, detail: String },
+
+    #[error("This agent file changed on disk since you opened it.")]
+    AgentFileConflict { path: PathBuf },
+
+    #[error("Agent file {} is read-only and cannot be modified.", .path.display())]
+    AgentFileReadOnly { path: PathBuf },
+
     #[error("{detail}")]
     AgentBundleUpdateFailed { detail: String },
 
@@ -1161,6 +1173,9 @@ impl CoreError {
             CoreError::BackendNotFilesystem { .. } => {
                 Some("Create the document in the backend's own app instead.".into())
             }
+            CoreError::AgentFileConflict { .. } => {
+                Some("Reopen the agent to load the file's latest contents.".into())
+            }
             CoreError::AgentBundleUpdateFailed { .. } => Some(
                 "Check your network connection and try again. The CLI's own error is under \"Technical details\".".into(),
             ),
@@ -1386,6 +1401,10 @@ impl CoreError {
             CoreError::BackendNotFilesystem { .. } => "backend_not_filesystem",
             CoreError::ThoughtsRepoMissing => "backend_not_filesystem",
             CoreError::BackendNotGit { .. } => "backend_not_git",
+            CoreError::AgentFileTooLarge { .. } => "agent_file_too_large",
+            CoreError::AgentFileMalformed { .. } => "agent_file_malformed",
+            CoreError::AgentFileConflict { .. } => "agent_file_conflict",
+            CoreError::AgentFileReadOnly { .. } => "agent_file_read_only",
             CoreError::AgentBundleUpdateFailed { .. } => "agent_bundle_update_failed",
             CoreError::AgentBundleNotManageable => "agent_bundle_not_manageable",
             CoreError::AgentFilesEdited { .. } => "agent_files_edited",
