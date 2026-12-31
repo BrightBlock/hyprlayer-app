@@ -177,6 +177,7 @@ code = [
     "crates/hyprlayer-core/src/index/watcher.rs",
     "crates/hyprlayer-core/src/process/job.rs",
     "crates/hyprlayer-core/src/process/mod.rs",
+    "crates/hyprlayer-core/src/runtime/archive_on_merge.rs",
     "crates/hyprlayer-core/src/runtime/script_registry.rs",
     "crates/hyprlayer-core/src/runtime/terminal_registry.rs",
     "crates/hyprlayer-core/src/runtime/workstreams.rs",

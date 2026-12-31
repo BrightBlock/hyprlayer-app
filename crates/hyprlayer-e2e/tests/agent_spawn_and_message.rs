@@ -1384,14 +1384,77 @@ async fn agent_spawn_and_message() {
         .await;
     let refused = refusal(&revived);
     let first_live = live(&c, &first).await;
-    update_settings(&mut j, &c, |s| {
-        s.agent_control.max_live_children = max_before
-    })
-    .await;
     j.guard(
         "at Max live children 1, a goal on the exited child is refused while its sibling runs",
         first_gone && refused.starts_with("agent_limit_reached") && !first_live,
         json!({ "firstGone": first_gone, "refusal": refused.starts_with("agent_limit_reached"), "firstLive": first_live }),
+    );
+
+    j.step("archiving a finished child ends its process and frees its live-children slot");
+    let before_archive = refusal(
+        &limited_mcp
+            .call("spawn_agent", json!({ "prompt": "E2E_C", "title": "C" }))
+            .await,
+    );
+    let archived = limited_mcp
+        .call("archive_agent", json!({ "session_id": second }))
+        .await;
+    let second_still_live = live(&c, &second).await;
+    let listed_live = parsed(&limited_mcp.call("list_agents", json!({})).await)["sessions"]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|r| r["sessionId"] == json!(second)));
+    let third_res = limited_mcp
+        .call("spawn_agent", json!({ "prompt": "E2E_C", "title": "C" }))
+        .await;
+    let third_spawned = !tool_failed(&third_res);
+    let third = if third_spawned {
+        text(&parsed(&third_res), "/sessionId")
+    } else {
+        String::new()
+    };
+    if third_spawned {
+        j.alias(&third, "$LIMITED_C");
+        wait_idle(&mut limited_mcp, &third).await;
+    }
+    update_settings(&mut j, &c, |s| {
+        s.agent_control.max_live_children = max_before
+    })
+    .await;
+    let unarchived = c.set_session_archived(second.clone(), false).await.is_ok();
+    let restored_row = session_row(&mut j, &c, &ws, &second).await;
+    let resumed_ok = c
+        .resume_session_stream(second.clone(), None, None, None, None)
+        .await
+        .is_ok();
+    let restored_live = live(&c, &second).await;
+    let restored_log_has_turn = c
+        .get_session_log(second.clone())
+        .await
+        .expect("get_session_log")
+        .iter()
+        .any(|e| matches!(e.event, SessionEvent::AssistantText { .. }));
+    j.guard(
+        "archiving an idle child ends its process, drops it from list_agents, frees the slot, and unarchiving still resumes its conversation",
+        before_archive.starts_with("agent_limit_reached")
+            && !tool_failed(&archived)
+            && !second_still_live
+            && !listed_live
+            && third_spawned
+            && unarchived
+            && restored_row["archivedAt"].is_null()
+            && resumed_ok
+            && restored_live
+            && restored_log_has_turn,
+        json!({
+            "beforeArchive": before_archive.starts_with("agent_limit_reached"),
+            "archivedOk": !tool_failed(&archived),
+            "secondStillLive": second_still_live,
+            "listedLive": listed_live,
+            "thirdSpawned": third_spawned,
+            "unarchived": unarchived,
+            "restoredLive": restored_live,
+            "restoredLogHasTurn": restored_log_has_turn,
+        }),
     );
 
     j.step("an agent cannot archive its own workstream as a child of its spawner's");

@@ -30,6 +30,14 @@ impl Navigation {
     /// Watches the shown workstream's PR and archives it once merged. Another client archiving
     /// the same workstream is harmless: the server's archive returns an archived row as it is.
     pub(crate) fn follow_merge(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .connection
+            .read(cx)
+            .client()
+            .is_some_and(|c| c.server_features().archive_on_merge)
+        {
+            return;
+        }
         if self.merge_watch.as_ref().is_none_or(|w| w.workstream != id) {
             let (pr, changed) = pr_query(&self.services, id, cx);
             // A new query counts its reads from zero, so a failure recorded against the old one

@@ -866,6 +866,44 @@ impl PtySession {
         self.sizing.ring.inner.lock().unwrap().exited
     }
 
+    pub fn has_foreground_command(&self) -> bool {
+        if self.exited().is_some() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            let Some(pid) = self.pid else {
+                return false;
+            };
+            let raw_pgid = unsafe { libc::getpgid(pid as libc::pid_t) };
+            let shell_pgid = if raw_pgid > 0 {
+                raw_pgid
+            } else {
+                pid as libc::pid_t
+            };
+            let master = self
+                .sizing
+                .master
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            master
+                .as_ref()
+                .and_then(|m| m.process_group_leader())
+                .is_some_and(|fg| fg > 0 && fg != shell_pgid)
+        }
+        #[cfg(windows)]
+        {
+            self.job
+                .as_ref()
+                .and_then(|job| job.active_processes())
+                .is_some_and(|active| active > 1)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            false
+        }
+    }
+
     /// Whether every process the terminal started has exited, so none holds its cwd open.
     pub fn released(&self) -> bool {
         #[cfg(windows)]
