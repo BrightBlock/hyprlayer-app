@@ -5,6 +5,25 @@ use crate::agent_control::{HostStats, NoticeAbout};
 
 pub const WATCH_FORMAT: u32 = 1;
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchStatsDisplay {
+    #[serde(default)]
+    pub header_summary: String,
+    #[serde(default)]
+    pub row_summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_ratio: Option<f32>,
+    #[serde(default)]
+    pub cpu_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_ratio: Option<f32>,
+    #[serde(default)]
+    pub memory_label: String,
+    #[serde(default)]
+    pub load_label: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -18,6 +37,8 @@ pub enum WatchLine {
         server_id: String,
         #[serde(flatten)]
         stats: HostStats,
+        #[serde(default)]
+        display: WatchStatsDisplay,
     },
     Down {
         reason: WatchDown,
@@ -50,6 +71,12 @@ pub struct WatchServer {
     #[serde(default)]
     pub local: bool,
     pub state: WatchServerState,
+    #[serde(default)]
+    pub state_label: String,
+    #[serde(default)]
+    pub trail: String,
+    #[serde(default)]
+    pub actionable: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -77,6 +104,18 @@ pub struct WatchRollup {
     pub merging: u32,
     #[serde(default)]
     pub queue_stopped: bool,
+    #[serde(default)]
+    pub any_server_connected: bool,
+    #[serde(default)]
+    pub hero_meta: String,
+    #[serde(default)]
+    pub projects_collapsed_note: String,
+    #[serde(default)]
+    pub projects_hidden_note: String,
+    #[serde(default)]
+    pub queue_summary: String,
+    #[serde(default)]
+    pub servers_summary: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +228,22 @@ pub struct WatchProject {
     pub server_name: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub show_server: bool,
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub sub: String,
+    #[serde(default)]
+    pub running_label: String,
+    #[serde(default)]
+    pub has_need: bool,
+    #[serde(default)]
+    pub expandable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headline_kind: Option<WatchNeedKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headline_since: Option<f64>,
     pub path: String,
     pub name: String,
     #[serde(default)]
@@ -208,6 +263,8 @@ pub struct WatchProject {
 pub struct WatchNeed {
     pub id: String,
     pub kind: WatchNeedKind,
+    #[serde(default)]
+    pub label: String,
     pub title: String,
     #[serde(default)]
     pub since: Option<f64>,
@@ -233,6 +290,8 @@ pub struct WatchRun {
     #[serde(default, deserialize_with = "deserialize_optional_stage")]
     pub stage: Option<Stage>,
     #[serde(default)]
+    pub sub: String,
+    #[serde(default)]
     pub lead: bool,
     #[serde(default)]
     pub since: Option<f64>,
@@ -250,6 +309,12 @@ pub struct WatchQueue {
     pub merging: u32,
     #[serde(default)]
     pub stopped: bool,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub front_label: String,
     #[serde(default)]
     pub front: Option<WatchQueueFront>,
 }

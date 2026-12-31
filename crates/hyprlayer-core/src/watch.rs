@@ -2,11 +2,11 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use hyprlayer_models::{
-    GoalBrief, GoalPauseReason, GoalStatus, GoalStep, LeadQueueState, MergeEntry, MergeEntryState,
-    MergeLine, MergeLineState, NoticeAbout, PtyAgent, PtyAgentState, Session, SessionState,
-    WATCH_FORMAT, WatchHeadline, WatchNeed, WatchNeedKind, WatchProject, WatchQueue,
-    WatchQueueFront, WatchQueueState, WatchRollup, WatchRun, WatchServer, WatchServerState,
-    WatchSnapshot,
+    GoalBrief, GoalPauseReason, GoalStatus, GoalStep, HostStats, LeadQueueState, MergeEntry,
+    MergeEntryState, MergeLine, MergeLineState, NoticeAbout, PtyAgent, PtyAgentState, Session,
+    SessionState, Stage, WATCH_FORMAT, WatchHeadline, WatchNeed, WatchNeedKind, WatchProject,
+    WatchQueue, WatchQueueFront, WatchQueueState, WatchRollup, WatchRun, WatchServer,
+    WatchServerState, WatchSnapshot, WatchStatsDisplay,
 };
 use serde::Serialize;
 
@@ -216,6 +216,147 @@ pub struct WatchBuild {
     pub next_expiry_ms: Option<f64>,
 }
 
+pub fn need_kind_label(kind: WatchNeedKind) -> &'static str {
+    match kind {
+        WatchNeedKind::Question => "Question",
+        WatchNeedKind::Permission => "Needs approval",
+        WatchNeedKind::GoalWaiting => "Goal needs input",
+        WatchNeedKind::GoalPaused => "Goal paused",
+        WatchNeedKind::MergeOk => "Merge needs your OK",
+        WatchNeedKind::MergeStopped => "Merge queue stopped",
+        WatchNeedKind::MergeFailed => "Checks failed",
+        WatchNeedKind::MergeConflict => "Merge conflict",
+        WatchNeedKind::Unknown => "Needs attention",
+    }
+}
+
+pub fn run_sub_label(stage: Option<Stage>, lead: bool) -> String {
+    if lead {
+        return String::new();
+    }
+    let Some(stage) = stage else {
+        return String::new();
+    };
+    let s = stage.as_str().trim();
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+pub fn server_state_label(state: WatchServerState) -> &'static str {
+    match state {
+        WatchServerState::Offline => "Offline",
+        WatchServerState::SignIn => "Sign in",
+        WatchServerState::UpdateNeeded => "Update needed",
+        WatchServerState::NotRunning => "Not running",
+        WatchServerState::Refused => "Access refused",
+        WatchServerState::Connecting => "Connecting",
+        WatchServerState::Connected | WatchServerState::Unknown => "",
+    }
+}
+
+pub fn server_state_actionable(state: WatchServerState) -> bool {
+    matches!(
+        state,
+        WatchServerState::SignIn
+            | WatchServerState::UpdateNeeded
+            | WatchServerState::NotRunning
+            | WatchServerState::Refused
+    )
+}
+
+pub fn format_queue_summary(planned: u32, merging: u32, stopped: bool) -> String {
+    let mut parts = Vec::new();
+    if planned > 0 {
+        parts.push(format!("{planned} planned"));
+    }
+    if merging > 0 {
+        parts.push(format!("{merging} to merge"));
+    }
+    if parts.is_empty() && stopped {
+        return "Stopped".to_string();
+    }
+    parts.join(" · ")
+}
+
+pub fn format_queue_front(front: Option<&WatchQueueFront>) -> String {
+    let Some(front) = front else {
+        return String::new();
+    };
+    if front.title.is_empty() {
+        return String::new();
+    }
+    match front.state {
+        WatchQueueState::Stopped => format!("Stopped: {}", front.title),
+        WatchQueueState::Running => format!("Running: {}", front.title),
+        WatchQueueState::Queued => format!("Next: {}", front.title),
+        WatchQueueState::Unknown => front.title.clone(),
+    }
+}
+
+fn format_gib(bytes: f64) -> String {
+    let gb = bytes / 1_073_741_824.0;
+    if gb < 10.0 {
+        format!("{gb:.1}")
+    } else {
+        format!("{gb:.0}")
+    }
+}
+
+pub fn format_stats_display(stats: &HostStats) -> WatchStatsDisplay {
+    let mut header_parts = Vec::new();
+    let mut row_parts = Vec::new();
+
+    let (cpu_ratio, cpu_label) = match stats.cpu_percent {
+        Some(pct) if pct.is_finite() => {
+            let rounded = pct.round() as i64;
+            let text = format!("{rounded}%");
+            header_parts.push(format!("CPU {text}"));
+            row_parts.push(format!("CPU {text}"));
+            (Some((pct / 100.0).clamp(0.0, 1.0)), text)
+        }
+        _ => (None, String::new()),
+    };
+
+    let (memory_ratio, memory_label) = if stats.memory_total > 0.0 && stats.memory_total.is_finite()
+    {
+        let ratio = (stats.memory_used / stats.memory_total).clamp(0.0, 1.0) as f32;
+        let pct = (100.0 * stats.memory_used / stats.memory_total).round() as i64;
+        header_parts.push(format!("Memory {pct}%"));
+        row_parts.push(format!("Memory {pct}%"));
+        (
+            Some(ratio),
+            format!(
+                "{} / {} GB",
+                format_gib(stats.memory_used),
+                format_gib(stats.memory_total)
+            ),
+        )
+    } else {
+        (None, String::new())
+    };
+
+    let load_label = match stats.load {
+        Some([one, ..]) if one.is_finite() => {
+            row_parts.push(format!("Load {one:.1}"));
+            format!("{one:.1} on {} cores", stats.cpus)
+        }
+        _ => String::new(),
+    };
+
+    WatchStatsDisplay {
+        header_summary: header_parts.join(" · "),
+        row_summary: row_parts.join(" · "),
+        cpu_ratio,
+        cpu_label,
+        memory_ratio,
+        memory_label,
+        load_label,
+    }
+}
+
 fn non_empty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|s| !s.is_empty())
 }
@@ -326,6 +467,7 @@ fn session_need_or_run(
                 Some(WatchNeed {
                     id,
                     kind,
+                    label: need_kind_label(kind).to_string(),
                     title,
                     since,
                     workstream_id: Some(session.workstream_id.clone()),
@@ -340,6 +482,7 @@ fn session_need_or_run(
                 id: format!("session:{}", session.id),
                 title,
                 stage: Some(session.stage),
+                sub: run_sub_label(Some(session.stage), session.lead),
                 lead: session.lead,
                 since: item.turn_started_at.or(Some(session.started_at)),
                 workstream_id: Some(session.workstream_id.clone()),
@@ -374,6 +517,7 @@ fn pty_need_or_run(
                 Some(WatchNeed {
                     id: format!("{tag}:terminal:{}:{}", agent.terminal_id, item.ask_seq),
                     kind,
+                    label: need_kind_label(kind).to_string(),
                     title,
                     since: None,
                     workstream_id: Some(agent.workstream_id.clone()),
@@ -388,6 +532,7 @@ fn pty_need_or_run(
                 id: format!("terminal:{}", agent.terminal_id),
                 title,
                 stage: agent.stage,
+                sub: run_sub_label(agent.stage, false),
                 lead: false,
                 since: agent.turn_started_at,
                 workstream_id: Some(agent.workstream_id.clone()),
@@ -446,6 +591,7 @@ fn merge_line_summary(lines: &[MergeLine]) -> (Vec<WatchNeed>, u32, bool, Option
                             line.project_path, entry.workstream_id
                         ),
                         kind: WatchNeedKind::MergeOk,
+                        label: need_kind_label(WatchNeedKind::MergeOk).to_string(),
                         title: entry.title.clone(),
                         since,
                         workstream_id: Some(entry.workstream_id.clone()),
@@ -464,6 +610,7 @@ fn merge_line_summary(lines: &[MergeLine]) -> (Vec<WatchNeed>, u32, bool, Option
                             line.project_path, line.target
                         ),
                         kind: WatchNeedKind::MergeStopped,
+                        label: need_kind_label(WatchNeedKind::MergeStopped).to_string(),
                         title: entry.title.clone(),
                         since,
                         workstream_id: Some(entry.workstream_id.clone()),
@@ -484,6 +631,7 @@ fn merge_line_summary(lines: &[MergeLine]) -> (Vec<WatchNeed>, u32, bool, Option
                         line.project_path, entry.workstream_id, since as i64
                     ),
                     kind: WatchNeedKind::MergeFailed,
+                    label: need_kind_label(WatchNeedKind::MergeFailed).to_string(),
                     title: entry.title.clone(),
                     since: Some(since),
                     workstream_id: Some(entry.workstream_id.clone()),
@@ -495,6 +643,7 @@ fn merge_line_summary(lines: &[MergeLine]) -> (Vec<WatchNeed>, u32, bool, Option
                         line.project_path, entry.workstream_id, since as i64
                     ),
                     kind: WatchNeedKind::MergeConflict,
+                    label: need_kind_label(WatchNeedKind::MergeConflict).to_string(),
                     title: entry.title.clone(),
                     since: Some(since),
                     workstream_id: Some(entry.workstream_id.clone()),
@@ -536,12 +685,78 @@ fn build_queue(
                 },
             }),
     };
+    let active = planned > 0 || merging > 0 || stopped;
+    let summary = format_queue_summary(planned, merging, stopped);
+    let front_label = format_queue_front(front.as_ref());
     WatchQueue {
         planned,
         merging,
         stopped,
+        active,
+        summary,
+        front_label,
         front,
     }
+}
+
+fn fill_project_display(project: &mut WatchProject) {
+    let server_id = project.server_id.as_deref().unwrap_or("local");
+    project.key = format!("{server_id}:{}", project.path);
+    project.display_name = match project.server_name.as_deref() {
+        Some(srv) if project.show_server && !srv.is_empty() => format!("{} on {srv}", project.name),
+        _ => project.name.clone(),
+    };
+    project.has_need = match &project.headline {
+        Some(WatchHeadline::Need { .. }) => true,
+        Some(WatchHeadline::Running { .. }) => false,
+        _ => !project.needs.is_empty(),
+    };
+    project.expandable = project.needs.len() + project.running.len() > 1;
+    project.running_label = if project.running.is_empty() {
+        String::new()
+    } else {
+        format!("{} running", project.running.len())
+    };
+    project.headline_kind = match &project.headline {
+        Some(WatchHeadline::Need { need_kind, .. }) => Some(*need_kind),
+        _ => project.needs.first().map(|n| n.kind),
+    };
+    project.headline_since = match &project.headline {
+        Some(WatchHeadline::Need { since, .. }) => *since,
+        _ if !project.needs.is_empty() => project.needs[0].since,
+        _ => None,
+    };
+    project.sub = match &project.headline {
+        Some(WatchHeadline::Need {
+            need_kind, title, ..
+        }) => format!("{} · {title}", need_kind_label(*need_kind)),
+        Some(WatchHeadline::Running { title, .. }) => title.clone(),
+        _ if !project.needs.is_empty() => format!(
+            "{} · {}",
+            need_kind_label(project.needs[0].kind),
+            project.needs[0].title
+        ),
+        _ if !project.running.is_empty() => project.running[0].title.clone(),
+        _ => String::new(),
+    };
+    for need in &mut project.needs {
+        if need.label.is_empty() {
+            need.label = need_kind_label(need.kind).to_string();
+        }
+    }
+    for run in &mut project.running {
+        if run.sub.is_empty() && !run.lead {
+            run.sub = run_sub_label(run.stage, run.lead);
+        }
+    }
+    project.queue.active =
+        project.queue.planned > 0 || project.queue.merging > 0 || project.queue.stopped;
+    project.queue.summary = format_queue_summary(
+        project.queue.planned,
+        project.queue.merging,
+        project.queue.stopped,
+    );
+    project.queue.front_label = format_queue_front(project.queue.front.as_ref());
 }
 
 fn project_bucket(project: &WatchProject) -> u8 {
@@ -660,21 +875,28 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
         });
 
         let headline = project_headline(&needs, &running);
-        projects.push((
-            index,
-            WatchProject {
-                server_id: None,
-                server_name: None,
-                show_server: false,
-                path: project.path.clone(),
-                name: project.name.clone(),
-                last_active_at,
-                headline,
-                needs,
-                running,
-                queue: build_queue(&project.queue, merging, stopped_label),
-            },
-        ));
+        let mut proj = WatchProject {
+            server_id: None,
+            server_name: None,
+            show_server: false,
+            key: String::new(),
+            display_name: String::new(),
+            sub: String::new(),
+            running_label: String::new(),
+            has_need: false,
+            expandable: false,
+            headline_kind: None,
+            headline_since: None,
+            path: project.path.clone(),
+            name: project.name.clone(),
+            last_active_at,
+            headline,
+            needs,
+            running,
+            queue: build_queue(&project.queue, merging, stopped_label),
+        };
+        fill_project_display(&mut proj);
+        projects.push((index, proj));
     }
 
     projects.sort_by(|(ia, a), (ib, b)| {
@@ -693,7 +915,7 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
     });
 
     let projects: Vec<WatchProject> = projects.into_iter().map(|(_, p)| p).collect();
-    let rollup = compute_rollup(&projects);
+    let rollup = compute_rollup(&projects, &[], total_projects);
 
     WatchBuild {
         snapshot: WatchSnapshot {
@@ -713,16 +935,115 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
     }
 }
 
-pub fn compute_rollup(projects: &[WatchProject]) -> WatchRollup {
+pub fn compute_rollup(
+    projects: &[WatchProject],
+    servers: &[WatchServer],
+    total_projects: u32,
+) -> WatchRollup {
     let asks = projects.iter().filter(|p| !p.needs.is_empty()).count();
     let cap = asks.clamp(6, 8);
+    let collapsed_projects = projects.len().min(cap) as u32;
+    let needs: u32 = projects.iter().map(|p| p.needs.len() as u32).sum();
+    let running: u32 = projects.iter().map(|p| p.running.len() as u32).sum();
+    let planned: u32 = projects.iter().map(|p| p.queue.planned).sum();
+    let merging: u32 = projects.iter().map(|p| p.queue.merging).sum();
+    let queue_stopped = projects.iter().any(|p| p.queue.stopped);
+    let many_servers = servers.len() > 1;
+    let connected_count = if servers.is_empty() {
+        1
+    } else {
+        servers
+            .iter()
+            .filter(|s| s.state == WatchServerState::Connected)
+            .count()
+    };
+    let any_server_connected = connected_count > 0;
+
+    let hero_meta = if many_servers && !any_server_connected {
+        if servers
+            .iter()
+            .all(|s| s.state == WatchServerState::Connecting)
+        {
+            "Connecting".to_string()
+        } else {
+            "No servers connected".to_string()
+        }
+    } else if !many_servers && total_projects == 0 && projects.is_empty() {
+        "No projects yet".to_string()
+    } else {
+        let mut parts = Vec::new();
+        if needs == 1 {
+            parts.push("1 needs you".to_string());
+        } else if needs > 1 {
+            parts.push(format!("{needs} need you"));
+        }
+        if running > 0 {
+            parts.push(format!("{running} running"));
+        } else if needs > 0 {
+            parts.push("Nothing running".to_string());
+        } else {
+            parts.push("Nothing running or waiting".to_string());
+        }
+        parts.join(" · ")
+    };
+
+    let empty_projects_note = if many_servers && !any_server_connected {
+        "None connected".to_string()
+    } else {
+        "None in 48 hours".to_string()
+    };
+    let projects_collapsed_note = if projects.is_empty() {
+        empty_projects_note.clone()
+    } else if (collapsed_projects as usize) < projects.len() {
+        format!("All {}", projects.len())
+    } else {
+        String::new()
+    };
+    let projects_hidden_note = if projects.is_empty() {
+        empty_projects_note
+    } else if needs == 1 {
+        "1 needs you".to_string()
+    } else if needs > 1 {
+        format!("{needs} need you")
+    } else {
+        projects.len().to_string()
+    };
+
+    let queue_summary = format_queue_summary(planned, merging, queue_stopped);
+
+    let servers_summary = if many_servers {
+        let bad: Vec<&WatchServer> = servers
+            .iter()
+            .filter(|s| s.state != WatchServerState::Connected)
+            .collect();
+        if bad.len() > 1 {
+            format!("{} of {} not connected", bad.len(), servers.len())
+        } else if bad.len() == 1 {
+            format!(
+                "{}: {}",
+                bad[0].name,
+                server_state_label(bad[0].state).to_lowercase()
+            )
+        } else {
+            format!("{} connected", servers.len())
+        }
+    } else {
+        String::new()
+    };
+
     WatchRollup {
-        collapsed_projects: projects.len().min(cap) as u32,
-        needs: projects.iter().map(|p| p.needs.len() as u32).sum(),
-        running: projects.iter().map(|p| p.running.len() as u32).sum(),
-        planned: projects.iter().map(|p| p.queue.planned).sum(),
-        merging: projects.iter().map(|p| p.queue.merging).sum(),
-        queue_stopped: projects.iter().any(|p| p.queue.stopped),
+        collapsed_projects,
+        needs,
+        running,
+        planned,
+        merging,
+        queue_stopped,
+        any_server_connected,
+        hero_meta,
+        projects_collapsed_note,
+        projects_hidden_note,
+        queue_summary,
+        servers_summary,
     }
 }
 
@@ -832,11 +1153,23 @@ pub fn merge_snapshots(sources: &[WatchSourceInput], now_ms: f64) -> WatchSnapsh
             }
         }
 
+        let state_label = server_state_label(source.state).to_string();
+        let trail = if source.state == WatchServerState::Connected {
+            version
+                .as_deref()
+                .filter(|v| !v.is_empty())
+                .map_or_else(|| "Connected".to_string(), |v| format!("v{v}"))
+        } else {
+            state_label.clone()
+        };
         servers.push(WatchServer {
             id: source.id.clone(),
             name: source.name.clone(),
             local: source.local,
             state: source.state,
+            state_label,
+            trail,
+            actionable: server_state_actionable(source.state),
             version,
             started_at,
             attended,
@@ -882,11 +1215,12 @@ pub fn merge_snapshots(sources: &[WatchSourceInput], now_ms: f64) -> WatchSnapsh
                         .unwrap_or(0)
                         > 1;
             }
+            fill_project_display(&mut proj);
             proj
         })
         .collect();
 
-    let rollup = compute_rollup(&projects);
+    let rollup = compute_rollup(&projects, &servers, total_projects);
 
     WatchSnapshot {
         format: WATCH_FORMAT,

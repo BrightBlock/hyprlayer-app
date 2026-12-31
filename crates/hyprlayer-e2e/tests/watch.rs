@@ -1274,13 +1274,16 @@ esac
     let stats_deadline = tokio::time::Instant::now() + IO;
     while (!got_local_stats || !got_remote_stats) && tokio::time::Instant::now() < stats_deadline {
         let rem = stats_deadline.saturating_duration_since(tokio::time::Instant::now());
-        if let Ok(Some(WatchLine::ServerStats { server_id, stats })) =
-            tokio::time::timeout(rem, merged_rx.recv()).await
+        if let Ok(Some(WatchLine::ServerStats {
+            server_id,
+            stats,
+            display,
+        })) = tokio::time::timeout(rem, merged_rx.recv()).await
         {
-            if server_id == "local" && stats.cpus > 0 {
+            if server_id == "local" && stats.cpus > 0 && !display.row_summary.is_empty() {
                 got_local_stats = true;
             }
-            if server_id == "host-live" && stats.cpus > 0 {
+            if server_id == "host-live" && stats.cpus > 0 && !display.row_summary.is_empty() {
                 got_remote_stats = true;
             }
         }
@@ -1384,11 +1387,20 @@ esac
                     show_server: false,
                     path: format!("/p/{i}"),
                     name: format!("proj-{i}"),
+                    key: String::new(),
+                    display_name: String::new(),
+                    sub: String::new(),
+                    running_label: String::new(),
+                    has_need: false,
+                    expandable: false,
+                    headline_kind: None,
+                    headline_since: None,
                     last_active_at: Some(now - (i as f64) * 1000.0),
                     headline: None,
                     needs: vec![WatchNeed {
                         id: format!("n-{i}"),
                         kind: WatchNeedKind::Question,
+                        label: String::new(),
                         title: format!("Ask {i}"),
                         since: Some(now - (10 - i) as f64 * 10_000.0),
                         workstream_id: None,

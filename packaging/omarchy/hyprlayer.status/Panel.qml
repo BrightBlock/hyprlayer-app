@@ -45,50 +45,19 @@ Panel {
   property bool userCollapsedServer: false
   property int cursor: -1
 
-  readonly property var kinds: ({
-    question:      { glyph: "󰘥", label: "Question" },
-    permission:    { glyph: "󰌾", label: "Needs approval" },
-    goalWaiting:   { glyph: "󰘥", label: "Goal needs input" },
-    goalPaused:    { glyph: "󰏥", label: "Goal paused" },
-    mergeOk:       { glyph: "󰘬", label: "Merge needs your OK" },
-    mergeStopped:  { glyph: "󰏥", label: "Merge queue stopped" },
-    mergeFailed:   { glyph: "󰅙", label: "Checks failed" },
-    mergeConflict: { glyph: "󰘭", label: "Merge conflict" }
+  readonly property var glyphs: ({
+    question:      "󰘥",
+    permission:    "󰌾",
+    goalWaiting:   "󰘥",
+    goalPaused:    "󰏥",
+    mergeOk:       "󰘬",
+    mergeStopped:  "󰏥",
+    mergeFailed:   "󰅙",
+    mergeConflict: "󰘭"
   })
 
-  function kindInfo(kind) {
-    return kinds[kind] || { glyph: "󰀨", label: "Needs attention" }
-  }
-
-  function stageLabel(stage) {
-    if (!stage || typeof stage !== "string") return ""
-    var s = stage.trim()
-    if (!s.length) return ""
-    return s.charAt(0).toUpperCase() + s.slice(1)
-  }
-
-  function serverStateLabel(state) {
-    if (state === "offline") return "Offline"
-    if (state === "signIn") return "Sign in"
-    if (state === "updateNeeded") return "Update needed"
-    if (state === "notRunning") return "Not running"
-    if (state === "refused") return "Access refused"
-    if (state === "connecting") return "Connecting"
-    return ""
-  }
-
-  function serverStateActionable(state) {
-    return state === "signIn" || state === "updateNeeded" || state === "notRunning" || state === "refused"
-  }
-
-  function serverNowMs() {
-    return nowMs - clockOffsetMs
-  }
-
-  function ageMs(sinceMs) {
-    if (sinceMs === undefined || sinceMs === null || isNaN(sinceMs)) return ""
-    var sec = Math.max(0, (serverNowMs() - sinceMs) / 1000)
-    return ageSeconds(sec)
+  function glyphFor(kind) {
+    return glyphs[kind] || "󰀨"
   }
 
   function ageSeconds(s) {
@@ -102,46 +71,23 @@ Panel {
     return m + "m"
   }
 
+  function ageMs(sinceMs) {
+    if (sinceMs === undefined || sinceMs === null || isNaN(sinceMs)) return ""
+    return ageSeconds(Math.max(0, (nowMs - clockOffsetMs - sinceMs) / 1000))
+  }
+
   function shortAgoMs(tsMs) {
     var a = ageMs(tsMs)
-    if (!a) return ""
-    return a.split(" ")[0] + " ago"
+    return a ? a.split(" ")[0] + " ago" : ""
   }
 
-  function formatGiB(bytes) {
-    var gb = bytes / 1073741824
-    return Commons.I18n.formatNumber(gb, gb < 10 ? 1 : 0)
-  }
-
-  function clamp(v, a, b) {
-    return Math.max(a, Math.min(b, v))
-  }
-
-  function projectKey(p) {
-    return (p.serverId || "local") + "\u0000" + (p.path || "")
-  }
-
-  function projectTitle(p) {
-    if (p.showServer && p.serverName) {
-      return p.name + " on " + p.serverName
+  function projectTrail(p) {
+    if (p.hasNeed) {
+      var wait = ageMs(p.headlineSince)
+      if (p.runningLabel && wait) return p.runningLabel + " · " + wait
+      return p.runningLabel || wait
     }
-    return p.name
-  }
-
-  function queueText(q) {
-    if (!q) return ""
-    var parts = []
-    if (q.planned > 0) parts.push(q.planned + " planned")
-    if (q.merging > 0) parts.push(q.merging + " to merge")
-    return parts.join(" · ")
-  }
-
-  function queueFrontText(front) {
-    if (!front || !front.title) return ""
-    if (front.state === "stopped") return "Stopped: " + front.title
-    if (front.state === "running") return "Running: " + front.title
-    if (front.state === "queued") return "Next: " + front.title
-    return front.title
+    return p.runningLabel || shortAgoMs(p.lastActiveAt)
   }
 
   function openApp() {
@@ -151,31 +97,24 @@ Panel {
   }
 
   onOpenedChanged: {
-    if (opened) {
-      cursor = -1
-    }
-    if (feed && panelId > 0) {
-      feed.setPanelOpen(panelId, opened)
-    }
+    if (opened) cursor = -1
+    if (feed && panelId > 0) feed.setPanelOpen(panelId, opened)
   }
 
   onLastSnapshotChanged: {
     if (!lastSnapshot) return
     if (section && section !== "projects" && section !== "queue" && section !== "server") {
-      var expandable = (lastSnapshot.projects || []).some(function(p) {
-        var items = (Array.isArray(p.needs) ? p.needs.length : 0) + (Array.isArray(p.running) ? p.running.length : 0)
-        return root.projectKey(p) === section && items > 1
+      var keep = (lastSnapshot.projects || []).some(function(p) {
+        return p.key === section && p.expandable
       })
-      if (!expandable) section = ""
+      if (!keep) section = ""
     }
     if (cursor >= stops) cursor = stops - 1
   }
 
   Component.onCompleted: {
     panelId = Local.FeedService.attach(root.binary)
-    if (opened) {
-      Local.FeedService.setPanelOpen(panelId, true)
-    }
+    if (opened) Local.FeedService.setPanelOpen(panelId, true)
   }
 
   Component.onDestruction: {
@@ -185,58 +124,28 @@ Panel {
     }
   }
 
-  // ---- snapshot projection ------------------------------------------------
-  readonly property var servers: {
-    if (!lastSnapshot || !Array.isArray(lastSnapshot.servers)) return []
-    return lastSnapshot.servers
-  }
-  readonly property bool manyServers: servers.length > 1
-  readonly property var connectedServers: servers.filter(function(s) { return s.state === "connected" })
-  readonly property bool anyServerConnected: !manyServers ? (link === "live") : (connectedServers.length > 0)
-  readonly property var singleHostStats: {
-    if (statsByServer["local"]) return statsByServer["local"]
-    if (servers.length === 1 && statsByServer[servers[0].id]) return statsByServer[servers[0].id]
-    return null
-  }
-
-  readonly property var projects: {
-    if (!lastSnapshot || !Array.isArray(lastSnapshot.projects)) return []
-    return lastSnapshot.projects.map(function(p) {
-      return {
-        serverId: p.serverId || "local",
-        serverName: p.serverName || "",
-        showServer: !!p.showServer,
-        path: p.path || "",
-        name: p.name || p.path || "",
-        headline: p.headline || null,
-        needs: Array.isArray(p.needs) ? p.needs : [],
-        running: Array.isArray(p.running) ? p.running : [],
-        queue: p.queue || { planned: 0, merging: 0, stopped: false, front: null },
-        lastActiveAt: p.lastActiveAt
-      }
-    })
-  }
-
+  // ---- bindings straight from Rust feed -----------------------------------
+  readonly property var servers: lastSnapshot && Array.isArray(lastSnapshot.servers) ? lastSnapshot.servers : []
+  readonly property var projects: lastSnapshot && Array.isArray(lastSnapshot.projects) ? lastSnapshot.projects : []
   readonly property var rollup: lastSnapshot && lastSnapshot.rollup ? lastSnapshot.rollup : null
+  readonly property bool manyServers: servers.length > 1
+  readonly property bool anyServerConnected: manyServers
+    ? !!(rollup && rollup.anyServerConnected)
+    : link === "live"
+  readonly property var singleStats: statsByServer["local"]
+    || (servers.length === 1 ? statsByServer[servers[0].id] : null)
+    || null
+  readonly property var singleDisplay: singleStats && singleStats.display ? singleStats.display : null
+
   readonly property int totalProjects: lastSnapshot && typeof lastSnapshot.totalProjects === "number"
-    ? lastSnapshot.totalProjects
-    : projects.length
-  readonly property bool fresh: !manyServers && link === "live" && lastSnapshot !== null && totalProjects === 0 && projects.length === 0
-  readonly property int totalNeeds: rollup && typeof rollup.needs === "number"
-    ? rollup.needs
-    : projects.reduce(function(acc, p) { return acc + p.needs.length }, 0)
-  readonly property int totalRunning: rollup && typeof rollup.running === "number"
-    ? rollup.running
-    : projects.reduce(function(acc, p) { return acc + p.running.length }, 0)
-  readonly property int collapsedProjects: rollup && typeof rollup.collapsedProjects === "number"
-    ? rollup.collapsedProjects
-    : Math.min(projects.length, Math.max(6, Math.min(8, projects.filter(function(p) { return p.needs.length > 0 }).length)))
-  readonly property var queuedProjects: projects.filter(function(p) {
-    return p.queue && ((p.queue.planned || 0) > 0 || (p.queue.merging || 0) > 0 || !!p.queue.stopped)
-  })
-  readonly property bool anyQueueStopped: rollup && typeof rollup.queueStopped === "boolean"
-    ? rollup.queueStopped
-    : queuedProjects.some(function(p) { return !!p.queue.stopped })
+    ? lastSnapshot.totalProjects : 0
+  readonly property bool fresh: !manyServers && link === "live" && lastSnapshot !== null
+    && totalProjects === 0 && projects.length === 0
+  readonly property int totalNeeds: rollup ? rollup.needs : 0
+  readonly property int totalRunning: rollup ? rollup.running : 0
+  readonly property int collapsedProjects: rollup ? rollup.collapsedProjects : projects.length
+  readonly property var queuedProjects: projects.filter(function(p) { return !!(p.queue && p.queue.active) })
+  readonly property bool anyQueueStopped: !!(rollup && rollup.queueStopped)
 
   readonly property bool hasSnapshot: lastSnapshot !== null && !fresh && (link === "live" || link === "lost")
   readonly property bool working: link === "live" && totalRunning > 0
@@ -249,136 +158,36 @@ Panel {
     return ""
   }
 
-  readonly property string actionNote: {
-    if (manyServers) return ""
-    if (link === "old") return "This panel needs a newer Hyprlayer server."
-    if (link === "refused") return "The Hyprlayer server refused this connection."
-    if (link === "down") return "Hyprlayer cannot be reached right now."
-    return ""
-  }
+  readonly property string actionNote: manyServers ? ""
+    : link === "old" ? "This panel needs a newer Hyprlayer server."
+    : link === "refused" ? "The Hyprlayer server refused this connection."
+    : link === "down" ? "Hyprlayer cannot be reached right now."
+    : ""
 
-  readonly property string actionLabel: {
-    if (manyServers) return ""
-    if (fresh) return "Add a project"
-    if (link === "off") return "Start Hyprlayer"
-    if (link === "old" || link === "refused" || link === "down") return "Open Hyprlayer"
-    return ""
-  }
+  readonly property string actionLabel: manyServers ? ""
+    : fresh ? "Add a project"
+    : link === "off" ? "Start Hyprlayer"
+    : (link === "old" || link === "refused" || link === "down") ? "Open Hyprlayer"
+    : ""
 
   readonly property string heroMeta: {
     if (link === "loading") return "Connecting"
+    if (link === "lost") return "Reconnecting · seen " + ageSeconds(Math.max(0, (nowMs - lastSnapshotAtMs) / 1000)) + " ago"
     if (!manyServers) {
       if (link === "off") return "Not running"
       if (link === "old") return "Update needed"
       if (link === "refused") return "Access refused"
       if (link === "down") return "Unavailable"
     }
-    if (link === "lost") {
-      var seenSec = Math.max(0, (nowMs - lastSnapshotAtMs) / 1000)
-      return "Reconnecting · seen " + ageSeconds(seenSec) + " ago"
-    }
-    if (manyServers && connectedServers.length === 0) {
-      var allConnecting = servers.every(function(s) { return s.state === "connecting" })
-      return allConnecting ? "Connecting" : "No servers connected"
-    }
-    if (fresh) return "No projects yet"
-    var parts = []
-    if (totalNeeds > 0) parts.push(totalNeeds === 1 ? "1 needs you" : totalNeeds + " need you")
-    if (totalRunning > 0) parts.push(totalRunning + " running")
-    else parts.push(totalNeeds > 0 ? "Nothing running" : "Nothing running or waiting")
-    return parts.join(" · ")
+    return rollup ? rollup.heroMeta : ""
   }
 
-  function serverHeaderNote(open) {
-    if (manyServers) {
-      if (open) return String(servers.length)
-      var bad = servers.filter(function(s) { return s.state !== "connected" })
-      if (bad.length > 1) return bad.length + " of " + servers.length + " not connected"
-      if (bad.length === 1) return bad[0].name + ": " + serverStateLabel(bad[0].state).toLowerCase()
-      return servers.length + " connected"
-    }
+  readonly property string singleServerOpenNote: {
     var version = lastSnapshot && lastSnapshot.serverVersion ? "v" + lastSnapshot.serverVersion : ""
-    if (open) {
-      var upParts = []
-      if (lastSnapshot && typeof lastSnapshot.startedAt === "number" && lastSnapshot.startedAt > 0) {
-        var upSec = Math.max(0, (serverNowMs() - lastSnapshot.startedAt) / 1000)
-        upParts.push("Up " + ageSeconds(upSec))
-      }
-      if (version) upParts.push(version)
-      return upParts.join(" · ")
-    }
-    if (singleHostStats) {
-      var statParts = []
-      if (typeof singleHostStats.cpuPercent === "number" && !isNaN(singleHostStats.cpuPercent)) {
-        statParts.push("CPU " + Math.round(singleHostStats.cpuPercent) + "%")
-      }
-      if (typeof singleHostStats.memoryTotal === "number" && singleHostStats.memoryTotal > 0) {
-        statParts.push("Memory " + Math.round(100 * singleHostStats.memoryUsed / singleHostStats.memoryTotal) + "%")
-      }
-      if (statParts.length > 0) return statParts.join(" · ")
-    }
-    return version
-  }
-
-  function serverRowTrail(s) {
-    if (!s) return ""
-    if (s.state !== "connected") return serverStateLabel(s.state)
-    var st = statsByServer[s.id]
-    if (st) {
-      var parts = []
-      if (typeof st.cpuPercent === "number" && !isNaN(st.cpuPercent)) {
-        parts.push("CPU " + Math.round(st.cpuPercent) + "%")
-      }
-      if (typeof st.memoryTotal === "number" && st.memoryTotal > 0) {
-        parts.push("Memory " + Math.round(100 * st.memoryUsed / st.memoryTotal) + "%")
-      }
-      if (st.load && st.load.length > 0 && typeof st.load[0] === "number") {
-        parts.push("Load " + Commons.I18n.formatNumber(st.load[0], 1))
-      }
-      if (parts.length > 0) return parts.join(" · ")
-    }
-    return s.version ? "v" + s.version : "Connected"
-  }
-
-  function projectGlyph(p) {
-    if (p.headline && p.headline.kind === "need") return kindInfo(p.headline.needKind).glyph
-    if (p.headline && p.headline.kind === "running") return "󰧞"
-    if (p.needs.length > 0) return kindInfo(p.needs[0].kind).glyph
-    if (p.running.length > 0) return "󰧞"
-    return " "
-  }
-
-  function projectIsNeed(p) {
-    if (p.headline) return p.headline.kind === "need"
-    return p.needs.length > 0
-  }
-
-  function projectSub(p) {
-    if (p.headline) {
-      if (p.headline.kind === "need") {
-        return kindInfo(p.headline.needKind).label + " · " + (p.headline.title || "")
-      }
-      if (p.headline.kind === "running") return p.headline.title || ""
-      return p.headline.title || ""
-    }
-    if (p.needs.length > 0) {
-      return kindInfo(p.needs[0].kind).label + " · " + p.needs[0].title
-    }
-    if (p.running.length > 0) return p.running[0].title
-    return ""
-  }
-
-  function projectTrail(p) {
-    if (projectIsNeed(p)) {
-      var parts = []
-      if (p.running.length > 0) parts.push(p.running.length + " running")
-      var since = p.headline && p.headline.kind === "need" ? p.headline.since : (p.needs.length > 0 ? p.needs[0].since : null)
-      var wait = ageMs(since)
-      if (wait) parts.push(wait)
-      return parts.join(" · ")
-    }
-    if (p.running.length > 0) return p.running.length + " running"
-    return shortAgoMs(p.lastActiveAt)
+    var up = lastSnapshot && typeof lastSnapshot.startedAt === "number" && lastSnapshot.startedAt > 0
+      ? "Up " + ageSeconds(Math.max(0, (nowMs - clockOffsetMs - lastSnapshot.startedAt) / 1000))
+      : ""
+    return up && version ? up + " · " + version : (up || version)
   }
 
   readonly property var lines: {
@@ -392,21 +201,15 @@ Panel {
     }
 
     var whole = effectiveSection === "projects"
-    var chosen = projects.some(function(p) { return root.projectKey(p) === effectiveSection && (p.needs.length + p.running.length) > 1 })
+    var chosen = projects.some(function(p) { return p.key === effectiveSection && p.expandable })
     var n = whole ? projects.length : collapsedProjects
-    if (effectiveSection === "queue" || (effectiveSection === "server" && projects.length > 0)) {
-      n = 0
-    }
+    if (effectiveSection === "queue" || (effectiveSection === "server" && projects.length > 0)) n = 0
     var projectsFolds = projects.length > 0 && (whole || n < projects.length)
-    var projectsNote = !projects.length
-      ? (manyServers && connectedServers.length === 0 ? "None connected" : "None in 48 hours")
-      : whole
-        ? String(projects.length)
-        : n === 0
-          ? (totalNeeds > 0 ? (totalNeeds === 1 ? "1 needs you" : totalNeeds + " need you") : String(projects.length))
-          : n < projects.length
-            ? "All " + projects.length
-            : ""
+    var projectsNote = whole
+      ? String(projects.length)
+      : n === 0
+        ? (rollup ? rollup.projectsHiddenNote : "")
+        : (rollup ? rollup.projectsCollapsedNote : "")
 
     add({
       t: "head",
@@ -419,9 +222,8 @@ Panel {
     })
 
     projects.slice(0, n).forEach(function(p) {
-      var key = root.projectKey(p)
-      var open = key === effectiveSection
-      add({ t: "project", e: p, key: key, open: open, bare: chosen })
+      var open = p.key === effectiveSection
+      add({ t: "project", e: p, key: p.key, open: open, bare: chosen })
       if (open) {
         p.needs.forEach(function(need) { add({ t: "agent", isNeed: true, e: need }) })
         p.running.forEach(function(run) { add({ t: "agent", isNeed: false, e: run }) })
@@ -429,15 +231,7 @@ Panel {
     })
 
     if (queuedProjects.length > 0) {
-      var totals = rollup
-        ? { planned: rollup.planned || 0, merging: rollup.merging || 0 }
-        : {
-            planned: queuedProjects.reduce(function(a, p) { return a + (p.queue.planned || 0) }, 0),
-            merging: queuedProjects.reduce(function(a, p) { return a + (p.queue.merging || 0) }, 0)
-          }
       var queueOpen = effectiveSection === "queue"
-      var qNote = queueText(totals)
-      if (anyQueueStopped && !qNote) qNote = "Stopped"
       add({
         t: "head",
         key: "queue",
@@ -445,7 +239,7 @@ Panel {
         open: queueOpen,
         folds: true,
         hot: anyQueueStopped && !queueOpen,
-        note: qNote
+        note: rollup ? rollup.queueSummary : ""
       })
       if (queueOpen) {
         queuedProjects.forEach(function(p) { add({ t: "queue", e: p }) })
@@ -453,6 +247,9 @@ Panel {
     }
 
     var serverOpen = effectiveSection === "server"
+    var srvNote = manyServers
+      ? (serverOpen ? String(servers.length) : (rollup ? rollup.serversSummary : ""))
+      : (serverOpen ? singleServerOpenNote : (singleDisplay && singleDisplay.headerSummary ? singleDisplay.headerSummary : (lastSnapshot && lastSnapshot.serverVersion ? "v" + lastSnapshot.serverVersion : "")))
     add({
       t: "head",
       key: "server",
@@ -460,7 +257,7 @@ Panel {
       open: serverOpen,
       folds: true,
       hot: false,
-      note: serverHeaderNote(serverOpen)
+      note: srvNote
     })
     if (serverOpen) {
       if (manyServers) {
@@ -507,8 +304,7 @@ Panel {
       return
     }
     if (row.t === "project") {
-      var items = row.e.needs.length + row.e.running.length
-      if (items > 1) {
+      if (row.e.expandable) {
         section = row.open ? "" : row.key
         if (cursor >= stops) cursor = stops - 1
       } else {
@@ -531,34 +327,19 @@ Panel {
   function moveCursor(dx, dy) {
     if (dx !== 0 && cursor >= 0) {
       var cur = rowAtStop(cursor)
-      if (cur && cur.t === "project" && (cur.e.needs.length + cur.e.running.length) > 1) {
-        if (dx > 0 && !cur.open) {
-          section = cur.key
-          return
-        }
-        if (dx < 0 && cur.open) {
-          section = ""
-          return
-        }
+      if (cur && cur.t === "project" && cur.e.expandable) {
+        if (dx > 0 && !cur.open) { section = cur.key; return }
+        if (dx < 0 && cur.open) { section = ""; return }
       }
       if (cur && cur.t === "head" && cur.folds) {
-        if (dx > 0 && !cur.open) {
-          toggleSection(cur.key)
-          return
-        }
-        if (dx < 0 && cur.open) {
-          toggleSection(cur.key)
-          return
-        }
+        if ((dx > 0 && !cur.open) || (dx < 0 && cur.open)) toggleSection(cur.key)
       }
       return
     }
     if (dy === 0 || stops <= 0) return
-    if (cursor < 0) {
-      cursor = dy > 0 ? 0 : stops - 1
-    } else {
-      cursor = clamp(cursor + dy, 0, stops - 1)
-    }
+    cursor = cursor < 0
+      ? (dy > 0 ? 0 : stops - 1)
+      : Math.max(0, Math.min(stops - 1, cursor + dy))
   }
 
   function activateCursor() {
@@ -566,8 +347,7 @@ Panel {
       openApp()
       return
     }
-    if (cursor < 0) return
-    activateRow(rowAtStop(cursor))
+    if (cursor >= 0) activateRow(rowAtStop(cursor))
   }
 
   // ---- bar button ---------------------------------------------------------
@@ -617,7 +397,7 @@ Panel {
     Rectangle {
       height: parent.height
       radius: height / 2
-      width: parent.width * root.clamp(parent.value, 0, 1)
+      width: parent.width * Math.max(0, Math.min(1, parent.value))
       color: parent.alarming ? root.urgent : root.foreground
     }
   }
@@ -769,9 +549,7 @@ Panel {
         horizontalAlignment: Text.AlignRight
         text: fold.row.note
         elide: Text.ElideRight
-        color: fold.row.hot && !fold.row.open
-          ? root.urgent
-          : root.dim
+        color: fold.row.hot && !fold.row.open ? root.urgent : root.dim
       }
 
       T {
@@ -801,64 +579,71 @@ Panel {
     width: parent ? parent.width : 0
     spacing: Style.space(8)
 
-    readonly property var meters: {
-      if (!root.singleHostStats) return []
-      var out = []
-      if (typeof root.singleHostStats.cpuPercent === "number" && !isNaN(root.singleHostStats.cpuPercent)) {
-        out.push({
-          l: "CPU",
-          v: root.singleHostStats.cpuPercent / 100,
-          t: Math.round(root.singleHostStats.cpuPercent) + "%"
-        })
-      }
-      if (typeof root.singleHostStats.memoryTotal === "number" && root.singleHostStats.memoryTotal > 0) {
-        out.push({
-          l: "Memory",
-          v: root.singleHostStats.memoryUsed / root.singleHostStats.memoryTotal,
-          t: root.formatGiB(root.singleHostStats.memoryUsed) + " / " + root.formatGiB(root.singleHostStats.memoryTotal) + " GB"
-        })
-      }
-      return out
-    }
+    readonly property var d: root.singleDisplay
 
     Dim {
-      visible: !root.singleHostStats
+      visible: !sb.d
       text: "Reading host stats…"
     }
 
-    Repeater {
-      model: sb.meters
-      Item {
-        required property var modelData
-        width: sb.width
-        implicitHeight: labelText.implicitHeight
-        T {
-          id: labelText
-          text: modelData.l
-          font.pixelSize: Style.font.bodySmall
-          width: Style.space(64)
-        }
-        Meter {
-          anchors.left: labelText.right
-          anchors.right: valueText.left
-          anchors.rightMargin: Style.space(12)
-          anchors.verticalCenter: parent.verticalCenter
-          value: modelData.v
-          alarming: modelData.v > 0.9
-        }
-        T {
-          id: valueText
-          anchors.right: parent.right
-          text: modelData.t
-          width: Style.space(92)
-          horizontalAlignment: Text.AlignRight
-          font.pixelSize: Style.font.bodySmall
-        }
+    Item {
+      visible: !!(sb.d && sb.d.cpuRatio !== undefined && sb.d.cpuRatio !== null)
+      width: sb.width
+      implicitHeight: cpuLabelText.implicitHeight
+      T {
+        id: cpuLabelText
+        text: "CPU"
+        font.pixelSize: Style.font.bodySmall
+        width: Style.space(64)
+      }
+      Meter {
+        anchors.left: cpuLabelText.right
+        anchors.right: cpuValueText.left
+        anchors.rightMargin: Style.space(12)
+        anchors.verticalCenter: parent.verticalCenter
+        value: sb.d && sb.d.cpuRatio !== undefined ? sb.d.cpuRatio : 0
+        alarming: value > 0.9
+      }
+      T {
+        id: cpuValueText
+        anchors.right: parent.right
+        text: sb.d ? sb.d.cpuLabel : ""
+        width: Style.space(92)
+        horizontalAlignment: Text.AlignRight
+        font.pixelSize: Style.font.bodySmall
       }
     }
 
     Item {
-      visible: !!(root.singleHostStats && root.singleHostStats.load && root.singleHostStats.load.length > 0)
+      visible: !!(sb.d && sb.d.memoryRatio !== undefined && sb.d.memoryRatio !== null)
+      width: sb.width
+      implicitHeight: memLabelText.implicitHeight
+      T {
+        id: memLabelText
+        text: "Memory"
+        font.pixelSize: Style.font.bodySmall
+        width: Style.space(64)
+      }
+      Meter {
+        anchors.left: memLabelText.right
+        anchors.right: memValueText.left
+        anchors.rightMargin: Style.space(12)
+        anchors.verticalCenter: parent.verticalCenter
+        value: sb.d && sb.d.memoryRatio !== undefined ? sb.d.memoryRatio : 0
+        alarming: value > 0.9
+      }
+      T {
+        id: memValueText
+        anchors.right: parent.right
+        text: sb.d ? sb.d.memoryLabel : ""
+        width: Style.space(92)
+        horizontalAlignment: Text.AlignRight
+        font.pixelSize: Style.font.bodySmall
+      }
+    }
+
+    Item {
+      visible: !!(sb.d && sb.d.loadLabel)
       width: parent.width
       implicitHeight: loadLabel.implicitHeight
       T {
@@ -868,9 +653,7 @@ Panel {
       }
       T {
         anchors.right: parent.right
-        text: visible
-          ? Commons.I18n.formatNumber(root.singleHostStats.load[0], 1) + " on " + root.singleHostStats.cpus + " cores"
-          : ""
+        text: sb.d ? sb.d.loadLabel : ""
         font.pixelSize: Style.font.bodySmall
       }
     }
@@ -1042,12 +825,14 @@ Panel {
                     id: hostRow
                     Column {
                       readonly property var s: cell.modelData.e
+                      readonly property var st: root.statsByServer[s.id]
+                      readonly property string statsTrail: st && st.display && st.display.rowSummary ? st.display.rowSummary : ""
                       bottomPadding: Style.space(3)
                       Entry {
                         stop: cell.modelData.stop
                         title: parent.s.name
-                        trail: root.serverRowTrail(parent.s)
-                        trailColor: root.serverStateActionable(parent.s.state) ? root.foreground : root.dim
+                        trail: parent.s.state === "connected" && parent.statsTrail ? parent.statsTrail : parent.s.trail
+                        trailColor: parent.s.actionable ? root.foreground : root.dim
                         onActivated: root.activateRow(cell.modelData)
                       }
                     }
@@ -1058,20 +843,18 @@ Panel {
                     Column {
                       id: pr
                       readonly property var p: cell.modelData.e
-                      readonly property bool asks: root.projectIsNeed(p)
-                      readonly property int items: p.needs.length + p.running.length
                       bottomPadding: Style.space(3)
                       Entry {
                         stop: cell.modelData.stop
-                        strong: pr.asks
-                        title: root.projectTitle(pr.p)
-                        glyph: root.projectGlyph(pr.p)
-                        glyphColor: pr.asks ? root.urgent : root.dim
-                        sub: cell.modelData.bare ? "" : root.projectSub(pr.p)
+                        strong: pr.p.hasNeed
+                        title: pr.p.displayName
+                        glyph: pr.p.hasNeed ? root.glyphFor(pr.p.headlineKind) : (pr.p.running.length > 0 ? "󰧞" : " ")
+                        glyphColor: pr.p.hasNeed ? root.urgent : root.dim
+                        sub: cell.modelData.bare ? "" : pr.p.sub
                         subLines: 2
-                        subColor: pr.asks ? root.foreground : root.dim
+                        subColor: pr.p.hasNeed ? root.foreground : root.dim
                         trail: root.projectTrail(pr.p)
-                        fold: cell.modelData.open ? "󰅀" : pr.items > 1 ? "󰅂" : ""
+                        fold: cell.modelData.open ? "󰅀" : (pr.p.expandable ? "󰅂" : "")
                         onActivated: root.activateRow(cell.modelData)
                       }
                     }
@@ -1089,10 +872,10 @@ Panel {
                         width: ag.width - Style.space(24)
                         stop: cell.modelData.stop
                         strong: ag.isNeed
-                        glyph: ag.isNeed ? root.kindInfo(ag.e.kind).glyph : " "
+                        glyph: ag.isNeed ? root.glyphFor(ag.e.kind) : " "
                         glyphColor: root.urgent
                         title: ag.e.title || ""
-                        sub: ag.isNeed ? root.kindInfo(ag.e.kind).label : ag.e.lead ? "" : root.stageLabel(ag.e.stage)
+                        sub: ag.isNeed ? (ag.e.label || "") : (ag.e.sub || "")
                         trail: root.ageMs(ag.e.since)
                         onActivated: root.activateRow(cell.modelData)
                       }
@@ -1103,15 +886,14 @@ Panel {
                     id: queueRow
                     Column {
                       readonly property var p: cell.modelData.e
-                      readonly property bool stopped: !!(p.queue && (p.queue.stopped || (p.queue.front && p.queue.front.state === "stopped")))
                       bottomPadding: Style.space(3)
                       Entry {
                         stop: cell.modelData.stop
-                        title: root.projectTitle(parent.p)
-                        sub: root.queueFrontText(parent.p.queue.front)
+                        title: parent.p.displayName
+                        sub: parent.p.queue.frontLabel || ""
                         subLines: 2
-                        subColor: parent.stopped ? root.urgent : root.dim
-                        trail: root.queueText(parent.p.queue)
+                        subColor: parent.p.queue.stopped ? root.urgent : root.dim
+                        trail: parent.p.queue.summary || ""
                         onActivated: root.activateRow(cell.modelData)
                       }
                     }

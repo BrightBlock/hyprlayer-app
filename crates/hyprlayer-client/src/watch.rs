@@ -5,7 +5,7 @@ use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hyprlayer_core::models::{HostStats, WatchDown, WatchLine, WatchServerState, WatchSnapshot};
-use hyprlayer_core::watch::{WatchSourceInput, merge_snapshots};
+use hyprlayer_core::watch::{WatchSourceInput, format_stats_display, merge_snapshots};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -879,16 +879,19 @@ pub async fn stream_all_with_ssh(
                     }
                 }
                 Some(SourceEvent::Stats { id, stats }) => {
-                    if active_server_ids(&local, &remotes).contains(&id)
-                        && out
+                    if active_server_ids(&local, &remotes).contains(&id) {
+                        let display = format_stats_display(&stats);
+                        if out
                             .send(WatchLine::ServerStats {
                                 server_id: id,
                                 stats,
+                                display,
                             })
                             .await
                             .is_err()
-                    {
-                        break;
+                        {
+                            break;
+                        }
                     }
                 }
                 None => break,
