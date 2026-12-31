@@ -266,6 +266,15 @@ impl ChildRelays {
         }
     }
 
+    fn forget_closed_asks(&mut self) {
+        let still_noticed = self.is_asking() && self.noticed.has(self.ask);
+        self.noticed = if still_noticed {
+            Set::of(&[self.ask])
+        } else {
+            Set::EMPTY
+        };
+    }
+
     fn exit(&mut self) {
         let event = match (self.ask, self.withdrawing) {
             (NO_ASK, NO_ASK) => Event::Exited,
@@ -365,7 +374,7 @@ impl ChildRelays {
             self.withdraw_dead_relays();
         }
         if event.closes_turn() {
-            self.noticed = Set::EMPTY;
+            self.forget_closed_asks();
         }
         if event == Event::Asked {
             self.notice_ask();
