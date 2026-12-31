@@ -3,14 +3,14 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Div, ElementId, FontWeight, Global, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, Window, canvas, div,
+    AnyElement, App, Div, ElementId, FontWeight, Global, Hsla, InteractiveElement, IntoElement,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled, Window,
+    canvas, div,
 };
 
 use crate::rows;
 use crate::scale::zpx;
-use crate::theme::tokens;
+use crate::theme::{Tokens, tokens};
 use crate::track::tracked;
 use crate::type_scale::{Type, Typed as _};
 
@@ -279,6 +279,19 @@ pub fn detail_width(window: &Window, cx: &App) -> f32 {
         })
 }
 
+pub fn tab_box<E: Styled + InteractiveElement>(tab: E, on: bool, fill: Hsla, t: Tokens) -> E {
+    let tab = tab
+        .rounded(zpx(3.0))
+        .typed(Type::Ui)
+        .font_weight(FontWeight::MEDIUM);
+    match on {
+        true => tab.bg(fill).text_color(t.ink),
+        false => tab
+            .text_color(t.ink_dim)
+            .hover(move |s| s.text_color(t.ink)),
+    }
+}
+
 /// One `TabStrip` tab; the caller adds `on_click`.
 pub fn strip_tab(
     id: impl Into<SharedString>,
@@ -296,19 +309,10 @@ pub fn strip_tab(
             .flex()
             .items_center()
             .gap(zpx(4.0))
-            .rounded(zpx(6.0))
             .px(zpx(8.0))
             .py(zpx(4.0))
-            .typed(Type::Ui)
-            .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
-            .map(|el| {
-                if on {
-                    el.bg(t.panel_2).text_color(t.ink)
-                } else {
-                    el.text_color(t.ink_dim).hover(move |s| s.text_color(t.ink))
-                }
-            })
+            .map(|el| tab_box(el, on, t.panel_2, t))
             .child(label),
     )
 }
