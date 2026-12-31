@@ -8,6 +8,7 @@ use gpui::{
     Styled as _, Window, canvas, div,
 };
 
+use crate::rows;
 use crate::scale::zpx;
 use crate::theme::tokens;
 use crate::track::tracked;
@@ -19,8 +20,7 @@ const RAIL_WIDTH: f32 = 48.0;
 /// `uiStore`'s `WORKSHOP_LIST_WIDTH`.
 pub const LIST_WIDTH: f32 = 330.0;
 
-/// `BORDERED_ROW` with `ROW_SELECTED` or `ROW_IDLE`; the caller adds padding and `on_click`.
-pub fn bordered_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
+pub fn list_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
     let t = tokens(cx);
     div()
         .id(id)
@@ -30,17 +30,11 @@ pub fn bordered_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> State
         .items_center()
         .gap(zpx(8.0))
         .rounded(zpx(6.0))
-        .border_1()
         .cursor_pointer()
         .text_color(t.ink)
-        .map(|el| {
-            if selected {
-                el.border_color(t.accent.opacity(0.3))
-                    .bg(t.accent.opacity(0.1))
-            } else {
-                el.border_color(gpui::transparent_black())
-                    .hover(move |s| s.bg(t.edge.opacity(0.4)))
-            }
+        .map(|el| match selected {
+            true => rows::chosen(el, &t),
+            false => el.hover(move |s| s.bg(t.edge.opacity(0.4))),
         })
 }
 
@@ -62,9 +56,9 @@ pub fn nav_filter_row(
     selected: bool,
     cx: &App,
 ) -> Stateful<Div> {
-    bordered_row(id, selected, cx)
-        .px(zpx(10.0))
-        .py(zpx(6.0))
+    list_row(id, selected, cx)
+        .px(zpx(11.0))
+        .py(zpx(7.0))
         .typed(Type::Body)
         .children(dot.map(|c| div().flex_none().size(zpx(6.0)).rounded_full().bg(c)))
         .child(div().flex_1().min_w_0().truncate().child(label.into()))
@@ -147,10 +141,10 @@ pub fn list_card_row(
     cx: &App,
 ) -> Stateful<Div> {
     let t = tokens(cx);
-    bordered_row(id, selected, cx)
+    list_row(id, selected, cx)
         .items_start()
-        .px(zpx(10.0))
-        .py(zpx(8.0))
+        .px(zpx(11.0))
+        .py(zpx(9.0))
         .children(card.leading.map(|l| {
             div()
                 .h(zpx(20.0))

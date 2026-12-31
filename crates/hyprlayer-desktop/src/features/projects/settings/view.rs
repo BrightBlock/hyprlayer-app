@@ -14,6 +14,7 @@ use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::input::{Input, InputState};
+use hyprlayer_ui::rows;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Ground, tokens};
 use hyprlayer_ui::track::{anchor, tracked, tracked_with};
@@ -22,7 +23,6 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use super::{ProjectSettings, ScriptSlot, script};
 use crate::error::UiError;
 use crate::features::lead::harness::parse_lead_harness;
-use crate::features::library::spine;
 use crate::features::settings::branch_types::row_button;
 
 struct Row {
@@ -352,10 +352,7 @@ impl ProjectSettings {
                         .typed(Type::Body)
                         .when(!self.read_only, |el| el.cursor_pointer())
                         .when(selected, |el| {
-                            el.child(spine(t))
-                                .bg(t.accent_soft)
-                                .text_color(t.ink)
-                                .font_weight(FontWeight::SEMIBOLD)
+                            rows::chosen(el, &t).font_weight(FontWeight::SEMIBOLD)
                         })
                         .when(!selected, |el| {
                             el.text_color(t.ink_2).when(!self.read_only, |el| {

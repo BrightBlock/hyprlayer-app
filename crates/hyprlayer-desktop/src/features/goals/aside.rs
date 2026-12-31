@@ -18,7 +18,7 @@ use hyprlayer_models::{
 use hyprlayer_ui::action_button::{self as widgets, Btn};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size, icon, spinner};
-use hyprlayer_ui::rows::{Tier, row};
+use hyprlayer_ui::rows::{self, Tier, row};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -500,7 +500,7 @@ impl GoalAside {
                 .gap(zpx(8.))
                 .px(zpx(8.))
                 .typed(Type::Ui)
-                .when(selected, |el| el.bg(t.accent_soft))
+                .when(selected, |el| rows::chosen(el, &t))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if checked {
                         this.pick.update(cx, |p, cx| {

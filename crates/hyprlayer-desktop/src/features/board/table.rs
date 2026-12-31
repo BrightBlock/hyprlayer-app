@@ -15,7 +15,7 @@ use hyprlayer_ui::button::icon_button;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::meter::{Fill, Palette, meter, segments};
-use hyprlayer_ui::rows::{Tier, row};
+use hyprlayer_ui::rows::{self, Tier, row};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{bordered, segment};
 use hyprlayer_ui::theme::{Ground, Tokens, tokens};
@@ -602,17 +602,7 @@ impl BoardView {
                         .min_w(zpx(columns.least_width()))
                         .gap(zpx(GAP))
                         .typed(Type::Ui)
-                        .when(Some(i) == selected && !wide, |el| {
-                            el.bg(t.accent_soft).child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .top_0()
-                                    .bottom_0()
-                                    .w(zpx(2.0))
-                                    .bg(t.accent),
-                            )
-                        })
+                        .when(Some(i) == selected && !wide, |el| rows::chosen(el, &t))
                         .on_click(self.on_table_click(r, cx))
                         .child(state_cell(r.state, &t))
                         .child(

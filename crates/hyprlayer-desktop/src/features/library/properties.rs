@@ -260,7 +260,7 @@ impl DocDetail {
                         .typed(Type::Body)
                         .text_color(t.ink)
                         .cursor_pointer()
-                        .when(selected, |el| el.bg(t.accent_soft))
+                        .when(selected, |el| hyprlayer_ui::rows::chosen(el, &t))
                         .hover(move |s| s.bg(t.panel_2))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.props.menu = None;

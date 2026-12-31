@@ -1,9 +1,9 @@
 //! Two row tiers, never three (ADR-0006 "Row tiers"), with the list-row hover.
 
 use crate::scale::zpx;
-use gpui::{App, Div, InteractiveElement, Rems, Stateful, Styled, div};
+use gpui::{App, Div, InteractiveElement, ParentElement, Rems, Stateful, Styled, div};
 
-use crate::theme::tokens;
+use crate::theme::{Tokens, tokens};
 
 pub const HEADER_H: f32 = 40.0;
 
@@ -48,4 +48,18 @@ pub fn row(id: impl Into<gpui::ElementId>, tier: Tier, cx: &App) -> Stateful<Div
         .px(zpx(10.0))
         .cursor_pointer()
         .hover(move |s| s.bg(edge.opacity(0.5)))
+}
+
+pub fn spine(t: &Tokens) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left_0()
+        .w(zpx(3.0))
+        .bg(t.accent)
+}
+
+pub fn chosen<E: Styled + ParentElement>(row: E, t: &Tokens) -> E {
+    row.bg(t.accent_soft).text_color(t.ink).child(spine(t))
 }

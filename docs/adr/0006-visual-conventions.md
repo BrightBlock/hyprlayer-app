@@ -126,6 +126,11 @@ workstream row and the Agents view's selected agent row both land on
 deliberate value change to bring the two in line. The sidebar row has since
 left both for its own hue and ring (see "Sidebar workstream rows").
 
+**Chosen rows (2026-12-31).** A row that says "you are here" in a menu, list or settings page is
+`hyprlayer_ui::rows::chosen`: the 3px `accent` spine on the left edge, the `accent_soft` fill and `ink`
+text. The project sidebar's rows keep their own style (see "Sidebar workstream rows"), and the row the
+arrow keys are on is a cursor, not a choice.
+
 **A third, deliberately uncollapsed hover value survives: `hover:bg-edge/60`,
 for the "inline tier" of small (`h-6`/`h-7`/`h-8`) icon-only controls that sit
 *inside* another surface whose own resting background is `bg-panel-2`.**
@@ -706,8 +711,8 @@ other animated property still repaints on the main thread each frame.
 - **Panes.** A fixed 220px nav (`WORKSHOP_NAV_WIDTH`), a list column (330px default, 260–480,
   persisted as `workshopListWidth`) resized through `PaneSeparator`, then the detail pane. The
   chrome lives in `src/components/workshop.tsx`; each section container renders `WorkshopFrame`.
-- **Rows.** Nav section rows, nav filter rows and list rows keep the bordered Prompts-anatomy
-  idiom (`border-accent/30 bg-accent/10` selected, `border-transparent hover:bg-edge/40` idle).
+- **Rows.** Nav section rows, nav filter rows and list rows are `list_frame::list_row`: the chosen one
+  is `rows::chosen` (see "Chosen rows" under "Hover and selection"), an idle one hovers `edge/40`.
   `ListCardRow` (name + badges / description / meta) is a multi-line row outside the `rowClass`
   tiers, like the ones listed under "Row tiers".
 - **Tabs.** The agent editor's sections are a horizontal `TabStrip` (`ui.tsx`), shared with the
