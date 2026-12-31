@@ -129,25 +129,21 @@ fn latest_open_ask(conn: &Connection, session_id: &str) -> rusqlite::Result<Opti
             | SessionEvent::QuestionAnswered { request_id, .. } => {
                 resolved.insert(request_id);
             }
-            SessionEvent::PermissionAsk { request_id, .. } => {
-                if !resolved.contains(&request_id) {
-                    return Ok(Some(WatchOpenAsk {
-                        seq,
-                        kind: WatchAskKind::Permission,
-                        request_id,
-                        created_at,
-                    }));
-                }
+            SessionEvent::PermissionAsk { request_id, .. } if !resolved.contains(&request_id) => {
+                return Ok(Some(WatchOpenAsk {
+                    seq,
+                    kind: WatchAskKind::Permission,
+                    request_id,
+                    created_at,
+                }));
             }
-            SessionEvent::QuestionAsk { request_id, .. } => {
-                if !resolved.contains(&request_id) {
-                    return Ok(Some(WatchOpenAsk {
-                        seq,
-                        kind: WatchAskKind::Question,
-                        request_id,
-                        created_at,
-                    }));
-                }
+            SessionEvent::QuestionAsk { request_id, .. } if !resolved.contains(&request_id) => {
+                return Ok(Some(WatchOpenAsk {
+                    seq,
+                    kind: WatchAskKind::Question,
+                    request_id,
+                    created_at,
+                }));
             }
             _ => {}
         }
