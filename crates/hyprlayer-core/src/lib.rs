@@ -71,6 +71,7 @@ pub mod thoughts_repo;
 pub mod thoughts_sync;
 pub(crate) mod tls;
 pub mod tool_actions;
+pub mod watch;
 pub mod worktree;
 
 pub use error::{CoreError, Result};
