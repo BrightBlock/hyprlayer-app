@@ -14,7 +14,7 @@ embedded assets.
   `Critters`, no subtext. `ui::row` with a top border, 12 px margin above it when the Volt row is hidden.
 - `ui::segmented` with `Match theme` (default), `Classic`, `Sci-fi`. Left of it, 20 px gap, the four resting robots of the set in use:
   32 px boxes, 6 px apart, colour slots 0, 2, 5, 6, in the order implementer, validator, reviewer, explorer.
-- Match theme uses Sci-fi when the resolved theme is Volt, dark or light. Every other theme uses Classic, Omarchy and System included.
+- Match theme uses Classic in every theme, Volt, Omarchy and System included; Sci-fi is chosen explicitly.
 - One lookup, `(choice, resolved theme) -> set`, is the only place that decides. A third set is one more value there. Build only two.
 - Classic is today's `critter.rs` drawing at 24 px, pixel for pixel.
 
@@ -25,30 +25,41 @@ Embedded in `crates/hyprlayer-ui/assets/critters/` under `dark/` and `light/`, f
 
 | File | Holds |
 |---|---|
-| `<robot>-rest`, `-busy`, `-failed` | head and shoulders, 128 x 128 |
-| `<robot>-needs_you` | the same without arms, 128 x 128 |
-| `<robot>-hands` | the raised arms alone, 128 x 128, drawn behind `needs_you` |
-| `<robot>-full` | the whole figure at rest, 336 x 336, for the empty chat |
+| `<robot>-rest.png` | head and shoulders armour for `rest` and `needs_you`, 128 x 128 |
+| `<robot>-rest.light.png` | body light (collar, shoulders, chest), 128 x 128 |
+| `<robot>-face.light.png` | helmet light (visor/eyes/antennas/ring), 128 x 128 |
+| `<robot>-busy.png` | head turned right, plain visor glass under the eyes, 128 x 128 |
+| `<robot>-busy.light.png` | static non-eye light (body, collar, helmet rim, ears, antenna), 128 x 128 |
+| `<robot>-busy-eyes.light.png` | open eyes or visor line, 128 x 128 |
+| `<robot>-busy-closed.light.png` | closed eyes, squashed ring, or dimmed visor line (step 41), 128 x 128 |
+| `<robot>-busy-glance.light.png` | left-glancing eyes/ring (steps 26–30; validator, reviewer, explorer), 128 x 128 |
+| `<robot>-failed.{png,light.png}` | powered-down pose, nearly colourless, 128 x 128 |
+| `<robot>-full.{png,light.png}` | the whole figure at rest, 336 x 336, for the empty chat |
 
-Each comes as two pictures. `<name>.png` is the armour: neutral colour and real transparency. `<name>.light.png` is gray: how much
-light each pixel gives off. Use `dark/` on a dark theme and `light/` on a light one, by the theme's own light flag. Ship them inside
-the app.
+Each `<name>.png` is the armour: neutral colour and real transparency. Each `.light.png` is gray: how much light each pixel
+gives off. `rest.light.png` and `face.light.png` share `<robot>-rest.png`; `busy.light.png` and the eye masks share
+`<robot>-busy.png` (47 PNGs per mode, 94 total). Use `dark/` on a dark theme and `light/` on a light one, by the theme's own
+light flag. Ship them inside the app.
 
 ## Colour
 
 - One set covers every hue. For each pixel and channel: `armour + light / 255 * tint`, capped at 255. Transparency is the armour's.
-- `tint` comes from the workstream's hue in the current theme, through HSV. Dark: saturation x 1.55 (at most 1), value 1. Light:
-  saturation x 1.45 (at most 1), value x 0.95. The hue itself does not change.
-- Take the hue and its slot from the existing `Critters`, so a theme with other hues, or fewer, needs no new pictures. `volt` in
-  `critters.json` lists the eight Volt hues for reference.
-- A failed robot uses the same rule. Its pictures hold little light, so it is almost neutral.
+  For `rest`, both body and face light use the workstream hue's `tint`. For `needs_you`, body light keeps the workstream hue's
+  `tint` and face light uses the active theme's `bad` token through the same `tint` rule.
+- `tint` comes from the source colour in the current theme, through HSV. Dark: saturation x 1.55 (at most 1), value 1. Light:
+  saturation x 1.45 (at most 1), value x 0.95. The hue itself does not change, and no extra saturation or value boost is applied.
+- Take the workstream hue and its slot from the existing `Critters`, and the `needs_you` face hue from `Tokens::bad`, so every
+  theme (including Omarchy) needs no new pictures. `volt` and `alert_red` in `critters.json` list the Volt reference values.
+- A failed robot uses the same rule. Its pictures hold little light, so it stays nearly colourless.
 
 ## Size and place
 
 - Row height stays 50. Today: 10 left, 24 figure, 10 gap, title at 44. Sci-fi: 6 left, 32 figure, 6 gap, title at 44. The title
   must not move when the set changes. Right padding stays 10.
-- The crop is the same for every state of a robot, so nothing jumps. `crop_in_cell` records it, in pixels of the 512 px source cell.
-  The explorer's square is slightly larger, so its pods fit and its head matches the others.
+- The crop is the same for every state of a robot, so nothing jumps. `crop_in_cell` records it, in pixels of the 512 px source cell:
+  a 146 px head-and-shoulders square (`x = 183`, `y = 22` for the implementer so its antenna fits, `y = 36` for the other three) so
+  the heads match in size across all four. The explorer's floating pods are left off the small sidebar pictures and kept on
+  `explorer-full`.
 - Tint the 128 px picture, then shrink it once to the exact device size (32 px at 1x, 64 at 2x) with an area-averaging filter and
   premultiplied colour. Do not let the renderer shrink it. No blur or glow is added.
 - Empty chat: `<robot>-full` in a 112 px box (the figure is about 96 high), in the middle, in the workstream's own kind and colour.
@@ -59,29 +70,34 @@ the app.
 | Badge | Picture |
 |---|---|
 | Working, Background | `busy`, with the beam |
-| Needs you | `needs_you` over `hands` |
+| Needs you | `rest` armour + body light in workstream hue + face light in `theme.bad` |
 | Failed | `failed` |
 | anything else | `rest` |
 
 Archiving and merging marks replace the figure as they do today. The clock is today's: 45 steps in 9 s, 200 ms each, synced, with the
 same per-workstream offset. No second clock.
 
-- **Busy:** only the beam moves. It starts at `beam_from` (logical px in the 32 px box) and runs to the box's right edge in four equal
-  bands of `tint` with `beam.opacity`. At distance `d` it reaches `1 + 0.5 d` px above and below its middle. The middle is tilted:
-  at the right edge it is off by `busy_tilt[step]` px, in proportion before that.
-- **Needs you:** when the state arrives, draw `hands` lower by `hands_drop` (10, 5, 2, 0 px), one step each, clipped to the box, then
-  hold with no more redraws. They come up from behind the shoulders. Do not replay it on theme, set or scroll changes. A row that
-  already needed you when the app started shows the last step at once.
-- Rest and failed never move. No state flashes.
-- **Reduce motion:** busy holds tilt 0, needs you holds drop 0.
+- **Busy:** the beam sweeps and the eyes glance and blink on the same shared 45-step clock as Classic (`eyes_at`: glance at steps
+  26–30, blink at step 41). Only the eye light changes; helmet lines, ears, antenna, body light and armour stay identical across
+  every frame, over plain visor glass. Validator and explorer squash both eyes to a thin line on step 41 and shift left by half
+  an eye width on steps 26–30; reviewer squashes and shifts its ring the same way; implementer drops its visor line to 20% on
+  step 41 with no glance. The beam starts at `beam_from` (logical px in the 32 px box) and runs to the box's right edge in four
+  equal bands of `tint` with `beam.opacity`, dimming to 25% during the blink and shifting left with the glance. At distance `d` it
+  reaches `1 + 0.5 d` px above and below its middle; at the right edge the middle is off by `busy_tilt[step]` px, in proportion
+  before that.
+- **Needs you:** same crop and pose as `rest`, with every lit part of the helmet tinted from `theme.bad` and the body keeping the
+  workstream's hue. Nothing moves when `Needs you` arrives or clears, and waiting rows cause no redraws.
+- Rest, needs you and failed never move. No state flashes.
+- **Reduce motion:** busy holds tilt 0 with open eyes.
 
 ## Cost
 
 The app never tints or shrinks while painting. Each picture is built once at exact device pixels
 from the embedded sources, cached in a bounded GPUI global (`CritterCache`, 512 entries) keyed by
 kind, state/step, hue, light flag and device pixel size, and painted as one image per robot. A
-workstream needs at most 19 entries: rest, failed, 4 of needs you and 13 beam tilts (~16 KB each at
-2x). The cache drops its GPU images whenever the theme, display scale, zoom or active set changes.
+workstream needs at most 21 entries: rest, needs you, failed, 13 open beam tilts, 4 glance tilts
+and 1 blink frame (~16 KB each at 2x). The cache drops its GPU images whenever the theme, display
+scale, zoom or active set changes.
 
 ## Ways the build can fail
 
@@ -107,14 +123,14 @@ Drawing
     picture is handed to the renderer to shrink, and the thin lines shimmer or vanish.
 12. Colour is averaged without premultiplying, which puts a dark or gray fringe round the robot on a chosen row or on white.
 13. The light picture is added to the wrong armour (dark with light), or is tinted twice.
-14. The beam or the rising hands reach outside the 32 px box, over the title or the row edge.
+14. The beam reaches outside the 32 px box, over the title or the row edge.
 15. A theme with fewer than eight hues, or a hue close to the background: two rows alike, or lines that vanish.
 16. Chosen, hovered, 180 px wide, nested and collapsed rows: clipping, or a pose that disagrees with the chip. A collapsed parent
     showing a hidden child's Needs you must take the same pose as its chip.
 
 Motion
 17. Reduce motion is on at start, or turned on midway: the robot stops on the still pose, not on whatever step it was at.
-18. Needs you arrives, clears and returns quickly, or was there at start: hands play at most once for each arrival.
+18. Needs you arrives, clears and returns quickly, or was there at start: pose never jumps or flashes, and face light switches cleanly between workstream hue and `theme.bad`.
 19. Waiting, failed or resting rows keep the window redrawing. Only busy rows may, five times a second for all of them together.
 
 Server

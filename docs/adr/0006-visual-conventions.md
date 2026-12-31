@@ -800,10 +800,10 @@ other animated property still repaints on the main thread each frame.
   `crates/hyprlayer-ui/assets/critters/{dark,light}/`, 6px left padding, 6px gap). Both keep the
   title at 44px, the right padding at 10px and the row height at 50px. Settings > Appearance adds a
   `Critters` row at the bottom of the Theme card (`Match theme` default, `Classic`, `Sci-fi`) with a
-  four-robot preview (32px boxes, 6px gap, colour slots 0, 2, 5, 6). `Match theme` chooses Sci-fi on
-  Volt (dark or light) and Classic on every other theme. While Sci-fi is in use, an unstarted
-  workstream chat shows the workstream's full resting figure in a 112px box in the centre; Classic
-  keeps an empty chat.
+  four-robot preview (32px boxes, 6px gap, colour slots 0, 2, 5, 6). `Match theme` chooses Classic
+  on every theme (including Volt); choosing `Sci-fi` enables the sci-fi set on any theme. While
+  Sci-fi is in use, an unstarted workstream chat shows the workstream's full resting figure in a
+  112px box in the centre; Classic keeps an empty chat.
 - **Critter hues** are `Critters` in `crates/hyprlayer-ui/src/theme.rs`, handed out in turn per
   project and stored in client state (least-used slot among active workstreams, preferring one
   different from the rows above and below, kept for the workstream's life across restarts, reorders
@@ -811,12 +811,13 @@ other animated property still repaints on the main thread each frame.
   list theirs (Volt uses a muted eight-hue family); every other theme
   derives them from its palette, moving lightness until each is 3:1 on the panel and the selected
   fill.
-- **Motion.** A busy critter animates in hard steps on one shared 9s / 45-step clock (Classic
-  glances and blinks; Sci-fi sweeps a four-band beam), so the window redraws five times a second
-  however many are busy. It does not pause in a background window, and holds still under reduced
-  motion. In Sci-fi, a `Needs you` arrival raises the robot's hands in four steps and holds with no
-  further redraws (and shows the final pose immediately at start or under reduced motion); `Failed`
-  and resting rows never move.
+- **Motion.** A busy critter animates in hard steps on one shared 9s / 45-step clock (both sets
+  glance at steps 26–30 and blink at step 41; Sci-fi also sweeps a four-band beam that dims on the
+  blink and follows the glance), so the window redraws five times a second however many are busy. It
+  does not pause in a background window, and holds still under reduced motion. In Sci-fi, `Needs
+  you` lights the helmet face with the active theme's `bad` token (through the same tint rule)
+  while the body keeps the workstream hue, using the resting pose so nothing moves; `Needs you`,
+  `Failed` and resting rows never redraw.
 - **Filter.** A 28px filter button before the header's + opens a menu of the five states with live
   counts. One state is on at a time; choosing it again clears it. While it is on, the button takes
   that chip's colours and a 32px bar under the header shows the chip, "3 of 11" and an ×. Matches

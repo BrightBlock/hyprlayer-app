@@ -146,13 +146,9 @@ fn is_match_theme(choice: &CritterChoice) -> bool {
     *choice == CritterChoice::MatchTheme
 }
 
-pub fn critter_set(choice: CritterChoice, resolved_theme: &str) -> critter::Set {
+pub fn critter_set(choice: CritterChoice, _resolved_theme: &str) -> critter::Set {
     match choice {
-        CritterChoice::MatchTheme => match resolved_theme {
-            "volt" => critter::Set::SciFi,
-            _ => critter::Set::Classic,
-        },
-        CritterChoice::Classic => critter::Set::Classic,
+        CritterChoice::MatchTheme | CritterChoice::Classic => critter::Set::Classic,
         CritterChoice::SciFi => critter::Set::SciFi,
     }
 }

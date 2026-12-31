@@ -95,6 +95,9 @@ pub(super) fn row(
             div()
                 .flex_none()
                 .size(zpx(figure_box))
+                .when(set == critter::Set::SciFi, |el| {
+                    el.relative().top(zpx(-1.5))
+                })
                 .flex()
                 .items_center()
                 .justify_center()

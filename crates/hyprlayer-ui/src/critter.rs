@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, Corners, Div, ElementId, Global, Hsla,
@@ -20,15 +20,14 @@ const GRID: f32 = 12.0;
 
 const CYCLE: Duration = Duration::from_secs(9);
 const STEPS: usize = 45;
-const STEP_MS: u64 = 200;
-const HANDS_DROPS: [f32; 4] = [10.0, 5.0, 2.0, 0.0];
-const HANDS_DURATION: Duration = Duration::from_millis(STEP_MS * 3);
 const BEAM_OPACITY: [f32; 4] = [0.88, 0.62, 0.38, 0.18];
 const BEAM_HALF_AT_EYE: f32 = 1.0;
 const BEAM_HALF_GROW: f32 = 0.5;
 const BEAM_SUBSAMPLES: u32 = 8;
+const GLANCE_BEAM_SHIFT_PX: f32 = -1.32;
+const BLINK_BEAM_DIM: f32 = 0.25;
 const MAX_CACHED: usize = 512;
-const MAX_BASE_CACHED: usize = 64;
+const MAX_BASE_CACHED: usize = 128;
 
 const BUSY_TILT_HALF: [i8; STEPS] = [
     0, 0, 0, 0, 0, 0, 0, 0, -1, -2, -3, -4, -5, -6, -6, -6, -6, -6, -6, -4, -2, 0, 0, 0, 0, 0, 0,
@@ -74,13 +73,7 @@ pub enum Pose {
     Failed,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HandsRise {
-    pub seq: u64,
-    pub started_at: Instant,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Eyes {
     Rest,
     Glance,
@@ -164,10 +157,10 @@ impl Role {
 
     fn beam_from(self) -> (f32, f32) {
         match self {
-            Self::Implementer => (21.56, 16.22),
-            Self::Validator => (22.89, 15.22),
-            Self::Reviewer => (22.44, 15.22),
-            Self::Explorer => (22.3, 14.97),
+            Self::Implementer => (22.14, 13.81),
+            Self::Validator => (23.23, 10.96),
+            Self::Reviewer => (21.92, 10.96),
+            Self::Explorer => (23.23, 11.18),
         }
     }
 }
@@ -306,7 +299,6 @@ pub struct SidebarSpec<'a> {
     pub pose: Pose,
     pub hue: Hsla,
     pub seed: usize,
-    pub rise: Option<HandsRise>,
     pub tokens: &'a Tokens,
 }
 
@@ -328,7 +320,8 @@ fn scifi_sidebar(spec: SidebarSpec<'_>, cx: &App) -> AnyElement {
     match spec.pose {
         Pose::Rest => still(Variant::Rest),
         Pose::Failed => still(Variant::Failed),
-        Pose::Busy if cx.reduce_motion() => still(Variant::Busy(0)),
+        Pose::NeedsYou => still(Variant::NeedsYou(rgb_bytes(spec.tokens.bad))),
+        Pose::Busy if cx.reduce_motion() => still(Variant::Busy(0, Eyes::Rest)),
         Pose::Busy => {
             let offset = spec.seed / 8;
             // WHY: steps redraw only when the shared clock ticks, so all busy rows share five a second.
@@ -337,46 +330,15 @@ fn scifi_sidebar(spec: SidebarSpec<'_>, cx: &App) -> AnyElement {
                 .flex_none()
                 .with_animation(ElementId::Name(spec.id), clock, move |el, at| {
                     let step = (at * STEPS as f32).round() as usize;
-                    let tilt = BUSY_TILT_HALF[(step + offset) % STEPS];
+                    let at_step = (step + offset) % STEPS;
+                    let tilt = BUSY_TILT_HALF[at_step];
+                    let eyes = match (role, eyes_at(at_step)) {
+                        (Role::Implementer, Eyes::Glance) => Eyes::Rest,
+                        (_, eyes) => eyes,
+                    };
                     el.child(SciFiCritter::new(
                         role,
-                        Variant::Busy(tilt),
-                        hue,
-                        light,
-                        SCIFI_SIZE,
-                    ))
-                })
-                .into_any_element()
-        }
-        Pose::NeedsYou if cx.reduce_motion() => still(Variant::NeedsYou(3)),
-        Pose::NeedsYou => {
-            let Some(rise) = spec.rise else {
-                return still(Variant::NeedsYou(3));
-            };
-            let elapsed = rise.started_at.elapsed();
-            if elapsed >= HANDS_DURATION {
-                return still(Variant::NeedsYou(3));
-            }
-            let initial = (elapsed.as_millis() / u128::from(STEP_MS)).min(3) as usize;
-            let remaining_steps = 3 - initial;
-            let remaining = HANDS_DURATION
-                .saturating_sub(elapsed)
-                .max(Duration::from_millis(1));
-            let anim = Animation::new(remaining).with_steps(remaining_steps);
-            let anim_id = SharedString::from(format!("{}:hands:{}", spec.id, rise.seq));
-            let started_at = rise.started_at;
-            div()
-                .flex_none()
-                .with_animation(ElementId::Name(anim_id), anim, move |el, at| {
-                    let from_anim = (initial as f32 + at * remaining_steps as f32)
-                        .round()
-                        .min(3.0) as u8;
-                    let from_wall =
-                        (started_at.elapsed().as_millis() / u128::from(STEP_MS)).min(3) as u8;
-                    let step = from_anim.max(from_wall);
-                    el.child(SciFiCritter::new(
-                        role,
-                        Variant::NeedsYou(step),
+                        Variant::Busy(tilt, eyes),
                         hue,
                         light,
                         SCIFI_SIZE,
@@ -391,8 +353,6 @@ fn scifi_sidebar(spec: SidebarSpec<'_>, cx: &App) -> AnyElement {
 enum Part {
     Rest,
     Busy,
-    NeedsYou,
-    Hands,
     Failed,
     Full,
 }
@@ -401,8 +361,8 @@ enum Part {
 enum Variant {
     Rest,
     Failed,
-    Busy(i8),
-    NeedsYou(u8),
+    Busy(i8, Eyes),
+    NeedsYou([u8; 3]),
     Full,
 }
 
@@ -419,14 +379,33 @@ struct CacheKey {
 struct BaseKey {
     role: Role,
     part: Part,
+    eyes: Eyes,
     hue: [u8; 3],
     light: bool,
     device_px: u32,
 }
 
-struct DecodedPair {
+struct BusyEyes {
+    open: GrayImage,
+    closed: GrayImage,
+    glance: Option<GrayImage>,
+}
+
+impl BusyEyes {
+    fn for_eyes(&self, eyes: Eyes) -> &GrayImage {
+        match eyes {
+            Eyes::Rest => &self.open,
+            Eyes::Blink => &self.closed,
+            Eyes::Glance => self.glance.as_ref().unwrap_or(&self.open),
+        }
+    }
+}
+
+struct DecodedPart {
     armour: RgbaImage,
     light: GrayImage,
+    face: Option<GrayImage>,
+    busy_eyes: Option<BusyEyes>,
 }
 
 #[derive(Default)]
@@ -439,7 +418,7 @@ struct CritterCache {
     bases: HashMap<BaseKey, RgbaImage>,
     base_order: VecDeque<BaseKey>,
     sources_light: Option<bool>,
-    sources: HashMap<(Role, Part), DecodedPair>,
+    sources: HashMap<(Role, Part), DecodedPart>,
     #[cfg(any(debug_assertions, feature = "drive-bridge"))]
     hits: u64,
     #[cfg(any(debug_assertions, feature = "drive-bridge"))]
@@ -477,20 +456,35 @@ impl CritterCache {
         }
     }
 
-    fn source(&mut self, light: bool, role: Role, part: Part) -> &DecodedPair {
+    fn source(&mut self, light: bool, role: Role, part: Part) -> &DecodedPart {
         if self.sources_light != Some(light) {
             self.sources.clear();
             self.sources_light = Some(light);
         }
         self.sources.entry((role, part)).or_insert_with(|| {
-            let (armour_bytes, light_bytes) = embedded_pair(light, role, part);
+            let decode_luma = |bytes: &'static [u8]| {
+                image::load_from_memory_with_format(bytes, ImageFormat::Png)
+                    .expect("embedded critter light PNG")
+                    .into_luma8()
+            };
+            let (armour_bytes, light_bytes, face_bytes, busy_bytes) =
+                embedded_part(light, role, part);
             let armour = image::load_from_memory_with_format(armour_bytes, ImageFormat::Png)
                 .expect("embedded critter armour PNG")
                 .into_rgba8();
-            let light = image::load_from_memory_with_format(light_bytes, ImageFormat::Png)
-                .expect("embedded critter light PNG")
-                .into_luma8();
-            DecodedPair { armour, light }
+            let light = decode_luma(light_bytes);
+            let face = face_bytes.map(decode_luma);
+            let busy_eyes = busy_bytes.map(|(open, closed, glance)| BusyEyes {
+                open: decode_luma(open),
+                closed: decode_luma(closed),
+                glance: glance.map(decode_luma),
+            });
+            DecodedPart {
+                armour,
+                light,
+                face,
+                busy_eyes,
+            }
         })
     }
 
@@ -499,8 +493,12 @@ impl CritterCache {
             return found.clone();
         }
         let lit = {
-            let pair = self.source(key.light, key.role, key.part);
-            apply_light(&pair.armour, &pair.light, tint)
+            let part = self.source(key.light, key.role, key.part);
+            let mut out = apply_light(&part.armour, &part.light, tint);
+            if let Some(eyes) = &part.busy_eyes {
+                add_light(&mut out, eyes.for_eyes(key.eyes), tint);
+            }
+            out
         };
         let fitted = fit_premultiplied(lit, key.device_px);
         while self.bases.len() >= MAX_BASE_CACHED {
@@ -535,30 +533,55 @@ impl CritterCache {
             self.misses += 1;
         }
         let tint = tint_rgb(key.hue, key.light);
-        let base_key = |part| BaseKey {
-            role: key.role,
-            part,
-            hue: key.hue,
-            light: key.light,
-            device_px: key.device_px,
-        };
         let rgba = match key.variant {
-            Variant::Rest => self.resized_base(base_key(Part::Rest), tint),
-            Variant::Failed => self.resized_base(base_key(Part::Failed), tint),
-            Variant::Full => self.resized_base(base_key(Part::Full), tint),
-            Variant::Busy(tilt_half) => {
-                let mut out = self.resized_base(base_key(Part::Busy), tint);
-                composite_beam(&mut out, key.role, tint, f32::from(tilt_half) * 0.5);
-                out
+            Variant::Rest => {
+                let lit = {
+                    let part = self.source(key.light, key.role, Part::Rest);
+                    let mut out = apply_light(&part.armour, &part.light, tint);
+                    if let Some(face) = &part.face {
+                        add_light(&mut out, face, tint);
+                    }
+                    out
+                };
+                fit_premultiplied(lit, key.device_px)
             }
-            Variant::NeedsYou(drop_step) => {
-                let hands = self.resized_base(base_key(Part::Hands), tint);
-                let body = self.resized_base(base_key(Part::NeedsYou), tint);
-                let drop = HANDS_DROPS[usize::from(drop_step.min(3))];
-                let dy = (drop * key.device_px as f32 / SCIFI_SIZE).round() as i32;
-                let mut out = RgbaImage::new(key.device_px, key.device_px);
-                alpha_composite(&mut out, &hands, dy);
-                alpha_composite(&mut out, &body, 0);
+            Variant::NeedsYou(alert) => {
+                let face_tint = tint_rgb(alert, key.light);
+                let lit = {
+                    let part = self.source(key.light, key.role, Part::Rest);
+                    let mut out = apply_light(&part.armour, &part.light, tint);
+                    if let Some(face) = &part.face {
+                        add_light(&mut out, face, face_tint);
+                    }
+                    out
+                };
+                fit_premultiplied(lit, key.device_px)
+            }
+            Variant::Failed => {
+                let lit = {
+                    let part = self.source(key.light, key.role, Part::Failed);
+                    apply_light(&part.armour, &part.light, tint)
+                };
+                fit_premultiplied(lit, key.device_px)
+            }
+            Variant::Full => {
+                let lit = {
+                    let part = self.source(key.light, key.role, Part::Full);
+                    apply_light(&part.armour, &part.light, tint)
+                };
+                fit_premultiplied(lit, key.device_px)
+            }
+            Variant::Busy(tilt_half, eyes) => {
+                let base_key = BaseKey {
+                    role: key.role,
+                    part: Part::Busy,
+                    eyes,
+                    hue: key.hue,
+                    light: key.light,
+                    device_px: key.device_px,
+                };
+                let mut out = self.resized_base(base_key, tint);
+                composite_beam(&mut out, key.role, tint, f32::from(tilt_half) * 0.5, eyes);
                 out
             }
         };
@@ -634,14 +657,18 @@ struct SciFiCritter {
     box_px: f32,
 }
 
+fn rgb_bytes(color: Hsla) -> [u8; 3] {
+    let rgb = color.to_rgb();
+    let byte = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+    [byte(rgb.r), byte(rgb.g), byte(rgb.b)]
+}
+
 impl SciFiCritter {
     fn new(role: Role, variant: Variant, hue: Hsla, light: bool, box_px: f32) -> Self {
-        let rgb = hue.to_rgb();
-        let byte = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
         Self {
             role,
             variant,
-            hue: [byte(rgb.r), byte(rgb.g), byte(rgb.b)],
+            hue: rgb_bytes(hue),
             light,
             box_px,
         }
@@ -737,6 +764,11 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
 
 fn apply_light(armour: &RgbaImage, light: &GrayImage, tint: [u8; 3]) -> RgbaImage {
     let mut out = armour.clone();
+    add_light(&mut out, light, tint);
+    out
+}
+
+fn add_light(out: &mut RgbaImage, light: &GrayImage, tint: [u8; 3]) {
     for (pixel, luma) in out.pixels_mut().zip(light.pixels()) {
         let v = u32::from(luma.0[0]);
         if v == 0 {
@@ -747,7 +779,6 @@ fn apply_light(armour: &RgbaImage, light: &GrayImage, tint: [u8; 3]) -> RgbaImag
             pixel.0[ch] = pixel.0[ch].saturating_add(add);
         }
     }
-    out
 }
 
 fn fit_premultiplied(mut source: RgbaImage, side: u32) -> RgbaImage {
@@ -770,40 +801,18 @@ fn fit_premultiplied(mut source: RgbaImage, side: u32) -> RgbaImage {
     scaled
 }
 
-fn alpha_composite(dst: &mut RgbaImage, src: &RgbaImage, dy: i32) {
-    let (w, h) = dst.dimensions();
-    for sy in 0..src.height() {
-        let ty = sy as i32 + dy;
-        if ty < 0 || ty >= h as i32 {
-            continue;
-        }
-        let ty = ty as u32;
-        for sx in 0..src.width().min(w) {
-            let sp = src.get_pixel(sx, sy).0;
-            let sa = f32::from(sp[3]) / 255.0;
-            if sa == 0.0 {
-                continue;
-            }
-            let dp = dst.get_pixel_mut(sx, ty);
-            let da = f32::from(dp.0[3]) / 255.0;
-            let out_a = sa + da * (1.0 - sa);
-            if out_a <= 0.0 {
-                dp.0 = [0, 0, 0, 0];
-                continue;
-            }
-            let inv = 1.0 - sa;
-            for ch in 0..3 {
-                let num = f32::from(sp[ch]) * sa + f32::from(dp.0[ch]) * da * inv;
-                dp.0[ch] = (num / out_a).round().clamp(0.0, 255.0) as u8;
-            }
-            dp.0[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
-        }
-    }
-}
-
-fn composite_beam(dst: &mut RgbaImage, role: Role, colour: [u8; 3], tilt: f32) {
+fn composite_beam(dst: &mut RgbaImage, role: Role, colour: [u8; 3], tilt: f32, eyes: Eyes) {
     let side = dst.width();
-    let (x0, y0) = role.beam_from();
+    let (base_x0, y0) = role.beam_from();
+    let x0 = match (role, eyes) {
+        (Role::Implementer, _) | (_, Eyes::Rest | Eyes::Blink) => base_x0,
+        (_, Eyes::Glance) => base_x0 + GLANCE_BEAM_SHIFT_PX,
+    };
+    let dim = if eyes == Eyes::Blink {
+        BLINK_BEAM_DIM
+    } else {
+        1.0
+    };
     let length = SCIFI_SIZE - x0;
     let inv_side = SCIFI_SIZE / side as f32;
     let inv_sub = 1.0 / BEAM_SUBSAMPLES as f32;
@@ -829,7 +838,7 @@ fn composite_beam(dst: &mut RgbaImage, role: Role, colour: [u8; 3], tilt: f32) {
                     let half = BEAM_HALF_AT_EYE + BEAM_HALF_GROW * d;
                     if (ly - middle).abs() <= half {
                         let band = ((d * 4.0 / length) as usize).min(3);
-                        sum_alpha += BEAM_OPACITY[band];
+                        sum_alpha += BEAM_OPACITY[band] * dim;
                     }
                 }
             }
@@ -861,6 +870,8 @@ fn to_render_image(mut rgba: RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![Frame::new(rgba)]))
 }
 
+type BusyEyeBytes = (&'static [u8], &'static [u8], Option<&'static [u8]>);
+
 macro_rules! pair {
     ($mode:literal, $name:literal) => {
         (
@@ -872,58 +883,166 @@ macro_rules! pair {
                 $name,
                 ".light.png"
             )),
+            None,
+            None,
         )
     };
 }
 
-fn embedded_pair(light: bool, role: Role, part: Part) -> (&'static [u8], &'static [u8]) {
+macro_rules! rest_triple {
+    ($mode:literal, $role:literal) => {
+        (
+            include_bytes!(concat!(
+                "../assets/critters/",
+                $mode,
+                "/",
+                $role,
+                "-rest.png"
+            )),
+            include_bytes!(concat!(
+                "../assets/critters/",
+                $mode,
+                "/",
+                $role,
+                "-rest.light.png"
+            )),
+            Some(include_bytes!(concat!(
+                "../assets/critters/",
+                $mode,
+                "/",
+                $role,
+                "-face.light.png"
+            )) as &'static [u8]),
+            None,
+        )
+    };
+}
+
+macro_rules! busy_with_glance {
+    ($mode:literal, $role:literal) => {
+        (
+            include_bytes!(concat!(
+                "../assets/critters/",
+                $mode,
+                "/",
+                $role,
+                "-busy.png"
+            )),
+            include_bytes!(concat!(
+                "../assets/critters/",
+                $mode,
+                "/",
+                $role,
+                "-busy.light.png"
+            )),
+            None,
+            Some((
+                include_bytes!(concat!(
+                    "../assets/critters/",
+                    $mode,
+                    "/",
+                    $role,
+                    "-busy-eyes.light.png"
+                )) as &'static [u8],
+                include_bytes!(concat!(
+                    "../assets/critters/",
+                    $mode,
+                    "/",
+                    $role,
+                    "-busy-closed.light.png"
+                )) as &'static [u8],
+                Some(include_bytes!(concat!(
+                    "../assets/critters/",
+                    $mode,
+                    "/",
+                    $role,
+                    "-busy-glance.light.png"
+                )) as &'static [u8]),
+            )),
+        )
+    };
+}
+
+macro_rules! busy_no_glance {
+    ($mode:literal, $role:literal) => {
+        (
+            include_bytes!(concat!(
+                "../assets/critters/",
+                $mode,
+                "/",
+                $role,
+                "-busy.png"
+            )),
+            include_bytes!(concat!(
+                "../assets/critters/",
+                $mode,
+                "/",
+                $role,
+                "-busy.light.png"
+            )),
+            None,
+            Some((
+                include_bytes!(concat!(
+                    "../assets/critters/",
+                    $mode,
+                    "/",
+                    $role,
+                    "-busy-eyes.light.png"
+                )) as &'static [u8],
+                include_bytes!(concat!(
+                    "../assets/critters/",
+                    $mode,
+                    "/",
+                    $role,
+                    "-busy-closed.light.png"
+                )) as &'static [u8],
+                None,
+            )),
+        )
+    };
+}
+
+fn embedded_part(
+    light: bool,
+    role: Role,
+    part: Part,
+) -> (
+    &'static [u8],
+    &'static [u8],
+    Option<&'static [u8]>,
+    Option<BusyEyeBytes>,
+) {
     match (light, role, part) {
-        (false, Role::Implementer, Part::Rest) => pair!("dark", "implementer-rest"),
-        (false, Role::Implementer, Part::Busy) => pair!("dark", "implementer-busy"),
-        (false, Role::Implementer, Part::NeedsYou) => pair!("dark", "implementer-needs_you"),
-        (false, Role::Implementer, Part::Hands) => pair!("dark", "implementer-hands"),
+        (false, Role::Implementer, Part::Rest) => rest_triple!("dark", "implementer"),
+        (false, Role::Implementer, Part::Busy) => busy_no_glance!("dark", "implementer"),
         (false, Role::Implementer, Part::Failed) => pair!("dark", "implementer-failed"),
         (false, Role::Implementer, Part::Full) => pair!("dark", "implementer-full"),
-        (false, Role::Validator, Part::Rest) => pair!("dark", "validator-rest"),
-        (false, Role::Validator, Part::Busy) => pair!("dark", "validator-busy"),
-        (false, Role::Validator, Part::NeedsYou) => pair!("dark", "validator-needs_you"),
-        (false, Role::Validator, Part::Hands) => pair!("dark", "validator-hands"),
+        (false, Role::Validator, Part::Rest) => rest_triple!("dark", "validator"),
+        (false, Role::Validator, Part::Busy) => busy_with_glance!("dark", "validator"),
         (false, Role::Validator, Part::Failed) => pair!("dark", "validator-failed"),
         (false, Role::Validator, Part::Full) => pair!("dark", "validator-full"),
-        (false, Role::Reviewer, Part::Rest) => pair!("dark", "reviewer-rest"),
-        (false, Role::Reviewer, Part::Busy) => pair!("dark", "reviewer-busy"),
-        (false, Role::Reviewer, Part::NeedsYou) => pair!("dark", "reviewer-needs_you"),
-        (false, Role::Reviewer, Part::Hands) => pair!("dark", "reviewer-hands"),
+        (false, Role::Reviewer, Part::Rest) => rest_triple!("dark", "reviewer"),
+        (false, Role::Reviewer, Part::Busy) => busy_with_glance!("dark", "reviewer"),
         (false, Role::Reviewer, Part::Failed) => pair!("dark", "reviewer-failed"),
         (false, Role::Reviewer, Part::Full) => pair!("dark", "reviewer-full"),
-        (false, Role::Explorer, Part::Rest) => pair!("dark", "explorer-rest"),
-        (false, Role::Explorer, Part::Busy) => pair!("dark", "explorer-busy"),
-        (false, Role::Explorer, Part::NeedsYou) => pair!("dark", "explorer-needs_you"),
-        (false, Role::Explorer, Part::Hands) => pair!("dark", "explorer-hands"),
+        (false, Role::Explorer, Part::Rest) => rest_triple!("dark", "explorer"),
+        (false, Role::Explorer, Part::Busy) => busy_with_glance!("dark", "explorer"),
         (false, Role::Explorer, Part::Failed) => pair!("dark", "explorer-failed"),
         (false, Role::Explorer, Part::Full) => pair!("dark", "explorer-full"),
-        (true, Role::Implementer, Part::Rest) => pair!("light", "implementer-rest"),
-        (true, Role::Implementer, Part::Busy) => pair!("light", "implementer-busy"),
-        (true, Role::Implementer, Part::NeedsYou) => pair!("light", "implementer-needs_you"),
-        (true, Role::Implementer, Part::Hands) => pair!("light", "implementer-hands"),
+        (true, Role::Implementer, Part::Rest) => rest_triple!("light", "implementer"),
+        (true, Role::Implementer, Part::Busy) => busy_no_glance!("light", "implementer"),
         (true, Role::Implementer, Part::Failed) => pair!("light", "implementer-failed"),
         (true, Role::Implementer, Part::Full) => pair!("light", "implementer-full"),
-        (true, Role::Validator, Part::Rest) => pair!("light", "validator-rest"),
-        (true, Role::Validator, Part::Busy) => pair!("light", "validator-busy"),
-        (true, Role::Validator, Part::NeedsYou) => pair!("light", "validator-needs_you"),
-        (true, Role::Validator, Part::Hands) => pair!("light", "validator-hands"),
+        (true, Role::Validator, Part::Rest) => rest_triple!("light", "validator"),
+        (true, Role::Validator, Part::Busy) => busy_with_glance!("light", "validator"),
         (true, Role::Validator, Part::Failed) => pair!("light", "validator-failed"),
         (true, Role::Validator, Part::Full) => pair!("light", "validator-full"),
-        (true, Role::Reviewer, Part::Rest) => pair!("light", "reviewer-rest"),
-        (true, Role::Reviewer, Part::Busy) => pair!("light", "reviewer-busy"),
-        (true, Role::Reviewer, Part::NeedsYou) => pair!("light", "reviewer-needs_you"),
-        (true, Role::Reviewer, Part::Hands) => pair!("light", "reviewer-hands"),
+        (true, Role::Reviewer, Part::Rest) => rest_triple!("light", "reviewer"),
+        (true, Role::Reviewer, Part::Busy) => busy_with_glance!("light", "reviewer"),
         (true, Role::Reviewer, Part::Failed) => pair!("light", "reviewer-failed"),
         (true, Role::Reviewer, Part::Full) => pair!("light", "reviewer-full"),
-        (true, Role::Explorer, Part::Rest) => pair!("light", "explorer-rest"),
-        (true, Role::Explorer, Part::Busy) => pair!("light", "explorer-busy"),
-        (true, Role::Explorer, Part::NeedsYou) => pair!("light", "explorer-needs_you"),
-        (true, Role::Explorer, Part::Hands) => pair!("light", "explorer-hands"),
+        (true, Role::Explorer, Part::Rest) => rest_triple!("light", "explorer"),
+        (true, Role::Explorer, Part::Busy) => busy_with_glance!("light", "explorer"),
         (true, Role::Explorer, Part::Failed) => pair!("light", "explorer-failed"),
         (true, Role::Explorer, Part::Full) => pair!("light", "explorer-full"),
     }
