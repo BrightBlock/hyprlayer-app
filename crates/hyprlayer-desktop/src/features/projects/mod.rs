@@ -515,36 +515,18 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscriptions = vec![
-            cx.observe(&services.connection, |this, _, cx| {
-                this.sync_needs_you(cx);
-                cx.notify();
-            }),
+            cx.observe(&services.connection, |_, _, cx| cx.notify()),
             cx.observe(&services.bootstrap, |this, _, cx| {
                 this.reconcile_pending_order(cx);
                 this.sync_pictures(cx);
                 cx.notify();
             }),
-            cx.observe(&services.workstreams, |this, _, cx| {
-                this.sync_needs_you(cx);
-                cx.notify();
-            }),
-            cx.observe(&services.sessions, |this, _, cx| {
-                this.sync_needs_you(cx);
-                cx.notify();
-            }),
-            cx.observe(&services.ptys, |this, _, cx| {
-                this.sync_needs_you(cx);
-                cx.notify();
-            }),
+            cx.observe(&services.workstreams, |_, _, cx| cx.notify()),
+            cx.observe(&services.sessions, |_, _, cx| cx.notify()),
+            cx.observe(&services.ptys, |_, _, cx| cx.notify()),
             cx.observe(&services.settings, |_, _, cx| cx.notify()),
-            cx.observe(&services.merge_lines, |this, _, cx| {
-                this.sync_needs_you(cx);
-                cx.notify();
-            }),
-            cx.observe(&leads, |this, _, cx| {
-                this.sync_needs_you(cx);
-                cx.notify();
-            }),
+            cx.observe(&services.merge_lines, |_, _, cx| cx.notify()),
+            cx.observe(&leads, |_, _, cx| cx.notify()),
         ];
         let mut this = Self {
             nav,
@@ -583,7 +565,6 @@ impl Sidebar {
             }
             self.leave_filtered_project(props.route.project_path());
             self.props = props;
-            self.sync_needs_you(cx);
             cx.notify();
         }
     }
@@ -1980,6 +1961,8 @@ impl Sidebar {
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
+        // WHY: sync here rather than in `Sidebar::sync`, where `Navigation` is mutably leased.
+        self.sync_needs_you(cx);
         let rail = self.render_rail(window, cx);
         let panel = self
             .props
