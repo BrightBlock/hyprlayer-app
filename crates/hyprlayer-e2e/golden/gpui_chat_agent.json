@@ -1,0 +1,33 @@
+{
+  "scenario": "gpui_chat_agent",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agents_above_files": true,
+            "bypass_blocked_on_main": true,
+            "bypass_unblocked_by_pick": true,
+            "default_filled": true,
+            "default_stayed_dismissed": true,
+            "draft_blocked": true,
+            "guarded_blocked": true,
+            "helper_mention_sent": true,
+            "long_capped": true,
+            "paste_inert": true,
+            "picked": true,
+            "removed_by_backspace": true,
+            "replaced_kept_override": true,
+            "restored_after_restart": true,
+            "started_without_mention": true,
+            "utf8_shifted": true,
+            "workshop_open": true
+          },
+          "guard": "chat agent picker, inline tokens, draft persistence, blocks, default agent, and helper mentions work end-to-end",
+          "ok": true
+        }
+      ],
+      "step": "chat agent"
+    }
+  ]
+}

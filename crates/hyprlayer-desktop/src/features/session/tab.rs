@@ -31,7 +31,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::ask;
-use super::composer::{Composer, ComposerEvent, Panel};
+use super::composer::{Composer, ComposerEvent, Panel, ResolvedChatAgent};
 use super::drafts::{self, Drafts};
 use super::live;
 use super::model::{SessionModel, SessionNotice, Watch};
@@ -292,6 +292,7 @@ pub struct SessionTab {
     /// Known once the session's row is listed.
     origin: Option<SessionOrigin>,
     session: Option<Session>,
+    active_agent: Option<ResolvedChatAgent>,
     model: Option<Entity<SessionModel>>,
     pub view: Option<Entity<SessionView>>,
     /// A tab with no session yet: its composer, whose first send starts one and which the
@@ -355,6 +356,7 @@ impl SessionTab {
             focus: cx.focus_handle(),
             origin: None,
             session: None,
+            active_agent: None,
             model: None,
             view: None,
             pending: None,
@@ -389,6 +391,10 @@ impl SessionTab {
 
     pub fn session_row(&self) -> Option<&Session> {
         self.session.as_ref()
+    }
+
+    pub fn active_agent(&self) -> Option<&ResolvedChatAgent> {
+        self.active_agent.as_ref()
     }
 
     fn is_replaced(&self, cx: &App) -> bool {
@@ -548,6 +554,7 @@ impl SessionTab {
                 c.seed_agent(seed.key, seed.name, window, cx);
             }
         });
+        self.active_agent = composer.read(cx).active_agent(cx);
         // Its mode badges the tab's pill, which the shell paints, so Mode emits a notify.
         self._composer = vec![cx.subscribe_in(
             composer,
@@ -594,7 +601,8 @@ impl SessionTab {
                         });
                     }
                 }
-                ComposerEvent::AgentChanged => {
+                ComposerEvent::AgentChanged(agent) => {
+                    this.active_agent = agent.clone();
                     if let Some(nav) = this.shared.navigation.upgrade() {
                         let controls = nav.read(cx).session_controls.clone();
                         controls.update(cx, |_, cx| cx.notify());

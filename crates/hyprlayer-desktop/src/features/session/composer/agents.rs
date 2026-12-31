@@ -567,8 +567,8 @@ impl Composer {
     pub(super) fn sync_agent_change(&mut self, cx: &mut Context<Self>) {
         let now = self.active_agent(cx);
         if now != self.last_active_agent {
-            self.last_active_agent = now;
-            cx.emit(ComposerEvent::AgentChanged);
+            self.last_active_agent = now.clone();
+            cx.emit(ComposerEvent::AgentChanged(now));
         }
     }
 }

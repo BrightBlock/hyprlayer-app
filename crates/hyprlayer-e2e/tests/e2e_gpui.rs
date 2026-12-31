@@ -6,6 +6,7 @@ mod gpui_antigravity;
 mod gpui_archive;
 mod gpui_archive_on_merge;
 mod gpui_board_lead;
+mod gpui_chat_agent;
 mod gpui_cli_auto_update;
 mod gpui_context_breakdown;
 mod gpui_dashboard;

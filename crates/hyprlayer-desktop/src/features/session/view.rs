@@ -157,7 +157,7 @@ impl SessionView {
                     | ComposerEvent::DetachDoc(_)
                     | ComposerEvent::TurnEnded(_)
                     | ComposerEvent::Mode(_)
-                    | ComposerEvent::AgentChanged
+                    | ComposerEvent::AgentChanged(_)
                     | ComposerEvent::DismissDefaultAgent
                     | ComposerEvent::EditAgents => {}
                 },

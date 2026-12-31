@@ -786,9 +786,7 @@ impl SessionControls {
             Stage::General => self.lead_started_in(tab, cx),
             _ => None,
         };
-        let active_agent = (id.is_none())
-            .then(|| tab.composer(cx).and_then(|c| c.read(cx).active_agent(cx)))
-            .flatten();
+        let active_agent = id.is_none().then(|| tab.active_agent()).flatten();
         let facts = Facts {
             started: id.is_some(),
             row,
@@ -798,7 +796,7 @@ impl SessionControls {
             starts_lead: starts.is_some(),
             entry: tab.model().and_then(|m| m.read(cx).entry()),
             stage,
-            agent: active_agent.as_ref(),
+            agent: active_agent,
         };
         let settings = self.services.app_settings(cx);
         let bootstrap = self.services.settings.read(cx).bootstrap.read(cx).last();

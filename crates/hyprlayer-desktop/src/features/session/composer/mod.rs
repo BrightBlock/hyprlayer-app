@@ -107,7 +107,7 @@ pub enum ComposerEvent {
     Menu(crate::status_controls::Menu),
     /// `/plan`: the status bar's pick, made.
     Pick(crate::status_controls::Pick),
-    AgentChanged,
+    AgentChanged(Option<ResolvedChatAgent>),
     DismissDefaultAgent,
     EditAgents,
 }
@@ -781,7 +781,13 @@ impl Composer {
                 "kind": format!("{:?}", trigger.kind),
                 "query": trigger.query,
                 "active": self.menu.active,
-                "rows": rows.iter().map(|r| format!("{}{}", r.sigil, r.value)).collect::<Vec<_>>(),
+                "rows": rows.iter().map(|r| {
+                    let shown = match &r.kind {
+                        super::complete::SuggestionKind::Agent { name, .. } => name.as_str(),
+                        _ => r.value.as_str(),
+                    };
+                    format!("{}{}", r.sigil, shown)
+                }).collect::<Vec<_>>(),
             })),
             "notice": notice.as_ref().map(Notice::kind),
             "question": self.question.as_ref().map(|q| q.read(cx).dump(cx)),
