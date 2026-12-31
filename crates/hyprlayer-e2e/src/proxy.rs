@@ -1,6 +1,7 @@
 //! A socket proxy in front of the server, for a client that connects by profile path (the GPUI
 //! desktop), so a scenario can stall or cut that client's link while the server runs on.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -31,6 +32,14 @@ pub struct Proxy {
     said: Arc<Mutex<Vec<u8>>>,
     commands: Arc<Mutex<Vec<String>>>,
     held: Arc<Mutex<Option<String>>>,
+    replies: Arc<Mutex<Replies>>,
+}
+
+#[derive(Default)]
+struct Replies {
+    watched: bool,
+    command: Option<String>,
+    ids: HashSet<u64>,
 }
 
 impl Proxy {
@@ -57,6 +66,8 @@ impl Proxy {
         let recorded = commands.clone();
         let held = Arc::new(Mutex::new(None));
         let holds = held.clone();
+        let replies = Arc::new(Mutex::new(Replies::default()));
+        let late = replies.clone();
         rt.spawn(async move {
             while let Ok(down) = listener.accept().await {
                 // Dropping `down`, cut or with the server down, is the refused connect the client sees.
@@ -74,6 +85,7 @@ impl Proxy {
                         key,
                         replace,
                         held: holds.clone(),
+                        replies: late.clone(),
                     };
                     tokio::spawn(pipe(
                         down,
@@ -97,7 +109,22 @@ impl Proxy {
             said,
             commands,
             held,
+            replies,
         }
+    }
+
+    pub fn watch_replies(&self) {
+        self.replies.lock().expect("the held replies").watched = true;
+    }
+
+    pub fn hold_replies(&self, command: &str) {
+        self.replies.lock().expect("the held replies").command = Some(command.to_string());
+    }
+
+    pub fn release_replies(&self) {
+        let mut replies = self.replies.lock().expect("the held replies");
+        replies.command = None;
+        replies.ids.clear();
     }
 
     pub fn hold_requests(&self, command: &str) {
@@ -159,6 +186,7 @@ struct Edits {
     key: Option<String>,
     replace: Option<(String, String)>,
     held: Arc<Mutex<Option<String>>>,
+    replies: Arc<Mutex<Replies>>,
 }
 
 struct ReplaceStream {
@@ -245,7 +273,9 @@ async fn pipe(
         key,
         replace,
         held,
+        replies,
     } = edits;
+    let watched = replies.lock().expect("the held replies").watched;
     let holds = held.lock().expect("the held command").is_some();
     let mut blank = key.as_deref().map(Blank::new);
     let mut replacer = replace
@@ -278,6 +308,11 @@ async fn pipe(
             for &byte in &buf[..n] {
                 if byte == b'\n' {
                     if let Some(cmd) = extract_command(&line) {
+                        let mut replies = replies.lock().expect("the held replies");
+                        if replies.command.as_ref() == Some(&cmd) {
+                            replies.ids.extend(frame_id(&line, "request"));
+                        }
+                        drop(replies);
                         commands.lock().expect("recorded commands").push(cmd);
                     }
                     line.clear();
@@ -320,9 +355,20 @@ async fn pipe(
             }
         }
         let mut buf = vec![0u8; 16 * 1024];
+        let (mut decoder, mut late) = (Decoder::new(), Vec::new());
         loop {
             unstalled(&stalled).await;
-            let n = match up_rd.read(&mut buf).await {
+            if !late.is_empty() && replies.lock().expect("the held replies").command.is_none() {
+                let sent = std::mem::take(&mut late);
+                if down_wr.write_all(&sent).await.is_err() {
+                    break;
+                }
+            }
+            let read = up_rd.read(&mut buf);
+            let Ok(read) = tokio::time::timeout(Duration::from_millis(50), read).await else {
+                continue;
+            };
+            let n = match read {
                 Ok(0) | Err(_) => break,
                 Ok(n) => n,
             };
@@ -339,6 +385,29 @@ async fn pipe(
             let passed = match &mut replacer {
                 Some(replacer) => replacer.pass(&passed),
                 None => passed,
+            };
+            let passed = match watched {
+                true => {
+                    decoder.feed(&passed);
+                    let mut sent = Vec::new();
+                    while let Ok(Some(frame)) = decoder.next_frame() {
+                        let (bytes, id) = match &frame {
+                            Frame::Control(line) => {
+                                let bytes = encode_control(line);
+                                let id = frame_id(&bytes[..bytes.len() - 1], "response");
+                                (bytes, id)
+                            }
+                            Frame::Data(payload) => (encode_data(payload), None),
+                        };
+                        let replies = replies.lock().expect("the held replies");
+                        match id.is_some_and(|id| replies.ids.contains(&id)) {
+                            true => late.extend(bytes),
+                            false => sent.extend(bytes),
+                        }
+                    }
+                    sent
+                }
+                false => passed,
             };
             if down_wr.write_all(&passed).await.is_err() {
                 break;
@@ -395,6 +464,11 @@ async fn unstalled(stalled: &AtomicBool) {
     while stalled.load(Relaxed) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+fn frame_id(frame: &[u8], kind: &str) -> Option<u64> {
+    let json: serde_json::Value = serde_json::from_slice(frame.strip_prefix(b"C")?).ok()?;
+    json.get(kind)?.get("id")?.as_u64()
 }
 
 fn extract_command(frame: &[u8]) -> Option<String> {

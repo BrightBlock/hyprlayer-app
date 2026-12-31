@@ -33,6 +33,8 @@ enum Design {
     LogsNoWithdrawal,
     LogsRewindAfterCut,
     ClearsRowAfterMark,
+    LateReplyFlushesNothing,
+    PassesEarlyDecline,
 }
 
 impl Design {
@@ -381,15 +383,19 @@ impl KeptSends {
         } else {
             consts.design == Design::SendsBeforeAnswer || self.with_chip(Chip::Sent).is_empty()
         };
-        (self.connected && is_next && may_go && !self.waits_for_event).then(|| {
-            self.chips[at(message)] = Chip::Sent;
-            self.attempts[at(message)] += 1;
-            self.net.push(Sent {
-                id: self.attempt(message),
-                rewind_read: self.rewind_read,
-            });
-            self.sees_turn = true;
-        })
+        let awaits_hand_back = consts.design != Design::PassesEarlyDecline
+            && !self.ask_later.and(self.with_chip(Chip::Sent)).is_empty();
+        (self.connected && is_next && may_go && !awaits_hand_back && !self.waits_for_event).then(
+            || {
+                self.chips[at(message)] = Chip::Sent;
+                self.attempts[at(message)] += 1;
+                self.net.push(Sent {
+                    id: self.attempt(message),
+                    rewind_read: self.rewind_read,
+                });
+                self.sees_turn = true;
+            },
+        )
     }
 
     fn launch(&mut self, again: Set) {
@@ -593,7 +599,9 @@ impl KeptSends {
         let is_settled = settled != Chip::Sent && !(settled == Chip::Queued && hears_decline_later);
         if consts.events_pass_replies && is_settled {
             self.chips[at(message)] = settled;
-            self.waits_for_event = settled == Chip::Queued && !self.sees_turn;
+            self.waits_for_event = consts.design == Design::LateReplyFlushesNothing
+                && settled == Chip::Queued
+                && !self.sees_turn;
         } else {
             let asked = Set::EMPTY.with(message);
             self.ask(asked, self.refused_before(consts, asked));
@@ -1306,6 +1314,7 @@ pub fn checks() -> Vec<Box<dyn Check>> {
     [
         ("KeptSends", Design::Current),
         ("KeptSends-overtaken", Design::Current),
+        ("KeptSends-passed", Design::PassesEarlyDecline),
         ("KeptSends-ahead", Design::AskedPassesRefused),
         ("KeptSends-ask", Design::NeverAsksAgain),
         ("KeptSends-cutonly", Design::CutsLogOnly),
@@ -1322,6 +1331,7 @@ pub fn checks() -> Vec<Box<dyn Check>> {
         ("KeptSends-spent", Design::TakesDeclinedIds),
         ("KeptSends-stop", Design::StopLeavesRow),
         ("KeptSends-twostep", Design::LogsRewindAfterCut),
+        ("KeptSends-unflushed", Design::LateReplyFlushesNothing),
         ("KeptSends-unlogged", Design::LogsNoWithdrawal),
         ("KeptSends-unshown", Design::HidesLeftoverReads),
         ("KeptSends-unstored", Design::DropsRowBeforeLog),
@@ -1333,7 +1343,10 @@ pub fn checks() -> Vec<Box<dyn Check>> {
             consts: Consts {
                 max_drops: design.piles_up_sends().then_some(2),
                 max_rewinds: design.piles_up_asks().then_some(2),
-                events_pass_replies: name == "KeptSends-overtaken",
+                events_pass_replies: matches!(
+                    name,
+                    "KeptSends-overtaken" | "KeptSends-passed" | "KeptSends-unflushed"
+                ),
                 design,
             },
             rules: RULES,
