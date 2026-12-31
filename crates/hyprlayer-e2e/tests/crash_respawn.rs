@@ -366,6 +366,10 @@ mod server_proc {
 }
 
 fn kept_exes_free(app_data: &Path) -> bool {
+    // WHY: macOS can kill a binary's next launch (Code Signature Invalid) once it was opened for writing.
+    if cfg!(target_os = "macos") {
+        return true;
+    }
     kept_server::versions(app_data)
         .into_iter()
         .filter_map(|v| kept_server::find(app_data, &v))
