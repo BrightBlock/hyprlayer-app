@@ -117,10 +117,14 @@
         {
           "evidence": {
             "alphaDenied": true,
+            "bareReviewDenied": true,
             "betaEffort": "high",
-            "localEffort": "low"
+            "editedBareEffort": "max",
+            "editedBareHasLocalBody": true,
+            "editedPluginEffort": "max",
+            "editedPluginHasLocalBody": true
           },
-          "guard": "same-named agents across two plugins and local scope keep distinct identities and overlays",
+          "guard": "edited plugin agents share Workshop pairing across plugin:name and bare local name while other plugins stay apart",
           "ok": true
         },
         {
@@ -249,6 +253,16 @@
         },
         {
           "evidence": {
+            "missingAddedNoSecondAgents": true,
+            "missingDeniedOverridden": true,
+            "missingKeptUserArg": true,
+            "relResolvedAndMerged": true
+          },
+          "guard": "relative user --agents path resolves against worktree, and unreadable user --agents stays untouched while denying overridden helpers",
+          "ok": true
+        },
+        {
+          "evidence": {
             "deniesReviewer": true
           },
           "guard": "custom terminal engine command probes its own binary version for extended-field refusal",
@@ -293,9 +307,10 @@
             "deniesHugeOld": true,
             "deniesReviewer": true,
             "inlineBasic": true,
-            "inlineHuge": false
+            "inlineHuge": false,
+            "leavesFileOnlyPlannerAlone": true
           },
-          "guard": "older Claude passes fitting basic helper inline, denies extended-field and overflowing helpers",
+          "guard": "older Claude leaves file-only permissionMode helpers to Claude, passes fitting basic helper inline, and denies Workshop-overridden extended/overflow helpers",
           "ok": true
         }
       ],

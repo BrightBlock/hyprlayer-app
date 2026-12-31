@@ -262,6 +262,15 @@ async fn helper_agent_settings() {
         &alpha_root.join("agents").join("hyprlayer-ship.md"),
         "---\nname: hyprlayer-ship\ndescription: Alpha ship\n---\nALPHA_SHIP\n",
     );
+    write_file(
+        &alpha_root.join("agents").join("edited-plug.md"),
+        "---\nname: edited-plug\ndescription: Shipped plugin\n---\nSHIPPED_ORIG\n",
+    );
+    let edited_plug_local = user_agents_dir.join("edited-plug.md");
+    write_file(
+        &edited_plug_local,
+        "---\nname: edited-plug\ndescription: Edited plugin copy\n---\nEDITED_LOCAL_COPY\n",
+    );
     let beta_root = sandbox.root.join("plugin-beta");
     write_file(
         &beta_root.join("agents").join("review.md"),
@@ -422,6 +431,13 @@ async fn helper_agent_settings() {
                     action: AgentRuleAction::Deny,
                     pattern: "Bash(*)".into(),
                 }],
+                ..AgentOverlay::default()
+            },
+        );
+        s.agents.overlays.insert(
+            "plugin:alpha/edited-plug".into(),
+            AgentOverlay {
+                effort: Some("max".into()),
                 ..AgentOverlay::default()
             },
         );
@@ -765,19 +781,29 @@ async fn helper_agent_settings() {
     );
 
     let identity_ok = s1_argv.contains("Agent(alpha:review)")
+        && s1_argv.contains("Agent(review)")
         && s1_agents.get("alpha:review").is_none()
+        && s1_agents.get("review").is_none()
         && s1_agents["beta:review"]["effort"] == json!("high")
-        && s1_agents["review"]["effort"] == json!("low")
-        && s1_agents["review"]["prompt"]
+        && s1_agents["alpha:edited-plug"]["effort"] == json!("max")
+        && s1_agents["alpha:edited-plug"]["prompt"]
             .as_str()
-            .is_some_and(|p| p.contains("LOCAL_REVIEW"));
+            .is_some_and(|p| p.contains("EDITED_LOCAL_COPY"))
+        && s1_agents["edited-plug"]["effort"] == json!("max")
+        && s1_agents["edited-plug"]["prompt"]
+            .as_str()
+            .is_some_and(|p| p.contains("EDITED_LOCAL_COPY"));
     j.guard(
-        "same-named agents across two plugins and local scope keep distinct identities and overlays",
+        "edited plugin agents share Workshop pairing across plugin:name and bare local name while other plugins stay apart",
         identity_ok,
         json!({
             "alphaDenied": s1_argv.contains("Agent(alpha:review)"),
+            "bareReviewDenied": s1_argv.contains("Agent(review)"),
             "betaEffort": s1_agents["beta:review"]["effort"],
-            "localEffort": s1_agents["review"]["effort"],
+            "editedPluginEffort": s1_agents["alpha:edited-plug"]["effort"],
+            "editedPluginHasLocalBody": s1_agents["alpha:edited-plug"]["prompt"].as_str().is_some_and(|p| p.contains("EDITED_LOCAL_COPY")),
+            "editedBareEffort": s1_agents["edited-plug"]["effort"],
+            "editedBareHasLocalBody": s1_agents["edited-plug"]["prompt"].as_str().is_some_and(|p| p.contains("EDITED_LOCAL_COPY")),
         }),
     );
 
@@ -1099,6 +1125,75 @@ async fn helper_agent_settings() {
     );
     let _ = c.terminal_close(special_pty.terminal_id).await;
 
+    let rel_agents_file = ws1_tree.join("rel-agents.json");
+    write_file(
+        &rel_agents_file,
+        &json!({
+            "rel-user": { "description": "Relative file agent", "prompt": "REL_PROMPT" }
+        })
+        .to_string(),
+    );
+    set_engine(
+        &mut j,
+        &c,
+        "claude-code",
+        &pty_claude,
+        &["--agents", "rel-agents.json"],
+    )
+    .await;
+    let (rel_pty, _rel_pty_rx) = launch_pty(&c, &ws1, "claude-code").await;
+    let rel_argv_path = launch_log(&sandbox, &rel_pty.terminal_id).join("argv.json");
+    appears(&rel_argv_path).await;
+    let rel_args: Vec<String> = serde_json::from_slice(
+        &std::fs::read(&rel_argv_path).expect("read rel-agents terminal argv.json"),
+    )
+    .expect("parse rel-agents terminal argv.json");
+    let rel_agents_json: Value =
+        serde_json::from_str(&arg_after(&rel_args, "--agents").unwrap_or_default())
+            .unwrap_or(Value::Null);
+    let rel_ok = rel_args.iter().filter(|a| a.as_str() == "--agents").count() == 1
+        && rel_agents_json["rel-user"]["prompt"] == json!("REL_PROMPT")
+        && rel_agents_json["special-term"].is_object();
+    let _ = c.terminal_close(rel_pty.terminal_id).await;
+    let _ = std::fs::remove_file(&rel_agents_file);
+
+    set_engine(
+        &mut j,
+        &c,
+        "claude-code",
+        &pty_claude,
+        &["--agents", "does-not-exist.json"],
+    )
+    .await;
+    let (missing_pty, _missing_pty_rx) = launch_pty(&c, &ws1, "claude-code").await;
+    let missing_argv_path = launch_log(&sandbox, &missing_pty.terminal_id).join("argv.json");
+    appears(&missing_argv_path).await;
+    let missing_args: Vec<String> = serde_json::from_slice(
+        &std::fs::read(&missing_argv_path).expect("read missing-agents terminal argv.json"),
+    )
+    .expect("parse missing-agents terminal argv.json");
+    let missing_disallowed = arg_after(&missing_args, "--disallowedTools").unwrap_or_default();
+    let missing_ok = missing_args
+        .iter()
+        .filter(|a| a.as_str() == "--agents")
+        .count()
+        == 1
+        && arg_after(&missing_args, "--agents").as_deref() == Some("does-not-exist.json")
+        && missing_disallowed.contains("Agent(reviewer)")
+        && missing_disallowed.contains("Agent(special-term)");
+    j.guard(
+        "relative user --agents path resolves against worktree, and unreadable user --agents stays untouched while denying overridden helpers",
+        rel_ok && missing_ok,
+        json!({
+            "relResolvedAndMerged": rel_ok,
+            "missingKeptUserArg": arg_after(&missing_args, "--agents").as_deref() == Some("does-not-exist.json"),
+            "missingAddedNoSecondAgents": missing_args.iter().filter(|a| a.as_str() == "--agents").count() == 1,
+            "missingDeniedOverridden": missing_disallowed.contains("Agent(reviewer)") && missing_disallowed.contains("Agent(special-term)"),
+        }),
+    );
+    let _ = c.terminal_close(missing_pty.terminal_id).await;
+
+    set_engine(&mut j, &c, "claude-code", &pty_claude, &[]).await;
     let pty_ver_file = sandbox
         .root
         .join("agent-control")
@@ -1242,14 +1337,17 @@ async fn helper_agent_settings() {
     let old_parsed: Value = serde_json::from_str(&old_agents_inline).unwrap_or(Value::Null);
     let old_ok = old_argv.contains("Agent(reviewer)")
         && old_argv.contains("Agent(huge-old)")
+        && !old_argv.contains("Agent(planner)")
         && old_parsed["basic-old"].is_object()
-        && old_parsed.get("huge-old").is_none();
+        && old_parsed.get("huge-old").is_none()
+        && old_parsed.get("planner").is_none();
     j.guard(
-        "older Claude passes fitting basic helper inline, denies extended-field and overflowing helpers",
+        "older Claude leaves file-only permissionMode helpers to Claude, passes fitting basic helper inline, and denies Workshop-overridden extended/overflow helpers",
         old_ok,
         json!({
             "deniesReviewer": old_argv.contains("Agent(reviewer)"),
             "deniesHugeOld": old_argv.contains("Agent(huge-old)"),
+            "leavesFileOnlyPlannerAlone": !old_argv.contains("Agent(planner)") && old_parsed.get("planner").is_none(),
             "inlineBasic": old_parsed["basic-old"].is_object(),
             "inlineHuge": old_parsed.get("huge-old").is_some(),
         }),
