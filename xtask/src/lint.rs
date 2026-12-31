@@ -180,6 +180,7 @@ struct Rules {
     team_id: Regex,
     labelled: Vec<Labelled>,
     secret_file: Regex,
+    local_only: Regex,
     email: Regex,
     allowed_domain: Regex,
     not_an_address: Regex,
@@ -292,6 +293,9 @@ impl Rules {
             secret_file: re(
                 r"(?i)(^|/)AuthKey_[^/]*$|\.(p8|p12|pfx|cer|mobileprovision|keychain(-db)?)$|(^|/)hyprlayer_updater\.key$",
             ),
+            local_only: re(
+                r"(?i)^thoughts(/|$)|(^|/)hosts\.env$|(^|/)\.env(\.[^/]*)?$|\.(pem|key)$|(^|/)id_(rsa|ed25519|ecdsa)$",
+            ),
             email: re(r"[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})(?-u:\b)"),
             allowed_domain: re(
                 r"(?i)(^|\.)(example(\.(com|org|net))?|invalid|test|local|lan|localhost|somewhere\.else)$",
@@ -337,6 +341,11 @@ impl Rules {
         }
         if self.secret_file.is_match(file) {
             return vec![format!("{file}: a key or certificate file")];
+        }
+        if self.local_only.is_match(file) {
+            return vec![format!(
+                "{file}: thoughts, env and key files stay out of the repo"
+            )];
         }
         if SKIP.contains(&file) {
             return Vec::new();

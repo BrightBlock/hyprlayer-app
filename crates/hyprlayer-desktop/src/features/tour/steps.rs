@@ -377,7 +377,7 @@ pub static STEPS: &[Step] = &[
         anchor: Some(Anchor::LeadPanelHost),
         also: Some(Also {
             anchor: Anchor::StatusbarServer,
-            label: "The same numbers, a click away",
+            label: "Stats show here when turned on",
         }),
         side: Side::Left,
         reveal: Reveal::LeadExpanded,
@@ -393,8 +393,8 @@ pub static STEPS: &[Step] = &[
             "Every agent runs on one server. Stats counts live agents against the Lead’s limit, with workstreams and ",
             "open PRs.\n\nHost shows the server itself. CPU is how busy it is right now. Memory is what’s in use, with ",
             "cache in the paler part. Swap climbs when memory runs out. When memory stays full or swap climbs, start ",
-            "fewer agents.\n\nClick the Server button in the status bar for the same numbers. To keep them on the button, ",
-            "turn on Show server stats in status bar in quick settings."
+            "fewer agents.\n\nTurn on Show server stats in status bar in quick settings to see these numbers on the ",
+            "Server button and in its menu."
         ),
         ..STEP
     },

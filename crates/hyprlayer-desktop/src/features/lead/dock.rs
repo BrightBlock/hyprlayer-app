@@ -640,6 +640,22 @@ impl LeadDockView {
         self.focus_chat_if_ready(window, cx);
     }
 
+    pub(crate) fn focus_ask(&mut self, project: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.threads.update(cx, |threads, cx| threads.close(cx));
+        if matches!(self.dock.phase, DockPhase::Fading | DockPhase::Shrinking) {
+            self.finish_motion(cx);
+        }
+        self.dock.focus_chat = false;
+        self.dock.focus_ask = false;
+        let ask = self.ensure_lead_ask(project, window, cx);
+        ask.read(cx)
+            .input
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
+        cx.notify();
+    }
+
     /// Board height less the docked dock's: where the sliding panel's top starts or ends.
     fn measure_rise(&self) -> f32 {
         (self.dock.board_height.get() - self.dock.dock_height.get()).max(0.0)
