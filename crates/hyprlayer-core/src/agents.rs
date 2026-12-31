@@ -990,6 +990,7 @@ fn collect_with_store_root(
             continue;
         }
         let mut agent = match std::fs::metadata(&path) {
+            Ok(meta) if !meta.is_file() => continue,
             Ok(meta) if meta.len() > MAX_AGENT_BYTES => {
                 error_agent(&path, source, "File is larger than 1 MiB.".into(), None)
             }
@@ -1055,7 +1056,52 @@ fn collect_plugin_agents(out: &mut Vec<AgentFile>, home: Option<&Path>, store_ro
     }
 }
 
-pub fn list_agents(
+pub(crate) fn peek_frontmatter_name(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take(8192).read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines = text.lines();
+    let first = lines.next()?.trim_start_matches('\u{feff}').trim();
+    if first != "---" {
+        return None;
+    }
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed == "---" || trimmed == "..." {
+            break;
+        }
+        if let Some(rest) = line.trim_start().strip_prefix("name:") {
+            if let Ok(serde_yaml::Value::String(parsed)) =
+                serde_yaml::from_str::<serde_yaml::Value>(rest)
+            {
+                let val = parsed.trim();
+                if !val.is_empty() {
+                    return Some(val.to_string());
+                }
+            }
+            let raw = rest.trim();
+            let stripped = if raw.starts_with('"') || raw.starts_with('\'') {
+                raw.trim_matches(|c| c == '"' || c == '\'')
+            } else {
+                raw.split(" #").next().unwrap_or(raw)
+            }
+            .trim();
+            if !stripped.is_empty() {
+                return Some(stripped.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn collect_paired_agents(
     worktree: Option<&Path>,
     home: Option<&Path>,
     store_root: Option<&Path>,
@@ -1076,7 +1122,10 @@ pub fn list_agents(
 
     let mut out: Vec<AgentFile> = Vec::new();
     for mut shipped in plugins {
-        if out.iter().any(|a| a.name == shipped.name) {
+        if out
+            .iter()
+            .any(|a| a.name == shipped.name && a.plugin == shipped.plugin)
+        {
             continue;
         }
         match owned.iter().position(|a| a.name == shipped.name) {
@@ -1097,7 +1146,25 @@ pub fn list_agents(
         }
     }
     out.append(&mut owned);
+    out
+}
 
+pub(crate) fn list_claude_agents(
+    worktree: Option<&Path>,
+    home: Option<&Path>,
+    store_root: Option<&Path>,
+) -> Vec<AgentFile> {
+    let mut out = collect_paired_agents(worktree, home, store_root);
+    out.sort_by_key(|a| claude_agent_name(a).to_lowercase());
+    out
+}
+
+pub fn list_agents(
+    worktree: Option<&Path>,
+    home: Option<&Path>,
+    store_root: Option<&Path>,
+) -> Vec<AgentFile> {
+    let mut out = collect_paired_agents(worktree, home, store_root);
     out.sort_by_key(|a| a.name.to_lowercase());
     out
 }

@@ -9,7 +9,7 @@ use hyprlayer_client::client_identity::LEGACY_CLIENT_ID;
 use hyprlayer_desktop::features::tour::release_notes::{self, Release};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{RELEASE_NOTES_FILE, Shell, page, painted, release, release_split};
-use hyprlayer_e2e::flows::onboard_and_import;
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json};
 
 const SETTLE: Duration = Duration::from_secs(30);
@@ -103,7 +103,8 @@ fn gpui_whats_new() {
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let server = io.handle().block_on(Server::start(&sandbox));
     let client = server.client();
-    io.handle()
+    let project = io
+        .handle()
         .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
     let mut shell = Shell::open_fresh_on(&io, &sandbox, rc1());
 
@@ -377,6 +378,143 @@ fn gpui_whats_new() {
         "its ✕ records the version, and the next launch is quiet",
         disk["seenVersion"] == json!(FINAL) && decided && !painted(&d, "release-notes"),
         json!({ "onDisk": disk["seenVersion"], "open": notes(&d)["open"] }),
+    );
+
+    j.step("the rings notice shows once on upgrade in Volt Match theme, never on fresh installs or explicit/other styles");
+    io.handle()
+        .block_on(create_workstream(&mut j, &client, &project, "Ring check"));
+    let project_btn = format!("projects:{project}");
+    let settled_notes = json!({ "seenVersion": "999.0.0" }).to_string();
+    let old_tour = json!({
+        "lastSeenVersion": "0.11.0",
+        "seen": [],
+        "firstRun": { "status": "done", "stepIds": [], "index": 0 },
+        "mergeQueue": { "status": "done", "stepIds": [], "index": 0 },
+        "projectPath": null,
+    })
+    .to_string();
+    let state_json = |theme: &str, theme_v2: Option<&str>, critters: Option<&str>| {
+        let mut appearance = json!({
+            "theme": theme,
+            "explicit": true,
+            "zoom": 0,
+            "text_size": "default",
+            "sans_font": "inter",
+            "mono_font": "jetbrains-mono",
+            "terminal_font_size": 12
+        });
+        if let Some(v2) = theme_v2 {
+            appearance["theme_v2"] = json!(v2);
+        }
+        if let Some(c) = critters {
+            appearance["critters"] = json!(c);
+        }
+        json!({ "appearance": appearance }).to_string()
+    };
+
+    let mut shell = shell.reopen_after(&io, &sandbox, |config| {
+        for name in [
+            "native-tour.json",
+            RELEASE_NOTES_FILE,
+            LEGACY_CLIENT_ID,
+            "native-client-state.json",
+        ] {
+            let _ = std::fs::remove_file(config.join(name));
+        }
+    });
+    let (fresh_ready, _) = shell.wait(SETTLE, |d| {
+        connected(d) && tour(d)["decided"] == json!(true) && painted(d, &project_btn)
+    });
+    shell.click(&project_btn);
+    let (_, d_fresh) = shell.wait(SETTLE, |d| d["shell"]["route"]["project"] == json!(project));
+    let fresh_quiet =
+        fresh_ready && !painted(&d_fresh, "tour-coach") && tour(&d_fresh)["active"].is_null();
+
+    let mut quiet_cases = Vec::new();
+    for (label, state) in [
+        (
+            "classic",
+            state_json("system", Some("volt"), Some("classic")),
+        ),
+        ("sci-fi", state_json("system", Some("volt"), Some("sci-fi"))),
+        ("dark-theme", state_json("dark", None, None)),
+    ] {
+        shell = shell.reopen_after(&io, &sandbox, |config| {
+            std::fs::write(config.join("native-tour.json"), &old_tour).expect("write old tour");
+            std::fs::write(config.join(RELEASE_NOTES_FILE), &settled_notes).expect("settle notes");
+            std::fs::write(config.join("native-client-state.json"), &state).expect("write state");
+        });
+        let (ok, _) = shell.wait(SETTLE, |d| {
+            connected(d) && tour(d)["decided"] == json!(true) && painted(d, &project_btn)
+        });
+        shell.click(&project_btn);
+        let (_, d) = shell.wait(SETTLE, |d| d["shell"]["route"]["project"] == json!(project));
+        quiet_cases.push((
+            label,
+            ok && !painted(&d, "tour-coach") && tour(&d)["active"].is_null(),
+        ));
+    }
+    let all_non_default_quiet = quiet_cases.iter().all(|(_, ok)| *ok);
+
+    shell = shell.reopen_after(&io, &sandbox, |config| {
+        std::fs::write(config.join("native-tour.json"), &old_tour).expect("write old tour");
+        std::fs::write(config.join(RELEASE_NOTES_FILE), &settled_notes).expect("settle notes");
+        let _ = std::fs::remove_file(config.join("native-client-state.json"));
+    });
+    let (upg_ready, _) = shell.wait(SETTLE, |d| {
+        connected(d) && tour(d)["decided"] == json!(true) && painted(d, &project_btn)
+    });
+    shell.click(&project_btn);
+    let (shown, d_shown) = shell.wait(SETTLE, |d| {
+        painted(d, "tour-coach")
+            && tour(d)["active"]["step"] == json!("wn.rings")
+            && painted(d, "tour-action")
+            && painted(d, "tour-next")
+    });
+    let clicked_change = shell.click("tour-action");
+    let (opened_critters, d_settings) = shell.wait(SETTLE, |d| {
+        page(d) == "settings"
+            && d["shell"]["settings"]["section"] == json!("appearance")
+            && painted(d, "settings:critters-row")
+            && !painted(d, "tour-coach")
+    });
+    let seen_on_disk = on_disk_at(&shell.tour_file(), |v| {
+        v["seen"]
+            .as_array()
+            .is_some_and(|arr| arr.contains(&json!("critters.rings")))
+    });
+    let mut shell = shell.reopen(&io, &sandbox);
+    let (reopen_ready, _) = shell.wait(SETTLE, |d| {
+        connected(d) && tour(d)["decided"] == json!(true) && painted(d, &project_btn)
+    });
+    shell.click(&project_btn);
+    let (_, d_after) = shell.wait(SETTLE, |d| d["shell"]["route"]["project"] == json!(project));
+    let quiet_after_seen =
+        reopen_ready && !painted(&d_after, "tour-coach") && tour(&d_after)["active"].is_null();
+
+    j.guard(
+        "new installs, explicit Classic/Sci-fi, and other themes stay quiet; upgraded Volt Match theme shows once and Change look opens Critters settings",
+        fresh_quiet
+            && all_non_default_quiet
+            && upg_ready
+            && shown
+            && tour(&d_shown)["active"]["anchor"] == json!("sidebar.ring")
+            && clicked_change
+            && opened_critters
+            && d_settings["tour"]["seen"]
+                .as_array()
+                .is_some_and(|arr| arr.contains(&json!("critters.rings")))
+            && seen_on_disk["seen"]
+                .as_array()
+                .is_some_and(|arr| arr.contains(&json!("critters.rings")))
+            && quiet_after_seen,
+        json!({
+            "freshQuiet": fresh_quiet,
+            "quietCases": quiet_cases,
+            "shown": shown,
+            "openedCritters": opened_critters,
+            "quietAfterSeen": quiet_after_seen,
+        }),
     );
 
     shell.quit();

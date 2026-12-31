@@ -61,7 +61,7 @@ pub(super) fn row(
 ) -> Stateful<Div> {
     let (pad_left, figure_box, gap) = match set {
         critter::Set::Classic => (10.0, critter::SIZE, 10.0),
-        critter::Set::SciFi => (6.0, critter::SCIFI_SIZE, 6.0),
+        critter::Set::SciFi | critter::Set::Ring => (6.0, critter::SCIFI_SIZE, 6.0),
     };
     div()
         .id(id)

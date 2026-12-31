@@ -286,6 +286,7 @@
           "evidence": {
             "firstRun": "done",
             "seen": [
+              "critters.rings",
               "lead.intro",
               "lead.how",
               "lead.open",

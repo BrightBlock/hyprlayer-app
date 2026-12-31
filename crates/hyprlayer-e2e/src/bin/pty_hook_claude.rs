@@ -67,8 +67,21 @@ fn read_lines(
 }
 
 fn main() -> io::Result<()> {
-    enable_vt_input();
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if raw_args.first().map(String::as_str) == Some("--version") {
+        let exe = std::env::current_exe()?;
+        let ver_file = exe
+            .parent()
+            .and_then(Path::parent)
+            .map(|root| root.join("agent-control").join("pty-claude-version"));
+        let version = ver_file
+            .and_then(|p| fs::read_to_string(p).ok())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "2.1.358 (Claude Code)\n".into());
+        print!("{version}");
+        return Ok(());
+    }
+    enable_vt_input();
     let mut args = raw_args.iter();
     let mut settings = Value::Null;
     let mut session = String::new();

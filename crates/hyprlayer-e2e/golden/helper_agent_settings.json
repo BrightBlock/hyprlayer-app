@@ -21,6 +21,21 @@
           },
           "guard": "an untouched agent file leaves argv identical to baseline",
           "ok": true
+        },
+        {
+          "evidence": {
+            "cleanTerminal": true
+          },
+          "guard": "clean terminal with no Workshop agents launches with no --agents or helper --disallowedTools",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "agentsFlagCount": 1,
+            "untouched": true
+          },
+          "guard": "user --agents stays once and untouched when no helper needs an override",
+          "ok": true
         }
       ],
       "step": "an untouched agent file without Workshop overrides keeps the baseline command line"
@@ -63,14 +78,61 @@
         },
         {
           "evidence": {
-            "bash": "deny",
-            "onFailure": "block",
-            "permissionMode": "plan",
-            "policyPrivate": true,
-            "read": "allow",
-            "write": "deny"
+            "allowedSkill": "allow",
+            "matcher": "Skill",
+            "unlistedSkill": "deny"
           },
-          "guard": "stricter plan helper under acceptEdits parent enforces plan mode via helper-guard hook",
+          "guard": "restrict_skills also guards Skill calls against unlisted or legacy commands",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "accepterBashUnderBypass": "ask",
+            "accepterBashUnderPlan": "allow",
+            "accepterOmitsMode": true,
+            "accepterWriteUnderBypass": "allow",
+            "onFailure": "block",
+            "plannerBashUnderBypass": "deny",
+            "plannerDelegateLooser": "deny",
+            "plannerDelegateSame": "allow",
+            "plannerDelegateUnderPlan": "allow",
+            "plannerDelegateUnknown": "deny",
+            "plannerOmitsMode": true,
+            "plannerRead": "allow",
+            "plannerWriteUnderAcceptEdits": "deny",
+            "policyPrivate": true
+          },
+          "guard": "helpers omit permissionMode, track live mode switches in both directions, and block looser nested delegation",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "commaRead": "deny",
+            "commaTools": [],
+            "parenRead": "deny",
+            "parenTools": []
+          },
+          "guard": "unexpressible blocked or draft names are replaced in --agents with empty tools and a deny-all guard",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "unreadableDenied": true
+          },
+          "guard": "oversized or malformed restricted agent files are denied by stem and frontmatter name without hanging on FIFOs",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "alphaDenied": true,
+            "bareReviewDenied": true,
+            "betaEffort": "high",
+            "editedBareEffort": "max",
+            "editedBareHasLocalBody": true,
+            "editedPluginEffort": "max",
+            "editedPluginHasLocalBody": true
+          },
+          "guard": "edited plugin agents share Workshop pairing across plugin:name and bare local name while other plugins stay apart",
           "ok": true
         },
         {
@@ -124,23 +186,39 @@
       "guards": [
         {
           "evidence": {
-            "bypasserOverridden": false
+            "accepterGuarded": true,
+            "bypasserOmitsMode": true
           },
-          "guard": "user bypass helper is left to inherit under a bypass parent",
+          "guard": "user bypass and acceptEdits helpers omit permissionMode under bypass parent and keep live guards",
           "ok": true
         }
       ],
-      "step": "user bypass helper inherits under a bypass parent"
+      "step": "user bypass helper strips permissionMode so it inherits under bypass and never loosens on live downgrade"
     },
     {
       "guards": [
         {
           "evidence": {
+            "accepterGuarded": true,
+            "plannerGuarded": true,
+            "writeAfterSwitchToBypass": "deny"
+          },
+          "guard": "chat launched in Plan attaches guards that enforce helper mode after a live switch to Bypass",
+          "ok": true
+        }
+      ],
+      "step": "chat launched in Plan still attaches helper guards so live switch to Bypass stays enforced"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "deniesAlphaShip": true,
             "hasRealShipPrompt": true,
             "hasReviewer": true,
             "hasShipFlag": true
           },
-          "guard": "Ship keeps --agent hyprlayer-ship with its real prompt alongside Workshop helpers",
+          "guard": "Ship keeps --agent hyprlayer-ship with its real prompt while plugin alpha:hyprlayer-ship keeps its own protections",
           "ok": true
         }
       ],
@@ -163,15 +241,43 @@
       "guards": [
         {
           "evidence": {
+            "agentsFlagCount": 1,
+            "ctxShrunkToFit": true,
             "deniesAll": true,
-            "specialPromptExact": true,
-            "terminalDeniedOverflowReviewer": true
+            "draftyStripped": true,
+            "plannerGuarded": true,
+            "userOnlyKept": true,
+            "userWonOnSameName": true
           },
-          "guard": "terminal denies drafts/protected helpers and delivers inline --agents JSON with special chars intact",
+          "guard": "terminal merges user --agents (keeping drafts denied), guards engine-arg modes, and shrinks large context to fit",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "specialPromptExact": true
+          },
+          "guard": "terminal inline --agents carries quotes, %, ^, &, newlines, and non-ASCII unchanged",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "missingAddedNoSecondAgents": true,
+            "missingDeniedOverridden": true,
+            "missingKeptUserArg": true,
+            "relResolvedAndMerged": true
+          },
+          "guard": "relative user --agents path resolves against worktree, and unreadable user --agents stays untouched while denying overridden helpers",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "deniesReviewer": true
+          },
+          "guard": "custom terminal engine command probes its own binary version for extended-field refusal",
           "ok": true
         }
       ],
-      "step": "terminals deny drafts/protections and carry special characters in inline --agents"
+      "step": "terminals shrink large context to fit, merge user --agents, enforce engine-arg modes, and probe custom binary version"
     },
     {
       "guards": [
@@ -209,9 +315,10 @@
             "deniesHugeOld": true,
             "deniesReviewer": true,
             "inlineBasic": true,
-            "inlineHuge": false
+            "inlineHuge": false,
+            "leavesFileOnlyPlannerAlone": true
           },
-          "guard": "older Claude passes fitting basic helper inline, denies extended-field and overflowing helpers",
+          "guard": "older Claude leaves file-only permissionMode helpers to Claude, passes fitting basic helper inline, and denies Workshop-overridden extended/overflow helpers",
           "ok": true
         }
       ],

@@ -1,11 +1,14 @@
 //! Appearance (`AppearanceSettings.tsx`): the eight themes, zoom, text size, the Interface and
 //! Code fonts and the terminal font size. Machine-local, so it works without a server.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Context, ElementId, Entity, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledText, WeakEntity, Window, div,
+    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledText, WeakEntity, Window, canvas, div,
 };
 use hyprlayer_core::omarchy::OmarchyTheme;
 use hyprlayer_ui::critter::{self, Role};
@@ -26,6 +29,8 @@ use crate::navigation::Navigation;
 pub struct AppearanceTab {
     nav: WeakEntity<Navigation>,
     menus: Entity<ui::Menus>,
+    scroll: ScrollHandle,
+    reveal_critters: Rc<Cell<bool>>,
 }
 
 impl AppearanceTab {
@@ -36,6 +41,8 @@ impl AppearanceTab {
         Self {
             nav: ctx.nav.clone(),
             menus: ctx.menus.clone(),
+            scroll: ctx.scroll.clone(),
+            reveal_critters: ctx.reveal_critters.clone(),
         }
     }
 
@@ -183,31 +190,38 @@ impl Render for AppearanceTab {
             pick(move |v, _, cx| {
                 if let Some(choice) = CritterChoice::ALL.into_iter().find(|c| c.id() == v) {
                     set(&nav, |a| a.critters = choice, cx);
+                    if choice != CritterChoice::MatchTheme
+                        && let Some(tour) = nav
+                            .upgrade()
+                            .and_then(|n| n.read(cx).tour.clone())
+                            .and_then(|t| t.upgrade())
+                    {
+                        tour.update(cx, |t, cx| t.mark_critter_choice_picked(cx));
+                    }
                 }
             }),
             Ground::Panel,
             cx,
         );
         let preview_robots = [
-            (Role::Implementer, 0),
-            (Role::Validator, 2),
-            (Role::Reviewer, 5),
-            (Role::Explorer, 6),
+            (Role::Implementer, 0, t.stages.implement),
+            (Role::Validator, 2, t.stages.validate),
+            (Role::Reviewer, 5, t.stages.plan),
+            (Role::Explorer, 6, t.stages.ship),
         ]
         .into_iter()
-        .map(|(role, slot)| {
+        .map(|(role, slot, stage_hue)| {
+            let hue = match critter_set {
+                critter::Set::Ring => stage_hue,
+                critter::Set::Classic | critter::Set::SciFi => t.critters.pick(slot),
+            };
             div()
                 .flex_none()
                 .size(zpx(critter::SCIFI_SIZE))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(critter::preview(
-                    critter_set,
-                    role,
-                    t.critters.pick(slot),
-                    &t,
-                ))
+                .child(critter::preview(critter_set, role, hue, &t))
         });
         let critters_control = div()
             .flex()
@@ -355,13 +369,43 @@ impl Render for AppearanceTab {
                                 .child(ui::row("Appearance", None, volt_tone, cx)),
                         )
                     })
-                    .child(
-                        div()
-                            .when(a.theme != ThemeMode::Volt, |el| el.mt(zpx(12.0)))
-                            .border_t_1()
-                            .border_color(t.edge_2)
-                            .child(ui::row("Critters", None, critters_control, cx)),
-                    ),
+                    .child({
+                        let (reveal, scroll) = (self.reveal_critters.clone(), self.scroll.clone());
+                        let into_view = canvas(
+                            move |bounds, window, _| {
+                                if !reveal.replace(false) {
+                                    return;
+                                }
+                                let view = scroll.bounds();
+                                let pad = zpx(24.0).to_pixels(window.rem_size());
+                                let below = bounds.bottom() - view.bottom() + pad;
+                                let above = view.top() - bounds.top() + pad;
+                                let offset = scroll.offset();
+                                if below > gpui::px(0.0) {
+                                    let y = (offset.y - below).max(-scroll.max_offset().y);
+                                    scroll.set_offset(gpui::point(offset.x, y));
+                                    window.refresh();
+                                } else if above > gpui::px(0.0) {
+                                    let y = (offset.y + above).min(gpui::px(0.0));
+                                    scroll.set_offset(gpui::point(offset.x, y));
+                                    window.refresh();
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0();
+                        tracked(
+                            "settings:critters-row",
+                            div()
+                                .relative()
+                                .when(a.theme != ThemeMode::Volt, |el| el.mt(zpx(12.0)))
+                                .border_t_1()
+                                .border_color(t.edge_2)
+                                .child(into_view)
+                                .child(ui::row("Critters", None, critters_control, cx)),
+                        )
+                    }),
             )
             .child(
                 ui::card(cx)
