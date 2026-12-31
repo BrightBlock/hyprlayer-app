@@ -387,7 +387,7 @@ impl PromptLibrary {
                         .px(zpx(6.0))
                         .py(zpx(2.0))
                         .typed(Type::UiSm)
-                        .font_family(hyprlayer_ui::fonts::MONO)
+                        .font_family(hyprlayer_ui::fonts::mono().family)
                         .text_color(t.ink_dim)
                         .child(format!("/{slugged}")),
                 )

@@ -474,7 +474,7 @@ impl GoalAside {
             div()
                 .w(zpx(w))
                 .flex_none()
-                .font_family(fonts::MONO)
+                .font_family(fonts::mono().family)
                 .text_color(t.ink_dim)
                 .child(text)
         };
@@ -522,7 +522,7 @@ impl GoalAside {
                     div()
                         .w(zpx(20.))
                         .flex_none()
-                        .font_family(fonts::MONO)
+                        .font_family(fonts::mono().family)
                         .text_color(t.ink)
                         .child(it.n.to_string()),
                 )
@@ -621,7 +621,7 @@ impl GoalAside {
                         .rounded(zpx(4.))
                         .bg(t.surface.opacity(0.6))
                         .p(zpx(8.))
-                        .font_family(fonts::MONO)
+                        .font_family(fonts::mono().family)
                         .typed(Type::Meta)
                         .text_color(t.ink_dim)
                         .child(text),
@@ -657,7 +657,7 @@ impl GoalAside {
                     .children(detail.map(|d| {
                         div()
                             .flex_none()
-                            .font_family(fonts::MONO)
+                            .font_family(fonts::mono().family)
                             .typed(Type::Meta)
                             .text_color(t.ink_dim)
                             .child(d)

@@ -12,7 +12,7 @@ use gpui::{
     Rgba, ScrollEvent, SharedString, Styled as _, Subscription, Task, TextAlign, TextRun,
     WeakEntity, Window, canvas, fill, font, linear_color_stop, linear_gradient, point, quad, size,
 };
-use hyprlayer_ui::fonts::SANS;
+use hyprlayer_ui::fonts;
 use hyprlayer_ui::theme::{Nebula, Tokens, tokens};
 use hyprlayer_ui::track;
 use serde_json::{Value, json};
@@ -849,7 +849,7 @@ impl Frame {
         let text = SharedString::from(text.to_string());
         let run = |len: usize, color: Hsla| TextRun {
             len,
-            font: font(SANS),
+            font: font(fonts::sans().family),
             color,
             background_color: None,
             underline: None,

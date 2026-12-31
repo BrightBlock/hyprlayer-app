@@ -241,7 +241,7 @@ fn inline_code<const N: usize>(parts: [(&str, bool); N], color: gpui::Hsla) -> S
         .map(|(s, mono)| gpui::TextRun {
             len: s.len(),
             font: gpui::font(if *mono {
-                fonts::MONO
+                fonts::mono().family
             } else {
                 Type::Ui.spec().family
             }),
@@ -713,7 +713,7 @@ impl ProjectSettings {
                             div()
                                 .ml_auto()
                                 .flex()
-                                .font_family(fonts::MONO)
+                                .font_family(fonts::mono().family)
                                 .child("working dir: ")
                                 .child(div().text_color(t.ink_dim).child("./")),
                         )

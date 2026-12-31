@@ -214,7 +214,7 @@ impl DocDetail {
                     .small()
                     .p_0()
                     .typed(Type::Body)
-                    .when(mono, |i| i.font_family(fonts::MONO)),
+                    .when(mono, |i| i.font_family(fonts::mono().family)),
             ),
         )
         .into_any_element()
@@ -718,7 +718,7 @@ impl DocDetail {
                                 .p_0()
                                 .h_full()
                                 .typed(Type::Meta)
-                                .font_family(fonts::MONO),
+                                .font_family(fonts::mono().family),
                         ),
                 ))
                 // The inline textarea's line box leaves about 5px under it in WebKit.

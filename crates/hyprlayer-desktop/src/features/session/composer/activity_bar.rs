@@ -372,7 +372,7 @@ impl Composer {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .font_family(fonts::MONO)
+                                    .font_family(fonts::mono().family)
                                     .text_color(t.ink)
                                     .child(task.label.clone()),
                             )
@@ -492,7 +492,7 @@ impl Composer {
                     .child(
                         div()
                             .truncate()
-                            .font_family(fonts::MONO)
+                            .font_family(fonts::mono().family)
                             .text_color(t.ink)
                             .child(device.clone()),
                     )

@@ -270,7 +270,7 @@ fn text_cell(width: f32, text: impl Into<SharedString>) -> Div {
 }
 
 fn mono(el: Div) -> Div {
-    el.font_family(fonts::MONO).typed(Type::Meta)
+    el.font_family(fonts::mono().family).typed(Type::Meta)
 }
 
 fn state_cell(state: RowState, t: &Tokens) -> Div {
@@ -433,7 +433,7 @@ fn detail(label: &'static str, value: Option<Div>, t: &Tokens) -> Option<Div> {
                 div()
                     .w(zpx(width::DETAIL_KEY))
                     .typed(Type::Label)
-                    .font_family(fonts::MONO)
+                    .font_family(fonts::mono().family)
                     .text_color(t.ink_4)
                     .child(label),
             )
@@ -729,7 +729,7 @@ impl BoardView {
                         div()
                             .flex_1()
                             .typed(Type::Label)
-                            .font_family(fonts::MONO)
+                            .font_family(fonts::mono().family)
                             .text_color(t.ink_4)
                             .child("DETAIL"),
                     )

@@ -1175,7 +1175,7 @@ impl DockView {
                     .child("Open")
                     .child(
                         div()
-                            .font_family(fonts::MONO)
+                            .font_family(fonts::mono().family)
                             .text_color(t.brand)
                             .child(format!(":{port}")),
                     ),

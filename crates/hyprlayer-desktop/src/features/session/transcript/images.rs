@@ -849,7 +849,7 @@ impl Transcript {
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .font_family(hyprlayer_ui::fonts::MONO)
+                    .font_family(hyprlayer_ui::fonts::mono().family)
                     .child(picture.path.to_string()),
             )
             .child(div().flex_shrink_0().child(failure.label()));

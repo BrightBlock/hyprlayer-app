@@ -258,7 +258,7 @@ fn paragraph(text: String, chords: Vec<std::ops::Range<usize>>, t: Tokens) -> St
     };
     StyledText::new(text)
         .with_highlights(chords.iter().map(|r| (r.clone(), chip)))
-        .with_font_family_overrides(chords.into_iter().map(|r| (r, fonts::MONO.into())))
+        .with_font_family_overrides(chords.into_iter().map(|r| (r, fonts::mono().family.into())))
 }
 
 fn points(step: &Step, t: Tokens) -> Option<Div> {
