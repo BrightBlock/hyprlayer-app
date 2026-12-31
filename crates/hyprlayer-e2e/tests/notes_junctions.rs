@@ -1209,20 +1209,29 @@ exec 'GIT' "$@"
             .expect("hold the junction");
         let server = Server::start(&sandbox).await;
         let client = server.connect_announcing(RAW_DESKTOP).await;
-        let others = eventually(LOOK, || {
-            ["e2e", "global"]
-                .iter()
-                .all(|link| !is_junction(&repo.join("thoughts").join(link)))
+        let tried = || sandbox.server_log().contains("shared stays a junction");
+        let others = || {
+            ["e2e", "global"].iter().all(|link| {
+                let link = repo.join("thoughts").join(link);
+                link.is_symlink() && !is_junction(&link)
+            })
+        };
+        // WHY: a swap takes the link away for a moment, with both its folders there, and looks can follow each other.
+        let mut left = Vec::new();
+        let settled = eventually(LOOK, || {
+            left = left_over(&repo);
+            tried() && others() && left.is_empty()
         })
         .await;
         let stayed = is_junction(&shared) && guarded(&repo) && shared.join("top.md").is_file();
         j.guard(
             "it stays, with its guards, and the others are swapped",
-            others && stayed && left_over(&repo).is_empty() && notes.lost().is_empty(),
+            settled && stayed && notes.lost().is_empty(),
             json!({
-                "others": others,
+                "tried": tried(),
+                "others": others(),
                 "stayed": stayed,
-                "left_over": left_over(&repo),
+                "left_over": left,
                 "lost": notes.lost(),
             }),
         );

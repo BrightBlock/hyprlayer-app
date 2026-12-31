@@ -21,7 +21,8 @@
             "left_over": [],
             "lost": [],
             "others": true,
-            "stayed": true
+            "stayed": true,
+            "tried": true
           },
           "guard": "it stays, with its guards, and the others are swapped",
           "ok": true
