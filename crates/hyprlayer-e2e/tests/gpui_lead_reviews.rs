@@ -1,3 +1,4 @@
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use hyprlayer_core::models::AgentControlLevel;
@@ -468,7 +469,9 @@ fn gpui_lead_reviews() {
         call(
             "message_lead",
             &project,
-            Err("that project has no Lead to message"),
+            Err(
+                "agent_control_denied: agent control refused this: that project has no Lead to message\nCall list_leads to see who has one.",
+            ),
         ),
     ];
     goal_stub::control_for(&sandbox, &asker, "script", &calls.concat().join("\n"));
@@ -886,6 +889,41 @@ fn gpui_lead_reviews() {
             "heldBackSameSeq": held_back_same_seq,
             "heldBackWaiting": held_back_waiting,
         }),
+    );
+
+    j.step("coming back to a project draws its Lead panel whole in the first frame");
+    let panel = |shell: &mut Shell| {
+        let d = shell.dump();
+        let top =
+            |id: &str, shell: &mut Shell| shell.bounds_of(id).map(|b| f32::from(b.top()).round());
+        json!({
+            "threads": lines(&d),
+            "stats": top("lead-panel-host", shell),
+            "running": top("lead-panel-running", shell),
+        })
+    };
+    shell.wait(QUIET, |_| false);
+    let settled = panel(&mut shell);
+    let late: Vec<Value> = (0..10)
+        .filter_map(|_| {
+            shell.click(&row);
+            let left = shell
+                .wait(SETTLE, |d| d["shell"]["route"]["project"] == json!(orders))
+                .0;
+            shell.wait(QUIET, |_| false);
+            shell.link().stalled.store(true, Relaxed);
+            shell.click(&format!("projects:{shop}"));
+            let first = panel(&mut shell);
+            shell.link().stalled.store(false, Relaxed);
+            (!left || first != settled).then(|| json!({ "left": left, "first": first }))
+        })
+        .collect();
+    j.guard(
+        "ten times out of ten, With other projects is there at once and nothing under it moves",
+        late.is_empty()
+            && !settled["threads"].as_array().is_none_or(Vec::is_empty)
+            && settled["stats"].is_number(),
+        json!({ "late": late }),
     );
 
     j.step("once the other project is removed, the thread still reads, with nothing left to allow");

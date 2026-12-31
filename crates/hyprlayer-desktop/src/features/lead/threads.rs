@@ -26,6 +26,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
 use super::dock::LeadDockView;
+use super::kept::Kept;
 use super::reviews::{LeadReviews, decisions, prose, quiet, risk_chips, sent_back, text_link, why};
 use crate::events::{self, Topic};
 use crate::features::dashboard::fleet::Activity;
@@ -149,6 +150,7 @@ pub struct LeadThreads {
     services: Services,
     reviews: Entity<LeadReviews>,
     threads: Option<Threads>,
+    kept: Kept<Vec<LeadThreadBrief>>,
     page: Option<Page>,
     focus: FocusHandle,
     _reviews: Subscription,
@@ -171,6 +173,7 @@ impl LeadThreads {
             services,
             reviews,
             threads: None,
+            kept: Kept::default(),
             page: None,
             focus: cx.focus_handle(),
             _reviews: observe,
@@ -182,7 +185,12 @@ impl LeadThreads {
             return;
         }
         self.page = None;
+        let connection = self.services.connection.clone();
+        if let Some(left) = self.threads.take() {
+            (self.kept).keep(&left.project, &left.list, &connection, cx);
+        }
         self.threads = project.map(|project| {
+            let last = self.kept.of(project, &connection, cx);
             let list = self.services.scoped_query(
                 project.to_string(),
                 &[Topic::LeadThreads],
@@ -190,6 +198,7 @@ impl LeadThreads {
                 fetch(read_threads),
                 cx,
             );
+            list.update(cx, |list, _| list.seed(last));
             Threads {
                 project: project.to_string(),
                 _observe: cx.observe(&list, |_, _, cx| cx.notify()),

@@ -4,6 +4,7 @@
 pub(crate) mod chat;
 pub(crate) mod dock;
 pub(crate) mod harness;
+mod kept;
 pub(crate) mod meters;
 mod panel;
 pub(crate) mod phase;

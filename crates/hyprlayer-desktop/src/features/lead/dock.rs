@@ -20,7 +20,7 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::error::AppError;
 use hyprlayer_client::session::transcript::ItemKind;
 use hyprlayer_core::models::{RuntimeEvent, UiRequest};
-use hyprlayer_models::{Harness, HostStats, LeadView};
+use hyprlayer_models::{Harness, HostStats, LeadQueueItem, LeadView};
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
@@ -31,6 +31,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::chat::PastLead;
 use super::harness;
+use super::kept::Kept;
 use super::phase::{DockEvent, DockPhase, QUICK};
 use super::reviews::LeadReviews;
 use super::state::{WIDTH_MIN, max_beside};
@@ -139,6 +140,7 @@ pub struct LeadDockView {
     scripts: Entity<Scripts>,
     pub(crate) dock: LeadDock,
     pub(super) lead_queue: Option<(String, LeadQueue, Subscription)>,
+    kept_queues: Kept<Vec<LeadQueueItem>>,
     pub(super) lead_asks: HashMap<(String, String), Entity<super::LeadAsk>>,
     pub(crate) threads: Entity<LeadThreads>,
     pub(super) props: LeadDockProps,
@@ -308,6 +310,7 @@ impl LeadDockView {
             threads,
             dock: LeadDock::default(),
             lead_queue: None,
+            kept_queues: Kept::default(),
             lead_asks: HashMap::new(),
             props: LeadDockProps::default(),
             panel_scroll: gpui::ScrollHandle::new(),
@@ -481,20 +484,25 @@ impl LeadDockView {
     pub(crate) fn follow_project(&mut self, project: Option<&str>, cx: &mut Context<Self>) {
         self.stop_host_poll(cx);
         (self.threads).update(cx, |threads, cx| threads.follow_project(project, cx));
-        let Some(path) = project.map(str::to_string) else {
-            self.lead_queue = None;
-            return;
-        };
-        if self.lead_queue.as_ref().is_some_and(|(p, _, _)| *p == path) {
+        if (self.lead_queue.as_ref()).is_some_and(|(p, _, _)| Some(p.as_str()) == project) {
             return;
         }
         let (connection, io) = (self.services.connection.clone(), self.services.io.clone());
+        if let Some((left, queue, _)) = self.lead_queue.take() {
+            (self.kept_queues).keep(&left, &queue, &connection, cx);
+        }
+        let Some(path) = project.map(str::to_string) else {
+            return;
+        };
+        let last = self.kept_queues.of(&path, &connection, cx);
         let read =
             fetch(|c: Arc<RpcClient>, path: String| async move { c.list_lead_queue(path).await });
         let scope_path = path.clone();
         let queue = cx.new(|cx| {
-            Query::new(path.clone(), &[Topic::LeadQueue], read, connection, io, cx)
-                .with_scope(crate::events::for_project(scope_path))
+            let mut queue = Query::new(path.clone(), &[Topic::LeadQueue], read, connection, io, cx)
+                .with_scope(crate::events::for_project(scope_path));
+            queue.seed(last);
+            queue
         });
         let observed = cx.observe(&queue, |_, _, cx| cx.notify());
         self.lead_queue = Some((path, queue, observed));

@@ -318,6 +318,18 @@
       "guards": [
         {
           "evidence": {
+            "late": []
+          },
+          "guard": "ten times out of ten, With other projects is there at once and nothing under it moves",
+          "ok": true
+        }
+      ],
+      "step": "coming back to a project draws its Lead panel whole in the first frame"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "reads": true,
             "row": true,
             "switch": false
