@@ -640,6 +640,7 @@ impl Line {
             }) => {
                 *approved = true;
                 *wants_ok = false;
+                self.ok_asked.clear();
                 Ok(())
             }
             _ => Err(refused(
@@ -659,8 +660,13 @@ impl Line {
     }
 
     pub fn wants_ok(&mut self, wants: bool) {
-        if let Some(Phase::Passed { wants_ok, .. }) = self.group.as_mut().map(|g| &mut g.phase) {
+        if let Some(group) = &mut self.group
+            && let Phase::Passed { wants_ok, .. } = &mut group.phase
+        {
             *wants_ok = wants;
+            if wants {
+                self.ok_asked = group.heads();
+            }
         }
     }
 

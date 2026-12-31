@@ -164,6 +164,7 @@ pub const LOSE_PAGE: &str = "LOSE_PAGE";
 pub const PUSH_FIRST: &str = "PUSH_FIRST";
 pub const HANG_AFTER: &str = "HANG_AFTER";
 pub const DROP_AFTER: &str = "DROP_AFTER";
+pub const HOLD: &str = "HOLD";
 pub const REFUSE: &str = "REFUSE";
 pub const LAND_LATE: &str = "LAND_LATE";
 pub const LATE_MERGE: &str = "late_merge";

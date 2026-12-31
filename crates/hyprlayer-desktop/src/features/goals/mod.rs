@@ -61,6 +61,8 @@ pub struct StartRequest {
     /// Adds the plan's Validation check to the sheet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub with_validation: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_tab: Option<u32>,
 }
 
 /// A goal tab's key: the whole request, so a relaunch rebuilds the sheet from it.

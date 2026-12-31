@@ -36,6 +36,14 @@
       "guards": [
         {
           "evidence": {
+            "notice": "Goal card: Goal needs you: a decision is needed",
+            "opened": true
+          },
+          "guard": "the notification of its pause opens it",
+          "ok": true
+        },
+        {
+          "evidence": {
             "card": "Goal paused, needs you",
             "iteration": 2,
             "status": "paused"
@@ -55,6 +63,13 @@
             "typed": true
           },
           "guard": "the composer takes the reply, it is sent, and the resumed goal's checks pass",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "ignored": true
+          },
+          "guard": "once the goal is over, a click on that notification only dismisses it",
           "ok": true
         }
       ],

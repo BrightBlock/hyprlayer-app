@@ -476,6 +476,15 @@
       "guards": [
         {
           "evidence": {
+            "inView": true,
+            "shown": true,
+            "view": "board"
+          },
+          "guard": "a click on the queue's notification brings the window forward on the board at that item",
+          "ok": true
+        },
+        {
+          "evidence": {
             "tableNeedsOk": true,
             "tableStopped": true,
             "tableWs0State": "Needs you",

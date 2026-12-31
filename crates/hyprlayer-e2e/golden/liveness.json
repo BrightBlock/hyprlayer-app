@@ -23,6 +23,14 @@
           },
           "guard": "the server stops listing it as a viewer",
           "ok": true
+        },
+        {
+          "evidence": {
+            "told": 1,
+            "told_while_driven": 0
+          },
+          "guard": "another desktop is told once of the ask only that link had heard, not of the answered one, nor of one whose driver came back",
+          "ok": true
         }
       ],
       "step": "a link that goes silent both ways is noticed on both ends"

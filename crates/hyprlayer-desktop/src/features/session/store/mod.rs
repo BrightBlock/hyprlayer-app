@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use hyprlayer_client::session::transcript::{
-    Attachment, SessionView, has_pending_permission, is_terminal,
+    Attachment, ItemKind, SessionView, has_pending_permission, is_terminal,
 };
 use hyprlayer_core::models::{LogCursor, QuestionAnswers, SessionLogEntry};
 use hyprlayer_core::{Harness, PermissionMode, SessionState, Stage};
@@ -324,6 +324,13 @@ pub fn unsent(entry: &SessionEntry) -> Unsent {
     }
 }
 
+pub fn settled(entry: &SessionEntry) -> bool {
+    entry.link == Link::Detached
+        && entry.deferred.is_empty()
+        && entry.unechoed.is_empty()
+        && !entry.queued.iter().any(QueuedMessage::delivered)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Revs {
     pub rev: u64,
@@ -547,6 +554,20 @@ pub fn is_working(view: &SessionView) -> bool {
         return false;
     }
     view.state == SessionState::Starting || view.streaming
+}
+
+pub fn asks(view: &SessionView, request: &str) -> bool {
+    (view.pending_question.as_ref()).is_some_and(|q| q.request_id == request)
+        || view.items.iter().any(|it| {
+            matches!(&it.kind, ItemKind::Permission { request_id, decision: None, .. } if request_id == request)
+        })
+}
+
+pub fn decided(view: &SessionView, request: &str) -> bool {
+    // WHY: a relaunched harness can number its asks from the start again.
+    !asks(view, request) && view.items.iter().any(|it| {
+        matches!(&it.kind, ItemKind::Permission { request_id, decision: Some(_), .. } if request_id == request)
+    })
 }
 
 pub fn is_awaiting(view: &SessionView) -> bool {

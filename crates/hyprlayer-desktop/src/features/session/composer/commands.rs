@@ -54,7 +54,7 @@ impl Composer {
             Action::Plan => cx.emit(ComposerEvent::Pick(Pick::Permission(PermissionMode::Plan))),
             Action::Goal => {
                 self.set_draft(&args, window, cx);
-                self.goal(window, cx);
+                self.goal(cx);
             }
             Action::Rewind => self.rewind_last(cx),
             Action::Passthrough | Action::Protocol(_) => {}

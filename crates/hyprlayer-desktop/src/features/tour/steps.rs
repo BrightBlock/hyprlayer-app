@@ -39,7 +39,6 @@ pub enum Anchor {
     ProjectsAdd,
     SidebarProject,
     LeadDock,
-    LeadDockHeader,
     LeadDockExpand,
     LeadDockInput,
     LeadPanelRunning,
@@ -60,7 +59,6 @@ impl Anchor {
             Self::ProjectsAdd => "projects.add",
             Self::SidebarProject => "sidebar.project",
             Self::LeadDock => "lead.dock",
-            Self::LeadDockHeader => "lead.dock.header",
             Self::LeadDockExpand => "lead.dock.expand",
             Self::LeadDockInput => "lead.dock.input",
             Self::LeadPanelRunning => "lead.panel.running",
@@ -226,8 +224,8 @@ pub static STEPS: &[Step] = &[
         title: "Meet your Lead Engineer",
         body: concat!(
             "Every project gets a Lead Engineer: an engineering lead you talk to. Tell it what you want, and it gets ",
-            "the work done through other agents.\n\nIt never writes code itself. It plans the work, starts an agent for ",
-            "each piece, keeps an eye on them, and comes to you when it needs a decision."
+            "the work done through other agents.\n\nIt makes only small changes itself. It plans the work, starts an agent for ",
+            "each bigger piece, keeps an eye on them, and comes to you when it needs a decision."
         ),
         note: Some(
             "If you’ve only run one agent at a time before, you’ll now ask for outcomes and leave the agents to the Lead.",
@@ -274,14 +272,14 @@ pub static STEPS: &[Step] = &[
         title: "Open your project’s Lead",
         body: concat!(
             "Each project on the rail has its own Lead. Open the project, then click Lead Engineer at the top of its ",
-            "panel to open its board: the Lead’s dock sits at the bottom. From anywhere in the project, ",
-            "{chord:lead.open} opens the Lead’s chat.\n\nThe project’s tile shows an amber count when the Lead, or ",
+            "panel to talk to it. From anywhere in the project, {chord:lead.open} ",
+            "does the same.\n\nThe project’s tile shows an amber count when the Lead, or ",
             "one of its agents, needs you."
         ),
         try_it: Some(TryIt {
             signal: Signal::LeadOpened,
             waiting: "Click Lead Engineer in the project’s panel",
-            done: "The Lead’s dock is open",
+            done: "Your Lead is here",
             prompt: None,
             prompt_label: None,
         }),
@@ -291,18 +289,13 @@ pub static STEPS: &[Step] = &[
         id: "fr.prompt",
         feature: "lead.prompt",
         anchor: Some(Anchor::LeadDock),
-        also: Some(Also {
-            anchor: Anchor::LeadDockHeader,
-            label: "Click the title line or the arrow to expand",
-        }),
         side: Side::Top,
         reveal: Reveal::ProjectBoard,
         needs: &[Need::Server, Need::Project, Need::Lead, Need::Engine],
         title: "Talk to the Lead here",
         body: concat!(
             "This bar at the bottom of the board is the Lead’s dock. Ask it for work in plain words, and it replies ",
-            "here.\n\nTo see the whole conversation, click the dock’s title line or the arrow at its right end. That ",
-            "opens the full chat.\n\nStart with a job that only reads. The Lead gives it a scratch worktree, so your ",
+            "here.\n\nStart with a job that only reads. The Lead gives it a scratch worktree, so your ",
             "checkout stays as it is."
         ),
         try_it: Some(TryIt {
@@ -323,8 +316,8 @@ pub static STEPS: &[Step] = &[
         needs: &[Need::Server, Need::Project, Need::Lead, Need::LeadStarted],
         title: "Open the full chat",
         body: concat!(
-            "The dock shows the Lead’s latest line. Click that line, or the arrow, to open the whole conversation with ",
-            "the Lead panel beside it.\n\nEsc shrinks it back to the dock."
+            "The dock shows the Lead’s latest line. Click that line, or the arrow, to open the whole chat, ",
+            "with the Lead panel beside it.\n\nEsc shrinks it back to the dock."
         ),
         try_it: Some(TryIt {
             signal: Signal::LeadExpanded,

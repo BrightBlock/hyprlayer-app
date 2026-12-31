@@ -1,6 +1,6 @@
 ---
 name: verify-lead-threads
-description: Model-check, with klaw, what two projects' Leads send each other. Checks that a message reaches the other Lead once, in the order it was cleared, and is never lost across a crash of the server or a Lead or an engine switch, nor holds up the ones behind it; that the Lead that sits is the one that reads it; that nothing the user must review is sent, accepted or started before the user decides; and that two Leads left alone stop at the cap. Use before merging any change to store/lead_threads.rs (gate, lapsed, send_lead_message, decide_lead_review, update_lead_handover, hold_uncleared_lead_message, lead_message_read, queue_moved, project_removed), agent_control/lead_post.rs (post_next, pull_back, clear_letter, note_letter_read, round, LeadPost), agent_control/lead_threads.rs (both_bypass, lead_mode, check_sitting_lead, deliver_to_lead, seated), whatever takes the runtime's lead_clearance lock or seats a Lead (prepare_start_with, leads.rs's retire), the Lead verbs in hyprlayer-server's agent_access.rs, or how SessionService::send, held.rs or the registry's claim treat an agent's message with a client_message_id. Also use whenever a Lead gets another Lead's message twice, out of order or never, or one is sent that the user should have seen first.
+description: Model-check, with klaw, what two projects' Leads send each other. Checks that a message reaches the other Lead once, in the order it was cleared, and is never lost across a crash of the server or a Lead or an engine switch, nor holds up the ones behind it; that the Lead that sits is the one that reads it; that nothing the user must review is sent, accepted or started before the user decides; and that two Leads left alone stop at the cap. Use before merging any change to store/lead_threads.rs (gate, lapsed, send_lead_message, decide_lead_review, update_lead_handover, hold_uncleared_lead_message, lead_message_read, queue_moved, project_removed), agent_control/lead_post.rs (post_next, pull_back, clear_letter, note_letter_read, round, LeadPost), agent_control/lead_threads.rs (both_bypass, lead_mode, check_sitting_lead, deliver_to_lead, seated, reachable), whatever takes the runtime's lead_clearance lock or seats a Lead (prepare_start_with, leads.rs's retire), the Lead verbs in hyprlayer-server's agent_access.rs, or how SessionService::send, held.rs or the registry's claim treat an agent's message with a client_message_id. Also use whenever a Lead gets another Lead's message twice, out of order or never, or one is sent that the user should have seen first.
 ---
 
 # Verify threads between Leads
@@ -112,6 +112,16 @@ handed over against the rules, but two rules fail:
   The `lead_messages` row stays `sending` with no `read_by`, so the message is posted again or given back
   to you. Marking it read there closes that half.
 
+## Does a change touch the verified code?
+
+Run this from the repo root:
+
+```sh
+cargo xtask verify diff lead-threads 289bf5a9f5b2d66e9274cff9e486a37657e9d597
+```
+
+Anything listed means: read the diff against the table below.
+
 ## How the model maps to the code
 
 Paths are `crates/hyprlayer-core/src/` unless they name another crate.
@@ -121,10 +131,10 @@ Paths are `crates/hyprlayer-core/src/` unless they name another crate.
 | `gate` | `gate`, `store/lead_threads.rs` |
 | `Send` | `send_lead_message` in `runtime/agent_control/lead_threads.rs` and `store/lead_threads.rs`: the row, its gate, its place in the order and the count, in one transaction |
 | `Decide`, `OfferAgain`, `Decline`, `DeclineSentBack` | `decide_lead_review`, `store/lead_threads.rs`. Agents are refused in `hyprlayer-server/src/agent_access.rs` (`DecideLeadReview`, `AllowLeadThread`) |
-| `DisallowThread`, `ChangeMode` | `allow_lead_thread`; `SessionService::set_permission_mode` and `note_mode_asked`, a harness reporting its mode or launching, and the settings, read by `lead_mode`. Each holds `lead_clearance` for writing. `bypass` is what `lead_mode` returns: a mode above the Lead setting counts only while it is the user's latest choice |
+| `DisallowThread`, `ChangeMode` | `allow_lead_thread`; `SessionService::set_permission_mode` and `note_mode_asked`, the mode picked in the tab that starts a new Lead (`deliver_lead`, `leads.rs`; it counts from the launch on), a harness reporting its mode or launching, and the settings, read by `lead_mode`. Each holds `lead_clearance` for writing. `bypass` is what `lead_mode` returns: a mode above the Lead setting counts only while it is the user's latest choice |
 | `Withdraw` | `replaced`, in `send_lead_message`; `project_removed`, through `Db::delete_project`. Each holds `lead_clearance` for writing |
 | `PullBack` | `pull_back`, `runtime/agent_control/lead_post.rs`: `SessionRegistry::any_handed`, `hold_uncleared_lead_message`, holding `lead_clearance` for writing |
-| `Pick`, and `Relaunch` while a message is picked | `post_next`, then `deliver_to_lead` (`lead_threads.rs`), which resumes the sitting Lead or seats one on another engine |
+| `Pick`, and `Relaunch` while a message is picked | `post_next`, then `deliver_to_lead` (`lead_threads.rs`), which resumes the sitting Lead, or seats a new one on another engine or after a clear |
 | `HandOver` | `SessionService::send` with `letter` set: `clear_letter`, `compose`, the held row, the claim and the driver, holding `lead_clearance` for reading |
 | `given`, `claimed` | a harness's queue, and `LiveSession::handed` through `SessionRegistry::claim` |
 | `held`, `resent`, `Relaunch` | `held_messages`; `held::resend` through `Db::relaunch_held`, which sends every row again once, in order, and drops the ones it had sent again before. `send_again` passes `clear_letter` first. `sweep_after_restart` relaunches a Lead that holds one |
@@ -137,7 +147,7 @@ Paths are `crates/hyprlayer-core/src/` unless they name another crate.
 | `moved`, `ChooseEngine` | `set_lead_harness`. `clear_letter` compares the engine as well as the session |
 | `taking`, `TakeSeat`, `SeatDone`, `SeatBack` | `deliver_lead`: `prepare_start_with` seats the new row, the launch, then the old harness is stopped, or `retire` gives the seat back. The two that move the seat hold `lead_clearance` for writing. A person's send into a reopened Lead's chat moves the seat the same way (`take_seat`, `runtime/agent_control/leads.rs`), to a Lead that already runs, stops the others and starts a `round` |
 | `seen`, `CountRead` | `lead_messages.read_by`, written by `note_letter_read`; `post_next` counts it once that Lead sits again |
-| `LeadDies`, `SwitchEngine`, `ServerDies` | the harness exits; `deliver_lead` seats a new row on another engine, in one step; the server is killed. `flight` is a `round`, which is in memory |
+| `LeadDies`, `SwitchEngine`, `ServerDies` | the harness exits; `deliver_lead` seats a new row on another engine, in one step (the two together are a cleared Lead and the next one: `clear_lead`, `leads.rs`); the server is killed. `flight` is a `round`, which is in memory |
 | `Answer` | `update_lead_handover`, which refuses a handover that is waiting, declined or still on its way; `done` and `removed` also come from `queue_moved` |
 | `report` | `tell_asker`, in the same transaction, and what `decide_lead_review` tells the asker of a declined message, and also the receiver of one it had sent back |
 
@@ -191,3 +201,7 @@ Each action is one step where the code makes it one: a transaction, or what one 
    `is_unread` ignore `seen`: `current-seat_lost` then fails `NeverLost`.
 3. Run `check.sh`. Change `expected.txt` only for the verdicts the change meant to move,
    and say why in the commit.
+4. Move the commit in the `verify diff` above and the line below forward only once the model describes the code at
+   the new commit.
+
+Last confirmed against: `289bf5a9f5b2d66e9274cff9e486a37657e9d597`.

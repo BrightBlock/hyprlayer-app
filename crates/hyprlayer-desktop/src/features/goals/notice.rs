@@ -14,6 +14,12 @@ pub struct Change {
 
 use super::display::{end_label, pause_label};
 
+impl Change {
+    pub fn asks(&self) -> bool {
+        self.status == GoalStatus::Running && self.step == Some(GoalStep::Waiting)
+    }
+}
+
 /// An ended goal sends no more changes.
 pub fn ended(status: GoalStatus) -> bool {
     matches!(
@@ -41,11 +47,8 @@ pub fn notice(prev: Option<&Change>, next: &Change) -> Option<(String, String)> 
             let same = !entered && prev.and_then(|p| p.pause_reason) == Some(pause);
             (!same).then(|| (format!("Goal needs you: {}", pause_label(pause)), reason))
         }
-        GoalStatus::Running
-            if next.step == Some(GoalStep::Waiting)
-                && (entered || prev.and_then(|p| p.step) != Some(GoalStep::Waiting)) =>
-        {
-            Some(("Goal needs you".into(), reason))
+        GoalStatus::Running if next.asks() && !prev.is_some_and(Change::asks) => {
+            Some(("Goal needs an answer".into(), reason))
         }
         _ => None,
     }

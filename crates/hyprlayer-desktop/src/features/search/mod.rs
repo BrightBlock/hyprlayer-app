@@ -7,20 +7,24 @@ use std::time::Duration;
 use gpui::Focusable as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
     KeyDownEvent, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div,
 };
 use hyprlayer_core::index::indexer::{DocMeta, SortKey, ThoughtQuery};
-use hyprlayer_models::{Session, SessionState};
+use hyprlayer_core::runtime::sessions::ActiveSession;
+use hyprlayer_models::{Harness, Session, SessionState, Stage};
+use hyprlayer_ui::brand::{Brand, mark};
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
 use hyprlayer_ui::scale::zpx;
-use hyprlayer_ui::theme::tokens;
-use hyprlayer_ui::track::tracked;
+use hyprlayer_ui::theme::{Tokens, tokens};
+use hyprlayer_ui::track::{tip, tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
+use crate::catalog;
+use crate::format;
 use crate::keymap;
 use crate::navigation::{Navigation, Route};
 use crate::tabs::tree::DOC;
@@ -67,6 +71,58 @@ pub fn fuzzy(query: &str, text: &str) -> Option<f64> {
     Some(score - 0.01 * t.len() as f64)
 }
 
+fn score_fields(query: &str, fields: &[&str]) -> Option<f64> {
+    let tokens: Vec<&str> = query.split_whitespace().collect();
+    if tokens.is_empty() {
+        return Some(0.0);
+    }
+    tokens.iter().try_fold(0.0, |sum, token| {
+        let best = fields
+            .iter()
+            .filter(|f| !f.is_empty())
+            .filter_map(|f| fuzzy(token, f))
+            .max_by(f64::total_cmp)?;
+        Some(sum + best)
+    })
+}
+
+fn search_stage_color(stage: Stage, t: &Tokens) -> Hsla {
+    match stage {
+        Stage::General => t.ink_dim,
+        other => format::stage_color(other, t),
+    }
+}
+
+fn agent_brand(session: &Session) -> (Brand, &'static str) {
+    if session.harness == Harness::Opencode
+        && session
+            .model
+            .as_deref()
+            .is_some_and(|m| m.starts_with("ollama/"))
+    {
+        (Brand::Ollama, "Ollama")
+    } else {
+        (
+            format::harness_brand(session.harness.as_str()),
+            format::harness_name(session.harness),
+        )
+    }
+}
+
+fn agent_hit_title(a: &ActiveSession, is_lead: bool) -> String {
+    if is_lead {
+        return "Lead Engineer".into();
+    }
+    a.session
+        .title
+        .as_deref()
+        .or(a.session.preview.as_deref())
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or(&a.workstream.title)
+        .to_string()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Group {
     Actions,
@@ -84,15 +140,12 @@ impl Group {
             Self::Documents => "Documents",
         }
     }
+}
 
-    fn icon(self) -> Key {
-        match self {
-            Self::Actions => Key::Run,
-            Self::Workstreams => Key::Branch,
-            Self::Agents => Key::Console,
-            Self::Documents => Key::Library,
-        }
-    }
+#[derive(Clone, Copy, Debug)]
+enum Leading {
+    Icon(Key),
+    Brand(Brand, &'static str),
 }
 
 #[derive(Clone, Debug)]
@@ -115,10 +168,12 @@ enum Pick {
 #[derive(Clone, Debug)]
 struct Hit {
     group: Group,
+    leading: Leading,
     key: String,
     title: String,
-    subtitle: String,
-    tag: Option<String>,
+    stage: Option<Stage>,
+    detail: Option<String>,
+    project: Option<String>,
     score: f64,
     pick: Pick,
 }
@@ -246,6 +301,8 @@ impl SearchPalette {
             return Vec::new();
         };
         let nav = nav.read(cx);
+        let projects = nav.projects(cx).unwrap_or(&[]);
+        let leads = nav.leads.read(cx).last().map_or(&[][..], Vec::as_slice);
         let top = |mut group: Vec<Hit>| {
             group.sort_by(|a, b| b.score.total_cmp(&a.score));
             group.truncate(PER_GROUP);
@@ -254,24 +311,32 @@ impl SearchPalette {
         let actions = if query.is_empty() {
             Vec::new()
         } else {
-            let lead = nav
+            let lead_project = nav
                 .route
                 .project_path()
-                .and_then(|p| nav.lead_for(p, cx))
-                .is_some_and(|l| l.session_id.is_some());
+                .filter(|p| nav.lead_for(p, cx).is_some_and(|l| l.session_id.is_some()))
+                .map(|p| format::project_name(projects, p));
             ["help.tour", "help.whatsNew"]
                 .into_iter()
-                .chain(lead.then_some("lead.open"))
+                .chain(lead_project.is_some().then_some("lead.open"))
                 .filter_map(|id| {
                     let cmd = keymap::command(id)?;
-                    let area = if id == "lead.open" { "Lead" } else { "Help" };
-                    let score = fuzzy(&query, &format!("{} {}", cmd.label, area.to_lowercase()))?;
+                    let (project, detail, score) = if id == "lead.open" {
+                        let name = lead_project.clone()?;
+                        let score = score_fields(&query, &[cmd.label, "lead", &name])?;
+                        (Some(name), None, score)
+                    } else {
+                        let score = score_fields(&query, &[cmd.label, "help"])?;
+                        (None, Some("Help".into()), score)
+                    };
                     Some(Hit {
                         group: Group::Actions,
+                        leading: Leading::Icon(Key::Run),
                         key: format!("search:command:{id}"),
                         title: cmd.label.into(),
-                        subtitle: area.into(),
-                        tag: None,
+                        stage: None,
+                        detail,
+                        project,
                         score,
                         pick: Pick::Command(id),
                     })
@@ -285,19 +350,21 @@ impl SearchPalette {
             .into_iter()
             .flatten()
             .filter_map(|w| {
+                let project = format::project_name(projects, &w.item.project_path);
+                let stage = format::stage_label(w.item.stage);
                 let score = if query.is_empty() {
                     Some(-w.item.updated_at / 1e13)
                 } else {
-                    let text =
-                        format!("{} {} {}", w.item.title, w.item.branch, w.item.project_path);
-                    fuzzy(&query, &text)
+                    score_fields(&query, &[&w.item.title, &project, &w.item.branch, stage])
                 }?;
                 Some(Hit {
                     group: Group::Workstreams,
+                    leading: Leading::Icon(Key::Branch),
                     key: format!("search:workstream:{}", w.item.id),
                     title: w.item.title.clone(),
-                    subtitle: w.item.branch.clone(),
-                    tag: Some(w.item.stage.as_str().into()),
+                    stage: Some(w.item.stage),
+                    detail: (!w.item.branch.is_empty()).then(|| w.item.branch.clone()),
+                    project: Some(project),
                     score,
                     pick: Pick::Workstream {
                         project: w.item.project_path.clone(),
@@ -313,26 +380,49 @@ impl SearchPalette {
             .into_iter()
             .flatten()
             .filter_map(|a| {
+                let project = format::project_name(projects, &a.workstream.project_path);
+                let stage = format::stage_label(a.session.stage);
+                let is_lead = a.session.lead
+                    || leads.iter().any(|l| {
+                        l.session_id.as_deref() == Some(a.session.id.as_str())
+                            || l.replaced.iter().any(|r| r == &a.session.id)
+                    });
+                let title = agent_hit_title(a, is_lead);
+                let (brand, provider) = agent_brand(&a.session);
+                let model_raw = a.session.model.as_deref().unwrap_or("");
+                let model_short = a
+                    .session
+                    .model
+                    .as_deref()
+                    .and_then(catalog::model_display_name)
+                    .unwrap_or_default();
                 let score = if query.is_empty() {
                     Some(
                         rank(a.session.state, a.session.working) * 100.0
                             - a.session.started_at / 1e13,
                     )
                 } else {
-                    let model = a.session.model.as_deref().unwrap_or("");
-                    let text = format!(
-                        "{} {} {model}",
-                        a.workstream.title,
-                        a.session.stage.as_str()
-                    );
-                    fuzzy(&query, &text)
+                    score_fields(
+                        &query,
+                        &[
+                            &title,
+                            &project,
+                            &a.workstream.title,
+                            stage,
+                            provider,
+                            &model_short,
+                            model_raw,
+                        ],
+                    )
                 }?;
                 Some(Hit {
                     group: Group::Agents,
+                    leading: Leading::Brand(brand, provider),
                     key: format!("search:agent:{}", a.session.id),
-                    title: a.workstream.title.clone(),
-                    subtitle: a.session.stage.as_str().into(),
-                    tag: a.session.model.clone(),
+                    title,
+                    stage: Some(a.session.stage),
+                    detail: None,
+                    project: Some(project),
                     score,
                     pick: Pick::Agent {
                         project: a.workstream.project_path.clone(),
@@ -351,14 +441,12 @@ impl SearchPalette {
                 let title = doc.fm.title.clone().unwrap_or_else(|| doc.rel_path.clone());
                 Hit {
                     group: Group::Documents,
+                    leading: Leading::Icon(Key::Library),
                     key: format!("search:doc:{}", doc.id),
                     title: title.clone(),
-                    subtitle: [doc.project.as_deref(), kind.as_deref()]
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>()
-                        .join(" · "),
-                    tag: kind,
+                    stage: None,
+                    detail: kind,
+                    project: doc.project.clone(),
                     score: 1000.0 - i as f64,
                     pick: Pick::Doc {
                         id: doc.id.clone(),
@@ -405,10 +493,7 @@ impl SearchPalette {
                     }
                 }
                 Pick::Workstream { project, id } => nav.go(Route::workstream(&project, &id), cx),
-                Pick::Agent { project, session } => {
-                    nav.go(Route::workstream(&project, &session.workstream_id), cx);
-                    nav.select_listed_session(&session, cx);
-                }
+                Pick::Agent { project, session } => nav.open_listed_session(&session, &project, cx),
                 // `openDocPreviewTab` in the shown workstream; anywhere else the Library opens it.
                 Pick::Doc { id, title } => match nav.route.item().map(str::to_string) {
                     Some(ws) => {
@@ -437,8 +522,27 @@ impl SearchPalette {
     }
 
     pub fn dump(&self, cx: &App) -> Value {
-        let hits: Vec<String> = self.hits(cx).into_iter().map(|h| h.key).collect();
-        json!({ "kind": "search", "index": self.index, "hits": hits })
+        let hits = self.hits(cx);
+        let keys: Vec<String> = hits.iter().map(|h| h.key.clone()).collect();
+        let rows: Vec<Value> = hits
+            .into_iter()
+            .map(|h| {
+                let provider = match h.leading {
+                    Leading::Brand(_, name) => Some(name),
+                    Leading::Icon(_) => None,
+                };
+                json!({
+                    "key": h.key,
+                    "group": h.group.label(),
+                    "title": h.title,
+                    "stage": h.stage.map(format::stage_label),
+                    "detail": h.detail,
+                    "project": h.project,
+                    "provider": provider,
+                })
+            })
+            .collect();
+        json!({ "kind": "search", "index": self.index, "hits": keys, "rows": rows })
     }
 }
 
@@ -469,6 +573,21 @@ impl Render for SearchPalette {
                 );
             }
             let pick = hit.pick.clone();
+            let stage_tint = hit.stage.map_or(t.ink_dim, |s| search_stage_color(s, &t));
+            let leading = match hit.leading {
+                Leading::Icon(key) => div()
+                    .flex_none()
+                    .text_color(stage_tint)
+                    .child(icon(key, Size::Sm))
+                    .into_any_element(),
+                Leading::Brand(brand, name) => div()
+                    .id(SharedString::from(format!("{}:brand", hit.key)))
+                    .flex_none()
+                    .text_color(stage_tint)
+                    .tooltip(tip(name))
+                    .child(mark(brand, Size::Sm))
+                    .into_any_element(),
+            };
             list = list.child(tracked(
                 hit.key.clone(),
                 hyprlayer_ui::rows::row(
@@ -482,11 +601,7 @@ impl Render for SearchPalette {
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.pick(pick.clone(), window, cx)),
                 )
-                .child(
-                    div()
-                        .text_color(t.ink_dim)
-                        .child(icon(hit.group.icon(), Size::Sm)),
-                )
+                .child(leading)
                 .child(
                     div()
                         .min_w_0()
@@ -495,6 +610,18 @@ impl Render for SearchPalette {
                         .text_color(t.ink)
                         .child(hit.title.clone()),
                 )
+                .children(hit.stage.map(|stage| {
+                    tracked_with(
+                        || format!("{}:stage", hit.key),
+                        div()
+                            .relative()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .typed(Type::Ui)
+                            .text_color(stage_tint)
+                            .child(format::stage_label(stage)),
+                    )
+                }))
                 .child(
                     div()
                         .flex_1()
@@ -502,17 +629,19 @@ impl Render for SearchPalette {
                         .truncate()
                         .typed(Type::Ui)
                         .text_color(t.ink_dim)
-                        .child(hit.subtitle.clone()),
+                        .children(hit.detail.clone()),
                 )
-                .children(hit.tag.clone().map(|tag| {
-                    div()
-                        .typed(Type::UiSm)
-                        .px(zpx(5.0))
-                        .py(zpx(2.0))
-                        .rounded(zpx(3.0))
-                        .bg(t.panel_2)
-                        .text_color(t.ink_dim)
-                        .child(tag)
+                .children(hit.project.clone().map(|project| {
+                    tracked_with(
+                        || format!("{}:project", hit.key),
+                        div()
+                            .relative()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .typed(Type::Ui)
+                            .text_color(t.ink_dim)
+                            .child(project),
+                    )
                 })),
             ));
         }

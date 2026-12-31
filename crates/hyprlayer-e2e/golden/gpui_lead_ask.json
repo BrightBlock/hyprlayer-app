@@ -256,22 +256,6 @@
       "guards": [
         {
           "evidence": {
-            "offLead": "Changes",
-            "onLead": "Lead",
-            "running": [
-              "$WS"
-            ]
-          },
-          "guard": "the Lead's tab labels the segment Lead and shows the Lead panel; another tab shows changes",
-          "ok": true
-        }
-      ],
-      "step": "on the Lead's own tab the aside is the Lead's: the third segment reads Lead"
-    },
-    {
-      "guards": [
-        {
-          "evidence": {
             "adopted": true,
             "focusKept": true,
             "hasSessionId": false,
@@ -335,7 +319,7 @@
                 "tests pass"
               ],
               [
-                "Driven: An agent needs you",
+                "Driven: driven needs you",
                 "pick a database"
               ]
             ]
@@ -347,12 +331,62 @@
           "evidence": {
             "posted": [
               [
-                "Driven needs you",
-                "driven is waiting for your input."
+                "Driven: driven needs permission",
+                "Bash · echo hi"
               ]
             ]
           },
           "guard": "an ask from a session no tab streams posts its workstream's needs-you naming its agent",
+          "ok": true
+        }
+      ],
+      "step": "an agent's notify_user and request_attention post under its workstream, an ask posts only from a session no tab streams, and the Lead's note still reaches the strip"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "finished": true,
+            "ignored": true,
+            "linkDown": true,
+            "typed": "E2E_LATE"
+          },
+          "guard": "clicked once the ask is answered, it changes no page and raises no window; a finished notice still opens with the keyboard in the composer, and with the link down the ask's opens too",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "following": [
+              true,
+              true,
+              true
+            ]
+          },
+          "guard": "the chat follows its end after the click, after a click on it scrolled up, and after the answer",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "answered": true,
+            "back": true,
+            "hidden": true,
+            "opened": true,
+            "raised": true,
+            "seen": true,
+            "tabs": 1,
+            "target": {
+              "about": {
+                "kind": "session",
+                "sessionId": "$DRIVEN_SESSION"
+              },
+              "ask": {
+                "request": "perm-2"
+              },
+              "workstreamId": "$WS"
+            },
+            "typed": "E2E_NEXT"
+          },
+          "guard": "the ask is on screen with the keyboard on it, in one tab; answering it gives the keyboard back to the composer",
           "ok": true
         },
         {
@@ -370,12 +404,67 @@
             },
             "posted": [
               [
-                "Lead Engineer: Lead says",
+                "demo Lead says",
                 "look here"
               ]
             ]
           },
           "guard": "the Lead's own notify_user reaches the dock's strip and posts once",
+          "ok": true
+        }
+      ],
+      "step": "clicked while another app is in front, that notification brings the window forward at the ask, even in a chat scrolled up"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": true,
+            "onBoard": true,
+            "opened": true,
+            "posted": [
+              [
+                "demo Lead has a question",
+                "Ship it?"
+              ]
+            ],
+            "raised": true,
+            "target": "session"
+          },
+          "guard": "the notification says what the Lead asks, and the click raises the window on the board with the panel open and the keyboard on the question",
+          "ok": true
+        }
+      ],
+      "step": "a Lead's question, clicked while another app is in front, opens the panel at the question"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "back": true,
+            "form": true,
+            "text": "Count to three!"
+          },
+          "guard": "what is typed next lands in the form, and Cancel shows the Lead's chat again with all of it",
+          "ok": true
+        }
+      ],
+      "step": "a goal cancelled from the Lead's panel goes back to the panel, with the text it was opened from"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "opened": true
+          },
+          "guard": "its id names no agent, so the workstream opens",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "ignored": true
+          },
+          "guard": "a click on the notification of an agent that ended only dismisses it",
           "ok": true
         },
         {
@@ -387,7 +476,194 @@
           "ok": true
         }
       ],
-      "step": "an agent's notify_user and request_attention post under its workstream, an ask posts only from a session no tab streams, and the Lead's note still reaches the strip"
+      "step": "a click on a notification an older version posted opens its workstream"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": true,
+            "asking": true,
+            "lead": [
+              [
+                "demo Lead has a question",
+                "Ship it?"
+              ]
+            ],
+            "opened": [
+              [
+                "Own: Goal E2E needs permission",
+                "Bash · echo hi"
+              ]
+            ],
+            "settled": true,
+            "unopened": [
+              [
+                "Own: Goal E2E needs permission",
+                "Bash · echo hi"
+              ]
+            ]
+          },
+          "guard": "each ask posts exactly one notice: the chat never opened, the chat open but out of view, the Lead's panel never opened",
+          "ok": true
+        }
+      ],
+      "step": "after a relaunch, an ask from an agent the person started posts once whether or not its chat was opened, and so does the Lead's question before its panel was"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "early": [],
+            "landed": true,
+            "late": [
+              [
+                "Own: Goal E2E needs permission",
+                "Bash · echo hi"
+              ]
+            ]
+          },
+          "guard": "its workstreams unread, nothing posts; read, only the ask still open does",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "early": [],
+            "landed": true,
+            "late": [
+              [
+                "Own: Goal E2E needs permission",
+                "Bash · echo hi"
+              ]
+            ]
+          },
+          "guard": "its settings unread, nothing posts; read, only the ask still open does",
+          "ok": true
+        }
+      ],
+      "step": "an ask that comes before the app has read its lists or its settings posts once they land, unless it was answered first"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "early": [],
+            "late": [
+              [
+                "Own: Goal E2E needs permission",
+                "Bash · echo hi"
+              ]
+            ]
+          },
+          "guard": "it posts once, with the name",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "posted": [
+              [
+                "Own: general session needs permission",
+                "Bash · echo hi"
+              ]
+            ]
+          },
+          "guard": "a name that never comes doesn't hold it back",
+          "ok": true
+        }
+      ],
+      "step": "an ask from a session with no name yet waits a moment for it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "asked": true,
+            "asksOnceGone": 1,
+            "held": true,
+            "leftOpen": [
+              [
+                "Own: Goal E2E needs permission",
+                "Bash · echo hi"
+              ]
+            ],
+            "onceGone": [
+              [
+                "Own: Goal E2E needs permission",
+                "Bash · echo hi"
+              ]
+            ],
+            "ran": true,
+            "ranGone": true,
+            "whileDriven": []
+          },
+          "guard": "nothing posts here while the other desktop is connected; with it gone its open ask posts once, and so does the next",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "allowed": true,
+            "asking": true,
+            "opened": [
+              [
+                "Own: Goal E2E needs permission",
+                "Bash · echo hi"
+              ]
+            ],
+            "unopened": [
+              [
+                "Own: Goal E2E needs permission",
+                "Bash · echo hi"
+              ]
+            ]
+          },
+          "guard": "a running goal's ask posts one notice with its command: its chat never opened, then open but out of view",
+          "ok": true
+        }
+      ],
+      "step": "an ask in a turn another desktop drives posts only there, and everywhere once that desktop is gone"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "allowed": true,
+            "asking": true,
+            "opened": [
+              [
+                "Own: Goal E2E needs permission",
+                "Bash · echo hi"
+              ]
+            ],
+            "unopened": [
+              [
+                "Own: Goal needs an answer",
+                "Bash permission"
+              ]
+            ]
+          },
+          "guard": "the app posts it itself, once each time",
+          "ok": true
+        }
+      ],
+      "step": "a server too old to announce a goal's ask still gets it one notice, its chat never opened or out of view"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "away": [
+              [
+                "The merge queue stopped",
+                201
+              ]
+            ],
+            "onBoard": []
+          },
+          "guard": "it posts once from elsewhere, cut to 200 characters, and not at all on the board",
+          "ok": true
+        }
+      ],
+      "step": "a merge queue notice posts, except over the board it is about"
     },
     {
       "guards": [
@@ -409,13 +685,25 @@
             "ask": "E2E_AFTER",
             "ended": true,
             "restored": true,
-            "rows": 16
+            "rows": 20
           },
           "guard": "the expanded dock shows the ended Lead's transcript, not a spinner, and typing stayed in the ask bar",
           "ok": true
         }
       ],
       "step": "a Lead that no longer runs restores from its log after a relaunch, and leaves focus in the ask bar"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "landed": true
+          },
+          "guard": "the click made before the window was up lands on that workstream",
+          "ok": true
+        }
+      ],
+      "step": "a click that starts the app opens its workstream once the list arrives"
     }
   ]
 }

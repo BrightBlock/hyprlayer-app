@@ -31,8 +31,8 @@ use std::time::{Duration, Instant};
 
 use hyprlayer_core::process::binaries::MachinePath;
 use hyprlayer_core::{
-    AgentControlEndpoint, CoreError, HyprlayerRuntime, RuntimeEnvironment, RuntimeOptions,
-    RuntimePaths,
+    AgentControlEndpoint, CoreError, HyprlayerRuntime, RuntimeEnvironment, RuntimeEvent,
+    RuntimeOptions, RuntimePaths,
 };
 use hyprlayer_proto::frame::Frame;
 use hyprlayer_proto::{
@@ -67,6 +67,7 @@ const LOGS_TAIL_BYTES: u64 = 64 * 1024;
 const SLOW_REQUEST: Duration = Duration::from_secs(5);
 const STOP_DRAIN: Duration = Duration::from_millis(250);
 const STOP_END: Duration = Duration::from_millis(250);
+const DRIVER_BACK: Duration = Duration::from_secs(5);
 // WHY: a released desktop gives a stopped server's profile lock five spawns 1 s apart once its socket goes.
 const RESTART_WINDOW: Duration = Duration::from_secs(4);
 
@@ -876,10 +877,30 @@ where
     streams::fail_abandoned_launches(&server, conn).await;
     let left = clients.unregister(conn);
     clients.send_viewers(&left);
+    tell_unheard_asks(&server, &clients);
     server.runtime().terminals().forget_viewer(conn);
     // Read from who is left, not from `unregister`: a send may already have pruned this one.
     let _ = server.sync_worktree_watch().await;
     result.map(Some)
+}
+
+fn tell_unheard_asks(server: &Arc<Server>, clients: &Clients) {
+    let gone = clients.gone_drivers();
+    if gone.is_empty() {
+        return;
+    }
+    let (server, clients) = (Arc::downgrade(server), clients.clone());
+    tokio::spawn(async move {
+        tokio::time::sleep(DRIVER_BACK).await;
+        let Some(server) = server.upgrade() else {
+            return;
+        };
+        for request in clients.take_unheard(&gone) {
+            if server.runtime().agent_control().ask_open(&request).await {
+                clients.send_event(RuntimeEvent::UiRequested { request });
+            }
+        }
+    });
 }
 
 /// Ends a connection's writer and streams however its task ends, an abort at

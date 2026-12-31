@@ -4,11 +4,12 @@ use hyprlayer_core::Harness;
 use hyprlayer_core::agent_bundle::{AgentConflict, ConflictKind};
 use hyprlayer_core::hyprcli::SETUP_CLI;
 use hyprlayer_core::process::binaries::{BinaryKind, BinaryState};
-use hyprlayer_core::runtime::agent_control::inject::CODEX_LEAD_MIN;
 use hyprlayer_core::runtime::settings_service::{
     CliInstallMethod, CliInstallMethodId, ToolInstallMethods,
 };
-use hyprlayer_core::runtime::setup::{LeadNeed, SetupStatus, ThoughtsStatus, ToolStatus};
+use hyprlayer_core::runtime::setup::{
+    LeadNeed, SetupStatus, ThoughtsStatus, ToolStatus, lead_need,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SetupStep {
@@ -350,28 +351,15 @@ pub fn clis_can_next(status: &SetupStatus, installing: bool, linking: bool) -> b
     required_clis_ready(status) && !installing && !linking
 }
 
-fn dotted([major, minor, patch]: [u64; 3]) -> String {
-    format!("{major}.{minor}.{patch}")
-}
-
 pub fn lead_need_for(harness: Harness, status: &SetupStatus) -> Option<LeadNeed> {
     let Some(agent) = status.agents.iter().find(|agent| agent.harness == harness) else {
         return Some(LeadNeed::Install);
     };
-    match &agent.binary.state {
-        BinaryState::Missing => Some(LeadNeed::Install),
-        _ if harness == Harness::Codex && !agent.binary.is_at_least(CODEX_LEAD_MIN) => {
-            Some(LeadNeed::Update {
-                min: dotted(CODEX_LEAD_MIN),
-            })
-        }
-        BinaryState::TooOld { min } => Some(LeadNeed::Update { min: min.clone() }),
-        BinaryState::Ok => status
-            .lead
-            .harness
-            .filter(|&current| current == harness)
-            .and_then(|_| status.lead.needs.clone()),
-    }
+    lead_need(harness, &agent.binary).or_else(|| {
+        (status.lead.harness == Some(harness))
+            .then(|| status.lead.needs.clone())
+            .flatten()
+    })
 }
 
 pub fn default_lead_selection(status: &SetupStatus) -> Option<Harness> {

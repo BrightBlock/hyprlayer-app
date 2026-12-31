@@ -6,7 +6,7 @@ use std::time::Duration;
 use hyprlayer_models::session::QuestionAnswers;
 use hyprlayer_models::{
     PendingPrompt, PermissionMode, PromptAnswer, PromptOption, PtyAgentState, ScreenAsk,
-    ScreenPrompt,
+    ScreenPrompt, UiRequest,
 };
 use tokio::time::Instant;
 
@@ -251,6 +251,26 @@ impl AgentControlService<'_> {
                     .is_none_or(|ids| ids.iter().any(|id| id == prompt_id(p)))
             })
             .collect())
+    }
+
+    pub async fn ask_open(&self, notice: &UiRequest) -> bool {
+        let UiRequest::Notify {
+            session_id,
+            terminal_id,
+            asking: Some(ask),
+            ..
+        } = notice
+        else {
+            return false;
+        };
+        let request = ask.request.as_deref();
+        match (session_id, terminal_id) {
+            (Some(id), _) => (self.open_session_prompts(id).await)
+                .is_ok_and(|open| open.iter().any(|p| Some(prompt_id(p)) == request)),
+            (None, Some(id)) => (self.runtime.pty_agents.snapshot(id))
+                .is_some_and(|s| asking(s.agent.state) && Some(&*s.ask.to_string()) == request),
+            (None, None) => false,
+        }
     }
 
     /// The numbered prompt a PTY agent the caller spawned shows.

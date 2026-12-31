@@ -211,6 +211,22 @@
         },
         {
           "evidence": {
+            "claude": {
+              "conflicts": [],
+              "linked": true,
+              "tool": "ok"
+            },
+            "lead": {
+              "chosen": false,
+              "harness": "codex",
+              "needs": null
+            }
+          },
+          "guard": "a Claude Code too old to lead isn't picked, though chats can use it",
+          "ok": true
+        },
+        {
+          "evidence": {
             "agents": {
               "antigravity": {
                 "conflicts": [],
@@ -368,6 +384,20 @@
             }
           },
           "guard": "they aren't asked: their Lead is Claude, as it is today",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "lead": {
+              "chosen": true,
+              "harness": "claude",
+              "needs": {
+                "kind": "update",
+                "min": "2.1.295"
+              }
+            }
+          },
+          "guard": "with a Claude Code too old to lead, the status says which one it needs",
           "ok": true
         }
       ],

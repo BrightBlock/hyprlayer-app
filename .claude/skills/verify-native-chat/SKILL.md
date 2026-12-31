@@ -120,7 +120,7 @@ names, so each rule is checked per provider.
   | `-twice` | Two exits with an ask: `RestartKeeps` past one exit. |
   | `-agents` | Two agent messages with known senders: one is resent, waits behind the other, and is lost again; its sender is told. |
   | `-nosender` | The same with no sender to tell. `NoLostAgentMessage` fails (finding 50). |
-  | `-late` | A Stop stored ahead of a `Relaunched` event still in the actor's queue. `StoppedStaysStopped` fails (finding 53). |
+  | `-late` | A Stop between two relaunches, with a message of each kind: its note is owed across the second (finding 53). |
 
 - `restart_wake.rs` covers one session cut off mid-turn by server restarts:
   `settle_stale_sessions` queuing its wake, `wake::check` and `wake_one`, the
@@ -409,7 +409,7 @@ Results per provider (`expected.txt`), over all of a provider's configs:
 | `StopSettles` | not modeled | not modeled | PASS | not modeled |
 | `EndIsItsRuns` | not modeled | not modeled | PASS | not modeled |
 | `EndClosesSomething` | not modeled | not modeled | PASS | not modeled |
-| `StoppedStaysStopped` | not modeled | not modeled | not modeled | FAIL in `-late` |
+| `StoppedStaysStopped` | not modeled | not modeled | not modeled | PASS |
 
 The two `NoLostAgentMessage` failures are one behaviour, finding 50. codex and OpenCode have no config
 with a third process, so there the same code (`relaunch_held`) is simply not reached.
@@ -513,7 +513,7 @@ States of each config:
 | `SessionTurns` | 3,461,081, `-thirdlaunch` 7,795, `-context` 2,350,898, `-contextexit` 1,881,853, `-now` 1,643,595, `-nowagent` 3,400,201, `-nowcontext` 2,881,715 |
 | `CodexTurns` | 6,632,880, `-compact` 4,591,582, `-agentcompact` 6,941,984, `-now` 6,678,272, `-nowcompact` 5,598,904, `-three` 5,368,556 |
 | `OpenCodeTurns` | 19,452,553, `-command` 2,099,334, `-commandmoved` 7,318,151, `-death` 1,122,043, `-gap` 541,623, `-moved` 4,049,225, `-now` 2,226,374, `-nowgap` 476,780, `-stop` 699,346, `-takeback` 796,837, `-takecommand` 1,030,478, `-three` 1,905,908, `-twogaps` 626,324 |
-| `AgyTurns` | 5,468,411, `-stops` 5,502,226, `-steered` 232,197, `-twice` 122,630, `-agents` 183,267, `-nosender` 30,938, `-late` 429,485 |
+| `AgyTurns` | 5,468,411, `-stops` 5,502,226, `-steered` 232,197, `-twice` 92,429, `-agents` 120,392, `-nosender` 20,062, `-late` 222,863 |
 | `RestartWake` | 1,010 |
 | `PtyResume` | 1,327,877, `-nowait` 3,426,326, `-rolledback` 1,702,644, `-crossed` 2,621,124 |
 | `SessionSync` | 3,926,831, `-restart` 6,783,584 |
@@ -811,7 +811,7 @@ which changes nothing, so it is no step.
 
 ## Known findings (the baseline in `expected.txt`)
 
-Four are open: 50, by design, and 53 to 55. The rest are fixed.
+Three are open: 50, by design, and 54 and 55. The rest are fixed.
 
 Findings 1 to 5 and 17 are claude's (`SessionTurns`) and the shared models'; 6 to
 11, 19 and 33 are codex's; 21 to 30 and 36 are OpenCode 2's; 51 and 52 are the PTY agents'; 53 is antigravity's; 54 and 55 are the desktop's (`KeptSends`). Each path was walked step by step against the
@@ -1455,11 +1455,12 @@ When one of these is fixed in the code, change the model to match, run
     had exited. Now `relaunch` (agent_control/resume.rs) takes the workstream's lock itself, reads the row
     again under both and refuses when it is gone. `PtyResume-crossed` keeps the old read.
 
-53. **Open (found by the model, read in the code): `AgyTurns-late.StoppedStaysStopped`: a relaunch forgets a Stop stored just before it.**
-    A Stop is stored while an earlier relaunch's `Relaunched` still waits in the actor's queue, so its
-    mark comes ahead of that row in the log. `Ledger::after` (antigravity/stop_note.rs) lets `Relaunched` settle every
-    mark before it (`all_logged`), so the next launch owes no note, and an agent's next message has agy
-    carry on with what you stopped. Model only.
+53. **Model only: `AgyTurns-late.StoppedStaysStopped`: a relaunch seemed to forget a Stop stored just before it.**
+    The model queued `Relaunched` like any other event, so a send and a Stop could get into the log ahead of it, and
+    `Ledger::after` (antigravity/stop_note.rs) then settled that Stop's mark. The code can't do this. `launch_driver`
+    sends `Relaunched`, waits in `stay_stopped` (`settle_arrivals`) until it is stored, and only then gives the new agy
+    its first prompt (`held::resend`). Other sends wait for the op lock, and `keep_for_relaunch`, which doesn't, sends
+    only to a Lead, which is never antigravity. `relaunch` now puts it in the stop log at once.
 
 54. **Open (found by the model, read in the code): `KeptSends-overtaken.GoesOn`: a message declined before its send is answered waits for no reason.**
     The server answers each request in a task of its own (hyprlayer-server/src/lib.rs:1043) and streams events
@@ -1507,20 +1508,20 @@ against the models at that commit:
   marks no end to the replay. The models' `ClientResume` and `Reopen` are one
   step each, so that window is outside them.
 - A closed tab ends its session: `SessionTabs::close`
-  (tab.rs:109) kills it through the server (`Shared::end`, 199), and `tab.archive`
+  (tab.rs:113) kills it through the server (`Shared::end`, 203), and `tab.archive`
   also archives it, retrying while the server reports it busy. An agent-spawned
   session detaches, as does one the tab adopted (`TabSpec.adopted`: running before
   this client opened it; `tab.archive` still ends it), and so does one whose origin
   nothing names: a tab the shell never built, with no listed row and no persisted
   `TabSpec.origin`, since ending another desktop's session is the worse miss.
   A detach also asks the server to withdraw the session's relayed asks
-  (`Shared::withdraw_relays`, tab.rs:218, #377), which no model covers. The
+  (`Shared::withdraw_relays`, tab.rs:222, #377), which no model covers. The
   model saves its entry's queued, deferred and unechoed
   sends (`unsent`, store/mod.rs:252)
   to `native-unsent.json` (`Kept`, kept.rs) after every step and the open read
   (`SessionModel::keep_unsent`, model/actions.rs:495), dropping them once both lists are empty, and
   `Desktop`'s quit handler flushes a pending write. A close of either kind
-  leaves that copy. The session's next tab (`SessionTab::open`, tab.rs:792,
+  leaves that copy. The session's next tab (`SessionTab::open`, tab.rs:994,
   after a close, a relaunch or a failed open) hands the saved sends to `restore`
   (store/restore.rs:129) in `Meta.unsent`, whose `settle_folded` settles each against
   the folded log. That is `ClientRestart`, which `NoLostUserMessage` covers. A
@@ -1543,14 +1544,18 @@ against the models at that commit:
   lost, the next read does that (`settle_lost_rewind`, `SessionEntry.rewinding`). It dispatches the new stream's frames, whose `Rewound` boundary routes
   to a reset and a whole reload, and resolves the waiting sends. A failure is
   a failed restart (`attach_failed`, attempt 0). Rewinding to the first message
-  ends the session and unbinds the tab (`SessionTab::reset`).
+  ends the session and unbinds the tab (`SessionTab::reset`). So does Clear. For a Lead both first ask the
+  server to `clear_lead`, a `StopKind::Forced` stop that also takes its seat (`verify-lead-handoff`).
+  The Lead's chat in the board's panel then waits, 5 s at most, until that chat has ended and nothing it sent is still undecided (`store::settled`),
+  puts what the chat never read ahead of the draft (`SessionTab::take_unsent`), and only then unbinds. A Send meanwhile
+  waits in the composer. The session is over by then, so nothing goes back into it.
 
 ## Does a change touch the verified code?
 
 Run this from the repo root (the sync commit):
 
 ```sh
-cargo xtask verify diff native-chat 49f66af266b42c1e08985eb88a2994e3e8208c75
+cargo xtask verify diff native-chat 289bf5a9f5b2d66e9274cff9e486a37657e9d597
 ```
 
 Anything listed means: read the diff against the tables below. A change to
@@ -1663,7 +1668,7 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 
 `session_turns.rs`:
 
-| Model action | Code (line numbers at `49f66af26`) |
+| Model action | Code (line numbers are older than the sync commit: go by the names) |
 |---|---|
 | `echo_or_hold`, `send` | `ClaudeDriver::send_user_turn`, driver.rs:389 (refuses with `session_not_found` once `Inbox.ended`, 408; `Inbox::idle`, 97; while `lifecycle` is `None`, claude still boots and a mid-turn message is neither written nor echoed: `Waiting.unwritten`; after an `init` with no frame of ours before it, `Some(false)`, both happen at once; echo before `write_line`; `take` on Err); `SessionService::send` releases the reservation on that refusal |
 | `write` | `write_line` → `stdin_tx`, and `write_loop`, driver.rs:749 (breaks on the first failed write) |
@@ -1684,13 +1689,13 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 | `measure` (in `meter_hears` and `settle_context`) | `ContextMeter::measure`, runtime/sessions/context.rs, from `heard` on a new call's `Usage` and on `TurnDone`: nothing before this process's first call, one request at a time, `again` for one owed after it; `ClaudeDriver::context_usage` writes the line and returns at once, so the actor never waits on it; a request that can't be sent lets go of the answer held |
 | `Relay`'s meter steps | `ActorState::handle_event`: `ContextFate::Forgotten` (a compaction, a new model, a new harness session) → `ContextMeter::forget`, which outdates the request in flight; `Exited` → `release`, which lets go of the answer held when the next one is owed |
 | `ContextAnswered`, `ContextTimesOut` | the actor loop's `state.context.reply()` arm → `context_answered` → `ContextMeter::settle`; `CONTEXT_TIMEOUT` (10 s) answers `None`, as an unreadable answer does, and that lets go of the answer held |
-| `ClientReload` | `SessionService::list_turns`, service.rs:1150 (re-sends the stored asks `pending_requests` names; `open_request_ids`); the attach's `turn_started_at` (`Forwarder::turn_started_at`, `StreamResponse::Session`); desktop `restore`, store/restore.rs:129 (`settle_unwaited_asks`, `transcript.rs`:1429, on the open read's `open_request_ids`; `restored_view`, `transcript.rs`:366), then `attached`, store/restore.rs:267 → `show_open_turn`, 334 (shows the forwarder's open turn working unless an ask parks the view) |
+| `ClientReload` | `SessionService::list_turns`, service.rs:1150 (re-sends the stored asks `pending_requests` names; `open_request_ids`); the attach's `turn_started_at` (`ActorState::turn_started_at`, `StreamResponse::Session`); desktop `restore`, store/restore.rs:129 (`settle_unwaited_asks`, `transcript.rs`:1429, on the open read's `open_request_ids`; `restored_view`, `transcript.rs`:366), then `attached`, store/restore.rs:267 → `show_open_turn`, 334 (shows the forwarder's open turn working unless an ask parks the view) |
 | `ClientRestart` | an app relaunch, or a tab's close and reopen: `SessionModel::keep_unsent` saves the entry's queued, deferred and unechoed sends (`unsent`, store/mod.rs:252) to `native-unsent.json` (kept.rs) whenever they change, and the quit handler flushes a pending write; the session's next tab (`SessionTab::open`) hands them to `restore`, store/restore.rs:129, in `Meta.unsent`, which folds the log (`settle_unwaited_asks` when live, prompts expired when not) and whose `settle_folded` hands back those an exit or relaunch newer than the send dropped (see "The GPUI client's desktop side"). Not bounded; `CodexTurns` has it bounded at one (`max_restarts`) |
 | `ClientResume` | `ResumeSession` → `launch_driver`, service.rs:2179 (fresh driver and inbox, `Relaunched`, then `held::resend`, held.rs:171: each held message once more, in order, as a replay when the log already shows it, unless the registry's claim says this driver has it; one already resent is reported) |
 
 `codex_turns.rs` (the service, relay, actor and desktop rows are as in `SessionTurns`):
 
-| Model action | Code (line numbers at `49f66af26`) |
+| Model action | Code (line numbers are older than the sync commit: go by the names) |
 |---|---|
 | `send_to_driver`, `write` (in `ClientSend`, `ClientNow` and `AgentHold`) | `CodexDriver::send_user_turn`, codex/driver.rs:408 (`Translator::in_turn`, a start still unanswered included: `hold`, unsent, in `steering`; none: echo, then `start_turn`, 457 → `command_turn`, 475: the rpc id into `pending_turn_starts`, then `turn/start`), `write`, 808, `write_loop`, 1065. A built-in command (`slash::protocol`, 430; `commands` in the model, `/compact`) is declined at once with `declined_message` while a turn is known, and otherwise echoed and sent through `command_turn` as `thread/compact/start` (`/review` as `review/start`, `/init` as `turn/start` with codex's init prompt) |
 | `AgentCheck`, `AgentHold` (`AgyTurns` too) | the agent's send, split at the awaits between `require_live` and `send_user_turn` (see `AgentSend` in `SessionTurns`). codex's `send_user_turn` still returns Ok after its process has gone, and its echo reaches no relay. The relay's report and a relaunch's resend both ran before the row existed, so the send settles its own row (`held::recover_late_hold`) |
@@ -1814,7 +1819,7 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 
 `restart_wake.rs`:
 
-| Model action | Code (line numbers at `49f66af26`) |
+| Model action | Code (line numbers are older than the sync commit: go by the names) |
 |---|---|
 | `Restart` | server stop (harnesses die, the actor with them) and start: `settle_stale_sessions`, store/sessions.rs:828 (`is_working`, 275), from runtime/mod.rs:258; `spawn_after_restart`, wake.rs:29 |
 | `WakerCheck` | `wake_stopped` → `check`, wake.rs:159 (a stopped agy turn is not asked to carry on; ended, archived workstream at 170, `unanswered_restart_wakes`, store/sessions.rs:1415, against `MAX_RESTART_RESUMES`) |
@@ -1828,7 +1833,7 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 
 `start_crashes.rs`:
 
-| Model action | Code (line numbers at `49f66af26`) |
+| Model action | Code (line numbers are older than the sync commit: go by the names) |
 |---|---|
 | `ClientResume` | the desktop's queue flush on an idle, detached view (`flush_queued_message` → `deliver_message` → `resume`, store/delivery.rs) → `ResumeSession` → `SessionService::launch` → `launch_driver`, whose `wait_out_start_crashes` (service.rs) pauses 1 s, then 2 s, and refuses at the limit with `harness_crashed_at_start`; `attach_failed` puts a queued message back at the head of the queue |
 | `ClientSend` | the flush on an attached, idle view: `deliver_message`'s direct send |
@@ -1857,14 +1862,14 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 
 `session_sync.rs`:
 
-| Model action | Code (line numbers at `49f66af26`) |
+| Model action | Code (line numbers are older than the sync commit: go by the names) |
 |---|---|
 | `Store` | `handle_event`'s persist then fan-out, forwarder.rs:993 (`handle_event_inner`, 1028; the glance it publishes after, #366, carries no seq); `LiveAttachment::deliver`/`try_deliver`/`mark_lagged`, delivery.rs:132/110/121 |
 | `Forward` | `forward_session`, streams.rs:1434 (the `Lagged` arm at 1466 → `attach_after`, forwarder.rs:707, and `register_after`, 762, in one actor turn) |
 | `Receive` | `dispatch`, store/dispatch.rs:18 → `route`, sync.rs:400 (skip at 405, hold, flush via `apply_held`, store/dispatch.rs:116, apply); the model's drain (`drain_batch`, model/frames.rs:127) folds up to 256 queued frames in one update, each through its own `dispatch`, #229 |
 | `PullRead`, `PullApply` | `pull_now`, store/sync.rs:17 → `pull_once`, 54 (held items first) → `pull_page`, 90 (`list_turns`, pages from the cursor, which every page moves); `merge_entries`, hyprlayer-client's sync.rs:34; `trim_held`, store/dispatch.rs:142 |
 | `End`, `Resume` | the relay ending at `Exited` and dropping its ingress sender; `launch_driver` → `spawn_relay` with `SessionActors::ingress`, which spawns an actor when none runs |
-| `Close`, `Reopen` | the tab's stream ending (its attachment detaches); `attach_from`(cursor) through `SessionActors::known_actor`, which spawns the actor again, replays the log after the cursor and registers the attachment in one actor turn, returning `turn_started_at` from the same turn, which `show_open_turn` applies before the replay. The tab close of a session that was agent-spawned, adopted, or whose origin nothing names, `SessionTabs::close`, tab.rs:109, and the shell drops the tab's `SessionModel` (its `Drop`, model/mod.rs:510, detaches); a close of a session with a known non-agent origin also ends it, which `Close` does not model. Either keeps the session's saved sends. A reopen is a new tab's `SessionTab::build`, 718 (a session no longer listed is looked up among the ended ones and opened the same way, `SessionTab::restore`, 746): the whole log read back from its tail (`read_back`, model/pagination.rs:116, its cursor the tail's end) and folded (`restore`, with the saved sends), then `attach`, model/effects.rs:294, at that cursor; on `Msg::Attached`, model/frames.rs:230, `attached` (store/restore.rs:267) applies `show_open_turn` (334), then the frames `received` (model/effects.rs:496) already holds, then the flush and the deferred sends. A reconnect keeps the entry: `resync`, store/restore.rs:362. A tab the composer starts adopts `StartStageSession`'s stream (`PreOpenedStream`, model/mod.rs:193, #338) with an empty read and every row from seq 0 on the stream: the model's `Init` |
+| `Close`, `Reopen` | the tab's stream ending (its attachment detaches); `attach_from`(cursor) through `SessionActors::known_actor`, which spawns the actor again, replays the log after the cursor and registers the attachment in one actor turn, returning `turn_started_at` from the same turn, which `show_open_turn` applies before the replay. The tab close of a session that was agent-spawned, adopted, or whose origin nothing names, `SessionTabs::close`, tab.rs:113, and the shell drops the tab's `SessionModel` (its `Drop`, model/mod.rs:510, detaches); a close of a session with a known non-agent origin also ends it, which `Close` does not model. Either keeps the session's saved sends. A reopen is a new tab's `SessionTab::build`, 718 (a session no longer listed is looked up among the ended ones and opened the same way, `SessionTab::restore`, 746): the whole log read back from its tail (`read_back`, model/pagination.rs:116, its cursor the tail's end) and folded (`restore`, with the saved sends), then `attach`, model/effects.rs:294, at that cursor; on `Msg::Attached`, model/frames.rs:230, `attached` (store/restore.rs:267) applies `show_open_turn` (334), then the frames `received` (model/effects.rs:496) already holds, then the flush and the deferred sends. A reconnect keeps the entry: `resync`, store/restore.rs:362. A tab the composer starts adopts `StartStageSession`'s stream (`PreOpenedStream`, model/mod.rs:193, #338) with an empty read and every row from seq 0 on the stream: the model's `Init` |
 | `Cut`, `Reconnect` | a server restart: every stream ends without an `Exited` (`Msg::Ended` → `stream_lost`, model/frames.rs:279, store/sync.rs:283); `Notice::Connected` → `SessionModel::liveness`, model/effects.rs:55 (`list_active_sessions`) → `Msg::Reattach` → `resync`, store/restore.rs:362, which attaches a live session after a catch-up read and reads a dead one's log, leaving it detached (`read_landed`'s `Refresh`, `restored_view`) |
 | `Revise` | `RuntimeEvent::SessionRevised` → `revised`, store/sync.rs:319: another device's rows raise `remote_rev` (the strip); this desktop's own and unattributed ones (`attributed`, sync.rs:378, is `None`: the server's, or an agent's, whose `ClientRef::is_agent` it drops) are `own`, which a detached tab pulls (`SyncInput::Remote`, sync.rs) |
 | `Follow` | a working `SessionRevised` or a non-terminal `SessionLifecycle` → `SessionModel::follow`, model/frames.rs:47 (single-flight on `following`) → `list_active_sessions` → `Msg::Followed` → `store::follow`, store/restore.rs:354, which runs `resync`'s live branch for a tab still `Link::Detached` |
@@ -2094,7 +2099,7 @@ attachment together).
   `antigravity_stopped_request`), and a turn agy itself failed.
 - Left out of `AgyTurns`: `elicitation/create` questions as their own kind
   (modeled together with permission asks), deny-reason follow-up prompts
-  (`pending_deny_reasons`, sent inside `finish_prompt_turn` after `reject_once`
+  (`pending_deny_reasons`, a person's or, in bypass, the guard's, sent inside `finish_prompt_turn` after `reject_once`
   with no user echo), `dontAsk` auto-denies, PreToolUse stage-guard hooks,
   `set_model`/`set_effort`/`set_permission_mode` live updates and relaunches,
   `on_prompt_response_killed` suppression after `kill`/`kill_detached`,
@@ -2430,6 +2435,8 @@ wrong: fix the action, re-run, and say what you changed.
      desktop and the relay taking it for agy's own end while another client ends or restarts it.
    - `AgyTurns.StoppedStaysStopped`: `store_stop` stores no Stop, or only the open turn and no prompt
      whose row is still to come: 12 states. Only the last prompt agy holds: 16.
+   - `AgyTurns-late.StoppedStaysStopped`: `relaunch` starts a new stop log and no debt, or takes the debt
+     and leaves none owed in the log for the next relaunch.
    - `AgyTurns.RestartKeeps`: `relaunch` gives up every held message instead of sending it again.
    - `AgyTurns-stops.NoteOncePerCut`: `settle` ignores `covered`: 12 states, the
      late `cancelled` of a stop already covered owes a second note.
@@ -2444,5 +2451,5 @@ wrong: fix the action, re-run, and say what you changed.
    confirmed the models describe it. The Rust commit moves the same way, for
    the GPUI client's files.
 
-Last confirmed against: `49f66af266b42c1e08985eb88a2994e3e8208c75`, the server side and the GPUI
+Last confirmed against: `289bf5a9f5b2d66e9274cff9e486a37657e9d597`, the server side and the GPUI
 client's desktop side alike.

@@ -926,19 +926,55 @@ async fn notice_asks(rt: &HyprlayerRuntime, children: &mut HashMap<String, Child
         .into_iter()
         .filter(|p| child.noticed.insert(request_id(p).to_string()))
         .collect();
-    for prompt in fresh {
-        let guard = NoticeGuard::SessionPrompt {
-            session_id: id.to_string(),
-            request_id: request_id(&prompt).to_string(),
+    for prompt in &fresh {
+        tell_ask(rt, &spawner, &project, &label, id, prompt);
+    }
+}
+
+fn tell_ask(
+    rt: &HyprlayerRuntime,
+    spawner: &AgentCaller,
+    project: &str,
+    label: &str,
+    id: &str,
+    prompt: &PendingPrompt,
+) {
+    let guard = NoticeGuard::SessionPrompt {
+        session_id: id.to_string(),
+        request_id: request_id(prompt).to_string(),
+    };
+    let text = notice(label, "session", id, &session_ask(prompt));
+    rt.agent_control().notify_spawner_guarded(
+        spawner.clone(),
+        project.to_string(),
+        text,
+        Some(guard),
+        Some(rt.child_notices.line_up(id)),
+    );
+}
+
+// WHY: the Lead before it was told of these, and a new conversation has none of what that one read.
+pub(super) async fn tell_open_asks(rt: &HyprlayerRuntime, lead: &str) {
+    let (db, id) = (rt.db.clone(), lead.to_string());
+    let held = super::blocking(move || db.held_messages(&id))
+        .await
+        .unwrap_or_default();
+    let waits = |part: &str| held.iter().any(|h| h.text.contains(part));
+    let active = rt.sessions().list_active().await.unwrap_or_default();
+    let children = (active.iter()).filter(|a| a.session.spawn_parent() == Some(lead));
+    for child in children.map(|a| a.session.id.as_str()) {
+        let Some((spawner, project, label)) = session_spawner(rt, child).await else {
+            continue;
         };
-        let text = notice(&label, "session", id, &session_ask(&prompt));
-        rt.agent_control().notify_spawner_guarded(
-            spawner.clone(),
-            project.clone(),
-            text,
-            Some(guard),
-            Some(rt.child_notices.line_up(id)),
-        );
+        let prompts = (rt.agent_control().open_session_prompts(child).await).unwrap_or_default();
+        for prompt in prompts.iter().filter(|p| !waits(request_id(p))) {
+            tell_ask(rt, &spawner, &project, &label, child, prompt);
+        }
+    }
+    for terminal in rt.agent_links.children_of(lead) {
+        if !waits(&terminal) {
+            on_pty_ask(rt, &terminal, None);
+        }
     }
 }
 

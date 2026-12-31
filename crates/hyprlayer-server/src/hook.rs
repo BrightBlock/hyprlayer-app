@@ -38,6 +38,7 @@ const HOOK_REPLY_BYTES: usize = 1024 * 1024;
 /// A longer plan is no checklist: the hook leaves the agent's last plan as it was.
 const MAX_PLAN_STEPS: usize = 100;
 const PLAN_STEP_CHARS: usize = 200;
+const QUESTION_CHARS: usize = 200;
 /// claude's answer that skips its "Switch model?" dialog.
 const ALLOW_SWITCH: &str =
     r#"{"hookSpecificOutput":{"hookEventName":"PreModelSwitch","permissionDecision":"allow"}}"#;
@@ -390,6 +391,9 @@ fn trim(raw: &[u8], engine: HookEngine, event: Option<String>) -> Option<AgentSi
             .find_map(|key| input.get(key)?.as_str())
             .map(|target| target.chars().take(TOOL_TARGET_CHARS).collect())
     });
+    let question = (payload.get("tool_input"))
+        .and_then(|input| input.pointer("/questions/0/question")?.as_str())
+        .map(|asked| asked.chars().take(QUESTION_CHARS).collect());
     let tool_name = text("tool_name");
     let (task_started, task_stopped) = if engine == HookEngine::Claude && event == "PostToolUse" {
         claude_post_tool_tasks(tool_name.as_deref(), payload)
@@ -416,6 +420,7 @@ fn trim(raw: &[u8], engine: HookEngine, event: Option<String>) -> Option<AgentSi
         reason: text("reason").or_else(failure),
         tool_name,
         tool_target,
+        question,
         action,
         notification_type: text("notification_type"),
         last_assistant_message: text("last_assistant_message")

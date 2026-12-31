@@ -53,6 +53,8 @@ pub fn handle(id: impl Into<SharedString>, axis: Axis) -> Stateful<Div> {
     let strip = div()
         .id(ElementId::Name(id.into()))
         .flex_none()
+        // WHY: half the strip lies over its neighbour, whose scrollbar would take the press too.
+        .block_mouse_except_scroll()
         // A press starts a drag without taking focus from the composer or a terminal.
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
     match axis {

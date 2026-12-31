@@ -2359,10 +2359,14 @@ done
             out.join("status/board-after-light.png"),
         );
 
-        shell.cx.update_entity(&nav, |n, cx| {
-            n.state.lead_panel_hidden = false;
-            n.open_lead(&project, cx);
-        });
+        let _ = shell
+            .cx
+            .update_window(shell.window.into(), |_, window, cx| {
+                nav.update(cx, |n, cx| {
+                    n.state.lead_panel_hidden = false;
+                    n.open_lead(&project, window, cx);
+                });
+            });
         shell.wait(SETTLE, |d| {
             painted(d, "lead-dock-expand") || painted(d, "lead-dock-panel")
         });

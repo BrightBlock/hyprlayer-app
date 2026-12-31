@@ -177,7 +177,7 @@ impl Navigation {
             .map(|t| t.id);
         if let Some(id) = running {
             self.tabs(workstream).focus_tab(id);
-            self.go(Route::workstream(&project, workstream), cx);
+            self.go_page(Route::workstream(&project, workstream), cx);
             self.save();
             cx.notify();
             return Some(Launched::now(true));

@@ -485,7 +485,7 @@ PASS AgyTurns-late.InterruptSafe
 PASS AgyTurns-late.InterruptHonored
 PASS AgyTurns-late.NoEarlyTurnEnd
 PASS AgyTurns-late.OwedSettles
-FAIL AgyTurns-late.StoppedStaysStopped  # a Stop stored ahead of a waiting Relaunched row is forgotten by it: stop_note.rs, Ledger::after
+PASS AgyTurns-late.StoppedStaysStopped
 PASS AgyTurns-late.NoteOncePerCut
 PASS AgyTurns-late.GoesOn
 PASS RestartWake.TypeOK

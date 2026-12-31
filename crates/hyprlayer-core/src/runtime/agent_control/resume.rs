@@ -760,6 +760,8 @@ fn notify_not_resumed(
             session_id: None,
             terminal_id: Some(row.terminal_id.clone()),
             from_lead: false,
+            about: None,
+            asking: None,
         },
     });
 }

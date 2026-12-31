@@ -20,6 +20,7 @@ use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
 
 use crate::error::{UiError, error_note};
 use crate::navigation::Navigation;
+use crate::services::Services;
 
 const SCRIPT_FAILED: &str = "archive_script_failed";
 
@@ -33,19 +34,24 @@ struct ArchiveDialog {
 }
 
 /// What archiving does to the workstream's directory.
-fn outcome(mode: WorktreeMode) -> &'static str {
+fn outcome(mode: WorktreeMode, deletes_remote: bool) -> &'static str {
     match mode {
         WorktreeMode::Folder => {
-            "the folder is left untouched; only this workstream is archived. You can unarchive it \
-             later from the Archive view."
+            "The folder is left untouched; only this workstream is archived. You can restore it \
+             from the Archive view for 30 days."
         }
         WorktreeMode::Inplace | WorktreeMode::Attached => {
-            "the folder and branch are left untouched; only this workstream is archived. You can \
-             unarchive it later from the Archive view."
+            "The folder and branch are left untouched; only this workstream is archived. You can \
+             restore it from the Archive view for 30 days."
+        }
+        WorktreeMode::Isolated if deletes_remote => {
+            "The worktree moves to archived-contexts/ and the local branch is kept. The remote \
+             branch is deleted if its PR merged everything on it. You can restore it from \
+             the Archive view for 30 days."
         }
         WorktreeMode::Isolated | WorktreeMode::Existing => {
-            "the worktree moves to archived-contexts/ and the branch is preserved. You can \
-             unarchive it later from the Archive view."
+            "The worktree moves to archived-contexts/ and the branch is kept. You can \
+             restore it from the Archive view for 30 days."
         }
     }
 }
@@ -116,7 +122,13 @@ impl ArchiveDialog {
             WorktreeMode::Folder => String::new(),
             _ => format!(" ({})", item.branch),
         };
-        let text = format!("{}{branch} : {}", item.title, outcome(item.worktree_mode));
+        let deletes_remote = (cx.global::<Services>().app_settings(cx))
+            .is_none_or(|settings| settings.git.delete_branch_on_archive);
+        let text = format!(
+            "{}{branch}\n{}",
+            item.title,
+            outcome(item.worktree_mode, deletes_remote)
+        );
         let name = HighlightStyle {
             color: Some(t.ink),
             font_weight: Some(FontWeight::MEDIUM),

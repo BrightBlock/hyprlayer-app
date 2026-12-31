@@ -9,7 +9,7 @@ use gpui::{
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window, div,
 };
-use hyprlayer_models::{MergeLineState, Stage, TaskProgress};
+use hyprlayer_models::{MergeLineState, TaskProgress};
 use hyprlayer_ui::brand::mark;
 use hyprlayer_ui::button::icon_button;
 use hyprlayer_ui::fonts;
@@ -26,7 +26,7 @@ use serde_json::{Map, Value, json};
 use super::row::{Inputs, RowState, TableRow, Ws, agent_rows, workstream_rows};
 use super::{BoardFrame, BoardView, TableRows};
 use crate::format::{Hour, clock_time, now_ms, running_elapsed};
-use crate::state::merge_line::{entry_needs_ok, entry_needs_user, stop_label};
+use crate::state::merge_line::{entry_needs_ok, entry_needs_user};
 use crate::status_controls::ContextUse;
 
 // WHY: these are least widths in px, in the order the table shows them, and the heading and every
@@ -484,7 +484,7 @@ impl BoardView {
                         MergeLineState::Stopped { stop, .. }
                             if m.entry_idx == 0 && !entry_needs_ok(m.entry) =>
                         {
-                            stop_label(*stop, &m.line.target)
+                            stop.label(&m.line.target)
                         }
                         _ => "Needs your OK".to_string(),
                     })
@@ -553,6 +553,12 @@ impl BoardView {
         let meters = Palette::current(cx);
         let now = now_ms();
         let rows = self.table_rows(project, frame, cx);
+        if let Some(wanted) = self.wanted.take()
+            && let Some(at) = rows.iter().position(|r| r.workstream_id == wanted)
+        {
+            self.table_selected = Some(rows[at].key.clone());
+            self.table_scroll.scroll_to_item(at + 1);
+        }
         let ticking = (rows.iter()).any(|r| {
             r.agent
                 .as_ref()
@@ -574,6 +580,7 @@ impl BoardView {
             .flex_1()
             .min_w_0()
             .overflow_scroll()
+            .track_scroll(&self.table_scroll)
             .px(zpx(TABLE_PAD))
             .pt(zpx(8.0))
             .pb(zpx(6.0))
@@ -886,10 +893,7 @@ impl BoardView {
             }
             _ => {
                 let _ = nav.update(cx, |n, cx| {
-                    n.open_workstream(&workstream, cx);
-                    if let Some(session) = &session {
-                        n.select_session_tab(&workstream, session, Stage::General, cx);
-                    }
+                    n.open_agent(&workstream, session.as_deref(), cx);
                 });
             }
         }

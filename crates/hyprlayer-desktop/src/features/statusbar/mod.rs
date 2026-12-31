@@ -2,18 +2,26 @@
 //! server item. The bar says a word and a dot; versions and reasons live in its popover, and a
 //! dropped link gets a toast, never a modal (`feedback_server_status_ux`).
 
+use std::time::Duration;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, TextRun,
+    Window, div,
 };
 use hyprlayer_ui::button::{Variant, button};
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Ground, Tokens, tokens};
-use hyprlayer_ui::track::{anchor, tracked};
+use hyprlayer_ui::track::{tip, tracked};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
+
+const BRANCH_RESERVE: f32 = 120.0;
+const BRANCH_MIN_PROTECT: f32 = 44.0;
+const BREATHING_ROOM: f32 = 24.0;
+const BRANCH_COPIED_FOR: Duration = Duration::from_millis(1500);
 
 use crate::connection::Status;
 use crate::error::UiError;
@@ -24,19 +32,21 @@ mod breakdown;
 mod cluster;
 mod controls;
 mod goal_chip;
+mod server;
 
 pub use cluster::SessionControls;
 pub use goal_chip::GoalChip;
+pub use server::{ServerPopover, ServerStatus, ServerStatusProps};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tone {
+pub(super) enum Tone {
     Ok,
     Warn,
     Bad,
 }
 
 impl Tone {
-    fn color(self, t: Tokens) -> Hsla {
+    pub(super) fn color(self, t: Tokens) -> Hsla {
         match self {
             Self::Ok => t.ok,
             Self::Warn => t.warn,
@@ -88,8 +98,39 @@ impl Drops {
     }
 }
 
+pub(super) fn measure_text(
+    text: &str,
+    token: Type,
+    weight: Option<FontWeight>,
+    window: &Window,
+) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let spec = token.spec();
+    let font = gpui::Font {
+        weight: weight.unwrap_or(spec.weight),
+        ..gpui::font(spec.family)
+    };
+    let size = token.size().to_pixels(window.rem_size());
+    let run = TextRun {
+        len: text.len(),
+        font,
+        color: Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let width = window
+        .text_system()
+        .shape_line(SharedString::from(text.to_string()), size, &[run], None)
+        .width;
+    let css_px = f32::from(zpx(1.0).to_pixels(window.rem_size())).max(0.001);
+    (f32::from(width) / css_px).ceil()
+}
+
 /// "offline · 12s", then a compact age past a minute.
-fn age(secs: u64) -> String {
+pub(super) fn age(secs: u64) -> String {
     match secs {
         0..60 => format!("{secs}s"),
         60..3600 => format!("{}m", secs / 60),
@@ -131,9 +172,40 @@ impl Navigation {
         }
     }
 
+    fn copy_branch(&mut self, branch: String, cx: &mut Context<Self>) {
+        crate::effects::run(
+            crate::effects::Effect::Copy {
+                text: branch.clone(),
+            },
+            cx,
+        );
+        let timer = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(BRANCH_COPIED_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                this.branch_copied = None;
+                cx.notify();
+            });
+        });
+        self.branch_copied = Some((branch, timer));
+        cx.notify();
+    }
+
+    fn branch_copied_shown(&self, cx: &App) -> bool {
+        let Some((copied, _)) = &self.branch_copied else {
+            return false;
+        };
+        self.route
+            .item()
+            .and_then(|id| self.workstream(id, cx))
+            .filter(|w| {
+                w.item.worktree_mode != hyprlayer_models::WorktreeMode::Folder && w.git.exists
+            })
+            .is_some_and(|w| w.git.branch.as_deref().unwrap_or("detached") == copied)
+    }
+
     /// `RepoStatus`: a git workstream's branch and its uncommitted diff, as two items of the bar's
     /// row: the branch truncates down to its icon, the counts keep their width.
-    fn render_repo(&self, cx: &App) -> Vec<AnyElement> {
+    fn render_repo(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let t = tokens(cx);
         let Some(w) = (self.route.item())
             .and_then(|id| self.workstream(id, cx))
@@ -145,6 +217,12 @@ impl Navigation {
         };
         // Past the gate a missing branch is a detached HEAD (`isDetachedHead`).
         let branch = w.git.branch.clone().unwrap_or_else(|| "detached".into());
+        let copied = self
+            .branch_copied
+            .as_ref()
+            .is_some_and(|(copied, _)| copied == &branch);
+        let tip_branch = branch.clone();
+        let copy_text = branch.clone();
         let diff = self.bar_shows(Drops::Diff).then(|| {
             tracked(
                 "status-diff",
@@ -171,17 +249,29 @@ impl Navigation {
             tracked(
                 "status-branch",
                 div()
+                    .id("status-branch")
                     .relative()
-                    // The icon and its gap.
-                    .min_w(zpx(18.0))
+                    .h(zpx(24.0))
+                    .px(zpx(6.0))
+                    .min_w(zpx(30.0))
                     .flex()
                     .items_center()
                     .gap(zpx(6.0))
+                    .rounded(zpx(3.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(t.panel_2))
+                    .when(!copied, |el| el.tooltip(tip(tip_branch)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.copy_branch(copy_text.clone(), cx);
+                    }))
                     .child(
                         div()
                             .flex_none()
-                            .text_color(t.ink_dim)
-                            .child(icon(Key::Branch, Size::Xs)),
+                            .text_color(if copied { t.ok } else { t.ink_dim })
+                            .child(icon(
+                                if copied { Key::Check } else { Key::Branch },
+                                Size::Xs,
+                            )),
                     )
                     .child(div().min_w_0().truncate().text_color(t.ink_2).child(branch)),
             )
@@ -189,6 +279,98 @@ impl Navigation {
         )
         .chain(diff)
         .collect()
+    }
+
+    fn server_budget(
+        &self,
+        window: &Window,
+        practice: bool,
+        outdated: bool,
+        workstream: Option<&str>,
+        cx: &App,
+    ) -> (u32, f32, f32) {
+        let gap = 12.0;
+        let inner = (self.page_width() - 24.0).max(0.0);
+        let mut left = gap + BREATHING_ROOM;
+        let mut left_min = gap;
+        if !practice
+            && let Some(w) = (self.route.item())
+                .and_then(|id| self.workstream(id, cx))
+                .filter(|w| {
+                    w.item.worktree_mode != hyprlayer_models::WorktreeMode::Folder && w.git.exists
+                })
+        {
+            let branch = w.git.branch.as_deref().unwrap_or("detached");
+            let natural = 30.0 + measure_text(branch, Type::Meta, None, window);
+            left += natural.min(BRANCH_RESERVE) + gap;
+            left_min += natural.min(BRANCH_MIN_PROTECT) + gap;
+            if self.bar_shows(Drops::Diff) {
+                let diff_w = measure_text(
+                    &format!("+{}", compact(w.git.additions)),
+                    Type::Meta,
+                    None,
+                    window,
+                ) + 6.0
+                    + measure_text(
+                        &format!("−{}", compact(w.git.deletions)),
+                        Type::Meta,
+                        None,
+                        window,
+                    );
+                left += diff_w + gap;
+                left_min += diff_w + gap;
+            }
+        }
+        if let Some(step) = self
+            .tour
+            .as_ref()
+            .and_then(|t| t.upgrade())
+            .and_then(|t| crate::features::tour::Tour::resume_step_label(&t, cx))
+        {
+            let tour_w = 16.0
+                + 12.0
+                + 6.0
+                + measure_text("Resume tour", Type::Meta, None, window)
+                + 6.0
+                + measure_text(&step, Type::Meta, None, window);
+            left += tour_w + gap;
+            left_min += tour_w + gap;
+        }
+        if !practice {
+            let controls_w = self
+                .session_controls
+                .read(cx)
+                .reserved_width(self, window, cx);
+            left += controls_w;
+            left_min += controls_w;
+            if self.scripts_workstream(cx).is_some() {
+                left += 30.0;
+                left_min += 30.0;
+            }
+        }
+        let mut sync_chrome = 9.0;
+        if !practice {
+            sync_chrome += crate::features::session_extras::sessions::button_width(
+                self,
+                workstream,
+                cx,
+                |text| measure_text(text, Type::Meta, None, window),
+            );
+        }
+        if outdated && !practice {
+            sync_chrome += 8.0
+                + 14.0
+                + 12.0
+                + 6.0
+                + measure_text(
+                    "Update server",
+                    Type::Meta,
+                    Some(FontWeight::SEMIBOLD),
+                    window,
+                );
+        }
+        let budget = (inner - left - sync_chrome).max(0.0).floor() as u32;
+        (budget, inner, left_min + sync_chrome)
     }
 
     pub fn render_status_bar(
@@ -201,70 +383,80 @@ impl Navigation {
         let floor =
             (!practice && self.route.item().is_some() && crate::features::changes::shows(self))
                 .then(|| self.docked_aside_width());
-        let (label, tone) = self.server_label(cx);
-        let (updating, outdated) = {
+        let outdated = {
             let h = self.hosts.read(cx);
-            let outdated = !h.updating && h.link(cx).is_some_and(|l| l.outdated);
-            (h.updating, outdated)
-        };
-        let bar_button = |id: &'static str| {
-            div()
-                .id(id)
-                .relative()
-                .h(zpx(24.0))
-                .flex()
-                .items_center()
-                .rounded(zpx(3.0))
-                .cursor_pointer()
-                .text_color(t.ink_dim)
-                .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+            !h.updating && h.link(cx).is_some_and(|l| l.outdated)
         };
         let workstream = (!practice).then(|| self.scripts_workstream(cx)).flatten();
         let sessions = (!practice)
-            .then(|| crate::features::session_extras::sessions::button(workstream.as_deref(), cx))
+            .then(|| {
+                crate::features::session_extras::sessions::button(self, workstream.as_deref(), cx)
+            })
             .flatten();
-        let server_label = self.bar_shows(Drops::ServerLabel);
-        let server = tracked(
-            "status",
-            anchor(
-                "status",
-                bar_button("status")
-                    .px(zpx(6.0))
-                    .gap(zpx(6.0))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        // Disconnected, the server dialog says why and what to do.
-                        if this.connection.read(cx).client().is_none() {
-                            this.hosts.update(cx, |h, cx| h.show_dialog(cx));
-                            this.status_open = false;
-                        } else {
-                            this.status_open = !this.status_open;
-                            if this.status_open {
-                                this.hosts.update(cx, |h, cx| h.reload(cx));
-                            }
-                        }
-                        crate::features::session_extras::sessions::close(cx);
-                        cx.notify();
-                    }))
-                    .map(|el| {
-                        if updating {
-                            el.child(hyprlayer_ui::icon::spinner(Size::Xs, t.ink_dim))
-                        } else {
-                            el.child(
-                                div()
-                                    .text_color(match tone {
-                                        Tone::Ok => t.ink_dim,
-                                        Tone::Warn => t.warn,
-                                        Tone::Bad => t.bad_ink,
-                                    })
-                                    .child(icon(Key::Server, Size::Xs)),
-                            )
-                        }
-                    })
-                    .when(server_label, |el| el.child(label))
-                    .child(div().size(zpx(6.0)).rounded_full().bg(tone.color(t))),
-                cx,
-            ),
-        );
+        let mut control_props = (!practice).then(|| self.session_controls_props(cx));
+        if let Some(props) = control_props.clone() {
+            self.session_controls.update(cx, |c, _| c.sync_props(props));
+        }
+        let stats_enabled = self.toggles().server_stats;
+        let (budget, inner, min_left_for_model) = if !practice {
+            self.server_budget(window, practice, outdated, workstream.as_deref(), cx)
+        } else {
+            (0, 0.0, 0.0)
+        };
+        let server_props = ServerStatusProps {
+            show_label: self.bar_shows(Drops::ServerLabel),
+            compact: self.compact(),
+            stats_enabled,
+            status_open: self.status_open,
+            practice,
+            lost_at: self.lost_at,
+            tab_activity_rev: self.tab_activity_rev,
+            budget,
+        };
+        let server_entity = self.server_status.clone();
+        let (stats_shown, server_used_w) =
+            server_entity.update(cx, |s, cx| s.sync_and_plan(self, server_props, window, cx));
+        let protect_model =
+            !practice && (stats_shown || min_left_for_model + server_used_w + 4.0 <= inner);
+        let controls = control_props.take().map(|mut props| {
+            props.protect_model = protect_model;
+            let entity = self.session_controls.clone();
+            entity.update(cx, |c, cx| {
+                c.sync_props(props);
+                c.render_items(self, cx)
+            })
+        });
+        let server = self.server_status.clone();
+        let branch_copied_tip = (!practice && self.branch_copied_shown(cx)).then(|| {
+            hyprlayer_ui::popover::layer(
+                hyprlayer_ui::popover::Layer::Page,
+                div()
+                    .absolute()
+                    .left(zpx(12.0))
+                    .bottom(zpx(38.0))
+                    .child(tracked(
+                        "tooltip:Copied",
+                        div()
+                            .relative()
+                            .bg(t.panel)
+                            .border_1()
+                            .border_color(t.edge)
+                            .rounded(zpx(4.0))
+                            .shadow_md()
+                            .px(zpx(8.0))
+                            .py(zpx(2.0))
+                            .typed(Type::UiSm)
+                            .text_color(t.ink)
+                            .whitespace_nowrap()
+                            .child("Copied"),
+                    )),
+            )
+        });
+        let repo = if practice {
+            Vec::new()
+        } else {
+            self.render_repo(cx)
+        };
         // A pending update runs to the bar's right edge.
         let update = (outdated && !practice).then(|| {
             tracked(
@@ -291,19 +483,13 @@ impl Navigation {
                     .child("Update server"),
             )
         });
-        // Rendered flat into the status bar so only `status:model` shrinks while `effort` stays
-        // `flex_none` and cannot spill onto `scripts-button`.
-        let controls = (!practice).then(|| {
-            let props = self.session_controls_props(cx);
-            let entity = self.session_controls.clone();
-            entity.update(cx, |c, cx| {
-                c.sync_props(props);
-                c.render_items(self, cx)
-            })
+        let popover = self.status_open.then(|| {
+            let stats_shown = stats_enabled && !practice;
+            let rev = self.tab_activity_rev;
+            self.server_popover
+                .update(cx, |p, cx| p.sync(stats_shown, rev, cx));
+            self.server_popover.clone()
         });
-        let popover = self
-            .status_open
-            .then(|| self.render_server_popover(window, cx));
         tracked(
             "status-bar",
             div()
@@ -320,18 +506,14 @@ impl Navigation {
                 .typed(Type::Meta)
                 .tabular()
                 .text_color(t.ink_dim)
-                .children(if practice {
-                    Vec::new()
-                } else {
-                    self.render_repo(cx)
-                })
+                .children(repo)
                 .children(
                     self.tour
                         .as_ref()
                         .and_then(|t| t.upgrade())
                         .and_then(|t| crate::features::tour::Tour::resume_button(&t, cx)),
                 )
-                .child(div().flex_1())
+                .child(div().flex_1().when(stats_shown, |el| el.min_w(zpx(12.0))))
                 .children(controls.into_iter().flatten().flatten())
                 // The Scripts toggle trails the session controls by 4px.
                 .children(
@@ -361,64 +543,14 @@ impl Navigation {
                         .child(div().flex().items_center().children(sessions).child(server))
                         .children(update),
                 ))
-                .children(
-                    popover.map(|p| {
-                        hyprlayer_ui::popover::layer(hyprlayer_ui::popover::Layer::Page, p)
-                    }),
-                ),
+                .children(branch_copied_tip)
+                .children(popover.map(|p| {
+                    hyprlayer_ui::popover::layer(
+                        hyprlayer_ui::popover::Layer::Page,
+                        div().absolute().right(zpx(8.0)).bottom(zpx(38.0)).child(p),
+                    )
+                })),
         )
-    }
-
-    fn panel(t: Tokens) -> gpui::Div {
-        // Over the composer: a row's click must not also press what's under it.
-        div()
-            .occlude()
-            .absolute()
-            .right(zpx(8.0))
-            .bottom(zpx(32.0))
-            .w(zpx(320.0))
-            .p(zpx(10.0))
-            .rounded(zpx(5.0))
-            .border_1()
-            .border_color(t.edge)
-            .bg(t.panel)
-            .shadow_md()
-            .flex()
-            .flex_col()
-            .gap(zpx(6.0))
-            .typed(Type::Ui)
-            .text_color(t.ink)
-    }
-
-    /// `ServerMenu`, opened from the bar while connected.
-    fn render_server_popover(
-        &mut self,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = tokens(cx);
-        let worktrees = Self::worktree_count(&self.workstreams, cx);
-        let nav = cx.entity();
-        let menu = crate::features::hosts::menu::render(
-            &self.hosts,
-            worktrees,
-            move |cx| {
-                nav.update(cx, |n, cx| {
-                    n.status_open = false;
-                    n.open_settings(crate::features::settings::Section::Servers, None, cx);
-                })
-            },
-            cx,
-        );
-        tracked(
-            "status-popover",
-            Self::panel(t)
-                .w(zpx(306.0))
-                .p(zpx(6.0))
-                .bottom(zpx(38.0))
-                .child(menu),
-        )
-        .into_any_element()
     }
 
     /// The lost-link notice (`ServerDisconnectedNotice`) and the last action's toast.

@@ -307,6 +307,9 @@ impl ChangesPanel {
                     }
                 }
             }
+        } else if self.listed_changes(cx) == Some(0) {
+            keys.push(format!("empty-card:{has_docs}"));
+            items.push(ChangeRow::EmptyCard { spaced: has_docs });
         } else {
             keys.push(format!("loading:{has_docs}"));
             items.push(ChangeRow::Loading { spaced: has_docs });

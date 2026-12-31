@@ -305,6 +305,7 @@ pub fn run<V: 'static>(
                 },
                 findings: Vec::new(),
                 with_validation: false,
+                from_tab: None,
             };
             kinds::request(place, sheet(GoalRequest::Start(Box::new(start))), cx);
         }

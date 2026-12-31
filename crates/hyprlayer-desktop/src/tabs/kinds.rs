@@ -79,6 +79,7 @@ pub struct TabUpdate {
     pub picks: Option<crate::tabs::tree::Picks>,
     pub mode: Option<hyprlayer_models::Stage>,
     pub nudge_dismissed: Option<bool>,
+    pub adopted: Option<bool>,
     /// The provider session its PTY agent reported.
     pub session: Option<String>,
 }
@@ -99,6 +100,16 @@ pub enum Change {
     DropDocs(&'static str),
     /// The view's own tab holds no session any more (`resetSession`).
     Unbind,
+    Show(u32),
+    Redraft(Redraft),
+}
+
+#[derive(Clone, Debug)]
+pub struct Redraft {
+    pub tab: u32,
+    pub session: Option<String>,
+    pub was: String,
+    pub text: String,
 }
 
 #[derive(Default)]

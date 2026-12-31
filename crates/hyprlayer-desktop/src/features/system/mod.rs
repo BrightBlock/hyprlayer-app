@@ -4,7 +4,7 @@
 
 mod diagnostics;
 mod disk_access;
-mod notices;
+pub(crate) mod notices;
 mod quit;
 
 use gpui::{

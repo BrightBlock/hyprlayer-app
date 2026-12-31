@@ -30,7 +30,7 @@ use crate::connection::{Connection, Focused, Status};
 use crate::events::Topic;
 use crate::features::hosts::{Hosts, HostsLayer};
 use crate::features::onboarding::{self, Onboarding};
-use crate::features::session::drafts::Drafts;
+use crate::features::session::drafts::{Drafts, SavedDrafts};
 use crate::features::session::kept::Kept;
 use crate::features::session::live;
 use crate::features::session::model::Watch;
@@ -152,6 +152,7 @@ impl Desktop {
         };
         let setup_gate = config.setup_gate;
         let drafts = cx.new(|_| Drafts::load(&config_dir, io.clone()));
+        cx.set_global(SavedDrafts(drafts.clone()));
         let kept = cx.new(|_| Kept::load(&config_dir, io.clone()));
         let connection = cx.new(|cx| Connection::new(config, io.clone(), look.terminal, cx));
         let bootstrap = list(
@@ -212,6 +213,10 @@ impl Desktop {
             let (connection, io, bootstrap) = (connection.clone(), io.clone(), bootstrap.clone());
             cx.new(|cx| crate::state::merge_line::MergeLines::new(connection, io, bootstrap, cx))
         };
+        let host_stats = {
+            let (connection, io, visible) = (connection.clone(), io.clone(), window.is_visible());
+            cx.new(|cx| crate::host_stats::HostStatsFeed::new(connection, io, visible, cx))
+        };
         let services = crate::services::Services::new(
             connection.clone(),
             io.clone(),
@@ -222,6 +227,7 @@ impl Desktop {
             ptys.clone(),
             settings,
             merge_lines,
+            host_stats.clone(),
         );
         cx.set_global(services.clone());
         crate::features::review::register_lifecycle(services.clone(), &config_dir, &host, &io, cx);
@@ -309,12 +315,16 @@ impl Desktop {
                 let os = Mode::from_appearance(window.appearance());
                 this.apply_os_appearance(os, cx);
             }),
+            window.observe_window_visibility(move |visibility, _, cx| {
+                host_stats.update(cx, |h, cx| {
+                    h.set_window_visible(visibility.is_visible(), cx)
+                });
+            }),
             // The user coming back is the strongest signal a retry is worth making (`reconnect.ts`).
             cx.observe_window_activation(window, |this, window, cx| {
                 let active = window.is_window_active();
                 crate::notifications::set_window_active(active, cx);
                 if active {
-                    crate::notify::window_focused();
                     crate::idle::wake_caret(cx);
                 }
                 this.connection.update(cx, |c, cx| {

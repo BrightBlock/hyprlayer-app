@@ -145,6 +145,10 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
         this
     }
 
+    pub fn seed(&mut self, last: Option<T>) {
+        self.value = self.value.take().or(last.map(|value| (0, value)));
+    }
+
     /// Restricts `Notice::Runtime` invalidations to events matching `scope`; reconnects and gaps
     /// still invalidate unconditionally.
     pub fn with_scope(mut self, scope: impl Fn(&RuntimeEvent) -> bool + 'static) -> Self {
@@ -193,6 +197,11 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
     }
 
     /// The last value read, on any connection: what a page keeps showing while the link is down.
+    pub fn fresh(&self, cx: &App) -> Option<&T> {
+        self.current(cx)
+            .filter(|_| self.settled() && self.error.is_none())
+    }
+
     pub fn last(&self) -> Option<&T> {
         self.value.as_ref().map(|(_, value)| value)
     }
@@ -232,6 +241,27 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
             Read::Fresh | Read::Stale => Read::Stale,
         };
         self.start(cx);
+    }
+
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        if self.in_flight.is_none()
+            && self._retry.is_none()
+            && self.value.is_none()
+            && self.read_at.is_none()
+            && self.error.is_none()
+            && self.read == Read::Stale
+        {
+            return;
+        }
+        if let Some(handle) = self.in_flight.take() {
+            handle.abort();
+        }
+        self._retry = None;
+        self.value = None;
+        self.read_at = None;
+        self.error = None;
+        self.read = Read::Stale;
+        cx.notify();
     }
 
     /// react-query's refetch on window focus: once the window is back, a value older than

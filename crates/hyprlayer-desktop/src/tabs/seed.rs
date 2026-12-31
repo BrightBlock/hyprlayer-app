@@ -13,7 +13,7 @@ use hyprlayer_proto::WireError;
 
 use crate::features::terminal::{TERMINAL, agent_tab, attached_tab, is_agent_tab};
 use crate::format::{session_title, stage_label};
-use crate::navigation::Navigation;
+use crate::navigation::{Navigation, Route};
 use crate::tabs::tree::{SESSION, TabSpec, WsTabs};
 
 #[derive(Default)]
@@ -195,6 +195,11 @@ impl Navigation {
             self.seeds.done.insert(workstream.to_string());
             return true;
         }
+        if let Some(running) = self.listed(workstream, cx) {
+            self.seeds.done.insert(workstream.to_string());
+            self.seed(workstream, running, cx);
+            return true;
+        }
         let Some(client) = self.connection.read(cx).client() else {
             return false;
         };
@@ -223,6 +228,27 @@ impl Navigation {
         })
         .detach();
         false
+    }
+
+    fn listed(&mut self, workstream: &str, cx: &mut Context<Self>) -> Option<Running> {
+        let settings = self.app_settings(cx)?;
+        let sessions = self.sessions.read(cx);
+        let sessions = sessions.current(cx).filter(|_| sessions.settled())?.clone();
+        let shared = self.services.ptys.clone();
+        let ptys = shared.read(cx);
+        let read = ptys.value_read();
+        let ptys = (ptys.current(cx).filter(|_| ptys.settled())?.iter())
+            .filter(|p| p.workstream_id == workstream)
+            .cloned()
+            .collect();
+        // WHY: an unhooked agent publishes no change, so this list can miss one an agent spawned.
+        self.seeds.reconcile_ptys_after = Some(read);
+        shared.update(cx, |q, cx| q.invalidate(cx));
+        Some(Running {
+            settings,
+            sessions,
+            ptys,
+        })
     }
 
     fn seed(&mut self, workstream: &str, running: Running, cx: &mut Context<Self>) {
@@ -328,7 +354,7 @@ impl Navigation {
         focus: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.adopt(workstream, spec, focus) {
+        if self.adopt(workstream, spec, focus, cx) {
             self.save();
             cx.notify();
         } else if self.seeds.reading.contains(workstream) {
@@ -364,9 +390,9 @@ impl Navigation {
             })
             .collect();
         self.seeds.reconcile_sessions_after = None;
-        let adopted = specs
-            .into_iter()
-            .fold(false, |any, (ws, spec)| self.adopt(&ws, spec, false) || any);
+        let adopted = specs.into_iter().fold(false, |any, (ws, spec)| {
+            self.adopt(&ws, spec, false, cx) || any
+        });
         if adopted {
             self.save();
             cx.notify();
@@ -400,9 +426,9 @@ impl Navigation {
             .map(|p| (p.workstream_id.clone(), pty_tab(p.clone())))
             .collect();
         self.seeds.reconcile_ptys_after = None;
-        let adopted = spawned
-            .into_iter()
-            .fold(false, |any, (ws, spec)| self.adopt(&ws, spec, false) || any);
+        let adopted = spawned.into_iter().fold(false, |any, (ws, spec)| {
+            self.adopt(&ws, spec, false, cx) || any
+        });
         let titled = titles.into_iter().fold(false, |any, (ws, t, title)| {
             self.adopt_pty_title(&ws, &t, &title) || any
         });
@@ -443,7 +469,9 @@ impl Navigation {
                     .filter(|p| p.spawned_by.is_some())
                     .map(|p| (p.workstream_id.clone(), pty_tab(p)));
                 let adopted = (sessions.chain(spawned).collect::<Vec<_>>().into_iter())
-                    .fold(false, |any, (ws, spec)| this.adopt(&ws, spec, false) || any);
+                    .fold(false, |any, (ws, spec)| {
+                        this.adopt(&ws, spec, false, cx) || any
+                    });
                 let titled = (titles.into_iter()).fold(false, |any, (ws, t, title)| {
                     this.adopt_pty_title(&ws, &t, &title) || any
                 });
@@ -494,37 +522,48 @@ impl Navigation {
     }
 
     /// `openSessionTab`: focuses `session`'s tab, else opens one titled as its row is, alone in a
-    /// workstream with no tabs yet.
     pub fn open_session_tab(&mut self, session: &Session, cx: &mut Context<Self>) {
-        (self.state.tabs)
-            .entry(session.workstream_id.clone())
-            .or_insert_with(WsTabs::blank)
-            .open(session_tab(session));
-        self.save();
-        cx.notify();
+        let ws = &session.workstream_id;
+        if session.lead {
+            return self.show_lead(ws, Some(&session.id), cx);
+        }
+        (self.state.tabs.entry(ws.clone())).or_insert_with(WsTabs::blank);
+        self.open_chat(ws, session_tab(session), cx);
     }
 
-    /// `selectAgentTab` after a navigation, whose page seeds its default tab before this opens.
-    pub fn select_listed_session(&mut self, session: &Session, cx: &mut Context<Self>) {
-        self.tabs(&session.workstream_id);
+    pub fn open_session(&mut self, session: &Session, project: &str, cx: &mut Context<Self>) {
+        if !self.is_lead_workstream(&session.workstream_id, cx) {
+            self.go(Route::workstream(project, &session.workstream_id), cx);
+        }
         self.open_session_tab(session, cx);
     }
 
-    /// `select_listed_session` by id: titled as the live list's row is, else by `stage`.
-    pub fn select_session_tab(
+    pub fn open_listed_session(
         &mut self,
-        workstream: &str,
-        session: &str,
-        stage: Stage,
+        session: &Session,
+        project: &str,
         cx: &mut Context<Self>,
     ) {
+        if !self.is_lead_workstream(&session.workstream_id, cx) {
+            self.tabs(&session.workstream_id);
+        }
+        self.open_session(session, project, cx);
+    }
+
+    pub fn open_agent(&mut self, workstream: &str, session: Option<&str>, cx: &mut Context<Self>) {
+        let Some(session) = session else {
+            return self.open_workstream(workstream, cx);
+        };
         let row = (self.sessions.read(cx).last().into_iter().flatten())
             .find(|a| a.session.id == session)
-            .map(|a| a.session.clone());
-        match row {
-            Some(row) => self.select_listed_session(&row, cx),
-            None => self.select_agent_tab(workstream, session, stage_label(stage), cx),
+            .map(|a| (a.session.clone(), a.workstream.project_path.clone()));
+        if let Some((row, project)) = row {
+            return self.open_listed_session(&row, &project, cx);
         }
+        if !self.is_lead_workstream(workstream, cx) {
+            self.open_workstream(workstream, cx);
+        }
+        self.select_agent_tab(workstream, session, stage_label(Stage::General), cx);
     }
 
     /// `adoptPtyTitle`: into the agent tab bound to `terminal`, unless an action's.
@@ -543,10 +582,13 @@ impl Navigation {
 
     /// Once per desktop, as `agentTabSeen` is: a tab here, archived or closed here holds it. A
     /// workstream not yet seeded adopts it with its first tabs instead.
-    fn adopt(&mut self, workstream: &str, spec: TabSpec, focus: bool) -> bool {
+    fn adopt(&mut self, workstream: &str, spec: TabSpec, focus: bool, cx: &App) -> bool {
         let Some(id) = running(&spec).map(str::to_string) else {
             return false;
         };
+        if self.is_lead_chat(workstream, &spec, cx) {
+            return false;
+        }
         let seeded = self.seeds.done.contains(workstream);
         let Some(tabs) =
             (self.state.tabs.get_mut(workstream)).filter(|t| seeded || !untouched(Some(t)))

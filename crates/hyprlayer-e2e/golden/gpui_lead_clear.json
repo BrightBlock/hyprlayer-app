@@ -1,0 +1,133 @@
+{
+  "scenario": "gpui_lead_clear",
+  "steps": [
+    {
+      "guards": [],
+      "step": "the Lead has a running agent, a queue, a memory and a file in its scratch folder"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "childRuns": true,
+            "confirmed": true,
+            "empty": true,
+            "launches": [
+              false
+            ],
+            "listed": true,
+            "otherEmpty": true,
+            "otherShowed": true,
+            "stillDriven": true
+          },
+          "guard": "both desktops drop the old chat, its agent keeps running, and the old conversation stays listed and stopped",
+          "ok": true
+        }
+      ],
+      "step": "the chat is cleared in the dock, and its agent finishes before the next message"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "carried": {
+              "memory": true,
+              "ownsAgent": true,
+              "queue": [
+                "E2E_QUEUED"
+              ],
+              "scratch": "E2E_SCRATCH",
+              "toldAgentFinished": true
+            },
+            "heard": {
+              "launches": [
+                false
+              ],
+              "new": 1,
+              "newHasOldChat": 0,
+              "old": 0
+            }
+          },
+          "guard": "it starts a new conversation, which holds the agent, its report, the queue and the memory",
+          "ok": true
+        }
+      ],
+      "step": "the next message is typed in the panel, which stayed open with the keyboard in it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "back": true,
+            "launches": [
+              false,
+              true
+            ],
+            "same": true,
+            "shown": true,
+            "stopped": true
+          },
+          "guard": "it resumes its conversation, in the panel that shows it",
+          "ok": true
+        }
+      ],
+      "step": "the Lead is only stopped, then messaged"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "confirmed": true,
+            "got": {
+              "heldMessage": 0,
+              "launches": [
+                false
+              ],
+              "letters": 1,
+              "oldLaunches": [
+                false,
+                true
+              ]
+            }
+          },
+          "guard": "the message starts a new Lead, which reads it once and nothing of the old chat",
+          "ok": true
+        }
+      ],
+      "step": "the chat is cleared mid-turn, twice, with another project's message waiting in it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "confirmed": true,
+            "empty": true,
+            "heard": {
+              "new": 1,
+              "old": 0,
+              "resumed": 0,
+              "started": 1
+            },
+            "opened": true
+          },
+          "guard": "a new thread starts, and the old one is not resumed",
+          "ok": true
+        }
+      ],
+      "step": "a Codex Lead's chat is cleared and messaged from the ask bar"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "afterArchive": false,
+            "afterClear": true
+          },
+          "guard": "other Leads can message the project after the clear, and not once its Lead is archived",
+          "ok": true
+        }
+      ],
+      "step": "the new Codex Lead's chat is cleared, then its next Lead is archived"
+    }
+  ]
+}
