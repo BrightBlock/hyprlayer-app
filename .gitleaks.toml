@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Upstream terminal test data that looks like API keys"
+paths = ['''^vendor/libghostty-vt/''']
