@@ -990,6 +990,7 @@ fn collect_with_store_root(
             continue;
         }
         let mut agent = match std::fs::metadata(&path) {
+            Ok(meta) if !meta.is_file() => continue,
             Ok(meta) if meta.len() > MAX_AGENT_BYTES => {
                 error_agent(&path, source, "File is larger than 1 MiB.".into(), None)
             }
@@ -1055,6 +1056,69 @@ fn collect_plugin_agents(out: &mut Vec<AgentFile>, home: Option<&Path>, store_ro
     }
 }
 
+pub(crate) fn peek_frontmatter_name(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take(8192).read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines = text.lines();
+    let first = lines.next()?.trim_start_matches('\u{feff}').trim();
+    if first != "---" {
+        return None;
+    }
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed == "---" || trimmed == "..." {
+            break;
+        }
+        if let Some(rest) = line.trim_start().strip_prefix("name:") {
+            let val = rest.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn list_claude_agents(
+    worktree: Option<&Path>,
+    home: Option<&Path>,
+    store_root: Option<&Path>,
+) -> Vec<AgentFile> {
+    let mut local: Vec<AgentFile> = Vec::new();
+    for (dir, source) in roots(worktree, home) {
+        let mut found = Vec::new();
+        collect_with_store_root(&dir, source, None, store_root, &mut found);
+        for agent in found {
+            if !local.iter().any(|a| a.name == agent.name) {
+                local.push(agent);
+            }
+        }
+    }
+
+    let mut plugins = Vec::new();
+    collect_plugin_agents(&mut plugins, home, store_root);
+
+    let mut out = local;
+    let mut seen_plugins: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for mut shipped in plugins {
+        let id = claude_agent_name(&shipped);
+        if seen_plugins.insert(id) {
+            shipped.shipped_path = Some(shipped.path.clone());
+            out.push(shipped);
+        }
+    }
+    out.sort_by_key(|a| claude_agent_name(a).to_lowercase());
+    out
+}
+
 pub fn list_agents(
     worktree: Option<&Path>,
     home: Option<&Path>,
@@ -1076,7 +1140,10 @@ pub fn list_agents(
 
     let mut out: Vec<AgentFile> = Vec::new();
     for mut shipped in plugins {
-        if out.iter().any(|a| a.name == shipped.name) {
+        if out
+            .iter()
+            .any(|a| a.name == shipped.name && a.plugin == shipped.plugin)
+        {
             continue;
         }
         match owned.iter().position(|a| a.name == shipped.name) {

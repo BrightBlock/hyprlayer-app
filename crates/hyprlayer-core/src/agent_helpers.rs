@@ -7,9 +7,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::agents::{
-    self, AgentFile, MAX_AGENT_BYTES, canonical_claude_model, claude_agent_name, effective_effort,
-    effective_permission_mode, has_unimplemented_protections, list_agents, overlay_lookup_keys,
-    parse_frontmatter_json, permission_mode_rank, resolve_overlay,
+    self, AgentFile, AgentOverlay, MAX_AGENT_BYTES, canonical_claude_model, claude_agent_name,
+    effective_effort, effective_permission_mode, has_unimplemented_protections, list_claude_agents,
+    overlay_lookup_keys, parse_frontmatter_json, peek_frontmatter_name, permission_mode_rank,
+    resolve_overlay,
 };
 use crate::pipeline::PromptVars;
 use crate::runtime::agent_control::inject::{
@@ -128,7 +129,7 @@ pub fn needed_git_vars(
     library: &AgentLibrarySettings,
 ) -> NeededGitVars {
     let mut need = NeededGitVars::default();
-    for agent in list_agents(Some(worktree), Some(home), store_root) {
+    for agent in list_claude_agents(Some(worktree), Some(home), store_root) {
         if agent.parse_error.is_some() {
             continue;
         }
@@ -146,23 +147,119 @@ pub fn needed_git_vars(
     need
 }
 
+fn overlay_has_restrictions(overlay: &AgentOverlay) -> bool {
+    overlay
+        .permission_mode
+        .is_some_and(|m| m != PermissionMode::BypassPermissions)
+        || overlay.restrict_skills == Some(true)
+        || !overlay.delegates.is_empty()
+        || overlay
+            .effort
+            .as_deref()
+            .is_some_and(|e| !e.trim().is_empty())
+        || !overlay.context.is_empty()
+}
+
+fn deny_agent_name(
+    name: &str,
+    input: &HelperResolveInput<'_>,
+    denied_names: &mut HashSet<String>,
+    out: &mut ResolvedHelpers,
+) {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || input.reserved_agent_name == Some(trimmed)
+        || !denied_names.insert(trimmed.to_string())
+    {
+        return;
+    }
+    if !trimmed.contains(['(', ')', ',']) {
+        out.disallowed_tools.push(format!("Agent({trimmed})"));
+        return;
+    }
+    let mut stub = Map::new();
+    stub.insert(
+        "description".into(),
+        Value::String("Blocked by Hyprlayer.".into()),
+    );
+    stub.insert("tools".into(), json!([]));
+    stub.insert(
+        "prompt".into(),
+        Value::String("This agent is disabled by Hyprlayer.".into()),
+    );
+    let guard_policy = input.ctl.map(|_| HelperGuardPolicy {
+        helper_name: trimmed.to_string(),
+        permission_mode: None,
+        parent_mode: input.parent_mode,
+        allowed_delegates: None,
+        allowed_skills: None,
+        safe_delegates: None,
+        deny_all: true,
+    });
+    if guard_policy.is_none() {
+        out.warnings.push(format!(
+            "Blocked helper '{trimmed}' with empty tools only because the guard hook binary is unavailable."
+        ));
+    }
+    out.entries.push(ResolvedHelper {
+        name: trimmed.to_string(),
+        definition: stub,
+        guard_policy,
+    });
+}
+
 pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers {
-    let all_agents = list_agents(Some(input.worktree), Some(input.home), input.store_root);
+    let all_agents = list_claude_agents(Some(input.worktree), Some(input.home), input.store_root);
     let mut out = ResolvedHelpers::default();
     if all_agents.is_empty() {
         return out;
     }
 
+    let mut denied_names: HashSet<String> = HashSet::new();
     let valid_agents: Vec<&AgentFile> = all_agents
         .iter()
         .filter(|a| a.parse_error.is_none())
         .collect();
+
     for broken in all_agents.iter().filter(|a| a.parse_error.is_some()) {
-        out.warnings.push(format!(
-            "Skipped malformed agent file {}: {}",
-            broken.path,
-            broken.parse_error.as_deref().unwrap_or("parse error")
-        ));
+        let stem_name = claude_agent_name(broken);
+        let peeked_raw = peek_frontmatter_name(Path::new(&broken.path));
+        let mut alt_agent = broken.clone();
+        let peeked_name = peeked_raw.as_deref().map(|raw| {
+            alt_agent.name = raw.to_string();
+            claude_agent_name(&alt_agent)
+        });
+        let stem_overlay =
+            resolve_overlay(&input.library.overlays, broken, Some(input.project_root));
+        let alt_overlay = peeked_name.as_ref().map(|_| {
+            resolve_overlay(
+                &input.library.overlays,
+                &alt_agent,
+                Some(input.project_root),
+            )
+        });
+        let must_deny = |ov: &AgentOverlay| {
+            (!broken.managed && ov.is_draft())
+                || has_unimplemented_protections(ov)
+                || overlay_has_restrictions(ov)
+        };
+        if must_deny(&stem_overlay) || alt_overlay.as_ref().is_some_and(must_deny) {
+            deny_agent_name(&stem_name, input, &mut denied_names, &mut out);
+            if let Some(ref alt) = peeked_name {
+                deny_agent_name(alt, input, &mut denied_names, &mut out);
+            }
+            out.warnings.push(format!(
+                "Denied unreadable or malformed restricted agent file {}: {}",
+                broken.path,
+                broken.parse_error.as_deref().unwrap_or("parse error")
+            ));
+        } else {
+            out.warnings.push(format!(
+                "Skipped malformed agent file {}: {}",
+                broken.path,
+                broken.parse_error.as_deref().unwrap_or("parse error")
+            ));
+        }
     }
 
     let mut available_skills: Option<Vec<String>> = None;
@@ -183,37 +280,18 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
         })
         .collect();
 
-    let mut denied_names: HashSet<String> = HashSet::new();
-    let mut deny_helper = |agent: &AgentFile, eff_name: &str, out: &mut ResolvedHelpers| {
-        if denied_names.insert(eff_name.to_string()) {
-            out.disallowed_tools
-                .extend(agents::agent_deny_rules(&[eff_name.to_string()]));
-        }
-        if agent.source == "plugin"
-            && agent.modified
-            && agent.name != eff_name
-            && denied_names.insert(agent.name.clone())
-        {
-            out.disallowed_tools
-                .extend(agents::agent_deny_rules(&[agent.name.clone()]));
-        }
-    };
-
     for agent in &valid_agents {
         let eff_name = claude_agent_name(agent);
-        if input
-            .reserved_agent_name
-            .is_some_and(|reserved| reserved == eff_name || reserved == agent.name)
-        {
+        if input.reserved_agent_name == Some(eff_name.as_str()) {
             continue;
         }
         let overlay = resolve_overlay(&input.library.overlays, agent, Some(input.project_root));
         if !agent.managed && overlay.is_draft() {
-            deny_helper(agent, &eff_name, &mut out);
+            deny_agent_name(&eff_name, input, &mut denied_names, &mut out);
             continue;
         }
         if has_unimplemented_protections(&overlay) {
-            deny_helper(agent, &eff_name, &mut out);
+            deny_agent_name(&eff_name, input, &mut denied_names, &mut out);
             out.warnings.push(format!(
                 "Blocked helper '{eff_name}': rules and protections are not enforced for helpers yet."
             ));
@@ -221,6 +299,9 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
         }
 
         let Some(raw_text) = read_agent_file_safe(Path::new(&agent.path)) else {
+            if overlay_has_restrictions(&overlay) {
+                deny_agent_name(&eff_name, input, &mut denied_names, &mut out);
+            }
             out.warnings.push(format!(
                 "Skipped unreadable agent file {} while resolving helpers.",
                 agent.path
@@ -228,6 +309,9 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
             continue;
         };
         let Ok(mut def) = parse_frontmatter_json(&raw_text) else {
+            if overlay_has_restrictions(&overlay) {
+                deny_agent_name(&eff_name, input, &mut denied_names, &mut out);
+            }
             out.warnings.push(format!(
                 "Skipped agent file {} whose frontmatter could not be parsed.",
                 agent.path
@@ -467,7 +551,7 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
             || def.contains_key("maxTurns");
 
         if old_claude && uses_extended_fields {
-            deny_helper(agent, &eff_name, &mut out);
+            deny_agent_name(&eff_name, input, &mut denied_names, &mut out);
             out.warnings.push(format!(
                 "Blocked helper '{eff_name}': installed Claude version is older than {}.{}.{} and would ignore helper settings.",
                 CLAUDE_HELPER_FIELDS_MIN[0],
@@ -478,7 +562,7 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
         }
 
         if guard_policy.is_some() && input.ctl.is_none() {
-            deny_helper(agent, &eff_name, &mut out);
+            deny_agent_name(&eff_name, input, &mut denied_names, &mut out);
             out.warnings.push(format!(
                 "Blocked helper '{eff_name}': helper guard hook binary is unavailable."
             ));
