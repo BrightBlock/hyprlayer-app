@@ -96,6 +96,10 @@ Panel {
     root.close()
   }
 
+  onBinaryChanged: {
+    if (panelId > 0) Local.FeedService.setBinary(root.binary)
+  }
+
   onOpenedChanged: {
     if (opened) cursor = -1
     if (feed && panelId > 0) feed.setPanelOpen(panelId, opened)

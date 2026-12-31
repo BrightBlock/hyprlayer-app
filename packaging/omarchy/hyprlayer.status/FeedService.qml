@@ -9,6 +9,7 @@ Item {
   visible: false
 
   property string binary: "hyprlayer-desktop"
+  property string probedBinary: ""
   property bool binaryAvailable: false
   property bool binaryChecked: false
 
@@ -28,6 +29,12 @@ Item {
   property int restartAttempt: 0
 
   readonly property var backoffMs: [1000, 2000, 4000, 8000, 15000, 30000]
+
+  function setBinary(binaryPath) {
+    if (binaryPath && binary !== binaryPath) {
+      binary = binaryPath
+    }
+  }
 
   function attach(binaryPath) {
     var id = nextPanelId++
@@ -84,6 +91,7 @@ Item {
       return
     }
     if (probeProc.running) return
+    probedBinary = binary
     probeProc.running = true
   }
 
@@ -174,6 +182,7 @@ Item {
 
   onBinaryChanged: {
     stopWatcher()
+    probeProc.running = false
     binaryAvailable = false
     binaryChecked = false
     lastSnapshot = null
@@ -191,6 +200,10 @@ Item {
     command: ["/bin/sh", "-c", "command -v \"$1\" >/dev/null 2>&1 && [ -x \"$(command -v \"$1\")\" ]", "--", root.binary]
     onExited: function(exitCode) {
       if (root.destroying) return
+      if (root.probedBinary !== root.binary) {
+        root.probeBinary()
+        return
+      }
       root.binaryChecked = true
       if (exitCode === 0) {
         root.binaryAvailable = true
