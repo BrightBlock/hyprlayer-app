@@ -791,6 +791,8 @@ impl ProviderService<'_> {
             report_only: false,
             thoughts_roots: Vec::new(),
             protected_roots: Vec::new(),
+            allowed_tools: None,
+            disallowed_tools: Vec::new(),
         };
         let mut add_dirs = Vec::new();
         let launch_dir = self
@@ -880,10 +882,16 @@ impl ProviderService<'_> {
         ensure_running(self.runtime)?;
         let server = self.opencode_server().await?;
         let cwd = std::env::temp_dir().to_string_lossy().into_owned();
-        let (driver, mut rx) =
-            OpenCodeDriver::spawn(server, &cwd, Some(model.to_string()), None, None)
-                .await
-                .map_err(|detail| CoreError::Opencode { detail })?;
+        let (driver, mut rx) = OpenCodeDriver::spawn(
+            server,
+            &cwd,
+            Some(model.to_string()),
+            None,
+            None,
+            Default::default(),
+        )
+        .await
+        .map_err(|detail| CoreError::Opencode { detail })?;
 
         let turn = if system.is_empty() {
             prompt.to_string()

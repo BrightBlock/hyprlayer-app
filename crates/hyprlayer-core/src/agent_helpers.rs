@@ -7,9 +7,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::agents::{
-    self, AgentFile, MAX_AGENT_BYTES, canonical_claude_model, claude_agent_name, effective_effort,
-    effective_permission_mode, has_unimplemented_protections, list_agents, overlay_lookup_keys,
-    parse_frontmatter_json, permission_mode_rank, resolve_overlay,
+    self, AgentFile, AgentOverlay, MAX_AGENT_BYTES, canonical_claude_model, claude_agent_name,
+    effective_effort, effective_permission_mode, has_unimplemented_protections, list_claude_agents,
+    overlay_lookup_keys, parse_frontmatter_json, peek_frontmatter_name, permission_mode_rank,
+    resolve_overlay,
 };
 use crate::pipeline::PromptVars;
 use crate::runtime::agent_control::inject::{
@@ -36,15 +37,26 @@ const PROMPT_VAR_TOKENS: [&str; 5] = [
     "{{last_commit}}",
 ];
 
+fn default_parent_mode() -> PermissionMode {
+    PermissionMode::Default
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HelperGuardPolicy {
     pub helper_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionMode>,
+    #[serde(default = "default_parent_mode")]
     pub parent_mode: PermissionMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_delegates: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_skills: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safe_delegates: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deny_all: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +71,32 @@ pub struct ResolvedHelper {
     pub name: String,
     pub definition: Map<String, Value>,
     pub guard_policy: Option<HelperGuardPolicy>,
+    context_start: Option<usize>,
+}
+
+impl ResolvedHelper {
+    pub fn context_start(&self) -> Option<usize> {
+        self.context_start
+    }
+}
+
+pub(crate) fn deny_rules_for_dropped(names: &[String], context: &str) -> Vec<String> {
+    let mut rules = Vec::new();
+    let mut blocked_all_agents = false;
+    for name in names {
+        if !name.contains(['(', ')', ',']) {
+            push_unique(&mut rules, format!("Agent({name})"));
+        } else {
+            tracing::warn!(
+                "{context}: denying plain Agent tool because blocked helper '{name}' cannot be expressed in Agent(...) and its stub could not be carried"
+            );
+            blocked_all_agents = true;
+        }
+    }
+    if blocked_all_agents {
+        push_unique(&mut rules, "Agent".into());
+    }
+    rules
 }
 
 #[derive(Debug, Clone, Default)]
@@ -117,7 +155,7 @@ pub fn needed_git_vars(
     library: &AgentLibrarySettings,
 ) -> NeededGitVars {
     let mut need = NeededGitVars::default();
-    for agent in list_agents(Some(worktree), Some(home), store_root) {
+    for agent in list_claude_agents(Some(worktree), Some(home), store_root) {
         if agent.parse_error.is_some() {
             continue;
         }
@@ -135,61 +173,173 @@ pub fn needed_git_vars(
     need
 }
 
+fn overlay_has_restrictions(overlay: &AgentOverlay) -> bool {
+    overlay
+        .permission_mode
+        .is_some_and(|m| m != PermissionMode::BypassPermissions)
+        || overlay.restrict_skills == Some(true)
+        || !overlay.delegates.is_empty()
+        || overlay
+            .effort
+            .as_deref()
+            .is_some_and(|e| !e.trim().is_empty())
+        || !overlay.context.is_empty()
+}
+
+fn deny_agent_name(
+    name: &str,
+    input: &HelperResolveInput<'_>,
+    denied_names: &mut HashSet<String>,
+    out: &mut ResolvedHelpers,
+) {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || input.reserved_agent_name == Some(trimmed)
+        || !denied_names.insert(trimmed.to_string())
+    {
+        return;
+    }
+    if !trimmed.contains(['(', ')', ',']) {
+        out.disallowed_tools.push(format!("Agent({trimmed})"));
+        return;
+    }
+    let Some(_) = input.ctl else {
+        push_unique(&mut out.disallowed_tools, "Agent".into());
+        out.warnings.push(format!(
+            "Denied plain Agent tool because blocked helper '{trimmed}' cannot be expressed in Agent(...) and the guard hook binary is unavailable."
+        ));
+        return;
+    };
+    let mut stub = Map::new();
+    stub.insert(
+        "description".into(),
+        Value::String("Blocked by Hyprlayer.".into()),
+    );
+    stub.insert("tools".into(), json!([]));
+    stub.insert(
+        "prompt".into(),
+        Value::String("This agent is disabled by Hyprlayer.".into()),
+    );
+    out.entries.push(ResolvedHelper {
+        name: trimmed.to_string(),
+        definition: stub,
+        guard_policy: Some(HelperGuardPolicy {
+            helper_name: trimmed.to_string(),
+            permission_mode: None,
+            parent_mode: input.parent_mode,
+            allowed_delegates: None,
+            allowed_skills: None,
+            safe_delegates: None,
+            deny_all: true,
+        }),
+        context_start: None,
+    });
+}
+
+fn deny_helper_names(
+    agent: &AgentFile,
+    eff_name: &str,
+    input: &HelperResolveInput<'_>,
+    denied_names: &mut HashSet<String>,
+    out: &mut ResolvedHelpers,
+) {
+    deny_agent_name(eff_name, input, denied_names, out);
+    if agent.source == "plugin" && agent.modified && agent.name != eff_name {
+        deny_agent_name(&agent.name, input, denied_names, out);
+    }
+}
+
 pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers {
-    let all_agents = list_agents(Some(input.worktree), Some(input.home), input.store_root);
+    let all_agents = list_claude_agents(Some(input.worktree), Some(input.home), input.store_root);
     let mut out = ResolvedHelpers::default();
     if all_agents.is_empty() {
         return out;
     }
 
+    let mut denied_names: HashSet<String> = HashSet::new();
     let valid_agents: Vec<&AgentFile> = all_agents
         .iter()
         .filter(|a| a.parse_error.is_none())
         .collect();
+
     for broken in all_agents.iter().filter(|a| a.parse_error.is_some()) {
-        out.warnings.push(format!(
-            "Skipped malformed agent file {}: {}",
-            broken.path,
-            broken.parse_error.as_deref().unwrap_or("parse error")
-        ));
+        let stem_name = claude_agent_name(broken);
+        let peeked_raw = peek_frontmatter_name(Path::new(&broken.path));
+        let mut alt_agent = broken.clone();
+        let peeked_name = peeked_raw.as_deref().map(|raw| {
+            alt_agent.name = raw.to_string();
+            claude_agent_name(&alt_agent)
+        });
+        let stem_overlay =
+            resolve_overlay(&input.library.overlays, broken, Some(input.project_root));
+        let alt_overlay = peeked_name.as_ref().map(|_| {
+            resolve_overlay(
+                &input.library.overlays,
+                &alt_agent,
+                Some(input.project_root),
+            )
+        });
+        let must_deny = |ov: &AgentOverlay| {
+            (!broken.managed && ov.is_draft())
+                || has_unimplemented_protections(ov)
+                || overlay_has_restrictions(ov)
+        };
+        if must_deny(&stem_overlay) || alt_overlay.as_ref().is_some_and(must_deny) {
+            deny_helper_names(broken, &stem_name, input, &mut denied_names, &mut out);
+            if let Some(ref alt) = peeked_name {
+                deny_agent_name(alt, input, &mut denied_names, &mut out);
+                if broken.source == "plugin"
+                    && broken.modified
+                    && let Some(raw) = peeked_raw.as_deref()
+                    && raw != alt.as_str()
+                {
+                    deny_agent_name(raw, input, &mut denied_names, &mut out);
+                }
+            }
+            out.warnings.push(format!(
+                "Denied unreadable or malformed restricted agent file {}: {}",
+                broken.path,
+                broken.parse_error.as_deref().unwrap_or("parse error")
+            ));
+        } else {
+            out.warnings.push(format!(
+                "Skipped malformed agent file {}: {}",
+                broken.path,
+                broken.parse_error.as_deref().unwrap_or("parse error")
+            ));
+        }
     }
 
     let mut available_skills: Option<Vec<String>> = None;
     let old_claude = input
         .claude_version
         .is_some_and(|v| v < CLAUDE_HELPER_FIELDS_MIN);
-
-    let mut denied_names: HashSet<String> = HashSet::new();
-    let mut deny_helper = |agent: &AgentFile, eff_name: &str, out: &mut ResolvedHelpers| {
-        if denied_names.insert(eff_name.to_string()) {
-            out.disallowed_tools
-                .extend(agents::agent_deny_rules(&[eff_name.to_string()]));
+    let mut peer_modes: Vec<(String, Option<PermissionMode>)> = Vec::new();
+    for peer in &valid_agents {
+        let overlay = resolve_overlay(&input.library.overlays, peer, Some(input.project_root));
+        if (!peer.managed && overlay.is_draft()) || has_unimplemented_protections(&overlay) {
+            continue;
         }
-        if agent.source == "plugin"
-            && agent.modified
-            && agent.name != eff_name
-            && denied_names.insert(agent.name.clone())
-        {
-            out.disallowed_tools
-                .extend(agents::agent_deny_rules(&[agent.name.clone()]));
+        let eff_mode = effective_permission_mode(peer, &overlay);
+        let peer_eff = claude_agent_name(peer);
+        peer_modes.push((peer_eff.clone(), eff_mode));
+        if peer.source == "plugin" && peer.modified && peer.name != peer_eff {
+            peer_modes.push((peer.name.clone(), eff_mode));
         }
-    };
+    }
 
     for agent in &valid_agents {
         let eff_name = claude_agent_name(agent);
-        if input
-            .reserved_agent_name
-            .is_some_and(|reserved| reserved == eff_name || reserved == agent.name)
-        {
+        if input.reserved_agent_name == Some(eff_name.as_str()) {
             continue;
         }
         let overlay = resolve_overlay(&input.library.overlays, agent, Some(input.project_root));
         if !agent.managed && overlay.is_draft() {
-            deny_helper(agent, &eff_name, &mut out);
+            deny_helper_names(agent, &eff_name, input, &mut denied_names, &mut out);
             continue;
         }
         if has_unimplemented_protections(&overlay) {
-            deny_helper(agent, &eff_name, &mut out);
+            deny_helper_names(agent, &eff_name, input, &mut denied_names, &mut out);
             out.warnings.push(format!(
                 "Blocked helper '{eff_name}': rules and protections are not enforced for helpers yet."
             ));
@@ -197,6 +347,9 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
         }
 
         let Some(raw_text) = read_agent_file_safe(Path::new(&agent.path)) else {
+            if overlay_has_restrictions(&overlay) {
+                deny_helper_names(agent, &eff_name, input, &mut denied_names, &mut out);
+            }
             out.warnings.push(format!(
                 "Skipped unreadable agent file {} while resolving helpers.",
                 agent.path
@@ -204,6 +357,9 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
             continue;
         };
         let Ok(mut def) = parse_frontmatter_json(&raw_text) else {
+            if overlay_has_restrictions(&overlay) {
+                deny_helper_names(agent, &eff_name, input, &mut denied_names, &mut out);
+            }
             out.warnings.push(format!(
                 "Skipped agent file {} whose frontmatter could not be parsed.",
                 agent.path
@@ -244,6 +400,7 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
         }
 
         let mut needs_override = agent.source == "plugin" && agent.modified;
+        let mut has_workshop_setting = agent.source == "plugin" && agent.modified;
 
         let canonical_model = agent
             .model
@@ -255,6 +412,7 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
             Some(model) => {
                 if raw_has_model.as_deref() != Some(model.as_str()) {
                     needs_override = true;
+                    has_workshop_setting = true;
                 }
                 def.insert("model".into(), Value::String(model));
             }
@@ -265,6 +423,7 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
                     .is_some_and(|raw| !raw.is_empty() && raw != "inherit")
                 {
                     needs_override = true;
+                    has_workshop_setting = true;
                 }
                 def.remove("model");
             }
@@ -281,6 +440,7 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
             Some(effort) => {
                 if raw_has_effort.as_deref() != Some(effort.as_str()) {
                     needs_override = true;
+                    has_workshop_setting = true;
                 }
                 def.insert("effort".into(), Value::String(effort));
             }
@@ -316,8 +476,9 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
         }
 
         let mut disallowed = agent.disallowed_tools.clone();
-        if overlay.restrict_skills == Some(true) {
+        let allowed_skills = if overlay.restrict_skills == Some(true) {
             needs_override = true;
+            has_workshop_setting = true;
             if agent.skills.is_empty() {
                 push_unique(&mut disallowed, "Skill".into());
             } else {
@@ -335,10 +496,14 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
                     }
                 }
             }
-        }
+            Some(agent.skills.clone())
+        } else {
+            None
+        };
 
         let allowed_delegates = if !overlay.delegates.is_empty() {
             needs_override = true;
+            has_workshop_setting = true;
             let mut allowed = Vec::new();
             let mut other_names = Vec::new();
             for peer in &valid_agents {
@@ -353,9 +518,15 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
                 if !peer_blocked
                     && delegate_matches(peer, &peer_name, &overlay.delegates, input.project_root)
                 {
-                    push_unique(&mut allowed, peer_name);
+                    push_unique(&mut allowed, peer_name.clone());
+                    if peer.source == "plugin" && peer.modified && peer.name != peer_name {
+                        push_unique(&mut allowed, peer.name.clone());
+                    }
                 } else {
-                    push_unique(&mut other_names, peer_name);
+                    push_unique(&mut other_names, peer_name.clone());
+                    if peer.source == "plugin" && peer.modified && peer.name != peer_name {
+                        push_unique(&mut other_names, peer.name.clone());
+                    }
                 }
             }
             for rule in agents::agent_deny_rules(&other_names) {
@@ -372,64 +543,73 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
             def.remove("disallowedTools");
         }
 
+        // WHY: Setting `permissionMode` in `--agents` can loosen a stricter live parent (e.g.
+        // acceptEdits over a live default/dontAsk parent) and masks the parent's live mode in
+        // PreToolUse payloads. Omit it so Claude inherits the parent's live mode, and enforce any
+        // helper mode below Bypass through helper-guard against PreToolUse `permission_mode`.
         let eff_mode = effective_permission_mode(agent, &overlay);
-        let stricter_mode =
-            eff_mode.filter(|m| permission_mode_rank(*m) < permission_mode_rank(input.parent_mode));
-        match stricter_mode {
-            Some(mode) => {
-                needs_override = true;
-                def.insert("permissionMode".into(), Value::String(mode.as_str().into()));
-            }
-            None => {
-                let raw_mode = raw_has_permission_mode
-                    .as_deref()
-                    .map(str::trim)
-                    .and_then(PermissionMode::try_parse);
-                if let Some(raw) = raw_mode
-                    && raw != input.parent_mode
-                {
-                    needs_override = true;
-                }
-                def.remove("permissionMode");
-            }
+        let guarded_mode = eff_mode.filter(|m| *m != PermissionMode::BypassPermissions);
+        if overlay.permission_mode.is_some() {
+            has_workshop_setting = true;
         }
+        if guarded_mode.is_some()
+            || raw_has_permission_mode
+                .as_deref()
+                .is_some_and(|raw| !raw.trim().is_empty())
+        {
+            needs_override = true;
+        }
+        def.remove("permissionMode");
 
         let has_prompt_vars = PROMPT_VAR_TOKENS.iter().any(|t| agent.prompt.contains(t));
         let mut prompt = if has_prompt_vars {
             needs_override = true;
+            has_workshop_setting = true;
             expand_helper_prompt(&agent.prompt, input.prompt_vars)
         } else {
             agent.prompt.clone()
         };
-        if !overlay.context.is_empty() {
+        let context_start = if !overlay.context.is_empty() {
             let appendix = load_context_appendix(input.worktree, &overlay.context);
             if !appendix.is_empty() {
                 needs_override = true;
+                has_workshop_setting = true;
+                let start = prompt.len();
                 prompt.push_str(&appendix);
+                Some(start)
+            } else {
+                None
             }
-        }
+        } else {
+            None
+        };
         def.insert("prompt".into(), Value::String(prompt));
 
         if !needs_override {
             continue;
         }
 
-        let needs_mode_hook = matches!(
-            stricter_mode,
-            Some(
-                PermissionMode::Plan
-                    | PermissionMode::DontAsk
-                    | PermissionMode::Default
-                    | PermissionMode::AcceptEdits
-            )
-        );
+        let safe_delegates = guarded_mode.map(|mode| {
+            let max_rank = permission_mode_rank(mode);
+            let mut safe = Vec::new();
+            for (peer_name, peer_mode) in &peer_modes {
+                if peer_mode.is_some_and(|pm| permission_mode_rank(pm) <= max_rank) {
+                    push_unique(&mut safe, peer_name.clone());
+                }
+            }
+            safe
+        });
         let guard_policy =
-            (needs_mode_hook || allowed_delegates.is_some()).then(|| HelperGuardPolicy {
-                helper_name: eff_name.clone(),
-                permission_mode: needs_mode_hook.then_some(stricter_mode).flatten(),
-                parent_mode: input.parent_mode,
-                allowed_delegates,
-            });
+            (guarded_mode.is_some() || allowed_delegates.is_some() || allowed_skills.is_some())
+                .then(|| HelperGuardPolicy {
+                    helper_name: eff_name.clone(),
+                    permission_mode: guarded_mode,
+                    parent_mode: input.parent_mode,
+                    allowed_delegates,
+                    allowed_skills,
+                    safe_delegates,
+                    deny_all: false,
+                });
 
         let uses_extended_fields = guard_policy.is_some()
             || def.contains_key("effort")
@@ -442,7 +622,10 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
             || def.contains_key("maxTurns");
 
         if old_claude && uses_extended_fields {
-            deny_helper(agent, &eff_name, &mut out);
+            if !has_workshop_setting {
+                continue;
+            }
+            deny_helper_names(agent, &eff_name, input, &mut denied_names, &mut out);
             out.warnings.push(format!(
                 "Blocked helper '{eff_name}': installed Claude version is older than {}.{}.{} and would ignore helper settings.",
                 CLAUDE_HELPER_FIELDS_MIN[0],
@@ -453,7 +636,10 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
         }
 
         if guard_policy.is_some() && input.ctl.is_none() {
-            deny_helper(agent, &eff_name, &mut out);
+            if !has_workshop_setting {
+                continue;
+            }
+            deny_helper_names(agent, &eff_name, input, &mut denied_names, &mut out);
             out.warnings.push(format!(
                 "Blocked helper '{eff_name}': helper guard hook binary is unavailable."
             ));
@@ -461,10 +647,27 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
         }
 
         out.entries.push(ResolvedHelper {
-            name: eff_name,
-            definition: def,
-            guard_policy,
+            name: eff_name.clone(),
+            definition: def.clone(),
+            guard_policy: guard_policy.clone(),
+            context_start,
         });
+        if agent.source == "plugin"
+            && agent.modified
+            && agent.name != eff_name
+            && input.reserved_agent_name != Some(agent.name.as_str())
+        {
+            let bare_policy = guard_policy.map(|mut policy| {
+                policy.helper_name = agent.name.clone();
+                policy
+            });
+            out.entries.push(ResolvedHelper {
+                name: agent.name.clone(),
+                definition: def,
+                guard_policy: bare_policy,
+                context_start,
+            });
+        }
     }
 
     out
@@ -648,7 +851,7 @@ fn append_context_file(
     *total_bytes += text.len();
 }
 
-fn read_agent_file_safe(path: &Path) -> Option<String> {
+pub(crate) fn read_agent_file_safe(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() > MAX_AGENT_BYTES {
         return None;
@@ -656,7 +859,7 @@ fn read_agent_file_safe(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-fn delegate_matches(
+pub(crate) fn delegate_matches(
     peer: &AgentFile,
     peer_name: &str,
     delegates: &[String],
@@ -686,7 +889,7 @@ fn delegate_matches(
     })
 }
 
-fn push_unique(list: &mut Vec<String>, item: String) {
+pub(crate) fn push_unique(list: &mut Vec<String>, item: String) {
     if !list.iter().any(|existing| existing == &item) {
         list.push(item);
     }
@@ -716,29 +919,35 @@ pub fn helper_guard_hook_entry(
     })
 }
 
-fn helper_guard_matcher(policy: &HelperGuardPolicy) -> &'static str {
-    let mode_matcher = match policy.permission_mode {
-        None => None,
-        Some(PermissionMode::Plan | PermissionMode::DontAsk) => {
-            Some("Bash|PowerShell|Edit|Write|NotebookEdit|mcp__.*")
+fn helper_guard_matcher(policy: &HelperGuardPolicy) -> String {
+    if policy.deny_all {
+        return ".*".into();
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    if policy.allowed_delegates.is_some() || policy.permission_mode.is_some() {
+        parts.push("Agent|Task");
+    }
+    if policy.allowed_skills.is_some() {
+        parts.push("Skill");
+    }
+    match policy.permission_mode {
+        Some(
+            PermissionMode::Plan
+            | PermissionMode::DontAsk
+            | PermissionMode::Default
+            | PermissionMode::Auto,
+        ) => {
+            parts.push("Bash|PowerShell|Edit|Write|NotebookEdit|mcp__.*");
         }
-        Some(PermissionMode::Default) => {
-            if policy.parent_mode == PermissionMode::AcceptEdits {
-                Some("Edit|Write|NotebookEdit")
-            } else {
-                Some("Bash|PowerShell|Edit|Write|NotebookEdit|mcp__.*")
-            }
+        Some(PermissionMode::AcceptEdits) => {
+            parts.push("Bash|PowerShell|mcp__.*");
         }
-        Some(PermissionMode::AcceptEdits) => Some("Bash|PowerShell|mcp__.*"),
-        Some(PermissionMode::Auto | PermissionMode::BypassPermissions) => None,
-    };
-    match (policy.allowed_delegates.is_some(), mode_matcher) {
-        (true, None) => "Agent|Task",
-        (false, Some(m)) => m,
-        (true, Some("Edit|Write|NotebookEdit")) => "Agent|Task|Edit|Write|NotebookEdit",
-        (true, Some("Bash|PowerShell|mcp__.*")) => "Agent|Task|Bash|PowerShell|mcp__.*",
-        (true, Some(_)) => "Agent|Task|Bash|PowerShell|Edit|Write|NotebookEdit|mcp__.*",
-        (false, None) => "Agent|Task",
+        None | Some(PermissionMode::BypassPermissions) => {}
+    }
+    if parts.is_empty() {
+        "Agent|Task".into()
+    } else {
+        parts.join("|")
     }
 }
 
@@ -769,27 +978,201 @@ pub fn pack_inline_agents(
     max_bytes: usize,
     encoded_len: impl Fn(&str) -> usize,
 ) -> (Map<String, Value>, Vec<String>) {
+    let entries: Vec<(String, Value, Option<usize>)> = helpers
+        .iter()
+        .map(|(name, val)| (name.clone(), val.clone(), None))
+        .collect();
+    pack_inline_agents_with_context(base, &entries, max_bytes, encoded_len)
+}
+
+pub(crate) fn pack_inline_agents_with_context(
+    base: &Map<String, Value>,
+    helpers: &[(String, Value, Option<usize>)],
+    max_bytes: usize,
+    encoded_len: impl Fn(&str) -> usize,
+) -> (Map<String, Value>, Vec<String>) {
     let mut map = base.clone();
-    let mut indexed: Vec<(usize, &str, &Value, usize)> = helpers
+    let mut indexed: Vec<(usize, bool, &str, &Value, Option<usize>, usize)> = helpers
         .iter()
         .enumerate()
-        .map(|(idx, (name, val))| {
-            let approx = name.len() + val.to_string().len() + 4;
-            (idx, name.as_str(), val, approx)
+        .map(|(idx, (name, val, ctx_start))| {
+            let base_approx = prompt_without_context_size(name, val, *ctx_start);
+            let is_deny_stub = val
+                .as_object()
+                .and_then(|o| o.get("tools"))
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+                && val
+                    .as_object()
+                    .and_then(|o| o.get("description"))
+                    .and_then(Value::as_str)
+                    == Some("Blocked by Hyprlayer.");
+            (
+                idx,
+                !is_deny_stub,
+                name.as_str(),
+                val,
+                *ctx_start,
+                base_approx,
+            )
         })
         .collect();
-    indexed.sort_by_key(|&(_, name, _, approx)| (approx, name));
+    indexed.sort_by_key(|&(_, not_deny, name, _, _, approx)| (not_deny, approx, name));
 
     let mut overflowed = Vec::new();
-    for (_, name, val, _) in indexed {
-        map.insert(name.to_string(), val.clone());
+    let mut deferred_context: Vec<(&str, &Value, usize)> = Vec::new();
+
+    for (_, _, name, val, ctx_start, _) in &indexed {
+        if let Some(pos) = valid_context_start(val, *ctx_start) {
+            if insert_base_without_context(&mut map, name, val, pos, max_bytes, &encoded_len) {
+                deferred_context.push((name, val, pos));
+            } else {
+                map.remove(*name);
+                overflowed.push((*name).to_string());
+            }
+            continue;
+        }
+        map.insert((*name).to_string(), (*val).clone());
         let json_text = Value::Object(map.clone()).to_string();
         if encoded_len(&json_text) > max_bytes {
-            map.remove(name);
-            overflowed.push(name.to_string());
+            map.remove(*name);
+            overflowed.push((*name).to_string());
         }
     }
+
+    let total_deferred = deferred_context.len();
+    for (pos, (name, val, ctx_pos)) in deferred_context.into_iter().enumerate() {
+        let cur_len = encoded_len(&Value::Object(map.clone()).to_string());
+        let remaining = max_bytes.saturating_sub(cur_len);
+        let slots_left = (total_deferred - pos).max(1);
+        let entry_budget = cur_len
+            .saturating_add(remaining / slots_left)
+            .min(max_bytes);
+        map.insert(name.to_string(), val.clone());
+        let full_len = encoded_len(&Value::Object(map.clone()).to_string());
+        if full_len <= entry_budget {
+            continue;
+        }
+        let _ = shrink_context_to_fit(&mut map, name, val, ctx_pos, entry_budget, &encoded_len);
+    }
+
     (map, overflowed)
+}
+
+fn valid_context_start(val: &Value, ctx_start: Option<usize>) -> Option<usize> {
+    let start = ctx_start?;
+    let prompt = val
+        .as_object()
+        .and_then(|o| o.get("prompt"))
+        .and_then(Value::as_str)?;
+    (start < prompt.len() && prompt.is_char_boundary(start)).then_some(start)
+}
+
+fn prompt_without_context_size(name: &str, val: &Value, ctx_start: Option<usize>) -> usize {
+    let raw = name.len() + val.to_string().len() + 4;
+    let Some(ctx_pos) = valid_context_start(val, ctx_start) else {
+        return raw;
+    };
+    let prompt_len = val
+        .as_object()
+        .and_then(|o| o.get("prompt"))
+        .and_then(Value::as_str)
+        .map_or(0, str::len);
+    raw.saturating_sub(prompt_len.saturating_sub(ctx_pos))
+}
+
+fn insert_base_without_context(
+    map: &mut Map<String, Value>,
+    name: &str,
+    val: &Value,
+    ctx_pos: usize,
+    max_bytes: usize,
+    encoded_len: &impl Fn(&str) -> usize,
+) -> bool {
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    let Some(prompt) = obj.get("prompt").and_then(Value::as_str) else {
+        return false;
+    };
+    let base_prompt = &prompt[..ctx_pos];
+    let marker = "\n... (truncated)";
+    let mut with_marker = obj.clone();
+    with_marker.insert(
+        "prompt".into(),
+        Value::String(format!("{base_prompt}{marker}")),
+    );
+    map.insert(name.to_string(), Value::Object(with_marker));
+    if encoded_len(&Value::Object(map.clone()).to_string()) <= max_bytes {
+        return true;
+    }
+    let mut plain = obj.clone();
+    plain.insert("prompt".into(), Value::String(base_prompt.to_string()));
+    map.insert(name.to_string(), Value::Object(plain));
+    encoded_len(&Value::Object(map.clone()).to_string()) <= max_bytes
+}
+
+fn shrink_context_to_fit(
+    map: &mut Map<String, Value>,
+    name: &str,
+    val: &Value,
+    ctx_pos: usize,
+    max_bytes: usize,
+    encoded_len: &impl Fn(&str) -> usize,
+) -> bool {
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    let Some(prompt) = obj.get("prompt").and_then(Value::as_str) else {
+        return false;
+    };
+    let base_prompt = &prompt[..ctx_pos];
+    let ctx_tail = &prompt[ctx_pos..];
+    let marker = "\n... (truncated)";
+
+    let try_prompt = |map: &mut Map<String, Value>, candidate: String| -> bool {
+        let mut shrunk = obj.clone();
+        shrunk.insert("prompt".into(), Value::String(candidate));
+        map.insert(name.to_string(), Value::Object(shrunk));
+        let json_text = Value::Object(map.clone()).to_string();
+        encoded_len(&json_text) <= max_bytes
+    };
+
+    if !try_prompt(map, base_prompt.to_string()) {
+        return false;
+    }
+
+    let mut lo = 0usize;
+    let mut hi = ctx_tail.len();
+    let mut best = 0usize;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let mut boundary = mid;
+        while boundary > 0 && !ctx_tail.is_char_boundary(boundary) {
+            boundary -= 1;
+        }
+        let candidate = if boundary == 0 {
+            format!("{base_prompt}{marker}")
+        } else {
+            format!("{base_prompt}{}{marker}", &ctx_tail[..boundary])
+        };
+        if try_prompt(map, candidate) {
+            best = boundary;
+            lo = mid + 1;
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+
+    if best > 0 {
+        let final_prompt = format!("{base_prompt}{}{marker}", &ctx_tail[..best]);
+        let _ = try_prompt(map, final_prompt);
+    } else if !try_prompt(map, format!("{base_prompt}{marker}")) {
+        let _ = try_prompt(map, base_prompt.to_string());
+    }
+    true
 }
 
 pub fn evaluate_helper_guard(
@@ -797,6 +1180,48 @@ pub fn evaluate_helper_guard(
     tool_name: &str,
     tool_input: Option<&Value>,
 ) -> HelperGuardVerdict {
+    evaluate_helper_guard_with_mode(policy, tool_name, tool_input, None)
+}
+
+pub fn evaluate_helper_guard_with_mode(
+    policy: &HelperGuardPolicy,
+    tool_name: &str,
+    tool_input: Option<&Value>,
+    live_mode: Option<PermissionMode>,
+) -> HelperGuardVerdict {
+    if policy.deny_all {
+        return HelperGuardVerdict::Deny(format!(
+            "Helper '{}' is blocked by Hyprlayer and cannot run {}.",
+            policy.helper_name, tool_name
+        ));
+    }
+
+    if tool_name == "Skill"
+        && let Some(allowed) = &policy.allowed_skills
+    {
+        let raw_skill = tool_input
+            .and_then(|input| input.get("skill").or_else(|| input.get("name")))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        let norm_skill = raw_skill.trim_start_matches('/');
+        if norm_skill.is_empty()
+            || !allowed
+                .iter()
+                .any(|name| name == raw_skill || name.trim_start_matches('/') == norm_skill)
+        {
+            return HelperGuardVerdict::Deny(format!(
+                "Helper '{}' is not allowed to invoke skill '{}'.",
+                policy.helper_name,
+                if raw_skill.is_empty() {
+                    "(unnamed)"
+                } else {
+                    raw_skill
+                }
+            ));
+        }
+    }
+
     if matches!(tool_name, "Agent" | "Task")
         && let Some(allowed) = &policy.allowed_delegates
     {
@@ -821,6 +1246,36 @@ pub fn evaluate_helper_guard(
     let Some(helper_mode) = policy.permission_mode else {
         return HelperGuardVerdict::Allow;
     };
+    let effective_live = live_mode.unwrap_or(PermissionMode::BypassPermissions);
+    if permission_mode_rank(effective_live) <= permission_mode_rank(helper_mode) {
+        return HelperGuardVerdict::Allow;
+    }
+
+    if matches!(tool_name, "Agent" | "Task") {
+        let target = tool_input
+            .and_then(|input| input.get("subagent_type"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        let safe = policy
+            .safe_delegates
+            .as_deref()
+            .is_some_and(|list| !target.is_empty() && list.iter().any(|name| name == target));
+        if !safe {
+            return HelperGuardVerdict::Deny(format!(
+                "Helper '{}' runs in {} mode and cannot delegate to '{}'.",
+                policy.helper_name,
+                helper_mode.as_str(),
+                if target.is_empty() {
+                    "(unnamed)"
+                } else {
+                    target
+                }
+            ));
+        }
+        return HelperGuardVerdict::Allow;
+    }
+
     let is_edit = matches!(tool_name, "Write" | "Edit" | "NotebookEdit");
     let is_shell = matches!(tool_name, "Bash" | "PowerShell");
     let is_mutating_mcp = tool_name.starts_with("mcp__") && !is_read_only_hyprlayer_mcp(tool_name);
@@ -838,24 +1293,21 @@ pub fn evaluate_helper_guard(
                 policy.helper_name, tool_name
             ))
         }
-        PermissionMode::Default => {
-            let needs_ask = if policy.parent_mode == PermissionMode::AcceptEdits {
-                is_edit
-            } else {
-                is_edit || is_shell || is_mutating_mcp
-            };
-            if needs_ask {
-                HelperGuardVerdict::Ask(format!(
-                    "Helper '{}' runs in Ask each time mode and requires approval for {}.",
-                    policy.helper_name, tool_name
-                ))
-            } else {
-                HelperGuardVerdict::Allow
-            }
+        PermissionMode::Default if is_edit || is_shell || is_mutating_mcp => {
+            HelperGuardVerdict::Ask(format!(
+                "Helper '{}' runs in Ask each time mode and requires approval for {}.",
+                policy.helper_name, tool_name
+            ))
         }
         PermissionMode::AcceptEdits if is_shell || is_mutating_mcp => {
             HelperGuardVerdict::Ask(format!(
                 "Helper '{}' runs in Accept edits mode and requires approval for {}.",
+                policy.helper_name, tool_name
+            ))
+        }
+        PermissionMode::Auto if is_edit || is_shell || is_mutating_mcp => {
+            HelperGuardVerdict::Ask(format!(
+                "Helper '{}' runs in Auto mode and requires approval for {} under Bypass.",
                 policy.helper_name, tool_name
             ))
         }

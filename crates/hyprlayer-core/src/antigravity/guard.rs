@@ -23,6 +23,7 @@ pub struct AgyPosture {
     pub bypass: bool,
     pub dont_ask: bool,
     pub stage_guard: AgyStageGuard,
+    pub tool_guard: bool,
 }
 
 impl AgyPosture {
@@ -33,36 +34,42 @@ impl AgyPosture {
                 bypass: false,
                 dont_ask: false,
                 stage_guard: AgyStageGuard::None,
+                tool_guard: false,
             },
             PermissionMode::AcceptEdits => Self {
                 acp_mode: "accept-edits",
                 bypass: false,
                 dont_ask: false,
                 stage_guard: AgyStageGuard::None,
+                tool_guard: false,
             },
             PermissionMode::Auto => Self {
                 acp_mode: "auto",
                 bypass: false,
                 dont_ask: false,
                 stage_guard: AgyStageGuard::None,
+                tool_guard: false,
             },
             PermissionMode::Plan => Self {
                 acp_mode: "plan",
                 bypass: false,
                 dont_ask: false,
                 stage_guard: AgyStageGuard::None,
+                tool_guard: false,
             },
             PermissionMode::DontAsk => Self {
                 acp_mode: "default",
                 bypass: false,
                 dont_ask: true,
                 stage_guard: AgyStageGuard::None,
+                tool_guard: false,
             },
             PermissionMode::BypassPermissions => Self {
                 acp_mode: "auto",
                 bypass: true,
                 dont_ask: false,
                 stage_guard: AgyStageGuard::None,
+                tool_guard: false,
             },
         }
     }
@@ -78,6 +85,7 @@ impl AgyPosture {
                 bypass: mode == PermissionMode::BypassPermissions,
                 dont_ask: mode == PermissionMode::DontAsk,
                 stage_guard: AgyStageGuard::Validate,
+                tool_guard: false,
             },
             Stage::Commit => Self {
                 acp_mode: match mode {
@@ -90,14 +98,20 @@ impl AgyPosture {
                 bypass: mode == PermissionMode::BypassPermissions,
                 dont_ask: mode == PermissionMode::DontAsk,
                 stage_guard: AgyStageGuard::Commit,
+                tool_guard: false,
             },
             _ => Self::from_permission_mode(mode),
         }
     }
 
+    pub fn with_tool_guard(mut self, guarded: bool) -> Self {
+        self.tool_guard = guarded;
+        self
+    }
+
     // WHY: agy lets a call through when its hook fails, so a guarded stage's asks must reach the driver.
     pub fn skips_permissions(&self) -> bool {
-        self.bypass && self.stage_guard == AgyStageGuard::None
+        self.bypass && self.stage_guard == AgyStageGuard::None && !self.tool_guard
     }
 
     pub fn answers_asks(&self) -> bool {
@@ -105,7 +119,7 @@ impl AgyPosture {
     }
 
     pub fn needs_hook(&self) -> bool {
-        self.stage_guard != AgyStageGuard::None || self.dont_ask
+        self.stage_guard != AgyStageGuard::None || self.dont_ask || self.tool_guard
     }
 
     pub fn needs_relaunch(self, next: Self) -> bool {
@@ -113,6 +127,7 @@ impl AgyPosture {
             || self.needs_hook() != next.needs_hook()
             || self.stage_guard != next.stage_guard
             || self.dont_ask != next.dont_ask
+            || self.tool_guard != next.tool_guard
     }
 }
 
@@ -125,6 +140,16 @@ pub struct AgyGuardPolicy {
     pub thoughts_roots: Vec<PathBuf>,
     #[serde(default)]
     pub protected_roots: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_tools: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disallowed_tools: Vec<String>,
+}
+
+impl AgyGuardPolicy {
+    pub fn has_tool_restrictions(&self) -> bool {
+        self.allowed_tools.is_some() || !self.disallowed_tools.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,7 +277,58 @@ pub fn evaluate_non_shell_tool(
             "dontAsk mode delegates permission evaluation to the driver".into(),
         );
     }
+    if let Some(reason) = agent_tool_denied(policy, tool_name) {
+        return GuardVerdict::Deny(reason);
+    }
     GuardVerdict::Allow
+}
+
+pub fn agent_tool_denied(policy: &AgyGuardPolicy, tool_name: &str) -> Option<String> {
+    if !policy.has_tool_restrictions() {
+        return None;
+    }
+    let category = agy_tool_category(tool_name);
+    let matches_entry = |entry: &str| {
+        entry == tool_name
+            || category.is_some_and(|cat| {
+                entry == cat
+                    || (cat == "Bash" && entry == "PowerShell")
+                    || (cat == "Agent" && entry == "Task")
+            })
+    };
+    if policy.disallowed_tools.iter().any(|d| matches_entry(d)) {
+        return Some(format!(
+            "Tool {tool_name} is disallowed by this agent's settings"
+        ));
+    }
+    if let Some(allowed) = &policy.allowed_tools {
+        if allowed.is_empty() {
+            return Some(format!(
+                "Tool {tool_name} is disabled by this agent's settings"
+            ));
+        }
+        if category.is_some() && !allowed.iter().any(|a| matches_entry(a)) {
+            return Some(format!(
+                "Tool {tool_name} is not in this agent's allowed tools"
+            ));
+        }
+    }
+    None
+}
+
+fn agy_tool_category(tool_name: &str) -> Option<&'static str> {
+    match tool_name {
+        "read_file" | "view_file" | "view_file_outline" | "view_code_item" | "list_dir"
+        | "find_by_name" | "grep_search" | "glob" => Some("Read"),
+        "write_file" | "write_to_file" => Some("Write"),
+        "edit_file" | "replace_file_content" | "multi_replace_file_content" => Some("Edit"),
+        "notebook_edit" | "edit_notebook" => Some("NotebookEdit"),
+        "run_command" | "manage_task" | "send_command_input" => Some("Bash"),
+        "read_url_content" => Some("WebFetch"),
+        "search_web" => Some("WebSearch"),
+        "invoke_subagent" => Some("Agent"),
+        _ => None,
+    }
 }
 
 pub fn evaluate_permission_ask(
@@ -264,6 +340,9 @@ pub fn evaluate_permission_ask(
 ) -> AskAction {
     if is_hyprlayer_read_mcp(tool_name, args) {
         return AskAction::AutoAllow;
+    }
+    if let Some(reason) = agent_tool_denied(policy, tool_name) {
+        return AskAction::AutoDeny(reason);
     }
     if tool_name != "run_command"
         && let GuardVerdict::Deny(reason) = evaluate_non_shell_tool(policy, tool_name, args, cwd)
@@ -321,6 +400,9 @@ pub fn command_line(args: Option<&Value>) -> Option<&str> {
 }
 
 pub fn denied_command(policy: &AgyGuardPolicy, program: &str, args: &[&str]) -> Option<String> {
+    if let Some(reason) = agent_tool_denied(policy, "run_command") {
+        return Some(reason);
+    }
     let base = command_base_name(program);
     match policy.stage_guard {
         AgyStageGuard::Validate => match base.as_str() {

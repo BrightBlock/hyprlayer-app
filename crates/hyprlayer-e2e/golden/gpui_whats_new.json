@@ -221,6 +221,35 @@
         }
       ],
       "step": "a user upgrading from a 0.9.x install sees the release notes card on first launch"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "freshQuiet": true,
+            "openedCritters": true,
+            "quietAfterSeen": true,
+            "quietCases": [
+              [
+                "classic",
+                true
+              ],
+              [
+                "sci-fi",
+                true
+              ],
+              [
+                "dark-theme",
+                true
+              ]
+            ],
+            "shown": true
+          },
+          "guard": "new installs, explicit Classic/Sci-fi, and other themes stay quiet; upgraded Volt Match theme shows once and Change look opens Critters settings",
+          "ok": true
+        }
+      ],
+      "step": "the rings notice shows once on upgrade in Volt Match theme, never on fresh installs or explicit/other styles"
     }
   ]
 }

@@ -1202,10 +1202,9 @@ impl CoreError {
             CoreError::ChatAgentDraft { .. } => {
                 Some("Publish the agent in Workshop first, or start without it.".into())
             }
-            CoreError::ChatAgentProtectionsUnsupported { .. } => Some(
-                "Clear its rules, network and worktree limits in Workshop, or wait for the next update."
-                    .into(),
-            ),
+            CoreError::ChatAgentProtectionsUnsupported { .. } => {
+                Some("Clear its rules, network and worktree limits in Workshop.".into())
+            }
             CoreError::ChatAgentBypassOutsideWorktree { .. } => Some(
                 "Start this chat in a git worktree, or pick a permission mode for this chat.".into(),
             ),

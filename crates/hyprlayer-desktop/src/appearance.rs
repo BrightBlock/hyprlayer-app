@@ -120,16 +120,18 @@ pub enum CritterChoice {
     MatchTheme,
     Classic,
     SciFi,
+    Ring,
 }
 
 impl CritterChoice {
-    pub const ALL: [Self; 3] = [Self::MatchTheme, Self::Classic, Self::SciFi];
+    pub const ALL: [Self; 4] = [Self::MatchTheme, Self::Classic, Self::SciFi, Self::Ring];
 
     pub fn id(self) -> &'static str {
         match self {
             Self::MatchTheme => "match-theme",
             Self::Classic => "classic",
             Self::SciFi => "sci-fi",
+            Self::Ring => "ring",
         }
     }
 
@@ -138,6 +140,7 @@ impl CritterChoice {
             Self::MatchTheme => "Match theme",
             Self::Classic => "Classic",
             Self::SciFi => "Sci-fi",
+            Self::Ring => "Ring",
         }
     }
 }
@@ -146,10 +149,15 @@ fn is_match_theme(choice: &CritterChoice) -> bool {
     *choice == CritterChoice::MatchTheme
 }
 
-pub fn critter_set(choice: CritterChoice, _resolved_theme: &str) -> critter::Set {
+pub fn critter_set(choice: CritterChoice, resolved_theme: &str) -> critter::Set {
     match choice {
-        CritterChoice::MatchTheme | CritterChoice::Classic => critter::Set::Classic,
+        CritterChoice::MatchTheme => match resolved_theme {
+            "volt" => critter::Set::Ring,
+            _ => critter::Set::Classic,
+        },
+        CritterChoice::Classic => critter::Set::Classic,
         CritterChoice::SciFi => critter::Set::SciFi,
+        CritterChoice::Ring => critter::Set::Ring,
     }
 }
 

@@ -949,8 +949,7 @@ impl Render for Desktop {
             (appearance.rem_size(), appearance.zoom_factor())
         };
         window.set_rem_size(rem_size);
-        let keep_scifi = self.look(cx).critters == hyprlayer_ui::critter::Set::SciFi;
-        hyprlayer_ui::critter::sync_cache(keep_scifi, window, cx);
+        hyprlayer_ui::critter::sync_cache(self.look(cx).critters, window, cx);
         // Only macOS lets a window move the platform's buttons.
         #[cfg(target_os = "macos")]
         {
@@ -984,7 +983,7 @@ impl Render for Desktop {
         let blocked = matches!(self.connection.read(cx).status(), Status::Blocked { .. });
         // Setup replaces the shell: none of its commands, and no tour, while it shows.
         let shell = !blocked && matches!(self.setup, Setup::Hidden);
-        let tour_active = shell && self.tour.read(cx).active_step();
+        let tour_active = shell && self.tour.read(cx).active_step(cx);
         Anchors::begin(cx, tour_active);
         let tour = shell.then(|| {
             let over_dialog = self.tour.read(cx).over_dialog();
@@ -1005,7 +1004,7 @@ impl Render for Desktop {
         root(t)
             .when(shell, |el| {
                 el.capture_action(cx.listener(|this, _: &Dismiss, _, cx| {
-                    if this.tour.read(cx).active_step() {
+                    if this.tour.read(cx).active_step(cx) {
                         let board = this.navigation.read(cx).board.clone();
                         if board.read(cx).is_dragging() {
                             board.update(cx, |b, cx| b.cancel_drag(cx));

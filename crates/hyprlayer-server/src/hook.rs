@@ -1098,8 +1098,9 @@ fn emit_stage_guard_verdict(verdict: &GuardVerdict) -> i32 {
 
 pub fn run_helper_guard(policy_path: &Path) -> i32 {
     use hyprlayer_core::agent_helpers::{
-        HelperGuardPolicy, HelperGuardVerdict, evaluate_helper_guard,
+        HelperGuardPolicy, HelperGuardVerdict, evaluate_helper_guard_with_mode,
     };
+    use hyprlayer_models::PermissionMode;
 
     let policy: HelperGuardPolicy = match std::fs::read_to_string(policy_path)
         .ok()
@@ -1129,7 +1130,13 @@ pub fn run_helper_guard(policy_path: &Path) -> i32 {
             "Helper guard payload is missing tool_name".into(),
         ));
     };
-    let verdict = evaluate_helper_guard(&policy, tool_name, payload.get("tool_input"));
+    let live_mode = payload
+        .get("permission_mode")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .and_then(PermissionMode::try_parse);
+    let verdict =
+        evaluate_helper_guard_with_mode(&policy, tool_name, payload.get("tool_input"), live_mode);
     emit_helper_guard_verdict(&verdict)
 }
 
@@ -1153,6 +1160,11 @@ fn emit_helper_guard_verdict(verdict: &hyprlayer_core::agent_helpers::HelperGuar
 }
 
 fn stage_guard_command(policy: &AgyGuardPolicy, command: &str) -> GuardVerdict {
+    if let Some(reason) =
+        hyprlayer_core::antigravity::guard::agent_tool_denied(policy, "run_command")
+    {
+        return GuardVerdict::Deny(reason);
+    }
     if policy.stage_guard != AgyStageGuard::None {
         if let Some(reason) = denied_shell(policy, command) {
             return GuardVerdict::Deny(reason);

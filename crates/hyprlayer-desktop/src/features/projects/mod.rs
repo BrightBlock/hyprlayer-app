@@ -788,6 +788,16 @@ impl Sidebar {
                     self.list.state.splice(range, count);
                     self.list.keys = keys;
                 }
+                let first_ring_ix = (self.props.critter_set == critter::Set::Ring)
+                    .then(|| {
+                        rows.iter().position(|row| match row {
+                            PanelRow::Workstream { ws_idx, .. } => all
+                                .get(*ws_idx)
+                                .is_some_and(|w| !self.props.archiving.contains(&w.item.id)),
+                            _ => false,
+                        })
+                    })
+                    .flatten();
                 let rows = Rc::new(rows);
                 let project = Rc::new(project);
                 let all = Rc::new(all);
@@ -796,11 +806,12 @@ impl Sidebar {
                     let Some(row) = rows.get(ix) else {
                         return div().into_any_element();
                     };
+                    let ring_anchor = first_ring_ix == Some(ix);
                     sidebar_entity.update(cx, |this, cx| {
                         div()
                             .w_full()
                             .pb(zpx(row::GAP))
-                            .child(this.render_panel_row(row, &project, &all, cx))
+                            .child(this.render_panel_row(row, &project, &all, ring_anchor, cx))
                             .into_any_element()
                     })
                 })
@@ -1089,6 +1100,7 @@ impl Sidebar {
         row: &PanelRow,
         project: &ProjectView,
         all: &[WorkstreamView],
+        ring_anchor: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match *row {
@@ -1101,7 +1113,7 @@ impl Sidebar {
                 children,
                 needy,
             } => match all.get(ws_idx) {
-                Some(w) => self.render_workstream_row(depth, w, children, needy, cx),
+                Some(w) => self.render_workstream_row(depth, w, children, needy, ring_anchor, cx),
                 None => div().into_any_element(),
             },
         }
@@ -1163,6 +1175,7 @@ impl Sidebar {
         w: &WorkstreamView,
         children: usize,
         needy: usize,
+        ring_anchor: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
@@ -1222,8 +1235,12 @@ impl Sidebar {
             .get(&id)
             .copied()
             .map_or(seed, usize::from);
-        let hue = t.critters.pick(slot);
-        self.rendered_hues.insert(id.clone(), rgb_hex(hue));
+        let slot_hue = t.critters.pick(slot);
+        self.rendered_hues.insert(id.clone(), rgb_hex(slot_hue));
+        let hue = match self.props.critter_set {
+            critter::Set::Ring => crate::format::stage_color(w.item.stage, &t),
+            critter::Set::Classic | critter::Set::SciFi => slot_hue,
+        };
         let role = row::role_of(w.item.stage);
         let own = self.status_for(&w.item.project_path, &id, cx);
         let asks = |s: &row::Status| s.badge == SidebarBadge::NeedsYou;
@@ -1287,25 +1304,28 @@ impl Sidebar {
             text: branch_line(w),
         };
         let lines = row::lines(&id, w.item.title.clone(), marks, status, place, t);
-        let el = tracked(
-            key.clone(),
-            row::row(
-                SharedString::from(key.clone()),
-                hue,
-                active,
-                self.props.critter_set,
-                figure,
-                lines,
-                t,
-            )
-            .when(archiving, |el| el.opacity(0.5))
-            .on_click({
-                let (nav, id) = (nav.clone(), id.clone());
-                move |_, _, cx| {
-                    let _ = nav.update(cx, |this, cx| this.open_workstream(&id, cx));
-                }
-            }),
-        );
+        let row_el = row::row(
+            SharedString::from(key.clone()),
+            hue,
+            active,
+            self.props.critter_set,
+            figure,
+            lines,
+            t,
+        )
+        .when(archiving, |el| el.opacity(0.5))
+        .on_click({
+            let (nav, id) = (nav.clone(), id.clone());
+            move |_, _, cx| {
+                let _ = nav.update(cx, |this, cx| this.open_workstream(&id, cx));
+            }
+        });
+        let row_el = if ring_anchor {
+            anchor("sidebar.ring", row_el, cx)
+        } else {
+            row_el
+        };
+        let el = tracked(key.clone(), row_el);
         let el: AnyElement = if practice {
             el.into_any_element()
         } else {

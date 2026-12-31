@@ -301,6 +301,8 @@ impl Stub {
                 let session = json!({
                     "model": model.map(|m| json!({ "id": m, "providerID": provider })),
                     "directory": request.body.pointer("/location/directory"),
+                    "createBody": request.body,
+                    "agentPrompts": [],
                     "prompts": [], "messages": [], "inbox": [], "seq": 0,
                 });
                 replace(&self.file(&id), &session);
@@ -433,11 +435,22 @@ impl Stub {
             }
             ("POST", ["session", id, "synthetic"]) if request.body["resume"] == false => {
                 let note = request.body["id"].as_str().map(str::to_string);
-                self.park(
-                    id,
-                    note.unwrap_or_else(|| format!("msg_stub{}", self.next())),
-                    request.body["text"].as_str().unwrap_or_default(),
-                );
+                let item_id = note.unwrap_or_else(|| format!("msg_stub{}", self.next()));
+                let text = request.body["text"].as_str().unwrap_or_default();
+                if request.body["description"].as_str() == Some("agent") {
+                    let _ = self.edit(id, |session| {
+                        list(session, "messages").push(json!({
+                            "id": item_id,
+                            "type": "synthetic",
+                            "description": "agent",
+                            "text": text,
+                            "time": { "created": now() },
+                        }));
+                        list(session, "agentPrompts").push(json!(text));
+                    });
+                } else {
+                    self.park(id, item_id, text);
+                }
                 respond(stream, 200, &json!({ "data": {} }))
             }
             ("POST", ["session", id, "compact"]) => {

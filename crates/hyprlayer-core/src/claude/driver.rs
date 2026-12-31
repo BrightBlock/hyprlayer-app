@@ -39,6 +39,9 @@ pub struct SpawnConfig {
     pub permission_mode: PermissionMode,
     pub allowed_tools: Vec<String>,
     pub disallowed_tools: Vec<String>,
+    pub tools: Option<Vec<String>>,
+    pub chat_hooks: Option<Value>,
+    pub chat_guard_policy: Option<crate::agent_helpers::HelperGuardPolicy>,
     pub add_dirs: Vec<PathBuf>,
     pub resume: Option<String>,
     pub resume_at: Option<String>,
@@ -450,8 +453,8 @@ fn build_agents_arg(
     disallowed_tools: &mut Vec<String>,
 ) -> Result<Option<std::ffi::OsString>> {
     use crate::agent_helpers::{
-        attach_guard_hook, helper_guard_hook_entry, inline_agents_limit, is_windows_batch_command,
-        pack_inline_agents,
+        attach_guard_hook, deny_rules_for_dropped, helper_guard_hook_entry, inline_agents_limit,
+        is_windows_batch_command, pack_inline_agents_with_context,
     };
 
     if config.agent.is_none() && config.helper_agents.is_empty() {
@@ -474,7 +477,8 @@ fn build_agents_arg(
         base.insert(agent.name.to_string(), def);
     }
 
-    let mut prepared: Vec<(String, Value)> = Vec::new();
+    let log_ctx = format!("session {}", config.session_id);
+    let mut prepared: Vec<(String, Value, Option<usize>)> = Vec::new();
     for (idx, helper) in config.helper_agents.iter().enumerate() {
         if reserved == Some(helper.name.as_str()) {
             continue;
@@ -482,23 +486,45 @@ fn build_agents_arg(
         let mut def = helper.definition.clone();
         if let Some(policy) = &helper.guard_policy {
             let Some(ctl) = config.helper_ctl.as_deref() else {
-                disallowed_tools.extend(crate::agents::agent_deny_rules(std::slice::from_ref(
-                    &helper.name,
-                )));
+                disallowed_tools.extend(deny_rules_for_dropped(
+                    std::slice::from_ref(&helper.name),
+                    &log_ctx,
+                ));
                 continue;
             };
             let policy_json = serde_json::to_string(policy).unwrap_or_default();
-            let policy_path = launch_file(dir, &format!("helper-guard-{idx}.json"), &policy_json)?;
+            let policy_path = match launch_file(
+                dir,
+                &format!("helper-guard-{idx}.json"),
+                &policy_json,
+            ) {
+                Ok(path) => path,
+                Err(e) => {
+                    tracing::warn!(
+                        "{log_ctx}: denied helper '{}' because its guard policy could not be written: {e}",
+                        helper.name
+                    );
+                    disallowed_tools.extend(deny_rules_for_dropped(
+                        std::slice::from_ref(&helper.name),
+                        &log_ctx,
+                    ));
+                    continue;
+                }
+            };
             let hook_entry = helper_guard_hook_entry(ctl, &policy_path, policy);
             attach_guard_hook(&mut def, hook_entry);
         }
-        prepared.push((helper.name.clone(), Value::Object(def)));
+        prepared.push((
+            helper.name.clone(),
+            Value::Object(def),
+            helper.context_start(),
+        ));
     }
 
     match config.claude_version.filter(|v| *v < AGENTS_FILE_MIN) {
         None => {
             let mut map = serde_json::Map::new();
-            for (name, val) in prepared {
+            for (name, val, _) in prepared {
                 map.insert(name, val);
             }
             for (name, val) in base {
@@ -522,29 +548,27 @@ fn build_agents_arg(
             }
             if cfg!(windows) && is_windows_batch_command(&config.claude_bin) && !prepared.is_empty()
             {
-                let dropped: Vec<String> = prepared.into_iter().map(|(name, _)| name).collect();
+                let dropped: Vec<String> = prepared.into_iter().map(|(name, _, _)| name).collect();
                 tracing::warn!(
-                    "session {}: denied {} helper(s) because a Windows batch claude shim cannot carry inline --agents JSON safely: {}",
-                    config.session_id,
+                    "{log_ctx}: denied {} helper(s) because a Windows batch claude shim cannot carry inline --agents JSON safely: {}",
                     dropped.len(),
                     dropped.join(", ")
                 );
-                disallowed_tools.extend(crate::agents::agent_deny_rules(&dropped));
+                disallowed_tools.extend(deny_rules_for_dropped(&dropped, &log_ctx));
                 if base.is_empty() {
                     return Ok(None);
                 }
                 return Ok(Some(base_json.into()));
             }
             let (packed, overflowed) =
-                pack_inline_agents(&base, &prepared, inline_agents_limit(), str::len);
+                pack_inline_agents_with_context(&base, &prepared, inline_agents_limit(), str::len);
             if !overflowed.is_empty() {
                 tracing::warn!(
-                    "session {}: denied {} helper(s) that exceeded inline --agents limit: {}",
-                    config.session_id,
+                    "{log_ctx}: denied {} helper(s) that exceeded inline --agents limit: {}",
                     overflowed.len(),
                     overflowed.join(", ")
                 );
-                disallowed_tools.extend(crate::agents::agent_deny_rules(&overflowed));
+                disallowed_tools.extend(deny_rules_for_dropped(&overflowed, &log_ctx));
             }
             if packed.is_empty() {
                 Ok(None)
@@ -553,6 +577,35 @@ fn build_agents_arg(
             }
         }
     }
+}
+
+fn build_chat_settings(
+    config: &SpawnConfig,
+    dir: &Path,
+    ultracode: bool,
+) -> Result<Option<PathBuf>> {
+    use crate::agent_helpers::{attach_guard_hook, helper_guard_hook_entry};
+
+    let has_guard = config.chat_guard_policy.is_some() && config.helper_ctl.is_some();
+    if config.chat_hooks.is_none() && !has_guard {
+        return Ok(None);
+    }
+    let mut settings = serde_json::Map::new();
+    if ultracode {
+        settings.insert("ultracode".into(), Value::Bool(true));
+        settings.insert("enableWorkflows".into(), Value::Bool(true));
+    }
+    if let Some(hooks) = &config.chat_hooks {
+        settings.insert("hooks".into(), hooks.clone());
+    }
+    if let (Some(policy), Some(ctl)) = (&config.chat_guard_policy, config.helper_ctl.as_deref()) {
+        let policy_json = serde_json::to_string(policy).unwrap_or_default();
+        let policy_path = launch_file(dir, "chat-guard.json", &policy_json)?;
+        let hook_entry = helper_guard_hook_entry(ctl, &policy_path, policy);
+        attach_guard_hook(&mut settings, hook_entry);
+    }
+    let text = Value::Object(settings).to_string();
+    Ok(Some(launch_file(dir, "settings.json", &text)?))
 }
 
 fn remove_launch_dir(dir: &Path) {
@@ -679,6 +732,9 @@ impl ClaudeDriver {
         }
         let mut disallowed_tools = config.disallowed_tools.clone();
         let agents_arg = build_agents_arg(&config, dir, &mut disallowed_tools)?;
+        if let Some(tools) = &config.tools {
+            cmd.args(["--tools", &tools.join(",")]);
+        }
         if !config.allowed_tools.is_empty() {
             cmd.args(["--allowedTools", &config.allowed_tools.join(" ")]);
         }
@@ -701,13 +757,20 @@ impl ClaudeDriver {
         if let Some(model) = &config.model {
             cmd.args(["--model", model]);
         }
+        let ultracode = config.effort.as_deref() == Some("ultracode");
+        let merged_settings = build_chat_settings(&config, dir, ultracode)?;
         if let Some(effort) = &config.effort {
-            if effort == "ultracode" {
-                cmd.args(["--effort", "xhigh"])
-                    .args(["--settings", r#"{"ultracode":true,"enableWorkflows":true}"#]);
+            if ultracode {
+                cmd.args(["--effort", "xhigh"]);
+                if merged_settings.is_none() {
+                    cmd.args(["--settings", r#"{"ultracode":true,"enableWorkflows":true}"#]);
+                }
             } else {
                 cmd.args(["--effort", effort]);
             }
+        }
+        if let Some(settings_path) = merged_settings {
+            cmd.arg("--settings").arg(settings_path);
         }
         if config.chrome {
             cmd.arg("--chrome");

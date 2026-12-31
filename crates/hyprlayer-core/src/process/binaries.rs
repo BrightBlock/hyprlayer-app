@@ -798,7 +798,7 @@ async fn capture_login_shell_path(shell: Option<&std::ffi::OsStr>) -> Option<OsS
         .map(OsString::from)
 }
 
-async fn probe_version(path: &PathBuf) -> Option<String> {
+pub(crate) async fn probe_version(path: &Path) -> Option<String> {
     let output = Exec::new(path)
         .arg("--version")
         .timeout(Duration::from_secs(5))

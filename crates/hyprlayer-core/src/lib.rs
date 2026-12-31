@@ -36,6 +36,7 @@ pub mod agents;
 pub mod antigravity;
 pub mod branch_prefix;
 pub mod capability;
+pub mod chat_agent;
 pub mod claude;
 pub mod codex;
 pub mod config;
