@@ -334,7 +334,8 @@ pub fn spawn(ctx: PrWatcherContext) -> TrackedTask {
             archiver.schedule_pending(&rt).await;
         }
         loop {
-            if !ctx.focused.load(Ordering::Relaxed) {
+            let focused = ctx.focused.load(Ordering::Relaxed);
+            if !focused && !archiver.enabled() {
                 let wait = archiver
                     .next_wake()
                     .map(|at| at.saturating_duration_since(Instant::now()))
@@ -370,7 +371,7 @@ pub fn spawn(ctx: PrWatcherContext) -> TrackedTask {
                 continue;
             }
 
-            let delay = tick(&ctx, &mut state, &mut archiver).await;
+            let delay = tick(&ctx, &mut state, &mut archiver, focused).await;
             let wait = archiver
                 .next_wake()
                 .map(|at| at.saturating_duration_since(Instant::now()))
@@ -495,6 +496,7 @@ async fn tick(
     ctx: &PrWatcherContext,
     st: &mut WatchState,
     archiver: &mut MergeArchiver,
+    focused: bool,
 ) -> Duration {
     let now = Instant::now();
     if let Some(rt) = ctx.runtime.upgrade() {
@@ -528,7 +530,11 @@ async fn tick(
         }
     };
 
-    let active: HashSet<String> = ctx.worktree_watch.lock().await.keys().cloned().collect();
+    let active: HashSet<String> = if focused {
+        ctx.worktree_watch.lock().await.keys().cloned().collect()
+    } else {
+        HashSet::new()
+    };
 
     let alive: HashSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
     st.tracked.retain(|id, _| alive.contains(id.as_str()));

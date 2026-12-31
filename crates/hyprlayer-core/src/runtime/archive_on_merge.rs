@@ -138,6 +138,10 @@ impl Default for MergeArchiver {
 }
 
 impl MergeArchiver {
+    pub(crate) fn enabled(&self) -> bool {
+        self.was_enabled == Some(true)
+    }
+
     pub(crate) fn has_pending(&self) -> bool {
         self.has_pending
     }

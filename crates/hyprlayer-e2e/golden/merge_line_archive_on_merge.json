@@ -47,6 +47,20 @@
       "guards": [
         {
           "evidence": {
+            "busyArchivedAfterExit": true,
+            "busyStayed": true,
+            "idleArchived": true
+          },
+          "guard": "the idle terminal archives and the busy terminal archives only after its command exits",
+          "ok": true
+        }
+      ],
+      "step": "an idle terminal permits archiving and a foreground command delays it until exit"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "archivedWhenIdle": true,
             "stayedWhileBusy": true
           },

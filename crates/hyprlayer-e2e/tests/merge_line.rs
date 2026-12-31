@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use tokio::sync::mpsc::Receiver;
 
 use hyprlayer_core::models::merge_line::{MergeApproval, MergePlace};
@@ -3432,9 +3433,9 @@ while [ ! -f "$HOME/release-terminal" ]; do sleep 0.1; done"#,
         )
     };
     std::fs::write(sandbox.home.join(filename), script).expect("write foreground command");
-    c.set_foreground(true)
+    c.set_foreground(false)
         .await
-        .expect("focus for terminal PRs");
+        .expect("unfocus for terminal PRs");
     let mut terminal_checks = Vec::new();
     for (branch, number) in [("idle-terminal", 29), ("busy-terminal", 30)] {
         gh.push(&sandbox, branch, "main", &[(branch, "work\n")]);
@@ -3446,7 +3447,7 @@ while [ ! -f "$HOME/release-terminal" ]; do sleep 0.1; done"#,
             .expect("open terminal");
         let busy = branch == "busy-terminal";
         if busy {
-            c.terminal_write(terminal, format!("{command}\r"))
+            c.terminal_write(terminal, STANDARD.encode(format!("{command}\r")))
                 .await
                 .expect("start foreground command");
             assert!(eventually(IO, || terminal_started.exists()).await);
@@ -3487,9 +3488,6 @@ while [ ! -f "$HOME/release-terminal" ]; do sleep 0.1; done"#,
         terminal_checks.push(wait_archived(&c, &id).await);
         drop(stream);
     }
-    c.set_foreground(false)
-        .await
-        .expect("unfocus after terminal PRs");
     j.guard(
         "the idle terminal archives and the busy terminal archives only after its command exits",
         terminal_checks == [true, true, true],
