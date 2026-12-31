@@ -24,7 +24,9 @@ use hyprlayer_core::{
     CoreError, Harness, HyprlayerRuntime, LogCursor, PermissionMode, ScriptKind, Session,
     SessionEvent, SessionLogEntry, Stage,
 };
-use hyprlayer_models::{ClientRef, PtyLaunchSession, PtyLaunched, RewindReach, SessionStreamItem};
+use hyprlayer_models::{
+    ClientRef, PtyLaunchSession, PtyLaunched, RewindReach, SessionStreamItem, WatchSnapshot,
+};
 use hyprlayer_proto::{STREAM_WINDOW, WireError, frame};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -35,6 +37,7 @@ use crate::client::{EventStream, RpcClient, StreamReceiver, TerminalStream};
 use crate::dispatch::{Server, Wire, wire_error};
 use crate::events::{Decoder, StreamedRows};
 use crate::outbound::{Credit, Outbound, PART_BYTES};
+use crate::watch_hub::{WatchHub, WatchReader};
 
 /// What a stream may have queued in the writer: a turn's worth ready behind the one going out.
 const STREAM_QUEUE_BYTES: i64 = 2 * PART_BYTES as i64;
@@ -168,6 +171,10 @@ pub enum StreamRequest {
         #[serde(default)]
         all_partials: bool,
     },
+    Watch {
+        #[serde(default)]
+        open: bool,
+    },
 }
 
 pub struct ResumedStream {
@@ -221,6 +228,9 @@ pub enum StreamResponse {
         launched: PtyLaunched,
         stream_id: u64,
     },
+    Watch {
+        stream_id: u64,
+    },
 }
 
 impl StreamRequest {
@@ -239,6 +249,7 @@ impl StreamRequest {
             Self::RestartSession { .. } => "restart_session",
             Self::RewindSession { .. } => "rewind_session",
             Self::AttachSession { .. } => "attach_session",
+            Self::Watch { .. } => "watch",
         }
     }
 
@@ -273,6 +284,7 @@ impl std::fmt::Debug for StreamResponse {
             Self::RewindSession { .. } => "RewindSession",
             Self::AttachSession { .. } => "AttachSession",
             Self::PtyLaunch { .. } => "PtyLaunch",
+            Self::Watch { .. } => "Watch",
         };
         f.debug_struct(variant)
             .field("stream_id", &self.stream_id())
@@ -288,7 +300,8 @@ impl StreamResponse {
             | Self::StartStageSession { stream_id, .. }
             | Self::RewindSession { stream_id, .. }
             | Self::AttachSession { stream_id }
-            | Self::PtyLaunch { stream_id, .. } => Some(*stream_id),
+            | Self::PtyLaunch { stream_id, .. }
+            | Self::Watch { stream_id } => Some(*stream_id),
             Self::TerminalAttach { stream_id, .. } => *stream_id,
         }
     }
@@ -304,6 +317,7 @@ pub(crate) struct StreamState {
     next_id: AtomicU64,
     pending_launches: Mutex<PendingLaunches>,
     frame_acks: FrameAckTable,
+    watch: WatchHub,
 }
 
 /// Each frame stream's connection and the newest frame its client acked.
@@ -336,6 +350,10 @@ struct PendingLaunches {
 const ABANDONED: &str = "The app disconnected before it launched the agent.";
 
 impl StreamState {
+    pub(crate) fn watch(&self) -> &WatchHub {
+        &self.watch
+    }
+
     fn next_id(&self) -> u64 {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
@@ -619,6 +637,7 @@ pub(crate) enum StreamSource {
         /// The session's rev once `replay` is applied.
         rev: u64,
     },
+    Watch(WatchReader),
 }
 
 impl StreamSource {
@@ -1251,6 +1270,22 @@ pub(crate) async fn prepare_stream(
                 }),
             ))
         }
+        StreamRequest::Watch { open } => {
+            let stream_id = server.streams().next_id();
+            let conn = crate::CONN.try_with(|c| *c).unwrap_or(0);
+            let reader = server.streams().watch().join(
+                stream_id,
+                conn,
+                open,
+                runtime,
+                server.clients().clone(),
+                server.started_at(),
+            );
+            Ok((
+                StreamResponse::Watch { stream_id },
+                Some(StreamSource::Watch(reader)),
+            ))
+        }
     }
 }
 
@@ -1330,9 +1365,28 @@ async fn run_stream(
                 "the client stopped reading during the replay"
             }
         }
+        StreamSource::Watch(reader) => forward_watch(stream_id, reader, &tx).await,
     };
     tracing::debug!("stream {stream_id} ended: {ended}");
     registry.remove(stream_id);
+}
+
+async fn forward_watch(stream_id: u64, mut reader: WatchReader, tx: &StreamTx) -> &'static str {
+    loop {
+        let Some(ready) = tx.ready().await else {
+            return "the client stopped reading";
+        };
+        let next = tokio::select! {
+            snapshot = reader.next_snapshot() => snapshot,
+            () = tx.outbound.closed() => return "the client stopped reading",
+        };
+        let Some(snapshot) = next else {
+            return "watch closed";
+        };
+        if !ready.send(stream_id, &snapshot) {
+            return "the client stopped reading";
+        }
+    }
 }
 
 /// Returns why the stream ended. Waits for room before reading, so output piles
@@ -2203,6 +2257,19 @@ impl RpcClient {
                 EventStream::new(expect_stream(rx, "attach_session")?),
             )),
             other => Err(unexpected("attach_session", &other)),
+        }
+    }
+
+    pub async fn watch_stream(
+        &self,
+        open: bool,
+    ) -> Result<(u64, EventStream<WatchSnapshot>), WireError> {
+        let (response, rx) = self.call_stream(StreamRequest::Watch { open }).await?;
+        match response {
+            StreamResponse::Watch { stream_id } => {
+                Ok((stream_id, EventStream::new(expect_stream(rx, "watch")?)))
+            }
+            other => Err(unexpected("watch", &other)),
         }
     }
 }

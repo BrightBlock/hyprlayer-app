@@ -22,6 +22,8 @@ pub mod socket;
 mod statusline;
 pub mod streams;
 pub mod transport;
+mod watch;
+mod watch_hub;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -60,7 +62,7 @@ use transport::{
 /// standalone server must land on the same profile (ADR-0009).
 pub const APP_IDENTIFIER: &str = "ai.brightblock.hyprlayer";
 
-const USAGE: &str = "usage: hyprlayer-server [serve|relay|status|stop [--when-idle|--if-idle]|logs|--version|hook <claude|codex|antigravity|opencode> [event]|lead-guard <checkout> [--codex]|stage-guard <policy>|statusline <claude|antigravity>|ctl <verb>|mcp [--read-only]]";
+const USAGE: &str = "usage: hyprlayer-server [serve|relay|status|watch --json|stop [--when-idle|--if-idle]|logs|--version|hook <claude|codex|antigravity|opencode> [event]|lead-guard <checkout> [--codex]|stage-guard <policy>|statusline <claude|antigravity>|ctl <verb>|mcp [--read-only]]";
 const STOP_POLLS: u32 = 100;
 /// How much of each log file `logs` prints.
 const LOGS_TAIL_BYTES: u64 = 64 * 1024;
@@ -84,6 +86,7 @@ pub enum Command {
     Serve,
     Relay,
     Status,
+    Watch,
     Stop {
         when_idle: bool,
     },
@@ -125,6 +128,11 @@ impl Command {
             None | Some("serve") => Command::Serve,
             Some("relay") => Command::Relay,
             Some("status") => Command::Status,
+            Some("watch") => match args.next().as_deref() {
+                Some("--json") => Command::Watch,
+                Some(other) => return Err(format!("unexpected argument `{other}`\n{USAGE}")),
+                None => return Err(format!("watch needs --json\n{USAGE}")),
+            },
             Some("stop") => match args.next().as_deref() {
                 None => Command::Stop { when_idle: false },
                 Some("--when-idle") => Command::Stop { when_idle: true },
@@ -190,7 +198,7 @@ pub async fn run(command: Command) -> i32 {
     // A speed bump, not a boundary: refused before any profile dir or socket is touched.
     if matches!(
         command,
-        Command::Stop { .. } | Command::StopIfIdle | Command::Relay
+        Command::Stop { .. } | Command::StopIfIdle | Command::Relay | Command::Watch
     ) && std::env::var_os("HYPRLAYER_AGENT_TOKEN").is_some_and(|t| !t.is_empty())
     {
         eprintln!("hyprlayer-server: this command is not available inside a hyprlayer agent");
@@ -200,6 +208,7 @@ pub async fn run(command: Command) -> i32 {
         Command::Serve => serve().await,
         Command::Relay => relay().await,
         Command::Status => status().await,
+        Command::Watch => watch::run().await,
         Command::Stop { when_idle } => {
             if when_idle {
                 wait_until_idle().await;
