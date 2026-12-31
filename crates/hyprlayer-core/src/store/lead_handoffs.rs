@@ -183,6 +183,10 @@ impl Db {
         })
     }
 
+    pub fn sitting_lead_id(&self, workstream_id: &str) -> Result<Option<String>> {
+        self.with(|conn| sitting_lead_id(conn, workstream_id))
+    }
+
     pub fn lead_seat_waits(&self, workstream_id: &str) -> Result<bool> {
         self.with(|conn| {
             conn.query_row(
@@ -243,6 +247,42 @@ impl Db {
             }
             Ok(found)
         })
+    }
+}
+
+pub(super) fn sitting_lead_id(
+    conn: &Connection,
+    workstream_id: &str,
+) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        &format!(
+            "SELECT s.id FROM sessions s
+              WHERE s.workstream_id = ?1 AND s.origin = 'lead'
+                AND s.archived_at IS NULL AND NOT {GAVE_UP_SEAT}
+              ORDER BY s.started_at DESC LIMIT 1"
+        ),
+        [workstream_id],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+pub(super) fn project_sitting_lead(
+    conn: &Connection,
+    project_path: &str,
+) -> rusqlite::Result<Option<String>> {
+    let main: Option<String> = conn
+        .query_row(
+            "SELECT id FROM workstreams
+              WHERE project_path = ?1 AND status = 'active' AND lead = 1
+              ORDER BY created_at LIMIT 1",
+            [project_path],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match main {
+        Some(main) => sitting_lead_id(conn, &main),
+        None => Ok(None),
     }
 }
 
