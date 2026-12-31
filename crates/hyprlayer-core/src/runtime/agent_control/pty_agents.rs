@@ -434,7 +434,7 @@ impl PtyAgents {
             let mut file = options.open(&path)?;
             let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
             std::io::Write::write_all(&mut file, contents)?;
-            return Ok(path);
+            Ok(path)
         }
         #[cfg(not(unix))]
         {

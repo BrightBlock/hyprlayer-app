@@ -985,6 +985,20 @@ pub fn pack_inline_agents(
     pack_inline_agents_with_context(base, &entries, max_bytes, encoded_len)
 }
 
+struct PackEntry<'a> {
+    not_deny: bool,
+    name: &'a str,
+    val: &'a Value,
+    ctx_start: Option<usize>,
+    base_approx: usize,
+}
+
+struct DeferredContext<'a> {
+    name: &'a str,
+    val: &'a Value,
+    ctx_pos: usize,
+}
+
 pub(crate) fn pack_inline_agents_with_context(
     base: &Map<String, Value>,
     helpers: &[(String, Value, Option<usize>)],
@@ -992,10 +1006,9 @@ pub(crate) fn pack_inline_agents_with_context(
     encoded_len: impl Fn(&str) -> usize,
 ) -> (Map<String, Value>, Vec<String>) {
     let mut map = base.clone();
-    let mut indexed: Vec<(usize, bool, &str, &Value, Option<usize>, usize)> = helpers
+    let mut indexed: Vec<PackEntry<'_>> = helpers
         .iter()
-        .enumerate()
-        .map(|(idx, (name, val, ctx_start))| {
+        .map(|(name, val, ctx_start)| {
             let base_approx = prompt_without_context_size(name, val, *ctx_start);
             let is_deny_stub = val
                 .as_object()
@@ -1007,53 +1020,70 @@ pub(crate) fn pack_inline_agents_with_context(
                     .and_then(|o| o.get("description"))
                     .and_then(Value::as_str)
                     == Some("Blocked by Hyprlayer.");
-            (
-                idx,
-                !is_deny_stub,
-                name.as_str(),
+            PackEntry {
+                not_deny: !is_deny_stub,
+                name: name.as_str(),
                 val,
-                *ctx_start,
+                ctx_start: *ctx_start,
                 base_approx,
-            )
+            }
         })
         .collect();
-    indexed.sort_by_key(|&(_, not_deny, name, _, _, approx)| (not_deny, approx, name));
+    indexed.sort_by_key(|e| (e.not_deny, e.base_approx, e.name));
 
     let mut overflowed = Vec::new();
-    let mut deferred_context: Vec<(&str, &Value, usize)> = Vec::new();
+    let mut deferred_context: Vec<DeferredContext<'_>> = Vec::new();
 
-    for (_, _, name, val, ctx_start, _) in &indexed {
-        if let Some(pos) = valid_context_start(val, *ctx_start) {
-            if insert_base_without_context(&mut map, name, val, pos, max_bytes, &encoded_len) {
-                deferred_context.push((name, val, pos));
+    for entry in &indexed {
+        if let Some(pos) = valid_context_start(entry.val, entry.ctx_start) {
+            if insert_base_without_context(
+                &mut map,
+                entry.name,
+                entry.val,
+                pos,
+                max_bytes,
+                &encoded_len,
+            ) {
+                deferred_context.push(DeferredContext {
+                    name: entry.name,
+                    val: entry.val,
+                    ctx_pos: pos,
+                });
             } else {
-                map.remove(*name);
-                overflowed.push((*name).to_string());
+                map.remove(entry.name);
+                overflowed.push(entry.name.to_string());
             }
             continue;
         }
-        map.insert((*name).to_string(), (*val).clone());
+        map.insert(entry.name.to_string(), entry.val.clone());
         let json_text = Value::Object(map.clone()).to_string();
         if encoded_len(&json_text) > max_bytes {
-            map.remove(*name);
-            overflowed.push((*name).to_string());
+            map.remove(entry.name);
+            overflowed.push(entry.name.to_string());
         }
     }
 
     let total_deferred = deferred_context.len();
-    for (pos, (name, val, ctx_pos)) in deferred_context.into_iter().enumerate() {
+    for (pos, item) in deferred_context.into_iter().enumerate() {
         let cur_len = encoded_len(&Value::Object(map.clone()).to_string());
         let remaining = max_bytes.saturating_sub(cur_len);
         let slots_left = (total_deferred - pos).max(1);
         let entry_budget = cur_len
             .saturating_add(remaining / slots_left)
             .min(max_bytes);
-        map.insert(name.to_string(), val.clone());
+        map.insert(item.name.to_string(), item.val.clone());
         let full_len = encoded_len(&Value::Object(map.clone()).to_string());
         if full_len <= entry_budget {
             continue;
         }
-        let _ = shrink_context_to_fit(&mut map, name, val, ctx_pos, entry_budget, &encoded_len);
+        let _ = shrink_context_to_fit(
+            &mut map,
+            item.name,
+            item.val,
+            item.ctx_pos,
+            entry_budget,
+            &encoded_len,
+        );
     }
 
     (map, overflowed)

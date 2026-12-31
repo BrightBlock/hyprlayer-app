@@ -434,7 +434,7 @@ fn launch_file(dir: &Path, name: &str, contents: &str) -> std::io::Result<PathBu
         let mut file = options.open(&path)?;
         let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
         std::io::Write::write_all(&mut file, contents.as_bytes())?;
-        return Ok(path);
+        Ok(path)
     }
     #[cfg(not(unix))]
     {

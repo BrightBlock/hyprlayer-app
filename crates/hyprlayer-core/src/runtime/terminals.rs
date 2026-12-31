@@ -1974,13 +1974,8 @@ fn take_user_agents_arg(argv: &mut Vec<String>, cwd: &Path) -> UserAgentsArg {
 #[cfg(windows)]
 fn resolve_windows_direct_exe(command: &str, env: &[(String, String)]) -> Option<PathBuf> {
     let path = Path::new(command);
-    if path.extension().is_some() {
-        return path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
-            .then(|| path.is_file().then(|| path.to_path_buf()))
-            .flatten();
+    if let Some(ext) = path.extension() {
+        return (ext.eq_ignore_ascii_case("exe") && path.is_file()).then(|| path.to_path_buf());
     }
     if path.components().count() > 1 {
         let with_exe = path.with_extension("exe");
@@ -1995,8 +1990,7 @@ fn resolve_windows_direct_exe(command: &str, env: &[(String, String)]) -> Option
         .iter()
         .rev()
         .find(|(k, _)| k.eq_ignore_ascii_case("PATHEXT"))
-        .map(|(_, v)| v.as_str())
-        .unwrap_or(".COM;.EXE;.BAT;.CMD");
+        .map_or(".COM;.EXE;.BAT;.CMD", |(_, v)| v.as_str());
     let exts: Vec<&str> = pathext.split(';').filter(|e| !e.is_empty()).collect();
     for dir in std::env::split_paths(path_var) {
         for ext in &exts {
