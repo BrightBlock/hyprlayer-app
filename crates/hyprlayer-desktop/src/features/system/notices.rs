@@ -14,6 +14,7 @@ use crate::features::session::ask;
 use crate::features::session::tab::SessionTab;
 use crate::features::session::tools::{self, Naming};
 use crate::features::terminal::TerminalView;
+use crate::features::terminal::engine_label;
 use crate::navigation::{Navigation, Route};
 use crate::notifications::{self, By, Source};
 use crate::notify::{About, Target};
@@ -48,6 +49,13 @@ pub(crate) fn untell_all(cx: &mut App) {
     cx.default_global::<Told>().0.clear();
 }
 
+const NEEDS: [&str; 5] = [
+    "needs permission",
+    "has a question",
+    "needs a reply",
+    "needs you",
+    "was not resumed",
+];
 const HELD: usize = 32;
 const NAMED_WITHIN: Duration = Duration::from_secs(3);
 const CHECK_WITHIN: Duration = Duration::from_secs(5);
@@ -448,22 +456,26 @@ impl Navigation {
 
     // WHY: the server names a new session after its first ask, so its notice may lack the name.
     fn current_title(&self, notice: &Notice, cx: &App) -> String {
-        let named = match &notice.about {
+        let Some((name, need)) = NEEDS
+            .iter()
+            .find_map(|need| Some((notice.title.strip_suffix(need)?.trim_end(), need)))
+        else {
+            return notice.title.clone();
+        };
+        let current = match &notice.about {
             About::Session { session_id } if notice.server_named => {
                 (self.sessions.read(cx).last().into_iter().flatten())
                     .find(|a| a.session.id == *session_id && !a.session.lead)
-                    .and_then(|a| a.session.title.as_deref())
+                    .and_then(|a| a.session.title.clone())
+            }
+            // WHY: the server calls a terminal with no title by its engine's id.
+            About::Terminal { .. } => {
+                let settings = self.services.settings.read(cx).view();
+                Some(engine_label(name, settings.as_ref()))
             }
             _ => None,
         };
-        let need = ["needs permission", "has a question"]
-            .into_iter()
-            .find(|need| notice.title.ends_with(need));
-        named
-            .zip(need)
-            .map_or(notice.title.clone(), |(name, need)| {
-                format!("{name} {need}")
-            })
+        format!("{} {need}", current.as_deref().unwrap_or(name))
     }
 
     pub(crate) fn open_early_target(&mut self, cx: &mut Context<Self>) {

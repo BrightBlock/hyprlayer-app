@@ -2,7 +2,7 @@
 
 use gpui::{App, Context};
 use hyprlayer_core::models::RuntimeEvent;
-use hyprlayer_models::PtyAgentState;
+use hyprlayer_models::{PtyAgent, PtyAgentState};
 
 use super::{Detected, Kind, TerminalView};
 use crate::features::session::tools::{Naming, asked_line};
@@ -51,20 +51,19 @@ impl TerminalView {
         if blocked {
             let asked = detect::asked(&screen);
             self.notify_blocked(&engine, Need::Answer, &asked, cx);
-        } else if let (AgentState::Blocked, false, Some(terminal)) =
-            (prev, self.hooked(cx), &self.terminal)
-        {
+        } else if let (AgentState::Blocked, false, Some(terminal)) = (
+            prev,
+            self.listed(cx).is_some_and(|a| a.hooked),
+            &self.terminal,
+        ) {
             untell(terminal, cx);
         }
     }
 
-    fn hooked(&self, cx: &App) -> bool {
-        (self.place.as_ref().zip(self.terminal.as_ref()))
-            .zip(cx.try_global::<crate::services::Services>())
-            .and_then(|((place, terminal), services)| {
-                services.pty_agent(&place.workstream, terminal, cx)
-            })
-            .is_some_and(|agent| agent.hooked)
+    fn listed(&self, cx: &App) -> Option<PtyAgent> {
+        let (place, terminal) = self.place.as_ref().zip(self.terminal.as_ref())?;
+        cx.try_global::<crate::services::Services>()?
+            .pty_agent(&place.workstream, terminal, cx)
     }
 
     /// `rt.engine.id`: an attached PTY's engine is its listing's.
@@ -246,7 +245,8 @@ impl TerminalView {
             }
             tell(terminal, cx);
         }
-        let label = kind::engine_label(engine, settings.as_ref());
+        let label = (self.listed(cx).and_then(|a| a.title))
+            .unwrap_or_else(|| kind::engine_label(engine, settings.as_ref()));
         let from = notifications::Source {
             id: &ws.item.id,
             by: notifications::By::Workstream(&ws.item.title),

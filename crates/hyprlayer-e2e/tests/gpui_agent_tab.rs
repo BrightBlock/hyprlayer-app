@@ -1026,6 +1026,8 @@ fn gpui_agent_tab() {
         .find(|e| e.id == "claude-code")
         .map(|e| (e.command, e.args))
         .unwrap_or_default();
+    // WHY: an agent's notices name it by its title once it has one, and that can land at any time.
+    goal_stub::control(&sandbox, "hold-title", "");
     let pty_claude = install(&sandbox, "pty-claude", PTY_CLAUDE);
     io.handle().block_on(async {
         set_level(&mut j, &client, AgentControlLevel::Off).await;
@@ -1292,17 +1294,31 @@ fn gpui_agent_tab() {
     shell.wait(Duration::from_secs(3), |_| false);
     let once_opened = notified_since(&shell.dump(), from);
     write_unopened("\x1b");
+    goal_stub::clear(&sandbox, "hold-title");
+    let named = io.handle().block_on(async {
+        let deadline = Instant::now() + SETTLE;
+        loop {
+            let agents = client.list_pty_agents(None).await.unwrap_or_default();
+            let titled = (agents.iter()).any(|a| a.terminal_id == terminal && a.title.is_some());
+            if titled || Instant::now() > deadline {
+                return titled;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
     let next = write_unopened("work\n")
         && idle(&terminal).as_deref() == Some("Idle")
+        // WHY: the app reads its lists only while the shell waits.
+        && !shell.wait(Duration::from_secs(1), |_| false).0
         && write_unopened("ask\n");
     shell.wait(SETTLE, |d| notified(d).len() > from);
     shell.wait(Duration::from_secs(2), |_| false);
     let next_asked = notified_since(&shell.dump(), from);
     write_unopened("\x1b");
     j.guard(
-        "opened while the window is behind, that terminal posts nothing more for the ask, and its next ask posts once",
-        read && once_opened.is_empty() && next && next_asked.len() == 1,
-        json!({ "read": read, "opened": once_opened, "next": next_asked }),
+        "opened while the window is behind, that terminal posts nothing more for the ask, and its next ask posts once, under the title it has by then",
+        read && once_opened.is_empty() && named && next && next_asked == [("Never opened CLI: Goal E2E needs permission".to_string(), hooked_ask.1.clone())],
+        json!({ "read": read, "opened": once_opened, "named": named, "next": next_asked }),
     );
     shell.set_active(true);
     shell = shell.reopen(&io, &sandbox);
@@ -1315,7 +1331,7 @@ fn gpui_agent_tab() {
             && out_of_view == [hooked_ask.clone()]
             && ready
             && asked_unopened
-            && matches!(never_opened.as_slice(), [(title, body)] if title.starts_with("Never opened CLI: ") && title.ends_with(" needs permission") && *body == hooked_ask.1),
+            && never_opened == [("Never opened CLI: Claude Code needs permission".to_string(), hooked_ask.1.clone())],
         json!({ "settled": settled, "ready": ready, "outOfView": out_of_view, "neverOpened": never_opened }),
     );
     io.handle().block_on(update_settings(&mut j, &client, |s| {
