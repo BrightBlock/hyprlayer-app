@@ -30,6 +30,8 @@ async fn drives_a_real_no_tool_turn_to_completion() {
         chrome: false,
         auto_compact_window: None,
         agent: None,
+        helper_agents: Vec::new(),
+        helper_ctl: None,
         append_system_prompt: None,
         fresh_system_prompt: false,
         env: std::env::vars().collect(),

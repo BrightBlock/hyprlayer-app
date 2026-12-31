@@ -1,0 +1,221 @@
+{
+  "scenario": "helper_agent_settings",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "hasAgentsFlag": false
+          },
+          "guard": "no Workshop agents launches without --agents or --agent",
+          "ok": true
+        }
+      ],
+      "step": "no Workshop agents keeps the exact baseline command line"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "matchesBaseline": true
+          },
+          "guard": "an untouched agent file leaves argv identical to baseline",
+          "ok": true
+        }
+      ],
+      "step": "an untouched agent file without Workshop overrides keeps the baseline command line"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "customVendorKey": "keep-me",
+            "disallowedTools": [
+              "WebFetch",
+              "Skill(other-skill)"
+            ],
+            "effort": "low",
+            "expandedDiff": true,
+            "hasBranch": true,
+            "hasContext": true,
+            "keptUnknownBraces": true,
+            "leakedOutside": false,
+            "maxTurns": 7,
+            "model": "claude-opus-4-8",
+            "truncatedHuge": true
+          },
+          "guard": "reviewer preserves whole file, applies overrides, expands vars, and filters unsafe context",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "hasEmptyDiffFallback": true
+          },
+          "guard": "empty template variables expand to an explicit fallback instead of leaving a hole",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "private": true
+          },
+          "guard": "launch dir and agents.json are private to the owner",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "bash": "deny",
+            "onFailure": "block",
+            "permissionMode": "plan",
+            "policyPrivate": true,
+            "read": "allow",
+            "write": "deny"
+          },
+          "guard": "stricter plan helper under acceptEdits parent enforces plan mode via helper-guard hook",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "projectBypassMode": null,
+            "userBypassMode": null
+          },
+          "guard": "bypass helpers cannot loosen a non-bypass parent",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "allDenied": true
+          },
+          "guard": "drafts and helpers with rules or protections are denied by name and absent from --agents",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "allowsReviewer": "allow",
+            "deniesNew": "deny",
+            "deniesPlanner": true,
+            "matcher": "Agent|Task"
+          },
+          "guard": "delegates deny all other known agents and guard against new agents added later",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "hasProjectPrompt": true,
+            "hasWs2Only": false,
+            "sharedEffort": "max"
+          },
+          "guard": "project agent overrides user agent with project settings and other worktree agents do not leak",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "barePresent": false,
+            "hooksStripped": true,
+            "mcpStripped": true,
+            "scopedPresent": true
+          },
+          "guard": "plugin agent keeps scoped plugin:name and strips untrusted plugin hooks/mcpServers",
+          "ok": true
+        }
+      ],
+      "step": "rebuild from whole file, variables, context safety, skill restriction, and permissions"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "bypasserOverridden": false
+          },
+          "guard": "user bypass helper is left to inherit under a bypass parent",
+          "ok": true
+        }
+      ],
+      "step": "user bypass helper inherits under a bypass parent"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "hasRealShipPrompt": true,
+            "hasReviewer": true,
+            "hasShipFlag": true
+          },
+          "guard": "Ship keeps --agent hyprlayer-ship with its real prompt alongside Workshop helpers",
+          "ok": true
+        }
+      ],
+      "step": "Ship keeps its own agent slot and cannot be hijacked by a same-named helper"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "hasWs2Only": true,
+            "sharedEffort": "low"
+          },
+          "guard": "worktree 2 gets ws2-only and user shared agent without ws1 settings",
+          "ok": true
+        }
+      ],
+      "step": "worktree 2 sees its own agents without worktree 1 leaking in"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "deniesAll": true,
+            "specialPromptExact": true,
+            "terminalDeniedOverflowReviewer": true
+          },
+          "guard": "terminal denies drafts/protected helpers and delivers inline --agents JSON with special chars intact",
+          "ok": true
+        }
+      ],
+      "step": "terminals deny drafts/protections and carry special characters in inline --agents"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "after": 1,
+            "before": 1
+          },
+          "guard": "editing a helper does not relaunch a running chat",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "effort": "max",
+            "relaunched": true
+          },
+          "guard": "resume after server restart picks up the updated helper settings",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "effort": "max",
+            "rewoundLaunched": true
+          },
+          "guard": "rewind relaunches with the helper settings intact",
+          "ok": true
+        }
+      ],
+      "step": "edits while running apply on next launch, including resume, rewind, and server restart"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "deniesHugeOld": true,
+            "deniesReviewer": true,
+            "inlineBasic": true,
+            "inlineHuge": false
+          },
+          "guard": "older Claude passes fitting basic helper inline, denies extended-field and overflowing helpers",
+          "ok": true
+        }
+      ],
+      "step": "older Claude denies helpers needing extended fields and enforces inline length cap"
+    }
+  ]
+}

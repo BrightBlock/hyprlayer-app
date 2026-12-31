@@ -25,6 +25,7 @@ mod git_child_path;
 mod goal_check_processes;
 mod goal_met;
 mod goal_server_restart;
+mod helper_agent_settings;
 mod lead_codex;
 mod lead_codex_sign_in;
 mod lead_old_claude;

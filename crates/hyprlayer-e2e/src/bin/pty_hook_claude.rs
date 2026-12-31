@@ -68,7 +68,8 @@ fn read_lines(
 
 fn main() -> io::Result<()> {
     enable_vt_input();
-    let mut args = std::env::args().skip(1);
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args = raw_args.iter();
     let mut settings = Value::Null;
     let mut session = String::new();
     while let Some(arg) = args.next() {
@@ -77,7 +78,7 @@ fn main() -> io::Result<()> {
                 let path = args.next().expect("settings path");
                 settings = serde_json::from_slice(&fs::read(path)?)?;
             }
-            "--session-id" | "--resume" => session = args.next().expect("session id"),
+            "--session-id" | "--resume" => session = args.next().expect("session id").clone(),
             _ => {}
         }
     }
@@ -91,6 +92,10 @@ fn main() -> io::Result<()> {
         .join("agent-control")
         .join(terminal);
     fs::create_dir_all(&logs)?;
+    fs::write(
+        logs.join("argv.json"),
+        serde_json::to_vec(&raw_args).expect("serialize argv"),
+    )?;
 
     let hooks_log = logs.join("hooks.log");
     let log_exit = move |event: &str, status: std::process::ExitStatus| -> io::Result<()> {
