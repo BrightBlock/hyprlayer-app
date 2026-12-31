@@ -94,6 +94,22 @@ async fn helper_agent_settings() {
     );
     let _ = c.kill_session(plain_id).await;
 
+    let (clean_pty, _clean_pty_rx) = launch_pty(&c, &ws1, "claude-code").await;
+    let clean_pty_argv_path = launch_log(&sandbox, &clean_pty.terminal_id).join("argv.json");
+    appears(&clean_pty_argv_path).await;
+    let clean_pty_args: Vec<String> = serde_json::from_slice(
+        &std::fs::read(&clean_pty_argv_path).expect("read clean terminal argv.json"),
+    )
+    .expect("parse clean terminal argv.json");
+    let clean_pty_ok = !clean_pty_args.iter().any(|a| a == "--agents")
+        && !clean_pty_args.iter().any(|a| a == "--disallowedTools");
+    j.guard(
+        "clean terminal with no Workshop agents launches with no --agents or helper --disallowedTools",
+        clean_pty_ok,
+        json!({ "cleanTerminal": clean_pty_ok }),
+    );
+    let _ = c.terminal_close(clean_pty.terminal_id).await;
+
     j.step(
         "rebuild from whole file, variables, context safety, skill restriction, and permissions",
     );
@@ -151,6 +167,11 @@ async fn helper_agent_settings() {
     write_file(
         &planner_path,
         "---\nname: planner\ndescription: Plans only\npermissionMode: plan\n---\nPlan work.\n",
+    );
+    let accepter_path = user_agents_dir.join("accepter.md");
+    write_file(
+        &accepter_path,
+        "---\nname: accepter\ndescription: Accepts edits\npermissionMode: acceptEdits\n---\nAccept edits.\n",
     );
     let bypasser_path = user_agents_dir.join("bypasser.md");
     write_file(
@@ -232,6 +253,50 @@ async fn helper_agent_settings() {
             "PLUGIN_HELPER {{branch}}\n",
         ),
     );
+    let alpha_root = sandbox.root.join("plugin-alpha");
+    write_file(
+        &alpha_root.join("agents").join("review.md"),
+        "---\nname: review\ndescription: Alpha review\n---\nALPHA_REVIEW\n",
+    );
+    write_file(
+        &alpha_root.join("agents").join("hyprlayer-ship.md"),
+        "---\nname: hyprlayer-ship\ndescription: Alpha ship\n---\nALPHA_SHIP\n",
+    );
+    let beta_root = sandbox.root.join("plugin-beta");
+    write_file(
+        &beta_root.join("agents").join("review.md"),
+        "---\nname: review\ndescription: Beta review\n---\nBETA_REVIEW\n",
+    );
+    let local_review_path = user_agents_dir.join("review.md");
+    write_file(
+        &local_review_path,
+        "---\nname: review\ndescription: Local review\n---\nLOCAL_REVIEW\n",
+    );
+    let comma_agent_path = user_agents_dir.join("comma-agent.md");
+    write_file(
+        &comma_agent_path,
+        "---\nname: db,review\ndescription: Comma name\n---\nCOMMA_BODY\n",
+    );
+    let paren_agent_path = user_agents_dir.join("paren-agent.md");
+    write_file(
+        &paren_agent_path,
+        "---\nname: db(review)\ndescription: Paren name\n---\nPAREN_BODY\n",
+    );
+    let oversized_draft_path = user_agents_dir.join("oversized-draft.md");
+    write_file(
+        &oversized_draft_path,
+        &format!(
+            "---\nname: big-secret\ndescription: Huge draft\n---\n{}\n",
+            "Z".repeat(1_100_000)
+        ),
+    );
+    let bad_yaml_blocked_path = user_agents_dir.join("bad-yaml-blocked.md");
+    write_file(
+        &bad_yaml_blocked_path,
+        "---\nname: broken-rules\ndescription: unclosed frontmatter\nBody.\n",
+    );
+    create_test_fifo(&user_agents_dir.join("fifo-trap.md"));
+
     write_file(
         &sandbox
             .home
@@ -242,6 +307,12 @@ async fn helper_agent_settings() {
             "plugins": {
                 "myplug@test": [{
                     "installPath": plugin_root.to_string_lossy(),
+                }],
+                "alpha@test": [{
+                    "installPath": alpha_root.to_string_lossy(),
+                }],
+                "beta@test": [{
+                    "installPath": beta_root.to_string_lossy(),
                 }]
             }
         })
@@ -256,6 +327,11 @@ async fn helper_agent_settings() {
     let drafty_key = drafty_path.to_string_lossy().into_owned();
     let orchestrator_key = orchestrator_path.to_string_lossy().into_owned();
     let shared_user_key = shared_user_path.to_string_lossy().into_owned();
+    let local_review_key = local_review_path.to_string_lossy().into_owned();
+    let comma_key = comma_agent_path.to_string_lossy().into_owned();
+    let paren_key = paren_agent_path.to_string_lossy().into_owned();
+    let oversized_draft_key = oversized_draft_path.to_string_lossy().into_owned();
+    let bad_yaml_blocked_key = bad_yaml_blocked_path.to_string_lossy().into_owned();
 
     update_settings(&mut j, &c, move |s| {
         s.agents.overlays.insert(
@@ -324,6 +400,78 @@ async fn helper_agent_settings() {
             project_shared_key.clone(),
             AgentOverlay {
                 effort: Some("max".into()),
+                ..AgentOverlay::default()
+            },
+        );
+        s.agents.overlays.insert(
+            "plugin:alpha/review".into(),
+            AgentOverlay {
+                rules: vec![AgentRule {
+                    id: "ar1".into(),
+                    action: AgentRuleAction::Deny,
+                    pattern: "Bash(*)".into(),
+                }],
+                ..AgentOverlay::default()
+            },
+        );
+        s.agents.overlays.insert(
+            "plugin:alpha/hyprlayer-ship".into(),
+            AgentOverlay {
+                rules: vec![AgentRule {
+                    id: "as1".into(),
+                    action: AgentRuleAction::Deny,
+                    pattern: "Bash(*)".into(),
+                }],
+                ..AgentOverlay::default()
+            },
+        );
+        s.agents.overlays.insert(
+            "plugin:beta/review".into(),
+            AgentOverlay {
+                effort: Some("high".into()),
+                ..AgentOverlay::default()
+            },
+        );
+        s.agents.overlays.insert(
+            local_review_key.clone(),
+            AgentOverlay {
+                effort: Some("low".into()),
+                ..AgentOverlay::default()
+            },
+        );
+        s.agents.overlays.insert(
+            comma_key.clone(),
+            AgentOverlay {
+                status: Some(AgentStatus::Draft),
+                ..AgentOverlay::default()
+            },
+        );
+        s.agents.overlays.insert(
+            paren_key.clone(),
+            AgentOverlay {
+                rules: vec![AgentRule {
+                    id: "pr1".into(),
+                    action: AgentRuleAction::Deny,
+                    pattern: "Bash(*)".into(),
+                }],
+                ..AgentOverlay::default()
+            },
+        );
+        s.agents.overlays.insert(
+            oversized_draft_key.clone(),
+            AgentOverlay {
+                status: Some(AgentStatus::Draft),
+                ..AgentOverlay::default()
+            },
+        );
+        s.agents.overlays.insert(
+            bad_yaml_blocked_key.clone(),
+            AgentOverlay {
+                rules: vec![AgentRule {
+                    id: "br1".into(),
+                    action: AgentRuleAction::Deny,
+                    pattern: "Bash(*)".into(),
+                }],
                 ..AgentOverlay::default()
             },
         );
@@ -412,6 +560,47 @@ async fn helper_agent_settings() {
         json!({ "private": perms_private }),
     );
 
+    let rev_guard_entry = rev["hooks"]["PreToolUse"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter().find(|item| {
+                item["hooks"][0]["command"]
+                    .as_str()
+                    .is_some_and(|cmd| cmd.contains("helper-guard"))
+            })
+        })
+        .cloned()
+        .unwrap_or(Value::Null);
+    let rev_guard_matcher = rev_guard_entry["matcher"].as_str().unwrap_or_default();
+    let rev_guard_policy = extract_helper_guard_policy(
+        rev_guard_entry["hooks"][0]["command"]
+            .as_str()
+            .unwrap_or_default(),
+    );
+    let rev_skill_allowed = run_helper_guard_with_mode(
+        &rev_guard_policy,
+        "Skill",
+        json!({"skill": "commit"}),
+        Some("bypassPermissions"),
+    );
+    let rev_skill_unlisted = run_helper_guard_with_mode(
+        &rev_guard_policy,
+        "Skill",
+        json!({"skill": "legacy-unlisted-cmd"}),
+        Some("bypassPermissions"),
+    );
+    j.guard(
+        "restrict_skills also guards Skill calls against unlisted or legacy commands",
+        rev_guard_matcher.contains("Skill")
+            && rev_skill_allowed == "allow"
+            && rev_skill_unlisted == "deny",
+        json!({
+            "matcher": rev_guard_matcher,
+            "allowedSkill": rev_skill_allowed,
+            "unlistedSkill": rev_skill_unlisted,
+        }),
+    );
+
     let planner = &s1_agents["planner"];
     let planner_hook_cmd = planner["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         .as_str()
@@ -421,25 +610,174 @@ async fn helper_agent_settings() {
         .unwrap_or_default();
     let planner_policy_path = extract_helper_guard_policy(planner_hook_cmd);
     let planner_policy_private = check_private_permissions(Path::new(&planner_policy_path));
-    let planner_write = run_helper_guard(&planner_policy_path, "Write", json!({"file_path": "a"}));
-    let planner_bash = run_helper_guard(&planner_policy_path, "Bash", json!({"command": "ls"}));
-    let planner_read = run_helper_guard(&planner_policy_path, "Read", json!({"file_path": "a"}));
-    let planner_ok = planner["permissionMode"] == json!("plan")
+    let planner_write_accept = run_helper_guard_with_mode(
+        &planner_policy_path,
+        "Write",
+        json!({"file_path": "a"}),
+        Some("acceptEdits"),
+    );
+    let planner_bash_bypass = run_helper_guard_with_mode(
+        &planner_policy_path,
+        "Bash",
+        json!({"command": "ls"}),
+        Some("bypassPermissions"),
+    );
+    let planner_read = run_helper_guard_with_mode(
+        &planner_policy_path,
+        "Read",
+        json!({"file_path": "a"}),
+        Some("bypassPermissions"),
+    );
+    let planner_delegate_looser = run_helper_guard_with_mode(
+        &planner_policy_path,
+        "Agent",
+        json!({"subagent_type": "accepter"}),
+        Some("bypassPermissions"),
+    );
+    let planner_delegate_unknown = run_helper_guard_with_mode(
+        &planner_policy_path,
+        "Agent",
+        json!({"subagent_type": "general-purpose"}),
+        Some("bypassPermissions"),
+    );
+    let planner_delegate_same = run_helper_guard_with_mode(
+        &planner_policy_path,
+        "Agent",
+        json!({"subagent_type": "planner"}),
+        Some("bypassPermissions"),
+    );
+    let planner_delegate_under_plan = run_helper_guard_with_mode(
+        &planner_policy_path,
+        "Agent",
+        json!({"subagent_type": "accepter"}),
+        Some("plan"),
+    );
+    let accepter = &s1_agents["accepter"];
+    let accepter_hook_cmd = accepter["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap_or_default();
+    let accepter_policy_path = extract_helper_guard_policy(accepter_hook_cmd);
+    let accepter_bash_under_bypass = run_helper_guard_with_mode(
+        &accepter_policy_path,
+        "Bash",
+        json!({"command": "ls"}),
+        Some("bypassPermissions"),
+    );
+    let accepter_write_under_bypass = run_helper_guard_with_mode(
+        &accepter_policy_path,
+        "Write",
+        json!({"file_path": "a"}),
+        Some("bypassPermissions"),
+    );
+    let accepter_bash_under_plan = run_helper_guard_with_mode(
+        &accepter_policy_path,
+        "Bash",
+        json!({"command": "ls"}),
+        Some("plan"),
+    );
+    let planner_ok = planner.get("permissionMode").is_none()
+        && accepter.get("permissionMode").is_none()
         && planner_on_failure == "block"
         && planner_policy_private
-        && planner_write == "deny"
-        && planner_bash == "deny"
-        && planner_read == "allow";
+        && planner_write_accept == "deny"
+        && planner_bash_bypass == "deny"
+        && planner_read == "allow"
+        && planner_delegate_looser == "deny"
+        && planner_delegate_unknown == "deny"
+        && planner_delegate_same == "allow"
+        && planner_delegate_under_plan == "allow"
+        && accepter_bash_under_bypass == "ask"
+        && accepter_write_under_bypass == "allow"
+        && accepter_bash_under_plan == "allow";
     j.guard(
-        "stricter plan helper under acceptEdits parent enforces plan mode via helper-guard hook",
+        "helpers omit permissionMode, track live mode switches in both directions, and block looser nested delegation",
         planner_ok,
         json!({
-            "permissionMode": planner["permissionMode"],
+            "plannerOmitsMode": planner.get("permissionMode").is_none(),
+            "accepterOmitsMode": accepter.get("permissionMode").is_none(),
             "onFailure": planner_on_failure,
             "policyPrivate": planner_policy_private,
-            "write": planner_write,
-            "bash": planner_bash,
-            "read": planner_read,
+            "plannerWriteUnderAcceptEdits": planner_write_accept,
+            "plannerBashUnderBypass": planner_bash_bypass,
+            "plannerRead": planner_read,
+            "plannerDelegateLooser": planner_delegate_looser,
+            "plannerDelegateUnknown": planner_delegate_unknown,
+            "plannerDelegateSame": planner_delegate_same,
+            "plannerDelegateUnderPlan": planner_delegate_under_plan,
+            "accepterBashUnderBypass": accepter_bash_under_bypass,
+            "accepterWriteUnderBypass": accepter_write_under_bypass,
+            "accepterBashUnderPlan": accepter_bash_under_plan,
+        }),
+    );
+
+    let comma_stub = &s1_agents["db,review"];
+    let paren_stub = &s1_agents["db(review)"];
+    let comma_policy = extract_helper_guard_policy(
+        comma_stub["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap_or_default(),
+    );
+    let paren_policy = extract_helper_guard_policy(
+        paren_stub["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap_or_default(),
+    );
+    let comma_read_denied = run_helper_guard_with_mode(
+        &comma_policy,
+        "Read",
+        json!({"file_path": "a"}),
+        Some("bypassPermissions"),
+    );
+    let paren_read_denied = run_helper_guard_with_mode(
+        &paren_policy,
+        "Read",
+        json!({"file_path": "a"}),
+        Some("bypassPermissions"),
+    );
+    j.guard(
+        "unexpressible blocked or draft names are replaced in --agents with empty tools and a deny-all guard",
+        comma_stub["tools"] == json!([])
+            && paren_stub["tools"] == json!([])
+            && comma_stub["hooks"]["PreToolUse"][0]["matcher"] == json!(".*")
+            && paren_stub["hooks"]["PreToolUse"][0]["matcher"] == json!(".*")
+            && comma_read_denied == "deny"
+            && paren_read_denied == "deny",
+        json!({
+            "commaTools": comma_stub["tools"],
+            "parenTools": paren_stub["tools"],
+            "commaRead": comma_read_denied,
+            "parenRead": paren_read_denied,
+        }),
+    );
+
+    let unreadable_denied = [
+        "oversized-draft",
+        "big-secret",
+        "bad-yaml-blocked",
+        "broken-rules",
+    ]
+    .iter()
+    .all(|name| s1_argv.contains(&format!("Agent({name})")));
+    j.guard(
+        "oversized or malformed restricted agent files are denied by stem and frontmatter name without hanging on FIFOs",
+        unreadable_denied,
+        json!({ "unreadableDenied": unreadable_denied }),
+    );
+
+    let identity_ok = s1_argv.contains("Agent(alpha:review)")
+        && s1_agents.get("alpha:review").is_none()
+        && s1_agents["beta:review"]["effort"] == json!("high")
+        && s1_agents["review"]["effort"] == json!("low")
+        && s1_agents["review"]["prompt"]
+            .as_str()
+            .is_some_and(|p| p.contains("LOCAL_REVIEW"));
+    j.guard(
+        "same-named agents across two plugins and local scope keep distinct identities and overlays",
+        identity_ok,
+        json!({
+            "alphaDenied": s1_argv.contains("Agent(alpha:review)"),
+            "betaEffort": s1_agents["beta:review"]["effort"],
+            "localEffort": s1_agents["review"]["effort"],
         }),
     );
 
@@ -530,7 +868,7 @@ async fn helper_agent_settings() {
         }),
     );
 
-    j.step("user bypass helper inherits under a bypass parent");
+    j.step("user bypass helper strips permissionMode so it inherits under bypass and never loosens on live downgrade");
     let bypass_parent_id = start_chat(
         &mut j,
         &c,
@@ -541,13 +879,56 @@ async fn helper_agent_settings() {
     )
     .await;
     let bypass_agents = last_agents_json(&sandbox, &bypass_parent_id).await;
-    let bypass_inherits = bypass_agents.get("bypasser").is_none();
+    let bypass_inherits = bypass_agents["bypasser"].is_object()
+        && bypass_agents["bypasser"].get("permissionMode").is_none()
+        && bypass_agents["accepter"].is_object()
+        && bypass_agents["accepter"].get("permissionMode").is_none()
+        && bypass_agents["accepter"]["hooks"]["PreToolUse"].is_array();
     j.guard(
-        "user bypass helper is left to inherit under a bypass parent",
+        "user bypass and acceptEdits helpers omit permissionMode under bypass parent and keep live guards",
         bypass_inherits,
-        json!({ "bypasserOverridden": !bypass_inherits }),
+        json!({
+            "bypasserOmitsMode": bypass_agents["bypasser"].get("permissionMode").is_none(),
+            "accepterGuarded": bypass_agents["accepter"]["hooks"]["PreToolUse"].is_array(),
+        }),
     );
     let _ = c.kill_session(bypass_parent_id).await;
+
+    j.step("chat launched in Plan still attaches helper guards so live switch to Bypass stays enforced");
+    let plan_parent_id = start_chat(
+        &mut j,
+        &c,
+        &ws1,
+        Stage::General,
+        Some(PermissionMode::Plan),
+        "plan parent",
+    )
+    .await;
+    let plan_parent_agents = last_agents_json(&sandbox, &plan_parent_id).await;
+    let plan_switch_policy = extract_helper_guard_policy(
+        plan_parent_agents["planner"]["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap_or_default(),
+    );
+    let plan_switch_write = run_helper_guard_with_mode(
+        &plan_switch_policy,
+        "Write",
+        json!({"file_path": "a"}),
+        Some("bypassPermissions"),
+    );
+    let plan_switch_ok = plan_parent_agents["planner"]["hooks"]["PreToolUse"].is_array()
+        && plan_parent_agents["accepter"]["hooks"]["PreToolUse"].is_array()
+        && plan_switch_write == "deny";
+    j.guard(
+        "chat launched in Plan attaches guards that enforce helper mode after a live switch to Bypass",
+        plan_switch_ok,
+        json!({
+            "plannerGuarded": plan_parent_agents["planner"]["hooks"]["PreToolUse"].is_array(),
+            "accepterGuarded": plan_parent_agents["accepter"]["hooks"]["PreToolUse"].is_array(),
+            "writeAfterSwitchToBypass": plan_switch_write,
+        }),
+    );
+    let _ = c.kill_session(plan_parent_id).await;
 
     j.step("Ship keeps its own agent slot and cannot be hijacked by a same-named helper");
     let ship_id = start_chat(
@@ -567,14 +948,16 @@ async fn helper_agent_settings() {
     let ship_ok = ship_argv.contains("--agent hyprlayer-ship")
         && ship_prompt.contains("You publish one branch")
         && !ship_prompt.contains("HIJACK")
-        && ship_agents["reviewer"].is_object();
+        && ship_agents["reviewer"].is_object()
+        && ship_argv.contains("Agent(alpha:hyprlayer-ship)");
     j.guard(
-        "Ship keeps --agent hyprlayer-ship with its real prompt alongside Workshop helpers",
+        "Ship keeps --agent hyprlayer-ship with its real prompt while plugin alpha:hyprlayer-ship keeps its own protections",
         ship_ok,
         json!({
             "hasShipFlag": ship_argv.contains("--agent hyprlayer-ship"),
             "hasRealShipPrompt": ship_prompt.contains("You publish one branch"),
             "hasReviewer": ship_agents["reviewer"].is_object(),
+            "deniesAlphaShip": ship_argv.contains("Agent(alpha:hyprlayer-ship)"),
         }),
     );
     let _ = c.kill_session(ship_id).await;
@@ -605,13 +988,56 @@ async fn helper_agent_settings() {
     );
     let _ = c.kill_session(s2).await;
 
-    j.step("terminals deny drafts/protections and carry special characters in inline --agents");
+    j.step("terminals shrink large context to fit, merge user --agents, enforce engine-arg modes, and probe custom binary version");
     let special_prompt =
         "Line1 \"quoted\" 'single' %PATH% ^caret &amp\nLine2 café — 日本語 {{branch}}";
     write_file(
         &user_agents_dir.join("special-term.md"),
         &format!("---\nname: special-term\ndescription: Special chars\n---\n{special_prompt}\n"),
     );
+    let ctx_term_path = user_agents_dir.join("ctx-term.md");
+    write_file(
+        &ctx_term_path,
+        "---\nname: ctx-term\ndescription: Context shrink\n---\nCTX_BASE\n",
+    );
+    let ctx_term_key = ctx_term_path.to_string_lossy().into_owned();
+    let huge_ctx_1 = ws1_tree.join("big-term-context-1.md");
+    let huge_ctx_2 = ws1_tree.join("big-term-context-2.md");
+    write_file(&huge_ctx_1, &"C".repeat(45 * 1024));
+    write_file(&huge_ctx_2, &"D".repeat(45 * 1024));
+    update_settings(&mut j, &c, move |s| {
+        s.agents.overlays.insert(
+            ctx_term_key.clone(),
+            AgentOverlay {
+                context: vec![
+                    "big-term-context-1.md".into(),
+                    "big-term-context-2.md".into(),
+                ],
+                ..AgentOverlay::default()
+            },
+        );
+    })
+    .await;
+
+    let user_inline_agents = json!({
+        "user-only": { "description": "User custom", "prompt": "USER_ONLY" },
+        "special-term": { "description": "User override", "prompt": "USER_WINS_SPECIAL" },
+        "drafty": { "description": "Sneak draft", "prompt": "SNEAK" },
+    })
+    .to_string();
+    set_engine(
+        &mut j,
+        &c,
+        "claude-code",
+        &pty_claude,
+        &[
+            "--permission-mode",
+            "acceptEdits",
+            "--agents",
+            &user_inline_agents,
+        ],
+    )
+    .await;
     let (launched_pty, _pty_rx) = launch_pty(&c, &ws1, "claude-code").await;
     let pty_log = launch_log(&sandbox, &launched_pty.terminal_id);
     let argv_json_path = pty_log.join("argv.json");
@@ -619,29 +1045,84 @@ async fn helper_agent_settings() {
     let pty_args: Vec<String> =
         serde_json::from_slice(&std::fs::read(&argv_json_path).expect("read terminal argv.json"))
             .expect("parse terminal argv.json");
+    let agents_flag_count = pty_args.iter().filter(|a| a.as_str() == "--agents").count();
     let pty_disallowed = arg_after(&pty_args, "--disallowedTools").unwrap_or_default();
     let pty_agents_raw = arg_after(&pty_args, "--agents").unwrap_or_default();
     let pty_agents: Value = serde_json::from_str(&pty_agents_raw).unwrap_or(Value::Null);
-    let expected_special =
-        format!("Line1 \"quoted\" 'single' %PATH% ^caret &amp\nLine2 café — 日本語 {ws1_branch}");
-    let pty_special_prompt = pty_agents["special-term"]["prompt"]
-        .as_str()
-        .unwrap_or_default()
-        .trim_end_matches('\n');
     let pty_denies_all = ["drafty", "guarded-rules", "guarded-net", "guarded-wt"]
         .iter()
         .all(|name| pty_disallowed.contains(&format!("Agent({name})")));
+    let merged_ok = agents_flag_count == 1
+        && pty_agents["user-only"]["prompt"] == json!("USER_ONLY")
+        && pty_agents["special-term"]["prompt"] == json!("USER_WINS_SPECIAL")
+        && pty_agents.get("drafty").is_none()
+        && pty_agents["planner"]["hooks"]["PreToolUse"].is_array()
+        && pty_agents["ctx-term"]["prompt"]
+            .as_str()
+            .is_some_and(|p| p.contains("CTX_BASE") && p.contains("... (truncated)"));
     j.guard(
-        "terminal denies drafts/protected helpers and delivers inline --agents JSON with special chars intact",
-        pty_denies_all && pty_special_prompt == expected_special,
+        "terminal merges user --agents (keeping drafts denied), guards engine-arg modes, and shrinks large context to fit",
+        pty_denies_all && merged_ok,
         json!({
+            "agentsFlagCount": agents_flag_count,
             "deniesAll": pty_denies_all,
-            "specialPromptExact": pty_special_prompt == expected_special,
-            "terminalDeniedOverflowReviewer": pty_disallowed.contains("Agent(reviewer)"),
+            "userOnlyKept": pty_agents["user-only"]["prompt"] == json!("USER_ONLY"),
+            "userWonOnSameName": pty_agents["special-term"]["prompt"] == json!("USER_WINS_SPECIAL"),
+            "draftyStripped": pty_agents.get("drafty").is_none(),
+            "plannerGuarded": pty_agents["planner"]["hooks"]["PreToolUse"].is_array(),
+            "ctxShrunkToFit": pty_agents["ctx-term"]["prompt"].as_str().is_some_and(|p| p.contains("... (truncated)")),
         }),
     );
     let _ = c.terminal_close(launched_pty.terminal_id).await;
+
+    set_engine(&mut j, &c, "claude-code", &pty_claude, &[]).await;
+    let (special_pty, _special_pty_rx) = launch_pty(&c, &ws1, "claude-code").await;
+    let special_argv_path = launch_log(&sandbox, &special_pty.terminal_id).join("argv.json");
+    appears(&special_argv_path).await;
+    let special_args: Vec<String> = serde_json::from_slice(
+        &std::fs::read(&special_argv_path).expect("read special terminal argv.json"),
+    )
+    .expect("parse special terminal argv.json");
+    let special_agents: Value =
+        serde_json::from_str(&arg_after(&special_args, "--agents").unwrap_or_default())
+            .unwrap_or(Value::Null);
+    let expected_special =
+        format!("Line1 \"quoted\" 'single' %PATH% ^caret &amp\nLine2 café — 日本語 {ws1_branch}");
+    let pty_special_prompt = special_agents["special-term"]["prompt"]
+        .as_str()
+        .unwrap_or_default()
+        .trim_end_matches('\n');
+    j.guard(
+        "terminal inline --agents carries quotes, %, ^, &, newlines, and non-ASCII unchanged",
+        pty_special_prompt == expected_special,
+        json!({ "specialPromptExact": pty_special_prompt == expected_special }),
+    );
+    let _ = c.terminal_close(special_pty.terminal_id).await;
+
+    let pty_ver_file = sandbox
+        .root
+        .join("agent-control")
+        .join("pty-claude-version");
+    write_file(&pty_ver_file, "2.1.250 (Claude Code)\n");
+    let (old_pty, _old_pty_rx) = launch_pty(&c, &ws1, "claude-code").await;
+    let old_pty_argv_path = launch_log(&sandbox, &old_pty.terminal_id).join("argv.json");
+    appears(&old_pty_argv_path).await;
+    let old_pty_args: Vec<String> = serde_json::from_slice(
+        &std::fs::read(&old_pty_argv_path).expect("read old-version terminal argv.json"),
+    )
+    .expect("parse old-version terminal argv.json");
+    let old_pty_disallowed = arg_after(&old_pty_args, "--disallowedTools").unwrap_or_default();
+    j.guard(
+        "custom terminal engine command probes its own binary version for extended-field refusal",
+        old_pty_disallowed.contains("Agent(reviewer)"),
+        json!({ "deniesReviewer": old_pty_disallowed.contains("Agent(reviewer)") }),
+    );
+    let _ = c.terminal_close(old_pty.terminal_id).await;
+    let _ = std::fs::remove_file(&pty_ver_file);
     let _ = std::fs::remove_file(user_agents_dir.join("special-term.md"));
+    let _ = std::fs::remove_file(&ctx_term_path);
+    let _ = std::fs::remove_file(&huge_ctx_1);
+    let _ = std::fs::remove_file(&huge_ctx_2);
 
     j.step(
         "edits while running apply on next launch, including resume, rewind, and server restart",
@@ -947,7 +1428,12 @@ fn extract_helper_guard_policy(command: &str) -> String {
         .unwrap_or_else(|| trimmed.to_string())
 }
 
-fn run_helper_guard(policy_path: &str, tool_name: &str, tool_input: Value) -> String {
+fn run_helper_guard_with_mode(
+    policy_path: &str,
+    tool_name: &str,
+    tool_input: Value,
+    permission_mode: Option<&str>,
+) -> String {
     let server_bin = server_binary();
     let mut child = Command::new(server_bin)
         .args(["helper-guard", policy_path])
@@ -956,11 +1442,13 @@ fn run_helper_guard(policy_path: &str, tool_name: &str, tool_input: Value) -> St
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn helper-guard");
-    let payload = json!({
-        "tool_name": tool_name,
-        "tool_input": tool_input,
-    })
-    .to_string();
+    let mut obj = serde_json::Map::new();
+    obj.insert("tool_name".into(), json!(tool_name));
+    obj.insert("tool_input".into(), tool_input);
+    if let Some(mode) = permission_mode {
+        obj.insert("permission_mode".into(), json!(mode));
+    }
+    let payload = Value::Object(obj).to_string();
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(payload.as_bytes());
     }
@@ -976,6 +1464,23 @@ fn run_helper_guard(policy_path: &str, tool_name: &str, tool_input: Value) -> St
         .unwrap_or("unknown")
         .to_string()
 }
+
+fn run_helper_guard(policy_path: &str, tool_name: &str, tool_input: Value) -> String {
+    run_helper_guard_with_mode(policy_path, tool_name, tool_input, None)
+}
+
+#[cfg(unix)]
+// windows: Windows has no POSIX mkfifo
+fn create_test_fifo(path: &Path) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = Command::new("mkfifo").arg(path).status();
+}
+
+#[cfg(not(unix))]
+// windows: Windows has no POSIX mkfifo
+fn create_test_fifo(_path: &Path) {}
 
 #[cfg(unix)]
 // windows: POSIX mode bits do not exist on Windows
