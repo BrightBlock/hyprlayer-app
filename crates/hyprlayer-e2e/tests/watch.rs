@@ -192,7 +192,7 @@ impl Watcher {
     }
 }
 
-fn find_need<'a>(snap: &'a WatchSnapshot, kind: WatchNeedKind) -> Option<&'a WatchNeed> {
+fn find_need(snap: &WatchSnapshot, kind: WatchNeedKind) -> Option<&WatchNeed> {
     snap.projects
         .iter()
         .flat_map(|p| p.needs.iter())
@@ -203,7 +203,7 @@ fn find_need<'a>(snap: &'a WatchSnapshot, kind: WatchNeedKind) -> Option<&'a Wat
 async fn watch() {
     let mut sandbox = Sandbox::new();
     sandbox.stage_tool("claude", CLAUDE_STUB);
-    let gh_state = fake_gh::stage(&mut sandbox, env!("CARGO_BIN_EXE_fake_gh"));
+    let gh_state = fake_gh::stage(&sandbox, env!("CARGO_BIN_EXE_fake_gh"));
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let _bare = fake_gh::github(&mut sandbox, &gh_state, &repo);
     let mut j = Journey::new("watch", &sandbox);
