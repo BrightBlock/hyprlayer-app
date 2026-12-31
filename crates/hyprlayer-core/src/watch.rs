@@ -703,7 +703,13 @@ fn fill_project_display(project: &mut WatchProject) {
     let server_id = project.server_id.as_deref().unwrap_or("local");
     project.key = format!("{server_id}:{}", project.path);
     project.display_name = match project.server_name.as_deref() {
-        Some(srv) if project.show_server && !srv.is_empty() => format!("{} on {srv}", project.name),
+        Some(srv) if project.show_server && !srv.is_empty() => {
+            if server_id == "local" && srv == "This machine" {
+                format!("{} on this machine", project.name)
+            } else {
+                format!("{} on {srv}", project.name)
+            }
+        }
         _ => project.name.clone(),
     };
     project.has_need = match &project.headline {
