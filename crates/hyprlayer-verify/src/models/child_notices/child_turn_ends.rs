@@ -3,6 +3,7 @@ use crate::kit::{Seq, Set};
 
 const TURNS: u8 = 3;
 const NO_TURN: u8 = 0;
+const NO_STAMP: u8 = 0;
 const FIRST_TURN: u8 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,7 +159,8 @@ pub struct ChildTurnEnds {
     turn: u8,
     interrupter: Interrupter,
     events: Seq<Event, 12>,
-    halt_mark: u8,
+    halt_marks: Set,
+    halt_stamp: u8,
     last_seen: LastSeen,
     halting: Halting,
     halt_kind: HaltKind,
@@ -354,7 +356,7 @@ impl ChildTurnEnds {
     }
 
     fn mark_halt(&mut self) {
-        self.halt_mark = self.turn;
+        self.halt_marks.insert(self.turn);
         self.excused.insert(self.turn);
     }
 
@@ -521,17 +523,23 @@ impl ChildTurnEnds {
     }
 
     fn is_cut(&self, design: Design, event: Event) -> bool {
-        self.halt_mark != NO_TURN
-            && match design {
-                Design::MarksCutsByTime => event.at >= self.halt_mark,
-                _ => event.closes(self.halt_mark),
-            }
+        match design {
+            Design::MarksCutsByTime => self.halt_stamp != NO_STAMP && event.at >= self.halt_stamp,
+            _ => event.kind == EventKind::Closed && self.halt_marks.has(event.turn),
+        }
     }
 
-    fn spends_mark(&self, design: Design, event: Event) -> bool {
-        match design {
-            Design::MarksCutsByTime => self.is_cut(design, event),
-            _ => event.kind == EventKind::Closed && self.halt_mark <= event.turn,
+    fn spend_marks(&mut self, design: Design, event: Event) {
+        if design == Design::MarksCutsByTime {
+            if self.is_cut(design, event) {
+                self.halt_stamp = NO_STAMP;
+            }
+        } else if event.kind == EventKind::Closed {
+            self.halt_marks = self
+                .halt_marks
+                .iter()
+                .filter(|marked| *marked > event.turn)
+                .collect();
         }
     }
 
@@ -585,9 +593,7 @@ impl ChildTurnEnds {
         if saw_it_run {
             self.last_seen = LastSeen::Idle;
         }
-        if self.spends_mark(design, event) {
-            self.halt_mark = NO_TURN;
-        }
+        self.spend_marks(design, event);
         self.debt = hold.debt;
         insert_turn(&mut self.excused, hold.covered);
         if ends && hold.tell && !self.is_told(design, event.turn) {
@@ -601,7 +607,7 @@ impl ChildTurnEnds {
             EventKind::Exited => {
                 self.exit_read = true;
                 if design == Design::MarksCutsByTime {
-                    self.halt_mark = NO_TURN;
+                    self.halt_stamp = NO_STAMP;
                 }
                 self.last_seen = LastSeen::Nothing;
                 if self.debt.sent {
@@ -773,7 +779,8 @@ impl ChildTurnEnds {
             self.ended.insert(self.turn);
         }
         self.events.clear();
-        self.halt_mark = NO_TURN;
+        self.halt_marks = Set::EMPTY;
+        self.halt_stamp = NO_STAMP;
         self.last_seen = LastSeen::Nothing;
         self.halting = Halting::None;
         self.waiting = false;
@@ -821,7 +828,7 @@ impl ChildTurnEnds {
             Action::HaltBegin { who, kind } => self.begin_halt(design, who, kind),
             Action::HaltStamp => {
                 self.clock += 1;
-                self.halt_mark = self.clock;
+                self.halt_stamp = self.clock;
                 self.halting = Halting::Act;
             }
             Action::HaltAct => self.act_on_halt(design),
@@ -979,9 +986,9 @@ impl ChildTurnEnds {
         }
     }
 
-    fn mark_may_match(&self) -> bool {
-        let still_open = self.halt_mark == self.turn && !self.ended.has(self.turn);
-        still_open || self.events.iter().any(|event| event.closes(self.halt_mark))
+    fn mark_may_match(&self, marked: u8) -> bool {
+        let still_open = marked == self.turn && !self.ended.has(marked);
+        still_open || self.events.iter().any(|event| event.closes(marked))
     }
 
     fn may_still_be_told(&self, turn: u8) -> bool {
@@ -1121,7 +1128,8 @@ impl Model for ChildTurnEnds {
             turn: NO_TURN,
             interrupter: Interrupter::None,
             events: Seq::default(),
-            halt_mark: NO_TURN,
+            halt_marks: Set::EMPTY,
+            halt_stamp: NO_STAMP,
             last_seen: LastSeen::Nothing,
             halting: Halting::None,
             halt_kind: HaltKind::Interrupt,
@@ -1210,9 +1218,11 @@ impl Model for ChildTurnEnds {
                 event.turn = NO_TURN;
             }
         }
-        if !live.mark_may_match() {
-            live.halt_mark = NO_TURN;
-        }
+        live.halt_marks = live
+            .halt_marks
+            .iter()
+            .filter(|marked| live.mark_may_match(*marked))
+            .collect();
         if consts.design != Design::WaitCoversAnyTurnEnd {
             live.forget_turns_that_are_over();
         }
@@ -1290,7 +1300,10 @@ impl Model for ChildTurnEnds {
             "Child idle"
         };
         let also = [
-            (self.halt_mark != NO_TURN, ", halt mark set"),
+            (
+                !self.halt_marks.is_empty() || self.halt_stamp != NO_STAMP,
+                ", halt mark set",
+            ),
             (self.halting != Halting::None, ", spawner halting"),
             (self.sending != NO_TURN, ", a notice being sent"),
             (!self.kept.is_empty(), ", a notice kept for the spawner"),

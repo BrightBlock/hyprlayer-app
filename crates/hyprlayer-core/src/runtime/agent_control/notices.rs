@@ -153,8 +153,7 @@ pub(crate) struct ChildNotices {
     /// whether by a settle or by the end of the turn that closed it. `forget` keeps them: a told
     /// end told again would revive its spent notice.
     ends: Mutex<HashSet<RelayedAsk>>,
-    /// Session children whose turn their spawner killed or interrupted, and when that turn opened.
-    halted: Mutex<HashMap<String, f64>>,
+    halted: Mutex<HashMap<String, Vec<f64>>>,
     /// Children asking again while their spawner, named here, holds a relay question of an
     /// earlier ask open: the child's next event checks that question again.
     watched: Mutex<HashMap<String, String>>,
@@ -360,20 +359,25 @@ impl ChildNotices {
     }
 
     fn halt(&self, child: &str, turn: f64) {
-        locked(&self.halted).insert(child.to_string(), turn);
+        locked(&self.halted)
+            .entry(child.to_string())
+            .or_default()
+            .push(turn);
     }
 
     /// True, once, for the end of the turn the spawner cut off: it already knows the outcome. The
     /// end of a later turn means the cut turn's end was missed, so its mark goes unspent.
     fn take_halt(&self, child: &str, closed: f64) -> bool {
         let mut halted = locked(&self.halted);
-        match halted.get(child).copied() {
-            Some(turn) if turn <= closed => {
-                halted.remove(child);
-                turn == closed
-            }
-            _ => false,
+        let Some(marks) = halted.get_mut(child) else {
+            return false;
+        };
+        let cut = marks.contains(&closed);
+        marks.retain(|turn| *turn > closed);
+        if marks.is_empty() {
+            halted.remove(child);
         }
+        cut
     }
 
     fn watch(&self, child: &str, spawner: &str) {

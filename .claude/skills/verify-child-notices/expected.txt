@@ -75,7 +75,7 @@ PASS ChildTurnEnds-waits.NoWaitedNotice
 PASS ChildTurnEnds-waits.NoPartialNotice
 PASS ChildTurnEnds-recut.TypeOK
 PASS ChildTurnEnds-recut.NoticeOnce
-FAIL ChildTurnEnds-recut.NoCutNotice # open: finding 24 (a second cut wipes the mark of the first)
+PASS ChildTurnEnds-recut.NoCutNotice
 PASS ChildTurnEnds-recut.NoStaleHalt
 PASS ChildTurnEnds-recut.NoWaitedNotice
 PASS ChildTurnEnds-recut.NoPartialNotice
