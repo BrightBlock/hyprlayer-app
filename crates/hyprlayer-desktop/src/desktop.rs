@@ -949,8 +949,7 @@ impl Render for Desktop {
             (appearance.rem_size(), appearance.zoom_factor())
         };
         window.set_rem_size(rem_size);
-        let keep_scifi = self.look(cx).critters == hyprlayer_ui::critter::Set::SciFi;
-        hyprlayer_ui::critter::sync_cache(keep_scifi, window, cx);
+        hyprlayer_ui::critter::sync_cache(self.look(cx).critters, window, cx);
         // Only macOS lets a window move the platform's buttons.
         #[cfg(target_os = "macos")]
         {
