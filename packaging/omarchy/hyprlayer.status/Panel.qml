@@ -523,6 +523,13 @@ Panel {
         text: entry.subPrefix
       }
 
+      TextMetrics {
+        id: subTailMetrics
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+        text: entry.sub
+      }
+
       Row {
         visible: entry.subPrefix !== ""
         width: parent.width
@@ -531,7 +538,10 @@ Panel {
           id: subPrefixText
           text: entry.subPrefix
           color: root.foreground
-          width: Math.min(Math.ceil(subPrefixMetrics.advanceWidth) + 1, parent.width * 0.55)
+          width: Math.min(
+            Math.ceil(subPrefixMetrics.advanceWidth) + 1,
+            Math.max(parent.width * 0.45, parent.width - Math.ceil(subTailMetrics.advanceWidth) - parent.spacing - 2)
+          )
         }
         Dim {
           visible: entry.sub !== ""
@@ -888,7 +898,7 @@ Panel {
         bottomPadding: Style.space(3)
         Entry {
           stop: cell.modelData.stop
-          glyph: "󰄬"
+          glyph: parent.it.prNumber ? "󰓂" : "󰄬"
           glyphColor: root.accent
           title: parent.it.title || ""
           subPrefix: parent.it.projectName || ""
@@ -1077,7 +1087,7 @@ Panel {
           Column {
             id: midCol
             x: Style.space(10)
-            width: midFlick.width - Style.space(20)
+            width: midFlick.width - Style.space(26)
             Repeater {
               model: root.effectiveSection !== "" ? root.layoutSlices.mid : []
               RowLoader {

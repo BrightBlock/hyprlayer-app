@@ -312,6 +312,8 @@ pub struct WatchFeedItem {
     pub sub_tail: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<WatchNeedKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_number: Option<u32>,
     #[serde(default)]
     pub since: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
