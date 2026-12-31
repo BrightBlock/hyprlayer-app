@@ -28,6 +28,14 @@
           },
           "guard": "clean terminal with no Workshop agents launches with no --agents or helper --disallowedTools",
           "ok": true
+        },
+        {
+          "evidence": {
+            "agentsFlagCount": 1,
+            "untouched": true
+          },
+          "guard": "user --agents stays once and untouched when no helper needs an override",
+          "ok": true
         }
       ],
       "step": "an untouched agent file without Workshop overrides keeps the baseline command line"

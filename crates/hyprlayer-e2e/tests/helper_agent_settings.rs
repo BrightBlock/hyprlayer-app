@@ -110,6 +110,39 @@ async fn helper_agent_settings() {
     );
     let _ = c.terminal_close(clean_pty.terminal_id).await;
 
+    let passthrough_agents = r#"{"user-only":{"description":"u","prompt":"U"}}"#;
+    set_engine(
+        &mut j,
+        &c,
+        "claude-code",
+        &pty_claude,
+        &["--agents", passthrough_agents],
+    )
+    .await;
+    let (pass_pty, _pass_pty_rx) = launch_pty(&c, &ws1, "claude-code").await;
+    let pass_pty_argv_path = launch_log(&sandbox, &pass_pty.terminal_id).join("argv.json");
+    appears(&pass_pty_argv_path).await;
+    let pass_pty_args: Vec<String> = serde_json::from_slice(
+        &std::fs::read(&pass_pty_argv_path).expect("read passthrough terminal argv.json"),
+    )
+    .expect("parse passthrough terminal argv.json");
+    let pass_agents_count = pass_pty_args
+        .iter()
+        .filter(|a| a.as_str() == "--agents")
+        .count();
+    let pass_agents_val = arg_after(&pass_pty_args, "--agents");
+    let pass_ok = pass_agents_count == 1 && pass_agents_val.as_deref() == Some(passthrough_agents);
+    j.guard(
+        "user --agents stays once and untouched when no helper needs an override",
+        pass_ok,
+        json!({
+            "agentsFlagCount": pass_agents_count,
+            "untouched": pass_agents_val.as_deref() == Some(passthrough_agents),
+        }),
+    );
+    let _ = c.terminal_close(pass_pty.terminal_id).await;
+    set_engine(&mut j, &c, "claude-code", &pty_claude, &[]).await;
+
     j.step(
         "rebuild from whole file, variables, context safety, skill restriction, and permissions",
     );

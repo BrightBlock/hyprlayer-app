@@ -1218,9 +1218,9 @@ impl TerminalService<'_> {
         let log_ctx = format!("terminal {terminal_id}");
         let mut args = Vec::new();
         let mut emitted_agents = false;
-        let user_agents_arg = if has_agents_arg(argv) {
-            let need_merge = !resolved.entries.is_empty() || !blocked_helper_names.is_empty();
-            take_user_agents_arg(argv, Path::new(&ws.worktree_path), need_merge)
+        let need_merge = !resolved.entries.is_empty() || !blocked_helper_names.is_empty();
+        let user_agents_arg = if need_merge && has_agents_arg(argv) {
+            take_user_agents_arg(argv, Path::new(&ws.worktree_path))
         } else {
             UserAgentsArg::Absent
         };
@@ -1913,11 +1913,7 @@ fn has_agents_arg(argv: &[String]) -> bool {
         .any(|a| a == "--agents" || a.starts_with("--agents="))
 }
 
-fn take_user_agents_arg(
-    argv: &mut Vec<String>,
-    cwd: &Path,
-    strip_if_parsed: bool,
-) -> UserAgentsArg {
+fn take_user_agents_arg(argv: &mut Vec<String>, cwd: &Path) -> UserAgentsArg {
     let mut last_raw: Option<String> = None;
     let mut dangling = false;
     let mut kept = Vec::with_capacity(argv.len());
@@ -1969,9 +1965,7 @@ fn take_user_agents_arg(
     let Some(obj) = parsed.and_then(|v| v.as_object().cloned()) else {
         return UserAgentsArg::Unreadable;
     };
-    if strip_if_parsed {
-        *argv = kept;
-    }
+    *argv = kept;
     UserAgentsArg::Parsed(obj)
 }
 
