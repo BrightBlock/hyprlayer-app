@@ -401,7 +401,7 @@ their rules as `FAIL` on the current code. None was replayed in a running server
 Run this from the repo root:
 
 ```sh
-cargo xtask verify diff child-notices 49f66af266b42c1e08985eb88a2994e3e8208c75
+cargo xtask verify diff child-notices 289bf5a9f5b2d66e9274cff9e486a37657e9d597
 ```
 
 Anything listed means: read the diff against the tables below. These changes
@@ -418,7 +418,7 @@ spawner (`session_spawner`'s `hearer`, through leads.rs `lead_heir`).
 
 `child_turn_ends.rs`:
 
-| Model action | Code (at the sync commit) |
+| Model action | Code (line numbers are older than the sync commit: go by the names) |
 |---|---|
 | `StartTurn`, `HaltSend` (`open_for_message`) | forwarder.rs `open_turn` :1313 (`turn_since`), then `announce_revision` :1403 (`working: true`, `closed_turn: None`) |
 | `EndTurn`, `IdleCommit` | `handle_event_inner` reads `closed_turn` (`turn_started_at`, :1138) before `close_turn` :1347, then the persist and `announce_revision` (`working: false`). An idle commit (lapsed reservations, `release_reservation`) carries `closed_turn: None`. The actor answers `rev_state` only between events, so this is one step to `is_idle` |
@@ -446,7 +446,7 @@ spawner (`session_spawner`'s `hearer`, through leads.rs `lead_heir`).
 
 `child_relays.rs`:
 
-| Model action | Code (at the sync commit) |
+| Model action | Code (line numbers are older than the sync commit: go by the names) |
 |---|---|
 | `Raise` | the child's `PermissionAsk`/`QuestionAsk` → `SessionLifecycle` Awaiting* (forwarder.rs `lifecycle_for` :1674) |
 | `OwnTab` | the person answers in the child's tab; the resumed turn's events follow (`settles_last_ask`, forwarder.rs:1358) |
@@ -457,7 +457,7 @@ spawner (`session_spawner`'s `hearer`, through leads.rs `lead_heir`).
 | `DeliverEnd` | the turn end's notice through `NoticeGuard::AskSettled` on the settle `claim_ends` marked unread, read on send (wake.rs `relayed`); `read_settles` (PromptAnswered, a dead relay's withdrawal) drops it |
 | `DeliverReply` | a plain turn end's notice (`turn_report`'s last branch, notices.rs:1098) under its `SessionIdle` guard, which only a wait or a newer told turn drops, and this model has neither |
 | `Lag` | `resync` :655 (`settle_relays` for every `relayed_children`, then `notice_asks` and `withdraw_dead_relays` for each live session) |
-| `settle_relays` (in the above) | `settle_relays` :1122 → `settled` :1057 (`ask_end` :777 on the log first) → `settle_relay` :221 (take and mark `ends` and `settled`; nothing once `ends` holds the ask) → `tell_settled` :1136 → `relay_questions` :1255 and `RelayQuestions::withdraw` :1296, then `read_settle`, or an `AskSettled` notice. One step: the worker runs it in its own loop, through the same `take_settled_relays` and `tell` as the waiter. The child asks one question at a time, so at most one relay is open (`TypeOK`) |
+| `settle_relays` (in the above) | `settle_relays` :1122 → `settled` :1057 (`ask_end` :777 on the log first) → `settle_relay` :221 (take and mark `ends` and `settled`; nothing once `ends` holds the ask) → `tell_settled` :1136 → `relay_questions` :1255 and `RelayQuestions::withdraw` :1296, then `read_settle`, or an `AskSettled` notice. One step: the worker runs it in its own loop, through the same `settle_relay` and `tell_settled` as the waiter. The child asks one question at a time, so at most one relay is open (`TypeOK`) |
 | `withdraw_dead_relays` (in the above and below) | `withdraw_dead_relays` :1214: the spawner's open questions whose source names a child (`relayed_child` :1178) with no live relay; `asks_over` :1190 still asking → `watch` :288, else withdraw and `read_settles` |
 | `DeliverAsk` | wake.rs `deliver` :1229: `is_stale` (`NoticeGuard::SessionPrompt`), `relaying` :1375, then the send; a session spawner is ready only when `Observed::Idle` (`caller_ready` :1140) |
 | `PostSend` | wake.rs `relayed` :1382 → `settle_relays` :1122 → `settled` and `settle_relay` :221 (the relay taken and the settle marked under the `relayed` lock) |
@@ -633,4 +633,4 @@ action, re-run, and say what you changed.
    forward only after you have read the covered code at the new commit and
    confirmed the models describe it.
 
-Last confirmed against: `49f66af266b42c1e08985eb88a2994e3e8208c75`.
+Last confirmed against: `289bf5a9f5b2d66e9274cff9e486a37657e9d597`.

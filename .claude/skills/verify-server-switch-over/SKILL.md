@@ -337,7 +337,7 @@ The names are the variants of `Action` and `DesktopStep`; `(c)` marks a step of 
 A change to any of these files since the sync commit may move the model:
 
 ```sh
-cargo xtask verify diff server-switch-over 49f66af266b42c1e08985eb88a2994e3e8208c75
+cargo xtask verify diff server-switch-over 289bf5a9f5b2d66e9274cff9e486a37657e9d597
 ```
 
 ## When a change is intended
@@ -350,4 +350,4 @@ cargo xtask verify diff server-switch-over 49f66af266b42c1e08985eb88a2994e3e8208
 4. Move the sync commit forward only after confirming the model still describes the code
    at the new commit.
 
-Last confirmed against: `49f66af266b42c1e08985eb88a2994e3e8208c75`.
+Last confirmed against: `289bf5a9f5b2d66e9274cff9e486a37657e9d597`.

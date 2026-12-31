@@ -252,7 +252,7 @@ under the project's Lead lock between two awaits. An action's `Relaunch::Works` 
 Run this from the repo root and read anything it lists against the table above:
 
 ```sh
-cargo xtask verify diff lead-handoff 7636834bdfed9da839c8e37af812a5f11fee403a
+cargo xtask verify diff lead-handoff 289bf5a9f5b2d66e9274cff9e486a37657e9d597
 ```
 
 ## When a change is intended
@@ -267,4 +267,4 @@ cargo xtask verify diff lead-handoff 7636834bdfed9da839c8e37af812a5f11fee403a
 4. Move the commit in the `verify diff` above and the line below forward only once
    the model describes the code at the new commit.
 
-Last confirmed against: `7636834bdfed9da839c8e37af812a5f11fee403a`.
+Last confirmed against: `289bf5a9f5b2d66e9274cff9e486a37657e9d597`.
