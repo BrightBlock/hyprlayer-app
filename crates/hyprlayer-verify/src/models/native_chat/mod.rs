@@ -7,6 +7,7 @@ mod kept_sends;
 mod lead_notices;
 mod old_harness;
 mod open_code_turns;
+mod parked_sends;
 mod pty_resume;
 mod restart_wake;
 mod rewind_owed;
@@ -28,6 +29,7 @@ pub fn checks() -> Vec<Box<dyn Check>> {
         lead_notices::checks(),
         old_harness::checks(),
         open_code_turns::checks(),
+        parked_sends::checks(),
         pty_resume::checks(),
         restart_wake::checks(),
         rewind_owed::checks(),
