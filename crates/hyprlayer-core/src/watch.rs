@@ -5,9 +5,10 @@ use hyprlayer_models::workstream::{ObservedPr, PrState};
 use hyprlayer_models::{
     GoalBrief, GoalPauseReason, GoalStatus, GoalStep, HostStats, LeadQueueState, MergeEntry,
     MergeEntryState, MergeLine, MergeLineState, NoticeAbout, PtyAgent, PtyAgentState, Session,
-    SessionState, Stage, WATCH_FORMAT, WatchFeedItem, WatchHeadline, WatchNeed, WatchNeedKind,
-    WatchProject, WatchQueue, WatchQueueFront, WatchQueueState, WatchReady, WatchRollup, WatchRun,
-    WatchServer, WatchServerState, WatchSnapshot, WatchStatsDisplay,
+    SessionState, Stage, WATCH_FORMAT, WatchClickTarget, WatchFeedItem, WatchHeadline, WatchNeed,
+    WatchNeedKind, WatchProject, WatchQueue, WatchQueueFront, WatchQueueState, WatchReady,
+    WatchRollup, WatchRun, WatchServer, WatchServerState, WatchSnapshot, WatchStatsDisplay,
+    WatchTargetKind,
 };
 use serde::Serialize;
 
@@ -137,6 +138,8 @@ pub fn merge_entry_needs_user(
 
 #[derive(Debug, Clone)]
 pub struct WatchQueueItem {
+    pub id: String,
+    pub workstream_id: Option<String>,
     pub title: String,
     pub state: LeadQueueState,
 }
@@ -200,7 +203,9 @@ pub struct WatchRecentWorkstream {
     pub latest_session_state: Option<SessionState>,
     pub latest_session_ended_at: Option<f64>,
     pub latest_session_event_at: Option<f64>,
+    pub person_stopped: bool,
     pub has_turn_done: bool,
+    pub last_turn_stopped: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -713,6 +718,8 @@ fn build_queue(
     let stopped = stopped_label.is_some();
     let front = match stopped_label {
         Some(title) => Some(WatchQueueFront {
+            id: None,
+            workstream_id: None,
             title,
             state: WatchQueueState::Stopped,
         }),
@@ -721,6 +728,8 @@ fn build_queue(
             .find(|i| i.state == LeadQueueState::Running)
             .or_else(|| items.iter().find(|i| i.state == LeadQueueState::Queued))
             .map(|i| WatchQueueFront {
+                id: Some(i.id.clone()),
+                workstream_id: i.workstream_id.clone(),
                 title: i.title.clone(),
                 state: match i.state {
                     LeadQueueState::Running => WatchQueueState::Running,
@@ -740,6 +749,7 @@ fn build_queue(
         summary,
         front_label,
         front,
+        click_target: None,
     }
 }
 
@@ -812,6 +822,35 @@ fn fill_project_display(project: &mut WatchProject) {
         project.queue.stopped,
     );
     project.queue.front_label = format_queue_front(project.queue.front.as_ref());
+    project.queue.click_target = if project.queue.active {
+        let target = if project.queue.stopped {
+            WatchTargetKind::MergeQueue {
+                project_path: project.path.clone(),
+            }
+        } else {
+            WatchTargetKind::Queue {
+                project_path: project.path.clone(),
+                queue_item_id: project.queue.front.as_ref().and_then(|f| f.id.clone()),
+                workstream_id: project
+                    .queue
+                    .front
+                    .as_ref()
+                    .and_then(|f| f.workstream_id.clone()),
+            }
+        };
+        Some(WatchClickTarget {
+            server_id: server_id.to_string(),
+            project_path: Some(project.path.clone()),
+            workstream_id: project
+                .queue
+                .front
+                .as_ref()
+                .and_then(|f| f.workstream_id.clone()),
+            target,
+        })
+    } else {
+        None
+    };
 }
 
 fn project_bucket(project: &WatchProject) -> u8 {
@@ -935,6 +974,9 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
                 let title = non_empty(ws.latest_session_title.as_deref())
                     .unwrap_or(&ws.title)
                     .to_string();
+                let pr_closed_or_merged = ws
+                    .observed_pr
+                    .is_some_and(|p| matches!(p.state, PrState::Merged | PrState::Closed));
                 let open_pr = ws
                     .observed_pr
                     .filter(|p| p.state == PrState::Open)
@@ -968,6 +1010,8 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
                             session_id: sid.to_string(),
                         },
                     });
+                } else if pr_closed_or_merged {
+                    continue;
                 } else if let Some(pr) = open_pr {
                     ready.push(WatchReady {
                         id: format!("ready:pr:{}:{pr}", ws.workstream_id),
@@ -983,6 +1027,8 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
                         }),
                     });
                 } else if let Some(sid) = ws.latest_session_id.as_deref()
+                    && !ws.person_stopped
+                    && !ws.last_turn_stopped
                     && matches!(
                         ws.latest_session_state,
                         Some(SessionState::Completed | SessionState::Idle)
@@ -1105,6 +1151,34 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
     }
 }
 
+fn click_target_from_notice(
+    server_id: &str,
+    project_path: &str,
+    workstream_id: Option<&str>,
+    notice: Option<&NoticeAbout>,
+) -> Option<WatchClickTarget> {
+    let target = match notice {
+        Some(NoticeAbout::Session { session_id }) => WatchTargetKind::Session {
+            session_id: session_id.clone(),
+        },
+        Some(NoticeAbout::Terminal { terminal_id }) => WatchTargetKind::Terminal {
+            terminal_id: terminal_id.clone(),
+        },
+        Some(NoticeAbout::MergeQueue { project_path }) => WatchTargetKind::MergeQueue {
+            project_path: project_path.clone(),
+        },
+        _ => WatchTargetKind::Workstream {
+            workstream_id: workstream_id?.to_string(),
+        },
+    };
+    Some(WatchClickTarget {
+        server_id: server_id.to_string(),
+        project_path: Some(project_path.to_string()),
+        workstream_id: workstream_id.map(str::to_string),
+        target,
+    })
+}
+
 fn build_feed_sections(
     projects: &[WatchProject],
 ) -> (Vec<WatchFeedItem>, Vec<WatchFeedItem>, Vec<WatchFeedItem>) {
@@ -1113,6 +1187,7 @@ fn build_feed_sections(
     let mut ready = Vec::new();
 
     for proj in projects {
+        let server_id = proj.server_id.as_deref().unwrap_or("local");
         for need in &proj.needs {
             let detail = if need.label.is_empty() {
                 need_kind_label(need.kind).to_string()
@@ -1120,35 +1195,51 @@ fn build_feed_sections(
                 need.label.clone()
             };
             let sub_tail = format_sub_tail(&proj.server_tag, &detail);
+            let click_target = click_target_from_notice(
+                server_id,
+                &proj.path,
+                need.workstream_id.as_deref(),
+                Some(&need.target),
+            );
             needs.push(WatchFeedItem {
                 id: need.id.clone(),
                 title: need.title.clone(),
                 project_name: proj.name.clone(),
+                project_path: proj.path.clone(),
                 server_tag: proj.server_tag.clone(),
                 detail,
                 sub_tail,
                 kind: Some(need.kind),
                 since: need.since,
-                server_id: proj.server_id.clone(),
+                server_id: Some(server_id.to_string()),
                 workstream_id: need.workstream_id.clone(),
                 target: Some(need.target.clone()),
+                click_target,
             });
         }
         for run in &proj.running {
             let detail = stage_present_label(run.stage, run.lead).to_string();
             let sub_tail = format_sub_tail(&proj.server_tag, &detail);
+            let click_target = click_target_from_notice(
+                server_id,
+                &proj.path,
+                run.workstream_id.as_deref(),
+                Some(&run.target),
+            );
             running.push(WatchFeedItem {
                 id: run.id.clone(),
                 title: run.title.clone(),
                 project_name: proj.name.clone(),
+                project_path: proj.path.clone(),
                 server_tag: proj.server_tag.clone(),
                 detail,
                 sub_tail,
                 kind: None,
                 since: run.since,
-                server_id: proj.server_id.clone(),
+                server_id: Some(server_id.to_string()),
                 workstream_id: run.workstream_id.clone(),
                 target: Some(run.target.clone()),
+                click_target,
             });
         }
         for item in &proj.ready {
@@ -1158,18 +1249,26 @@ fn build_feed_sections(
                 item.label.clone()
             };
             let sub_tail = format_sub_tail(&proj.server_tag, &detail);
+            let click_target = click_target_from_notice(
+                server_id,
+                &proj.path,
+                item.workstream_id.as_deref(),
+                item.target.as_ref(),
+            );
             ready.push(WatchFeedItem {
                 id: item.id.clone(),
                 title: item.title.clone(),
                 project_name: proj.name.clone(),
+                project_path: proj.path.clone(),
                 server_tag: proj.server_tag.clone(),
                 detail,
                 sub_tail,
                 kind: None,
                 since: item.since,
-                server_id: proj.server_id.clone(),
+                server_id: Some(server_id.to_string()),
                 workstream_id: item.workstream_id.clone(),
                 target: item.target.clone(),
+                click_target,
             });
         }
     }
@@ -1483,6 +1582,12 @@ pub fn merge_snapshots(sources: &[WatchSourceInput], now_ms: f64) -> WatchSnapsh
             attended,
             notify,
             total_projects: proj_count,
+            click_target: Some(WatchClickTarget {
+                server_id: source.id.clone(),
+                project_path: None,
+                workstream_id: None,
+                target: WatchTargetKind::Server,
+            }),
         });
     }
 

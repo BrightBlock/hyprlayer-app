@@ -72,9 +72,10 @@ pub use terminal::{
     PtyFirstPrompt, PtyLaunchSession, PtyLaunched, Rgb, TerminalEvent, TerminalTheme,
 };
 pub use watch::{
-    WATCH_FORMAT, WatchDown, WatchFeedItem, WatchHeadline, WatchLine, WatchNeed, WatchNeedKind,
-    WatchProject, WatchQueue, WatchQueueFront, WatchQueueState, WatchReady, WatchRollup, WatchRun,
-    WatchServer, WatchServerState, WatchSnapshot, WatchStatsDisplay,
+    WATCH_FORMAT, WatchClickTarget, WatchDown, WatchFeedItem, WatchHeadline, WatchLine, WatchNeed,
+    WatchNeedKind, WatchProject, WatchQueue, WatchQueueFront, WatchQueueState, WatchReady,
+    WatchRollup, WatchRun, WatchServer, WatchServerState, WatchSnapshot, WatchStatsDisplay,
+    WatchTargetKind,
 };
 pub use workstream::{
     ArchiveReport, ChildWorkstream, MergeMethod, Workstream, WorkstreamDoc, WorkstreamStatus,

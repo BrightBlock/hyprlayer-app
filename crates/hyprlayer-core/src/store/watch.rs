@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use hyprlayer_models::workstream::{ObservedPr, PrState};
 use hyprlayer_models::{
-    GoalStatus, GoalStep, Harness, LeadQueueState, PermissionMode, Session, SessionEvent,
+    CutBy, GoalStatus, GoalStep, Harness, LeadQueueState, PermissionMode, Session, SessionEvent,
     SessionOrigin, SessionState, Stage,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -230,7 +230,7 @@ impl Db {
 
             let queues: HashMap<String, Vec<WatchQueueItem>> = {
                 let mut stmt = conn.prepare_cached(
-                    "SELECT project_path, title, state
+                    "SELECT project_path, id, workstream_id, title, state
                        FROM lead_queue
                       WHERE state != 'done'
                       ORDER BY project_path, position, created_at",
@@ -239,8 +239,10 @@ impl Db {
                     Ok((
                         row.get::<_, String>(0)?,
                         WatchQueueItem {
-                            title: row.get(1)?,
-                            state: LeadQueueState::parse(&row.get::<_, String>(2)?),
+                            id: row.get(1)?,
+                            workstream_id: row.get(2)?,
+                            title: row.get(3)?,
+                            state: LeadQueueState::parse(&row.get::<_, String>(4)?),
                         },
                     ))
                 })?;
@@ -309,12 +311,13 @@ impl Db {
                 let mut stmt = conn.prepare_cached(
                     "SELECT w.id, w.project_path, w.title, w.pr_number,
                             w.observed_pr_number, w.observed_pr_state, w.updated_at,
-                            s.id, s.title, s.state, s.ended_at,
+                            s.id, s.title, s.state, s.ended_at, s.person_stopped_at,
                             (SELECT e.created_at FROM session_events e
                               WHERE e.session_id = s.id
                               ORDER BY e.seq DESC LIMIT 1) AS sess_last_at,
-                            EXISTS(SELECT 1 FROM session_events e
-                                    WHERE e.session_id = s.id AND e.kind = 'turnDone') AS has_turn_done
+                            (SELECT e.payload FROM session_events e
+                              WHERE e.session_id = s.id AND e.kind = 'turnDone'
+                              ORDER BY e.seq DESC LIMIT 1) AS last_turn_done
                        FROM workstreams w
                        LEFT JOIN sessions s ON s.id = (
                             SELECT s2.id FROM sessions s2
@@ -329,11 +332,32 @@ impl Db {
                 let rows = stmt.query_map([], |row| {
                     let obs_num: Option<u32> = row.get(4)?;
                     let obs_state: Option<String> = row.get(5)?;
-                    let observed_pr = match (obs_num, obs_state.as_deref().and_then(PrState::parse)) {
+                    let observed_pr = match (obs_num, obs_state.as_deref().and_then(PrState::parse))
+                    {
                         (Some(number), Some(state)) => Some(ObservedPr { number, state }),
                         _ => None,
                     };
                     let sess_state_raw: Option<String> = row.get(9)?;
+                    let person_stopped_at: Option<f64> = row.get(11)?;
+                    let last_turn_payload: Option<String> = row.get(13)?;
+                    let (has_turn_done, last_turn_stopped) = match last_turn_payload
+                        .as_deref()
+                        .and_then(|raw| decode_raw_event(raw).ok())
+                    {
+                        Some(SessionEvent::TurnDone {
+                            cut_by,
+                            turn_status,
+                            ..
+                        }) => {
+                            let stopped = cut_by.is_some_and(CutBy::is_stop)
+                                || matches!(
+                                    turn_status.as_deref(),
+                                    Some("interrupted" | "error" | "failed")
+                                );
+                            (true, stopped)
+                        }
+                        _ => (last_turn_payload.is_some(), false),
+                    };
                     Ok(WatchRecentWorkstream {
                         workstream_id: row.get(0)?,
                         project_path: row.get(1)?,
@@ -345,8 +369,10 @@ impl Db {
                         latest_session_title: row.get(8)?,
                         latest_session_state: sess_state_raw.as_deref().map(SessionState::parse),
                         latest_session_ended_at: row.get(10)?,
-                        latest_session_event_at: row.get(11)?,
-                        has_turn_done: row.get::<_, i64>(12)? != 0,
+                        latest_session_event_at: row.get(12)?,
+                        person_stopped: person_stopped_at.is_some(),
+                        has_turn_done,
+                        last_turn_stopped,
                     })
                 })?;
                 rows.collect::<rusqlite::Result<_>>()?

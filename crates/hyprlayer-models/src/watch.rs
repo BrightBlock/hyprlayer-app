@@ -63,6 +63,49 @@ pub enum WatchServerState {
     Unknown,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum WatchTargetKind {
+    Session {
+        session_id: String,
+    },
+    Terminal {
+        terminal_id: String,
+    },
+    MergeQueue {
+        project_path: String,
+    },
+    Workstream {
+        workstream_id: String,
+    },
+    Queue {
+        project_path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queue_item_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workstream_id: Option<String>,
+    },
+    Server,
+    // WHY: a newer binary may emit a click target kind this reader does not know yet.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchClickTarget {
+    pub server_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workstream_id: Option<String>,
+    pub target: WatchTargetKind,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchServer {
@@ -87,6 +130,8 @@ pub struct WatchServer {
     pub notify: bool,
     #[serde(default)]
     pub total_projects: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub click_target: Option<WatchClickTarget>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,6 +303,8 @@ pub struct WatchFeedItem {
     pub title: String,
     pub project_name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project_path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub server_tag: String,
     #[serde(default)]
     pub detail: String,
@@ -273,6 +320,8 @@ pub struct WatchFeedItem {
     pub workstream_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<NoticeAbout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub click_target: Option<WatchClickTarget>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -394,11 +443,17 @@ pub struct WatchQueue {
     pub front_label: String,
     #[serde(default)]
     pub front: Option<WatchQueueFront>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub click_target: Option<WatchClickTarget>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchQueueFront {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workstream_id: Option<String>,
     pub title: String,
     pub state: WatchQueueState,
 }
