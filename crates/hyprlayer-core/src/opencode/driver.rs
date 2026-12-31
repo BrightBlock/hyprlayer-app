@@ -21,7 +21,7 @@ use crate::claude::{ExitOutcome, SessionEvent};
 use crate::error::Result as CoreResult;
 use crate::models::Harness;
 use crate::models::session::{ClientRef, QuestionAnswers};
-use crate::opencode::runtime::OpenCodeServer;
+use crate::opencode::runtime::{OpenCodeServer, OpenCodeSessionOpts};
 use crate::opencode::translate::{
     OcEvent, Outcome, Translator, failure_text, form_answer, form_ask, form_fields, permission_ask,
 };
@@ -1120,19 +1120,28 @@ impl OpenCodeDriver {
         model: Option<String>,
         resume: Option<&str>,
         owed_cut: Option<&OwedCut>,
+        opts: OpenCodeSessionOpts,
     ) -> Result<(Arc<Self>, broadcast::Receiver<SessionEvent>), String> {
         let model = model.as_deref().and_then(parse_model);
         let (session_id, lost) = match resume {
             Some(id) => match server.missing_session(id).await? {
                 None => (id.to_string(), None),
                 Some(status) => (
-                    server.create_session(cwd, model.as_ref()).await?,
+                    server.create_session(cwd, model.as_ref(), &opts).await?,
                     Some((id, status)),
                 ),
             },
-            None => (server.create_session(cwd, model.as_ref()).await?, None),
+            None => (
+                server.create_session(cwd, model.as_ref(), &opts).await?,
+                None,
+            ),
         };
         let resumed = lost.is_none() && resume.is_some();
+        if !resumed && let Some(prompt) = opts.system_prompt.as_deref().filter(|p| !p.is_empty()) {
+            server
+                .post_synthetic(&session_id, &message_id(), prompt, "agent")
+                .await?;
+        }
         let rewound = match owed_cut.filter(|_| resumed) {
             Some(cut) => {
                 stopped_there(&server, &session_id).await;
@@ -1229,9 +1238,11 @@ impl OpenCodeDriver {
             stop: Stop::default(),
         }));
         if let (true, Some(model)) = (resumed, &model) {
-            lock(&core).post(Post::Model {
-                model: model_ref(model),
-            });
+            let mut m = model_ref(model);
+            if let Some(variant) = opts.effort.as_deref().filter(|e| !e.is_empty()) {
+                m["variant"] = json!(variant);
+            }
+            lock(&core).post(Post::Model { model: m });
         }
         let stop_missed = Arc::new(Notify::new());
         spawn_posts(&server, &session_id, &core, stop_missed.clone(), queued);

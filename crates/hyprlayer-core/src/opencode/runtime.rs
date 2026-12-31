@@ -42,6 +42,13 @@ const SIGN_IN_FOLLOW_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// Name, under the app data dir, of the record `HyprlayerRuntime::open` reaps.
 pub const OPENCODE_PID_FILE: &str = "opencode-server.pid";
 
+#[derive(Debug, Clone, Default)]
+pub struct OpenCodeSessionOpts {
+    pub effort: Option<String>,
+    pub permissions: Vec<Value>,
+    pub system_prompt: Option<String>,
+}
+
 pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -894,10 +901,18 @@ impl OpenCodeServer {
         &self,
         cwd: &str,
         model: Option<&(String, String)>,
+        opts: &OpenCodeSessionOpts,
     ) -> Result<String, String> {
         let mut body = json!({ "title": "Hyprlayer session", "location": { "directory": cwd } });
         if let Some(model) = model {
-            body["model"] = model_ref(model);
+            let mut m = model_ref(model);
+            if let Some(variant) = opts.effort.as_deref().filter(|e| !e.is_empty()) {
+                m["variant"] = json!(variant);
+            }
+            body["model"] = m;
+        }
+        if !opts.permissions.is_empty() {
+            body["permissions"] = Value::Array(opts.permissions.clone());
         }
         let created: Value = self
             .request(reqwest::Method::POST, "/session")
@@ -914,6 +929,31 @@ impl OpenCodeServer {
             .and_then(Value::as_str)
             .map(str::to_string)
             .ok_or_else(|| "OpenCode session create returned no id".into())
+    }
+
+    pub(crate) async fn post_synthetic(
+        &self,
+        session_id: &str,
+        id: &str,
+        text: &str,
+        description: &str,
+    ) -> Result<(), String> {
+        self.request(
+            reqwest::Method::POST,
+            &format!("/session/{session_id}/synthetic"),
+        )
+        .json(&json!({
+            "id": id,
+            "text": text,
+            "description": description,
+            "resume": false,
+        }))
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map(drop)
+        .map_err(|e| e.to_string())
     }
 
     /// The client error OpenCode answers once it lost `id`, as a reset of its data dir does.

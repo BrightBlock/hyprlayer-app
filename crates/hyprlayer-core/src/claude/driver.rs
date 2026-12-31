@@ -39,6 +39,9 @@ pub struct SpawnConfig {
     pub permission_mode: PermissionMode,
     pub allowed_tools: Vec<String>,
     pub disallowed_tools: Vec<String>,
+    pub tools: Option<Vec<String>>,
+    pub chat_hooks: Option<Value>,
+    pub chat_guard_policy: Option<crate::agent_helpers::HelperGuardPolicy>,
     pub add_dirs: Vec<PathBuf>,
     pub resume: Option<String>,
     pub resume_at: Option<String>,
@@ -555,6 +558,35 @@ fn build_agents_arg(
     }
 }
 
+fn build_chat_settings(
+    config: &SpawnConfig,
+    dir: &Path,
+    ultracode: bool,
+) -> Result<Option<PathBuf>> {
+    use crate::agent_helpers::{attach_guard_hook, helper_guard_hook_entry};
+
+    let has_guard = config.chat_guard_policy.is_some() && config.helper_ctl.is_some();
+    if config.chat_hooks.is_none() && !has_guard {
+        return Ok(None);
+    }
+    let mut settings = serde_json::Map::new();
+    if ultracode {
+        settings.insert("ultracode".into(), Value::Bool(true));
+        settings.insert("enableWorkflows".into(), Value::Bool(true));
+    }
+    if let Some(hooks) = &config.chat_hooks {
+        settings.insert("hooks".into(), hooks.clone());
+    }
+    if let (Some(policy), Some(ctl)) = (&config.chat_guard_policy, config.helper_ctl.as_deref()) {
+        let policy_json = serde_json::to_string(policy).unwrap_or_default();
+        let policy_path = launch_file(dir, "chat-guard.json", &policy_json)?;
+        let hook_entry = helper_guard_hook_entry(ctl, &policy_path, policy);
+        attach_guard_hook(&mut settings, hook_entry);
+    }
+    let text = Value::Object(settings).to_string();
+    Ok(Some(launch_file(dir, "settings.json", &text)?))
+}
+
 fn remove_launch_dir(dir: &Path) {
     if let Err(e) = std::fs::remove_dir_all(dir)
         && e.kind() != std::io::ErrorKind::NotFound
@@ -679,6 +711,9 @@ impl ClaudeDriver {
         }
         let mut disallowed_tools = config.disallowed_tools.clone();
         let agents_arg = build_agents_arg(&config, dir, &mut disallowed_tools)?;
+        if let Some(tools) = &config.tools {
+            cmd.args(["--tools", &tools.join(",")]);
+        }
         if !config.allowed_tools.is_empty() {
             cmd.args(["--allowedTools", &config.allowed_tools.join(" ")]);
         }
@@ -701,13 +736,20 @@ impl ClaudeDriver {
         if let Some(model) = &config.model {
             cmd.args(["--model", model]);
         }
+        let ultracode = config.effort.as_deref() == Some("ultracode");
+        let merged_settings = build_chat_settings(&config, dir, ultracode)?;
         if let Some(effort) = &config.effort {
-            if effort == "ultracode" {
-                cmd.args(["--effort", "xhigh"])
-                    .args(["--settings", r#"{"ultracode":true,"enableWorkflows":true}"#]);
+            if ultracode {
+                cmd.args(["--effort", "xhigh"]);
+                if merged_settings.is_none() {
+                    cmd.args(["--settings", r#"{"ultracode":true,"enableWorkflows":true}"#]);
+                }
             } else {
                 cmd.args(["--effort", effort]);
             }
+        }
+        if let Some(settings_path) = merged_settings {
+            cmd.arg("--settings").arg(settings_path);
         }
         if config.chrome {
             cmd.arg("--chrome");
