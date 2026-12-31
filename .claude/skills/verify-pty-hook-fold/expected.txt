@@ -101,28 +101,36 @@ FAIL PtyAskFold-opencode.NeverAnswered                  # not a rule: must FAIL 
 PASS PtyAskFold-codex-embedded-autoreview.TypeOK
 PASS PtyAskFold-codex-embedded-autoreview.PersonAskShown
 PASS PtyAskFold-codex-embedded-autoreview.AutoReviewSilent
-FAIL PtyAskFold-codex-embedded-autoreview.AskingIffAsk                  # findings 27, 28: a call Guardian denied is promoted with the one on screen, and its key stays
+PASS PtyAskFold-codex-embedded-autoreview.AskingIffAsk
 PASS PtyAskFold-codex-embedded-autoreview.IdleAfterStop
 PASS PtyAskFold-codex-embedded-autoreview.BusyWhileTurn
 PASS PtyAskFold-codex-embedded-autoreview.FirstPromptLands
 PASS PtyAskFold-codex-embedded-autoreview.AnsweredNotAsking
 FAIL PtyAskFold-codex-embedded-autoreview.NeverAnswered                 # not a rule: must FAIL (the path is reachable)
 PASS PtyAskFold-codex-embedded-autoreview-parallel.TypeOK
-FAIL PtyAskFold-codex-embedded-autoreview-parallel.PersonAskShown       # finding 27: the ask on screen takes the reviewed call's deferred ask with it
-FAIL PtyAskFold-codex-embedded-autoreview-parallel.AutoReviewSilent     # finding 28
-FAIL PtyAskFold-codex-embedded-autoreview-parallel.AskingIffAsk         # findings 27, 28
+PASS PtyAskFold-codex-embedded-autoreview-parallel.PersonAskShown
+PASS PtyAskFold-codex-embedded-autoreview-parallel.AutoReviewSilent
+PASS PtyAskFold-codex-embedded-autoreview-parallel.AskingIffAsk
 PASS PtyAskFold-codex-embedded-autoreview-parallel.IdleAfterStop
 PASS PtyAskFold-codex-embedded-autoreview-parallel.BusyWhileTurn
 PASS PtyAskFold-codex-embedded-autoreview-parallel.FirstPromptLands
-FAIL PtyAskFold-codex-embedded-autoreview-parallel.AnsweredNotAsking    # finding 28
+PASS PtyAskFold-codex-embedded-autoreview-parallel.AnsweredNotAsking
 FAIL PtyAskFold-codex-embedded-autoreview-parallel.NeverAnswered        # not a rule: must FAIL (the path is reachable)
 PASS PtyAskFold-codex-embedded-parallel.TypeOK
 PASS PtyAskFold-codex-embedded-parallel.AskingIffAsk
 PASS PtyAskFold-codex-embedded-parallel.IdleAfterStop
 PASS PtyAskFold-codex-embedded-parallel.BusyWhileTurn
 PASS PtyAskFold-codex-embedded-parallel.FirstPromptLands
-FAIL PtyAskFold-codex-embedded-parallel.AnsweredNotAsking               # finding 28: a parallel call's hook stales the settle that would close the ask
+PASS PtyAskFold-codex-embedded-parallel.AnsweredNotAsking
 FAIL PtyAskFold-codex-embedded-parallel.NeverAnswered                   # not a rule: must FAIL (the path is reachable)
+PASS PtyAskFold-codex-embedded-late-dialog.TypeOK
+PASS PtyAskFold-codex-embedded-late-dialog.PersonAskShown
+PASS PtyAskFold-codex-embedded-late-dialog.AskingIffAsk
+PASS PtyAskFold-codex-embedded-late-dialog.IdleAfterStop
+PASS PtyAskFold-codex-embedded-late-dialog.BusyWhileTurn
+PASS PtyAskFold-codex-embedded-late-dialog.FirstPromptLands
+PASS PtyAskFold-codex-embedded-late-dialog.AnsweredNotAsking
+FAIL PtyAskFold-codex-embedded-late-dialog.NeverAnswered                # not a rule: must FAIL (the path is reachable)
 PASS PtyAskFold-codex-missed-request.TypeOK
 PASS PtyAskFold-codex-missed-request.AskingIffAsk
 PASS PtyAskFold-codex-missed-request.IdleAfterStop
