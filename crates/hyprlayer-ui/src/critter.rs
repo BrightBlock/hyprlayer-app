@@ -15,8 +15,15 @@ use crate::theme::{self, Critters, Tokens};
 
 pub const SIZE: f32 = 24.0;
 pub const SCIFI_SIZE: f32 = 32.0;
+pub const RING_SIZE: f32 = 32.0;
 pub const FULL_SIZE: f32 = 112.0;
 const GRID: f32 = 12.0;
+const RING_RADIUS: f32 = 9.5;
+const RING_HALF_STROKE: f32 = 1.0;
+const DOT_RADIUS: f32 = 3.5;
+const RING_GLOW_EDGE: f32 = 15.6;
+const RING_ARC_CORE_HALF: f32 = std::f32::consts::FRAC_PI_6;
+const RING_ARC_FEATHER: f32 = 35.0 * std::f32::consts::PI / 180.0;
 
 const CYCLE: Duration = Duration::from_secs(9);
 const STEPS: usize = 45;
@@ -39,6 +46,7 @@ pub enum Set {
     #[default]
     Classic,
     SciFi,
+    Ring,
 }
 
 impl Set {
@@ -46,6 +54,7 @@ impl Set {
         match self {
             Self::Classic => "classic",
             Self::SciFi => "sci-fi",
+            Self::Ring => "ring",
         }
     }
 
@@ -53,6 +62,7 @@ impl Set {
         match self {
             Self::Classic => SIZE,
             Self::SciFi => SCIFI_SIZE,
+            Self::Ring => RING_SIZE,
         }
     }
 }
@@ -285,6 +295,9 @@ pub fn preview(set: Set, role: Role, hue: Hsla, t: &Tokens) -> AnyElement {
         Set::SciFi => {
             SciFiCritter::new(role, Variant::Rest, hue, t.is_light(), SCIFI_SIZE).into_any_element()
         }
+        Set::Ring => {
+            RingCritter::new(RingVariant::Rest, hue, t.is_light(), RING_SIZE).into_any_element()
+        }
     }
 }
 
@@ -309,6 +322,38 @@ pub fn sidebar(spec: SidebarSpec<'_>, cx: &App) -> AnyElement {
             Pose::Rest | Pose::NeedsYou | Pose::Failed => critter(spec.role, spec.hue, spec.tokens),
         },
         Set::SciFi => scifi_sidebar(spec, cx),
+        Set::Ring => ring_sidebar(spec, cx),
+    }
+}
+
+fn ring_sidebar(spec: SidebarSpec<'_>, cx: &App) -> AnyElement {
+    let light = spec.tokens.is_light();
+    let still =
+        |variant, colour| RingCritter::new(variant, colour, light, RING_SIZE).into_any_element();
+    match spec.pose {
+        Pose::Rest => still(RingVariant::Rest, spec.hue),
+        Pose::Failed => still(RingVariant::Failed, spec.tokens.ink_4),
+        Pose::NeedsYou => still(RingVariant::NeedsYou, spec.tokens.bad),
+        Pose::Busy if cx.reduce_motion() => still(RingVariant::Busy(0), spec.hue),
+        Pose::Busy => {
+            let hue = spec.hue;
+            let offset = spec.seed % STEPS;
+            // WHY: steps redraw only when the shared clock ticks, so all busy rows share five a second.
+            let clock = Animation::new(CYCLE).repeat_synced().with_steps(STEPS);
+            div()
+                .flex_none()
+                .with_animation(ElementId::Name(spec.id), clock, move |el, at| {
+                    let step = (at * STEPS as f32).round() as usize;
+                    let at_step = ((step + offset) % STEPS) as u16;
+                    el.child(RingCritter::new(
+                        RingVariant::Busy(at_step),
+                        hue,
+                        light,
+                        RING_SIZE,
+                    ))
+                })
+                .into_any_element()
+        }
     }
 }
 
@@ -367,9 +412,22 @@ enum Variant {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum RingVariant {
+    Rest,
+    Busy(u16),
+    NeedsYou,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum CacheKind {
+    SciFi { role: Role, variant: Variant },
+    Ring { variant: RingVariant },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct CacheKey {
-    role: Role,
-    variant: Variant,
+    kind: CacheKind,
     hue: [u8; 3],
     light: bool,
     device_px: u32,
@@ -410,6 +468,7 @@ struct DecodedPart {
 
 #[derive(Default)]
 struct CritterCache {
+    active_set: Set,
     theme_gen: u64,
     scale_bits: u32,
     rem_bits: u32,
@@ -531,58 +590,63 @@ impl CritterCache {
         {
             self.misses += 1;
         }
-        let tint = tint_rgb(key.hue, key.light);
-        let rgba = match key.variant {
-            Variant::Rest => {
-                let lit = {
-                    let part = self.source(key.light, key.role, Part::Rest);
-                    let mut out = apply_light(&part.armour, &part.light, tint);
-                    if let Some(face) = &part.face {
-                        add_light(&mut out, face, tint);
+        let rgba = match key.kind {
+            CacheKind::SciFi { role, variant } => {
+                let tint = tint_rgb(key.hue, key.light);
+                match variant {
+                    Variant::Rest => {
+                        let lit = {
+                            let part = self.source(key.light, role, Part::Rest);
+                            let mut out = apply_light(&part.armour, &part.light, tint);
+                            if let Some(face) = &part.face {
+                                add_light(&mut out, face, tint);
+                            }
+                            out
+                        };
+                        fit_premultiplied(lit, key.device_px)
                     }
-                    out
-                };
-                fit_premultiplied(lit, key.device_px)
-            }
-            Variant::NeedsYou(alert) => {
-                let face_tint = tint_rgb(alert, key.light);
-                let lit = {
-                    let part = self.source(key.light, key.role, Part::Rest);
-                    let mut out = apply_light(&part.armour, &part.light, tint);
-                    if let Some(face) = &part.face {
-                        add_light(&mut out, face, face_tint);
+                    Variant::NeedsYou(alert) => {
+                        let face_tint = tint_rgb(alert, key.light);
+                        let lit = {
+                            let part = self.source(key.light, role, Part::Rest);
+                            let mut out = apply_light(&part.armour, &part.light, tint);
+                            if let Some(face) = &part.face {
+                                add_light(&mut out, face, face_tint);
+                            }
+                            out
+                        };
+                        fit_premultiplied(lit, key.device_px)
                     }
-                    out
-                };
-                fit_premultiplied(lit, key.device_px)
+                    Variant::Failed => {
+                        let lit = {
+                            let part = self.source(key.light, role, Part::Failed);
+                            apply_light(&part.armour, &part.light, tint)
+                        };
+                        fit_premultiplied(lit, key.device_px)
+                    }
+                    Variant::Full => {
+                        let lit = {
+                            let part = self.source(key.light, role, Part::Full);
+                            apply_light(&part.armour, &part.light, tint)
+                        };
+                        fit_premultiplied(lit, key.device_px)
+                    }
+                    Variant::Busy(tilt_half, eyes) => {
+                        let base_key = BaseKey {
+                            role,
+                            part: Part::Busy,
+                            eyes,
+                            hue: key.hue,
+                            light: key.light,
+                            device_px: key.device_px,
+                        };
+                        let mut out = self.resized_base(base_key, tint);
+                        composite_beam(&mut out, role, tint, f32::from(tilt_half) * 0.5, eyes);
+                        out
+                    }
+                }
             }
-            Variant::Failed => {
-                let lit = {
-                    let part = self.source(key.light, key.role, Part::Failed);
-                    apply_light(&part.armour, &part.light, tint)
-                };
-                fit_premultiplied(lit, key.device_px)
-            }
-            Variant::Full => {
-                let lit = {
-                    let part = self.source(key.light, key.role, Part::Full);
-                    apply_light(&part.armour, &part.light, tint)
-                };
-                fit_premultiplied(lit, key.device_px)
-            }
-            Variant::Busy(tilt_half, eyes) => {
-                let base_key = BaseKey {
-                    role: key.role,
-                    part: Part::Busy,
-                    eyes,
-                    hue: key.hue,
-                    light: key.light,
-                    device_px: key.device_px,
-                };
-                let mut out = self.resized_base(base_key, tint);
-                composite_beam(&mut out, key.role, tint, f32::from(tilt_half) * 0.5, eyes);
-                out
-            }
+            CacheKind::Ring { variant } => render_ring(variant, key.hue, key.light, key.device_px),
         };
         let image = to_render_image(rgba);
         while self.images.len() >= MAX_CACHED {
@@ -603,7 +667,7 @@ impl CritterCache {
     }
 }
 
-pub fn sync_cache(keep_scifi: bool, window: &mut Window, cx: &mut App) {
+pub fn sync_cache(active_set: Set, window: &mut Window, cx: &mut App) {
     if !cx.has_global::<CritterCache>() {
         return;
     }
@@ -611,11 +675,20 @@ pub fn sync_cache(keep_scifi: bool, window: &mut Window, cx: &mut App) {
     let scale_bits = window.scale_factor().to_bits();
     let rem_bits = f32::from(window.rem_size()).to_bits();
     let cache = cx.global_mut::<CritterCache>();
-    if !keep_scifi {
+    if active_set == Set::Classic {
         cache.clear_images(window);
         cache.sources.clear();
         cache.sources_light = None;
+        cache.active_set = active_set;
         return;
+    }
+    if cache.active_set != active_set {
+        cache.clear_images(window);
+        if active_set != Set::SciFi {
+            cache.sources.clear();
+            cache.sources_light = None;
+        }
+        cache.active_set = active_set;
     }
     cache.sync_env(theme_gen, scale_bits, rem_bits, window);
 }
@@ -676,39 +749,203 @@ impl SciFiCritter {
 
 impl RenderOnce for SciFiCritter {
     fn render(self, window: &mut Window, cx: &mut App) -> impl gpui::IntoElement {
-        let scale = window.scale_factor();
-        let rem = window.rem_size();
-        let device = device_pixels(zpx(self.box_px).to_pixels(rem), window) as u32;
-        let theme_gen = theme::generation(cx);
+        let device = device_pixels(zpx(self.box_px).to_pixels(window.rem_size()), window) as u32;
         let key = CacheKey {
-            role: self.role,
-            variant: self.variant,
+            kind: CacheKind::SciFi {
+                role: self.role,
+                variant: self.variant,
+            },
             hue: self.hue,
             light: self.light,
             device_px: device,
         };
-        let image = cx.default_global::<CritterCache>().get_or_build(
-            key,
-            theme_gen,
-            scale.to_bits(),
-            f32::from(rem).to_bits(),
-            window,
-        );
-        let side = px(device as f32 / scale);
-        let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
-            // WHY: snap to whole device pixels so 1:1 device-sized robot images never bilinear-blur.
-            let snapped = point(
-                px((f32::from(bounds.origin.x) * scale).round() / scale),
-                px((f32::from(bounds.origin.y) * scale).round() / scale),
-            );
-            let rect = Bounds::new(snapped, size(side, side));
-            let _ = window.paint_image(rect, rect, Corners::default(), image, 0, false);
-        };
-        div()
-            .flex_none()
-            .size(side)
-            .child(canvas(|_, _, _| (), paint).size_full())
+        paint_cached_image(key, window, cx)
     }
+}
+
+#[derive(IntoElement)]
+struct RingCritter {
+    variant: RingVariant,
+    hue: [u8; 3],
+    light: bool,
+    box_px: f32,
+}
+
+impl RingCritter {
+    fn new(variant: RingVariant, hue: Hsla, light: bool, box_px: f32) -> Self {
+        Self {
+            variant,
+            hue: rgb_bytes(hue),
+            light,
+            box_px,
+        }
+    }
+}
+
+impl RenderOnce for RingCritter {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl gpui::IntoElement {
+        let device = device_pixels(zpx(self.box_px).to_pixels(window.rem_size()), window) as u32;
+        let key = CacheKey {
+            kind: CacheKind::Ring {
+                variant: self.variant,
+            },
+            hue: self.hue,
+            light: self.light,
+            device_px: device,
+        };
+        paint_cached_image(key, window, cx)
+    }
+}
+
+fn paint_cached_image(key: CacheKey, window: &mut Window, cx: &mut App) -> Div {
+    let scale = window.scale_factor();
+    let rem = window.rem_size();
+    let theme_gen = theme::generation(cx);
+    let image = cx.default_global::<CritterCache>().get_or_build(
+        key,
+        theme_gen,
+        scale.to_bits(),
+        f32::from(rem).to_bits(),
+        window,
+    );
+    let side = px(key.device_px as f32 / scale);
+    let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+        // WHY: snap to whole device pixels so 1:1 device-sized cached images never bilinear-blur.
+        let snapped = point(
+            px((f32::from(bounds.origin.x) * scale).round() / scale),
+            px((f32::from(bounds.origin.y) * scale).round() / scale),
+        );
+        let rect = Bounds::new(snapped, size(side, side));
+        let _ = window.paint_image(rect, rect, Corners::default(), image, 0, false);
+    };
+    div()
+        .flex_none()
+        .size(side)
+        .child(canvas(|_, _, _| (), paint).size_full())
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn ring_tint(hue: [u8; 3], light_mode: bool) -> [u8; 3] {
+    let (r, g, b) = (
+        f32::from(hue[0]) / 255.0,
+        f32::from(hue[1]) / 255.0,
+        f32::from(hue[2]) / 255.0,
+    );
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+    let s = if max == 0.0 { 0.0 } else { delta / max };
+    let h = if delta == 0.0 {
+        0.0
+    } else if max == r {
+        ((g - b) / delta).rem_euclid(6.0) / 6.0
+    } else if max == g {
+        ((b - r) / delta + 2.0) / 6.0
+    } else {
+        ((r - g) / delta + 4.0) / 6.0
+    };
+    let (s2, v2) = match light_mode {
+        false => ((s * 1.45).min(0.82).max(s), (max * 1.05).min(1.0)),
+        true => ((s * 1.35).min(0.90).max(s), max * 0.95),
+    };
+    let (r2, g2, b2) = hsv_to_rgb(h, s2, v2);
+    [
+        (r2 * 255.0).round().clamp(0.0, 255.0) as u8,
+        (g2 * 255.0).round().clamp(0.0, 255.0) as u8,
+        (b2 * 255.0).round().clamp(0.0, 255.0) as u8,
+    ]
+}
+
+fn render_ring(variant: RingVariant, hue: [u8; 3], light: bool, side: u32) -> RgbaImage {
+    let side = side.max(1);
+    let mut out = RgbaImage::new(side, side);
+    let rgb = match variant {
+        RingVariant::Failed => hue,
+        RingVariant::Rest | RingVariant::Busy(_) | RingVariant::NeedsYou => ring_tint(hue, light),
+    };
+    let half = side as f32 * 0.5;
+    let unit = side as f32 / RING_SIZE;
+    let inv_unit = RING_SIZE / side as f32;
+    let arc_center = match variant {
+        RingVariant::Busy(step) => {
+            -std::f32::consts::FRAC_PI_4 + f32::from(step) * std::f32::consts::TAU / STEPS as f32
+        }
+        _ => 0.0,
+    };
+    for py in 0..side {
+        let dy = (py as f32 + 0.5 - half) * inv_unit;
+        for px_x in 0..side {
+            let dx = (px_x as f32 + 0.5 - half) * inv_unit;
+            let r = dx.hypot(dy);
+            if r >= RING_GLOW_EDGE {
+                continue;
+            }
+            let edge_fade = 1.0 - smoothstep(RING_GLOW_EDGE - 1.6, RING_GLOW_EDGE, r);
+            let sd_ring = ((r - RING_RADIUS).abs() - RING_HALF_STROKE) * unit;
+            let cov_ring = smoothstep(0.6, -0.6, sd_ring);
+            let sd_dot = (r - DOT_RADIUS) * unit;
+            let cov_dot = smoothstep(0.6, -0.6, sd_dot);
+            let g_ring = ((r - RING_RADIUS).abs() - RING_HALF_STROKE).max(0.0);
+            let g_dot = (r - DOT_RADIUS).max(0.0);
+            let alpha = match variant {
+                RingVariant::Failed => {
+                    let strength = if light { 0.68 } else { 0.62 };
+                    cov_ring * strength
+                }
+                RingVariant::Rest => {
+                    let (glow_k, sigma) = if light { (0.07, 1.7) } else { (0.11, 2.0) };
+                    let inv2 = 1.0 / (2.0 * sigma * sigma);
+                    let glow = glow_k
+                        * ((-g_ring * g_ring * inv2).exp() + (-g_dot * g_dot * inv2).exp())
+                            .min(1.0)
+                        * edge_fade;
+                    cov_ring.max(cov_dot).max(glow)
+                }
+                RingVariant::NeedsYou => {
+                    let (glow_k, sigma) = if light { (0.26, 2.1) } else { (0.30, 2.2) };
+                    let inv2 = 1.0 / (2.0 * sigma * sigma);
+                    let glow = glow_k
+                        * ((-g_ring * g_ring * inv2).exp() + (-g_dot * g_dot * inv2).exp())
+                            .min(1.15)
+                        * edge_fade;
+                    cov_ring.max(cov_dot).max(glow.min(0.45))
+                }
+                RingVariant::Busy(_) => {
+                    let (dim_ring, arc_glow_k, dot_glow_k, sigma) = if light {
+                        (0.25, 0.14, 0.06, 1.8)
+                    } else {
+                        (0.28, 0.22, 0.14, 2.0)
+                    };
+                    let theta = dy.atan2(dx);
+                    let mut da = (theta - arc_center).rem_euclid(std::f32::consts::TAU);
+                    if da > std::f32::consts::PI {
+                        da = std::f32::consts::TAU - da;
+                    }
+                    let arc = 1.0
+                        - smoothstep(
+                            RING_ARC_CORE_HALF,
+                            RING_ARC_CORE_HALF + RING_ARC_FEATHER,
+                            da,
+                        );
+                    let ring_a = cov_ring * (dim_ring + (1.0 - dim_ring) * arc);
+                    let inv2 = 1.0 / (2.0 * sigma * sigma);
+                    let arc_glow = arc_glow_k * arc * (-g_ring * g_ring * inv2).exp() * edge_fade;
+                    let dot_glow = dot_glow_k * (-g_dot * g_dot * inv2).exp() * edge_fade;
+                    let glow = (arc_glow + dot_glow).min(0.35);
+                    ring_a.max(cov_dot).max(glow)
+                }
+            };
+            let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+            if a > 0 {
+                out.put_pixel(px_x, py, image::Rgba([rgb[0], rgb[1], rgb[2], a]));
+            }
+        }
+    }
+    out
 }
 
 fn tint_rgb(hue: [u8; 3], light_mode: bool) -> [u8; 3] {

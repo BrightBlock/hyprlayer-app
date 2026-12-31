@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub enum TourPath {
     FirstRun,
     MergeQueue,
+    WhatsNew,
 }
 
 impl TourPath {
@@ -15,7 +16,7 @@ impl TourPath {
     pub fn other(self) -> Self {
         match self {
             Self::FirstRun => Self::MergeQueue,
-            Self::MergeQueue => Self::FirstRun,
+            Self::MergeQueue | Self::WhatsNew => Self::FirstRun,
         }
     }
 
@@ -23,6 +24,7 @@ impl TourPath {
         match self {
             Self::FirstRun => "Lead Engineer",
             Self::MergeQueue => "Merge queue",
+            Self::WhatsNew => "What’s new",
         }
     }
 
@@ -30,6 +32,20 @@ impl TourPath {
         match self {
             Self::FirstRun => "First run",
             Self::MergeQueue => "Merge queue",
+            Self::WhatsNew => "What’s new",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepAction {
+    OpenCrittersSettings,
+}
+
+impl StepAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OpenCrittersSettings => "Change look",
         }
     }
 }
@@ -38,6 +54,7 @@ impl TourPath {
 pub enum Anchor {
     ProjectsAdd,
     SidebarProject,
+    SidebarRing,
     LeadDock,
     LeadDockExpand,
     LeadDockInput,
@@ -58,6 +75,7 @@ impl Anchor {
         match self {
             Self::ProjectsAdd => "projects.add",
             Self::SidebarProject => "sidebar.project",
+            Self::SidebarRing => "sidebar.ring",
             Self::LeadDock => "lead.dock",
             Self::LeadDockExpand => "lead.dock.expand",
             Self::LeadDockInput => "lead.dock.input",
@@ -186,6 +204,7 @@ pub struct Step {
     pub points: &'static [Point],
     pub note: Option<&'static str>,
     pub try_it: Option<TryIt>,
+    pub action: Option<StepAction>,
 }
 
 /// The tour's first task: costs one agent's read, touches nothing in the user's checkout.
@@ -196,6 +215,8 @@ pub const SAFE_FIRST_TASK: &str = concat!(
 
 const LEAD_RELEASE: &str = "0.8.25";
 const MERGE_QUEUE_RELEASE: &str = "0.11.0";
+pub const RINGS_STEP_ID: &str = "wn.rings";
+pub const RINGS_FEATURE: &str = "critters.rings";
 
 const FIRST_RUN_TAIL: &str = "Take the tour again any time from Help in quick settings.";
 
@@ -215,6 +236,7 @@ const STEP: Step = Step {
     points: &[],
     note: None,
     try_it: None,
+    action: None,
 };
 
 pub static STEPS: &[Step] = &[
@@ -532,6 +554,18 @@ pub static STEPS: &[Step] = &[
         reveal: Reveal::ProjectSettingsCheck,
         title: "Set it up for your project",
         body: "The queue runs Check before it merges. A failing GitHub check holds its pull request.\n\nUnder Merge, choose squash, merge or rebase.",
+        ..STEP
+    },
+    Step {
+        id: RINGS_STEP_ID,
+        path: TourPath::WhatsNew,
+        feature: RINGS_FEATURE,
+        since: "0.11.0-rc.2.4",
+        anchor: Some(Anchor::SidebarRing),
+        side: Side::Right,
+        title: "Agent rings",
+        body: "Volt now shows agents as rings. Red means one needs you.",
+        action: Some(StepAction::OpenCrittersSettings),
         ..STEP
     },
 ];

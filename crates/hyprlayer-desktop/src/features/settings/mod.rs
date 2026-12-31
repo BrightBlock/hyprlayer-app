@@ -23,6 +23,7 @@ mod storage;
 mod ui;
 mod updates;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -208,6 +209,7 @@ pub struct Ctx {
     pub updates: Entity<crate::update::Updates>,
     /// The page body's scroller, so a section can bring what it just opened into view.
     pub scroll: gpui::ScrollHandle,
+    pub reveal_critters: Rc<Cell<bool>>,
 }
 
 /// A section's page and its slice of the drive bridge's `state`.
@@ -271,6 +273,7 @@ impl SettingsPage {
                 menus,
                 updates,
                 scroll: gpui::ScrollHandle::new(),
+                reveal_critters: Rc::new(Cell::new(false)),
             },
             section: Section::General,
             harness: HarnessTab::Claude,
@@ -278,6 +281,11 @@ impl SettingsPage {
             hosts,
             pages: HashMap::new(),
         }
+    }
+
+    pub fn reveal_critters(&mut self, cx: &mut Context<Self>) {
+        self.ctx.reveal_critters.set(true);
+        cx.notify();
     }
 
     pub fn show(&mut self, section: Section, harness: Option<HarnessTab>, cx: &mut Context<Self>) {
