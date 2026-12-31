@@ -519,7 +519,17 @@ impl MergeLineService<'_> {
             .change(&item.project_path, move |lines| {
                 lines
                     .iter_mut()
-                    .filter(|line| now.is_none() || line.pr_of(&ws) != now)
+                    .filter(|line| {
+                        (now.is_none() || line.pr_of(&ws) != now)
+                            && (line.entry(&ws).is_some()
+                                || !line.out.iter().any(|e| {
+                                    e.workstream_id == ws
+                                        && matches!(
+                                            e.status,
+                                            crate::merge_line::Status::Merged { .. }
+                                        )
+                                }))
+                    })
                     .for_each(|line| line.leave(&ws, now_ms()));
                 Ok(())
             })

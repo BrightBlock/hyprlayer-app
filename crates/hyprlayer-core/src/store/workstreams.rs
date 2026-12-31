@@ -1,4 +1,5 @@
 use rusqlite::{OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
 
 use super::{Db, now_ms};
 use crate::error::Result;
@@ -8,6 +9,15 @@ use crate::worktree::ArchiveScan;
 pub use hyprlayer_models::workstream::{
     ObservedPr, PrState, Workstream, WorkstreamDoc, WorkstreamStatus, WorktreeMode,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingMergeArchive {
+    pub pr_ref: String,
+    pub number: u32,
+    pub head_ref_oid: String,
+    #[serde(default)]
+    pub failures: u32,
+}
 
 pub struct NewWorkstream {
     pub project_path: String,
@@ -480,7 +490,8 @@ impl Db {
     pub fn update_workstream_branch(&self, id: &str, branch: &str) -> Result<()> {
         self.with(|conn| {
             conn.execute(
-                "UPDATE workstreams SET branch = ?2, pr_number = NULL WHERE id = ?1",
+                "UPDATE workstreams SET branch = ?2, pr_number = NULL,
+                    archive_on_merge_pending = NULL WHERE id = ?1",
                 params![id, branch],
             )?;
             Ok(())
@@ -505,10 +516,65 @@ impl Db {
             conn.execute(
                 "UPDATE workstreams SET pr_number = ?2, observed_pr_number = NULL,
                     observed_pr_state = NULL, observed_ref = NULL, observed_pr_head = NULL,
-                    observed_pr_tip = NULL, updated_at = ?3 WHERE id = ?1",
+                    observed_pr_tip = NULL, archive_on_merge_pending = NULL, updated_at = ?3
+                 WHERE id = ?1",
                 params![id, pr_number, now_ms()],
             )?;
             Ok(())
+        })
+    }
+
+    pub fn set_archive_on_merge_pending(
+        &self,
+        id: &str,
+        pending: Option<&PendingMergeArchive>,
+    ) -> Result<()> {
+        let raw = pending
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| crate::error::CoreError::OutputParse {
+                program: "archive_on_merge_pending".into(),
+                detail: e.to_string(),
+            })?;
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE workstreams SET archive_on_merge_pending = ?2 WHERE id = ?1",
+                params![id, raw],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn clear_all_archive_on_merge_pending(&self) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE workstreams SET archive_on_merge_pending = NULL
+                 WHERE archive_on_merge_pending IS NOT NULL",
+                [],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn list_archive_on_merge_pending(&self) -> Result<Vec<(Workstream, PendingMergeArchive)>> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {COLS}, archive_on_merge_pending FROM workstreams
+                 WHERE status = 'active' AND archive_on_merge_pending IS NOT NULL"
+            ))?;
+            let rows = stmt.query_map([], |row| {
+                let item = row_to_item(row)?;
+                let raw: String = row.get("archive_on_merge_pending")?;
+                Ok((item, raw))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (item, raw) = row?;
+                if let Ok(pending) = serde_json::from_str::<PendingMergeArchive>(&raw) {
+                    out.push((item, pending));
+                }
+            }
+            Ok(out)
         })
     }
 
@@ -522,23 +588,59 @@ impl Db {
         head: Option<&str>,
         tip: Option<&str>,
     ) -> Result<bool> {
+        self.record_pr_observation_with_pending(id, observed, pr_ref, head, tip, None)
+    }
+
+    pub fn record_pr_observation_with_pending(
+        &self,
+        id: &str,
+        observed: Option<ObservedPr>,
+        pr_ref: &str,
+        head: Option<&str>,
+        tip: Option<&str>,
+        pending_archive: Option<&PendingMergeArchive>,
+    ) -> Result<bool> {
+        let pending_raw = pending_archive
+            .filter(|_| observed.is_some_and(|o| o.state == PrState::Merged))
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| crate::error::CoreError::OutputParse {
+                program: "archive_on_merge_pending".into(),
+                detail: e.to_string(),
+            })?;
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
-            let (number, state, seen, same_marks): (
+            let (number, state, seen, same_marks, had_pending): (
                 Option<u32>,
                 Option<String>,
                 Option<String>,
                 bool,
+                bool,
             ) = tx.query_row(
                 "SELECT observed_pr_number, observed_pr_state, observed_ref,
-                    observed_pr_head IS ?2 AND observed_pr_tip IS ?3
+                    observed_pr_head IS ?2 AND observed_pr_tip IS ?3,
+                    archive_on_merge_pending IS NOT NULL
                  FROM workstreams WHERE id = ?1",
                 params![id, head, tip],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )?;
             let moved = seen.as_deref().is_some_and(|s| s != pr_ref);
             let changed = moved || observed_pr(number, state) != observed;
-            if !changed && seen.is_some() && same_marks {
+            let clear_pending = moved || observed.is_some_and(|now| now.state == PrState::Open);
+            if !changed
+                && seen.is_some()
+                && same_marks
+                && pending_raw.is_none()
+                && !(clear_pending && had_pending)
+            {
                 return Ok(false);
             }
             if moved && observed.is_none_or(|now| now.state != PrState::Merged) {
@@ -549,14 +651,22 @@ impl Db {
             }
             tx.execute(
                 "UPDATE workstreams SET observed_pr_number = ?2, observed_pr_state = ?3,
-                    observed_ref = ?4, observed_pr_head = ?5, observed_pr_tip = ?6 WHERE id = ?1",
+                    observed_ref = ?4, observed_pr_head = ?5, observed_pr_tip = ?6,
+                    archive_on_merge_pending = CASE
+                        WHEN ?7 IS NOT NULL THEN ?7
+                        WHEN ?8 = 1 THEN NULL
+                        ELSE archive_on_merge_pending
+                    END
+                 WHERE id = ?1",
                 params![
                     id,
                     observed.map(|o| o.number),
                     observed.map(|o| o.state.as_str()),
                     pr_ref,
                     head,
-                    tip
+                    tip,
+                    pending_raw,
+                    i32::from(clear_pending),
                 ],
             )?;
             tx.commit()?;
@@ -571,7 +681,8 @@ impl Db {
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
             tx.execute(
-                "UPDATE workstreams SET status = 'archived', archived_at = ?2, updated_at = ?2
+                "UPDATE workstreams SET status = 'archived', archived_at = ?2, updated_at = ?2,
+                    archive_on_merge_pending = NULL
                  WHERE id = ?1",
                 params![id, now],
             )?;
@@ -602,7 +713,8 @@ impl Db {
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
             tx.execute(
-                "UPDATE workstreams SET status = 'active', archived_at = NULL, updated_at = ?2
+                "UPDATE workstreams SET status = 'active', archived_at = NULL, updated_at = ?2,
+                    archive_on_merge_pending = NULL
                  WHERE id = ?1",
                 params![id, now_ms()],
             )?;
