@@ -1196,7 +1196,7 @@ impl SessionControls {
         let tip_name = name.clone();
         tracked(
             "status:agent",
-            bar_button("status:agent", true, t.panel_2)
+            bar_button("status:agent", false, t.panel_2)
                 .opacity(1.)
                 .cursor_pointer()
                 .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
@@ -1204,7 +1204,7 @@ impl SessionControls {
                 .px_0()
                 .justify_center()
                 .text_color(t.ink_dim)
-                .tooltip(tip(tip_name))
+                .tooltip(tracked_tip(tip_name))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let Some(nav) = this.nav.upgrade() else {
                         return;

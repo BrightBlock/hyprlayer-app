@@ -451,7 +451,7 @@ impl Render for Composer {
                                 .text_color(t.ink),
                             (false, false) => el.bg(t.edge).text_color(t.ink),
                         })
-                        .tooltip(move |window, cx| Tooltip::new(tip_name.clone()).build(window, cx))
+                        .tooltip(hyprlayer_ui::track::tip(tip_name.to_string()))
                         .child(
                             div()
                                 .flex_shrink_0()

@@ -533,6 +533,22 @@ fn gpui_chat_agent() {
         .as_str()
         .expect("started session id")
         .to_string();
+    let (bar_and_transcript, d_run) = shell.wait(SETTLE, |d| {
+        painted(d, "status:agent")
+            && painted(d, "transcript:agent-chip")
+            && d["shell"]["controls"]["agent"]["name"] == "plan-reviewer"
+    });
+    assert!(
+        bar_and_transcript,
+        "running chat shows status:agent icon and first-message transcript:agent-chip: {}",
+        d_run["shell"]["controls"]
+    );
+    let agent_tip = shell.hover_tips("status:agent");
+    let tip_has_name = agent_tip.iter().any(|t| t == "plan-reviewer");
+    assert!(
+        tip_has_name,
+        "status:agent tooltip shows agent name: {agent_tip:?}"
+    );
     let (first_turn_seen, _) = shell.wait(SETTLE, |_| {
         let lines = goal_stub::stdin(&sandbox, &session_id);
         lines
@@ -548,8 +564,35 @@ fn gpui_chat_agent() {
         no_mention_on_start,
         "new chat agent never sent as helper mention: {first_lines:?}"
     );
+    let argv = goal_stub::launches(&sandbox, &session_id);
+    let launched_from_flags = argv.iter().any(|line| {
+        line.contains("--permission-mode")
+            && line.contains("acceptEdits")
+            && line.contains("--effort")
+            && line.contains("high")
+            && !line.contains(" --agent ")
+    });
+    assert!(
+        launched_from_flags,
+        "server applied agent mode + person effort override via flags, never --agent: {argv:?}"
+    );
 
-    shell.type_text("@caf");
+    shell.type_text("@");
+    let (running_menu_open, d_helpers) = shell.wait(SETTLE, |d| {
+        menu_rows(d).iter().any(|r| r.contains("café-рецензент"))
+    });
+    assert!(running_menu_open, "running Claude chat opens helper menu");
+    let running_rows = menu_rows(&d_helpers);
+    let running_filtered = running_rows.iter().any(|r| r.contains("café-рецензент"))
+        && !running_rows.iter().any(|r| r.contains("plan-reviewer"))
+        && !running_rows.iter().any(|r| r.contains("draft-agent"))
+        && !running_rows.iter().any(|r| r.contains("guarded-agent"))
+        && !running_rows.iter().any(|r| r.contains("broken-agent"));
+    assert!(
+        running_filtered,
+        "running Claude chat filters out self, draft, guarded, broken helpers: {running_rows:?}"
+    );
+    shell.type_text("caf");
     let (helper_menu, _) = shell.wait(SETTLE, |d| {
         menu_rows(d)
             .first()
@@ -569,6 +612,43 @@ fn gpui_chat_agent() {
     assert!(
         helper_sent,
         "running Claude chat serialized helper chip as quoted mention"
+    );
+
+    assert!(shell.click("status:agent"));
+    let (opened_in_workshop, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["page"] == "workshop" && painted(d, "workshop")
+    });
+    assert!(opened_in_workshop, "clicking status:agent opens Workshop");
+
+    assert!(shell.click(&project_row));
+    let (back_ws_listed, _) = shell.wait(SETTLE, |d| painted(d, &ws_wt_row));
+    assert!(back_ws_listed, "workstream listed from Workshop");
+    assert!(shell.click(&ws_wt_row));
+    let (back_running, _) = shell.wait(SETTLE, |d| {
+        painted(d, "status:agent") && painted(d, "transcript:agent-chip")
+    });
+    assert!(back_running, "returned to running chat");
+    let wt_path = text(&ws_wt, "/item/worktreePath");
+    let _ = std::fs::remove_file(Path::new(&wt_path).join(".claude/agents/plan-reviewer.md"));
+    let _ = std::fs::remove_file(Path::new(&project).join(".claude/agents/plan-reviewer.md"));
+    assert!(shell.click("status:agent"));
+    let (missing_toast, d_toast) = shell.wait(SETTLE, |d| {
+        d["shell"]["toast"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("plan-reviewer") && m.contains("no longer exists"))
+    });
+    assert!(
+        missing_toast,
+        "clicking deleted agent in bar shows plain toast: {}",
+        d_toast["shell"]["toast"]
+    );
+    let _ = std::fs::write(
+        Path::new(&wt_path).join(".claude/agents/plan-reviewer.md"),
+        REVIEWER_MD,
+    );
+    let _ = std::fs::write(
+        Path::new(&project).join(".claude/agents/plan-reviewer.md"),
+        REVIEWER_MD,
     );
 
     let default_key = io.handle().block_on(async {
@@ -648,7 +728,7 @@ fn gpui_chat_agent() {
 
     j.step("chat agent");
     j.guard(
-        "chat agent picker, inline tokens, draft persistence, blocks, default agent, and helper mentions work end-to-end",
+        "chat agent picker, inline tokens, draft persistence, blocks, running bar/transcript, default agent, and helper mentions work end-to-end",
         agents_above_files
             && picked
             && replaced
@@ -661,8 +741,14 @@ fn gpui_chat_agent() {
             && bypass_blocked
             && bypass_unblocked
             && started
+            && bar_and_transcript
+            && tip_has_name
             && no_mention_on_start
+            && launched_from_flags
+            && running_filtered
             && helper_sent
+            && opened_in_workshop
+            && missing_toast
             && default_filled
             && default_stayed_dismissed
             && workshop_open,
@@ -680,7 +766,13 @@ fn gpui_chat_agent() {
             "bypass_blocked_on_main": bypass_blocked,
             "bypass_unblocked_by_pick": bypass_unblocked,
             "started_without_mention": started && no_mention_on_start,
+            "bar_and_transcript": bar_and_transcript,
+            "tip_has_name": tip_has_name,
+            "launched_from_flags": launched_from_flags,
+            "running_filtered": running_filtered,
             "helper_mention_sent": helper_sent,
+            "opened_in_workshop": opened_in_workshop,
+            "missing_toast": missing_toast,
             "default_filled": default_filled,
             "default_stayed_dismissed": default_stayed_dismissed,
             "workshop_open": workshop_open,

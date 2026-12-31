@@ -6,6 +6,7 @@
         {
           "evidence": {
             "agents_above_files": true,
+            "bar_and_transcript": true,
             "bypass_blocked_on_main": true,
             "bypass_unblocked_by_pick": true,
             "default_filled": true,
@@ -13,17 +14,22 @@
             "draft_blocked": true,
             "guarded_blocked": true,
             "helper_mention_sent": true,
+            "launched_from_flags": true,
             "long_capped": true,
+            "missing_toast": true,
+            "opened_in_workshop": true,
             "paste_inert": true,
             "picked": true,
             "removed_by_backspace": true,
             "replaced_kept_override": true,
             "restored_after_restart": true,
+            "running_filtered": true,
             "started_without_mention": true,
+            "tip_has_name": true,
             "utf8_shifted": true,
             "workshop_open": true
           },
-          "guard": "chat agent picker, inline tokens, draft persistence, blocks, default agent, and helper mentions work end-to-end",
+          "guard": "chat agent picker, inline tokens, draft persistence, blocks, running bar/transcript, default agent, and helper mentions work end-to-end",
           "ok": true
         }
       ],
