@@ -2435,17 +2435,28 @@ impl Navigation {
     /// The Lead's chat lives in the board's dock. On the board the shortcut toggles it; from
     /// elsewhere in the project it brings the board up expanded, and its next press goes back.
     fn on_lead_open(&mut self, _: &LeadOpen, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx)
+            || window.has_active_sheet(cx)
+            || self.system.read(cx).quitting()
+            || self.overlay.is_some()
+            || self.tour_intro_open(cx)
+        {
+            return;
+        }
         let Some(path) = self.route.project_path().map(str::to_string) else {
             return;
         };
-        let started = (self.lead_for(&path, cx)).is_some_and(|l| l.session_id.is_some());
+        let Some(lead) = self.lead_for(&path, cx) else {
+            return;
+        };
+        let started = lead.session_id.is_some();
         let expanded = matches!(
             self.lead_dock.read(cx).phase(),
             DockPhase::Open | DockPhase::Growing
         );
         let shown = expanded && self.route.item().is_none();
         if !started && !shown && !self.keeps_lead_draft(&path, cx) {
-            return;
+            return self.focus_lead_ask(&path, window, cx);
         }
         match (self.route.item(), std::mem::take(&mut self.lead_return)) {
             (None, true) if expanded => {
@@ -2455,7 +2466,7 @@ impl Navigation {
             (None, _) if expanded => self.lead_go(DockEvent::Minimize, window, cx),
             (None, _) => self.open_lead_chat(window, cx),
             (Some(_), _) => {
-                let Some(ws) = self.lead_for(&path, cx).and_then(|l| l.workstream_id) else {
+                let Some(ws) = lead.workstream_id else {
                     return;
                 };
                 if self.state.lead_panel_hidden {
@@ -2465,6 +2476,35 @@ impl Navigation {
                 self.lead_return = self.route.item().is_none();
             }
         }
+    }
+
+    fn focus_lead_ask(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.lead_return = false;
+        if self.state.lead.expanded.contains(path) {
+            self.fold_lead(path, cx);
+        }
+        self.close_popovers(window, cx);
+        self.status_open = false;
+        self.board.update(cx, |b, cx| {
+            b.close_picker(cx);
+            b.close_detail_popover(cx);
+        });
+        if self.drawer.is_some() {
+            self.set_drawer(None);
+        }
+        let board = Route::project(path);
+        self.go_page(board.clone(), cx);
+        // WHY: the shell takes the keyboard after a route change, and here the ask box takes it.
+        self.refocus &= self.route != board;
+        if self.route != board {
+            return;
+        }
+        let props = self.lead_dock_props();
+        self.lead_dock.update(cx, |d, cx| {
+            d.sync(props, cx);
+            d.focus_ask(path, window, cx);
+        });
+        cx.notify();
     }
 
     pub(crate) fn open_lead_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2513,6 +2553,13 @@ impl Navigation {
             .as_ref()
             .and_then(WeakEntity::upgrade)
             .is_some_and(|t| t.read(cx).active_step())
+    }
+
+    fn tour_intro_open(&self, cx: &App) -> bool {
+        self.tour
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .is_some_and(|t| t.read(cx).intro_step())
     }
 
     pub(crate) fn tour_is_topmost(&mut self, cx: &App) -> bool {

@@ -5,6 +5,25 @@
       "guards": [
         {
           "evidence": {
+            "backDraft": true,
+            "board": true,
+            "dialogKept": true,
+            "fromWorkstream": true,
+            "homeStays": true,
+            "overlayKept": true,
+            "panelHidden": true,
+            "twice": true
+          },
+          "guard": "with no project open it does nothing, on a fresh project it focuses the ask box without opening an empty panel or disturbing overlays or drafts",
+          "ok": true
+        }
+      ],
+      "step": "before the first message, lead.open focuses the ask box on the board and from a workstream"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "form": {
               "error": null,
               "hint": "Attaches a workstream to main in your current checkout. No worktree is created.",
@@ -151,6 +170,7 @@
                 "stepsInBack": 1,
                 "went": true
               },
+              "the shortcut, back to the workstream": true,
               "the shortcut, from a workstream": {
                 "keyboardInPanel": true,
                 "leadTabs": 0,
@@ -207,6 +227,7 @@
         {
           "evidence": {
             "cleared": true,
+            "clearedFocus": true,
             "draft": "E2E_KEEP",
             "notice": true,
             "toCurrent": true,
