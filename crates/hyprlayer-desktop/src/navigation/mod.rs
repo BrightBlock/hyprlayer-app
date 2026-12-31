@@ -67,10 +67,10 @@ use crate::features::session_extras;
 use crate::features::settings::reauth::Reauth;
 use crate::features::settings::{Section, SettingsPage};
 use crate::features::system::System;
+use crate::features::system::notices::untell_all;
 use crate::features::terminal::{AgentState, Detected, Lifecycle, RestartAsked, TerminalView};
 use crate::io::Io;
 use crate::keymap::*;
-use crate::notify::Click;
 use crate::query::{Query, fetch};
 use crate::state::{ClientState, HostState, Toggles};
 use crate::tabs::kinds::{self, Change, Redraft, TabPlace};
@@ -375,6 +375,7 @@ pub struct Navigation {
     pub(crate) panel_fold: Option<drawer::PanelFold>,
     panel_folds: usize,
     pub(crate) early_target: Option<crate::notify::Target>,
+    pub(crate) unposted: crate::features::system::notices::Unposted,
     /// `asideViewChosen`: the person picked an aside panel this run, so auto-open leaves it alone.
     pub aside_view_chosen: bool,
     /// `autoOpened`: the sessions whose plan has already opened the aside, once each per run.
@@ -703,11 +704,13 @@ impl Navigation {
             cx.observe(&workstreams, |this, _, cx| {
                 this.drop_gone_item(cx);
                 this.open_early_target(cx);
+                this.post_held(cx);
             }),
             cx.observe(&sessions, |this, _, cx| {
                 this.take_lead_tabs(cx);
                 this.adopt_session_titles(cx);
                 this.reconcile_spawned_sessions(cx);
+                this.post_held(cx);
                 cx.notify();
             }),
             cx.observe(&archived, |this, _, cx| {
@@ -744,7 +747,8 @@ impl Navigation {
                     this.show_toast(Toast::new(message.clone(), tone), cx);
                 }
             }),
-            cx.observe(&services.settings, |_, store, cx| {
+            cx.observe(&services.settings, |this, store, cx| {
+                this.post_held(cx);
                 if let Some(s) = store.read(cx).view() {
                     rebind(&s.keybindings.overrides, cx);
                 }
@@ -767,11 +771,13 @@ impl Navigation {
                     crate::features::terminal::follow_started(event, cx);
                 }
                 Notice::EventsMissed => {
+                    // WHY: the end of an ask may be among them, and the next one must still post.
+                    untell_all(cx);
                     this.archiving.clear();
                     this.arm_spawned_reconcile(cx);
                     cx.notify();
                 }
-                Notice::Lost => {}
+                Notice::Lost => untell_all(cx),
             }),
             cx.observe_global::<crate::features::session::written::Written>(|_, cx| cx.notify()),
             cx.observe_global::<subagents::Expanded>(|this, cx| {
@@ -815,18 +821,18 @@ impl Navigation {
         let mut clicks = crate::notify::clicks();
         cx.spawn_in(window, async move |this, cx| {
             loop {
-                let click = match clicks.recv().await {
-                    Ok(click) => click,
+                let target = match clicks.recv().await {
+                    Ok(target) => target,
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => return,
                 };
-                let opened = this.update_in(cx, |this, window, cx| match click {
-                    Click::Exact(target) => {
-                        cx.activate(true);
-                        window.activate_window();
-                        this.open_target(target, cx);
+                let opened = this.update_in(cx, |this, window, cx| {
+                    if this.dealt_with(&target, cx) {
+                        return;
                     }
-                    Click::Returned { workstream_id } => this.open_returned(&workstream_id, cx),
+                    cx.activate(true);
+                    window.activate_window();
+                    this.open_target(target, cx);
                 });
                 if opened.is_err() {
                     return;
@@ -910,6 +916,7 @@ impl Navigation {
             panel_fold: None,
             panel_folds: 0,
             early_target: None,
+            unposted: Default::default(),
             lead_threads,
             last_items: HashMap::new(),
             board,

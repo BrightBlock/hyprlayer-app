@@ -1,7 +1,7 @@
 //! One subscription to the runtime's event broadcast, fanned out to every
 //! connected client as an unsolicited control frame.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -131,9 +131,31 @@ enum Audience {
 pub struct Clients {
     inner: Arc<Mutex<HashMap<u64, Conn>>>,
     unattended: Arc<Notify>,
+    told: Arc<Mutex<VecDeque<(String, UiRequest)>>>,
 }
 
+const TOLD: usize = 32;
+
 impl Clients {
+    pub(crate) fn gone_drivers(&self) -> HashSet<String> {
+        let clients = self.lock();
+        let told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        let drivers = told.iter().map(|(driver, _)| driver);
+        drivers
+            .filter(|d| !connected(&clients, d))
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn take_unheard(&self, gone: &HashSet<String>) -> Vec<UiRequest> {
+        let clients = self.lock();
+        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        let (unheard, kept): (VecDeque<_>, _) = (told.drain(..))
+            .partition(|(driver, _)| gone.contains(driver) && !connected(&clients, driver));
+        *told = kept;
+        unheard.into_iter().map(|(_, ask)| ask).collect()
+    }
+
     pub fn register(&self, conn: u64, outbound: Outbound) {
         self.lock().insert(
             conn,
@@ -315,6 +337,15 @@ impl Clients {
             }
             heard => heard,
         };
+        if let (Audience::Driver(_, driver), RuntimeEvent::UiRequested { request }) =
+            (&audience, event)
+        {
+            let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+            told.push_back((driver.clone(), request.clone()));
+            if told.len() > TOLD {
+                told.pop_front();
+            }
+        }
         let mut lost_announced = false;
         clients.retain(|conn, client| {
             if !client.receives(&audience) {
@@ -415,6 +446,10 @@ fn cached(
     encode: impl FnOnce() -> Option<String>,
 ) -> Option<&str> {
     slot.get_or_insert_with(encode).as_deref()
+}
+
+fn connected(clients: &HashMap<u64, Conn>, client: &str) -> bool {
+    (clients.values().filter_map(|c| c.announced.as_ref())).any(|a| a.client.client_id == client)
 }
 
 fn no_announced(clients: &HashMap<u64, Conn>) -> bool {

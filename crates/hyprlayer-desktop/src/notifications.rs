@@ -5,7 +5,7 @@ use gpui::{App, Global, Task};
 use hyprlayer_core::settings::AppSettings;
 
 use crate::effects::{self, Effect, Refused};
-use crate::notify::{About, Target};
+use crate::notify::{About, Ask, Target};
 
 pub const TEST_TITLE: &str = "Hyprlayer test notification";
 pub const TEST_BODY: &str = "If you see this, notifications are wired up correctly.";
@@ -106,6 +106,7 @@ pub struct Source<'a> {
     pub id: &'a str,
     pub by: By<'a>,
     pub about: About,
+    pub ask: Option<Ask>,
 }
 
 impl Source<'_> {
@@ -113,6 +114,7 @@ impl Source<'_> {
         Target {
             workstream_id: self.id.to_string(),
             about: self.about,
+            ask: self.ask,
         }
     }
 }

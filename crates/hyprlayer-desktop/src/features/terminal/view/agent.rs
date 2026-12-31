@@ -2,14 +2,16 @@
 
 use gpui::{App, Context};
 use hyprlayer_core::models::RuntimeEvent;
-use hyprlayer_models::PtyAgentState;
+use hyprlayer_models::{PtyAgent, PtyAgentState};
 
 use super::{Detected, Kind, TerminalView};
+use crate::features::session::tools::{Naming, asked_line};
+use crate::features::system::notices::{tell, told, untell};
 use crate::features::terminal::detect::{self, AgentState};
 use crate::features::terminal::kind;
 use crate::navigation::{ShellServices, Toast, Tone};
 use crate::notifications::{self, Need};
-use crate::notify::About;
+use crate::notify::{About, Ask};
 use crate::tabs::kinds::{self, Change, TabUpdate};
 
 /// An agent PTY, whose state its output tells while no hooks report it.
@@ -49,7 +51,19 @@ impl TerminalView {
         if blocked {
             let asked = detect::asked(&screen);
             self.notify_blocked(&engine, Need::Answer, &asked, cx);
+        } else if let (AgentState::Blocked, false, Some(terminal)) = (
+            prev,
+            self.listed(cx).is_some_and(|a| a.hooked),
+            &self.terminal,
+        ) {
+            untell(terminal, cx);
         }
+    }
+
+    fn listed(&self, cx: &App) -> Option<PtyAgent> {
+        let (place, terminal) = self.place.as_ref().zip(self.terminal.as_ref())?;
+        cx.try_global::<crate::services::Services>()?
+            .pty_agent(&place.workstream, terminal, cx)
     }
 
     /// `rt.engine.id`: an attached PTY's engine is its listing's.
@@ -170,7 +184,14 @@ impl TerminalView {
                 _ if question.is_some() => {
                     self.notify_blocked(engine, Need::Question, question.unwrap_or_default(), cx)
                 }
-                _ => self.notify_blocked(engine, Need::Permission, activity, cx),
+                _ => {
+                    let asked = match activity.split_once(' ') {
+                        _ if activity.is_empty() => String::new(),
+                        Some((tool, target)) => asked_line(tool, target, Naming::default()),
+                        None => asked_line(activity, "", Naming::default()),
+                    };
+                    self.notify_blocked(engine, Need::Permission, &asked, cx)
+                }
             }
         }
     }
@@ -218,15 +239,31 @@ impl TerminalView {
         else {
             return;
         };
-        let label = kind::engine_label(engine, settings.as_ref());
+        if let Some(terminal) = &self.terminal {
+            if told(terminal, cx) {
+                return;
+            }
+            tell(terminal, cx);
+        }
+        let label = (self.listed(cx).and_then(|a| a.title))
+            .unwrap_or_else(|| kind::engine_label(engine, settings.as_ref()));
         let from = notifications::Source {
             id: &ws.item.id,
             by: notifications::By::Workstream(&ws.item.title),
             about: (self.terminal.clone()).map_or(About::Workstream, |terminal_id| {
                 About::Terminal { terminal_id }
             }),
+            ask: Some(Ask { request: None }),
         };
         notifications::needs_attention(settings.as_ref(), from, &label, need, what, cx);
+    }
+
+    pub(crate) fn asks(&self) -> Option<bool> {
+        match self.detected {
+            _ if self.exited.is_some() => Some(false),
+            Some(state) if self.quiet.is_some() => Some(state == AgentState::Blocked),
+            _ => None,
+        }
     }
 
     /// An unhooked agent's state as its screen reads; `None` while hooks report it.

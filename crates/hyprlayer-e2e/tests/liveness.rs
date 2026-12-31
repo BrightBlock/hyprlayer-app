@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use hyprlayer_core::models::{LogCursor, RuntimeEvent, UiRequest};
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{FLOOD, Journey, Request, Sandbox, Server, json, next_output, text};
@@ -43,17 +44,23 @@ printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e"
 while IFS= read -r line; do
   case "$line" in
     *control_response*) continue ;;
+    *E2E_ASK*)
+      printf '{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"echo hi"}}}\n'
+      continue ;;
   esac
   printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]},"session_id":"%s"}\n' "$sid"
   printf '{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"%s","num_turns":1,"total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":1},"modelUsage":{"claude-e2e":{"contextWindow":200000}}}\n' "$sid"
 done
 "#;
 
+type Shared<T> = Arc<Mutex<T>>;
+
 /// One connection through a proxy that can hold both directions or throttle the downlink.
 #[derive(Default)]
 struct Link {
     /// Neither direction reads or delivers, and nothing closes.
     silent: AtomicBool,
+    cut: AtomicBool,
     down_bps: AtomicU64,
 }
 
@@ -67,9 +74,14 @@ where
         while link.silent.load(Relaxed) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let n = match rd.read(&mut buf).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
+        let read = tokio::time::timeout(Duration::from_millis(100), rd.read(&mut buf)).await;
+        if link.cut.load(Relaxed) {
+            break;
+        }
+        let n = match read {
+            Err(_) => continue,
+            Ok(Ok(0) | Err(_)) => break,
+            Ok(Ok(n)) => n,
         };
         while link.silent.load(Relaxed) {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -109,6 +121,44 @@ fn events_end(client: &RpcClient) -> Arc<Mutex<Option<Instant>>> {
     ended
 }
 
+fn asks_heard(client: &RpcClient) -> (Shared<Option<Instant>>, Shared<Vec<String>>) {
+    let (ended, heard) = (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(Vec::new())));
+    let mut events = client.take_events().expect("runtime events");
+    let (mark, told) = (ended.clone(), heard.clone());
+    tokio::spawn(async move {
+        while let Some(event) = events.recv().await {
+            if let RuntimeEvent::UiRequested {
+                request:
+                    UiRequest::Notify {
+                        session_id: Some(session),
+                        asking: Some(_),
+                        ..
+                    },
+            } = event
+            {
+                told.lock().unwrap().push(session);
+            }
+        }
+        *mark.lock().unwrap() = Some(Instant::now());
+    });
+    (ended, heard)
+}
+
+async fn open_ask(client: &RpcClient, session: &str) -> String {
+    for _ in 0..300 {
+        let page = client
+            .list_session_turns(session.to_string(), LogCursor::Tail, 1)
+            .await
+            .expect("list_session_turns");
+        let asked = page.open_request_ids.and_then(|open| open.first().cloned());
+        if let Some(asked) = asked {
+            return asked;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the session never asked");
+}
+
 async fn announce(client: &RpcClient, id: &str) {
     client
         .announce_client(
@@ -133,12 +183,12 @@ async fn watch(client: &RpcClient, session: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-async fn start_session(client: &RpcClient, ws: &str) -> (String, SessionEvents) {
+async fn start_session(client: &RpcClient, ws: &str, input: &str) -> (String, SessionEvents) {
     let (response, _stream, events) = client
         .open_session_stream(StreamRequest::StartStageSession {
             workstream_id: ws.to_string(),
             stage: Stage::General,
-            input: "go".into(),
+            input: input.into(),
             attached_docs: vec![],
             opts: StreamStartOpts {
                 harness: Some(Harness::Claude),
@@ -259,7 +309,7 @@ async fn liveness() {
     let project = onboard_and_import(&mut j, &desktop, &sandbox, &repo).await;
     let view = create_workstream(&mut j, &desktop, &project, "Liveness").await;
     let ws = text(&view, "/item/id");
-    let (session, mut turns) = start_session(&desktop, &ws).await;
+    let (session, mut turns) = start_session(&desktop, &ws, "go").await;
     until_turn_done(&mut turns).await;
     announce(&desktop, "desktop").await;
 
@@ -269,7 +319,7 @@ async fn liveness() {
     watch(&dead, &session).await;
 
     let (idle, _idle_link) = phone(server.socket()).await;
-    let idle_events = events_end(&idle);
+    let (idle_events, idle_asks) = asks_heard(&idle);
     announce(&idle, "idle").await;
     watch(&idle, &session).await;
 
@@ -313,9 +363,28 @@ async fn liveness() {
     .await;
     let everyone = watch(&desktop, &session).await;
 
+    let (left_open, _left) = start_session(&dead, &ws, "E2E_ASK").await;
+    let (answered, _answered) = start_session(&dead, &ws, "E2E_ASK").await;
+    let (back, back_link) = phone(server.socket()).await;
+    announce(&back, "back").await;
+    let (kept, _kept) = start_session(&back, &ws, "E2E_ASK").await;
+    open_ask(&desktop, &left_open).await;
+    let request = open_ask(&desktop, &answered).await;
+    open_ask(&desktop, &kept).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let while_driven = idle_asks.lock().unwrap().clone();
+
     j.step("a link that goes silent both ways is noticed on both ends");
     dead_link.silent.store(true, Relaxed);
     let silent_from = Instant::now();
+    desktop
+        .respond_permission(answered.clone(), request, true, None)
+        .await
+        .expect("respond_permission");
+    back_link.cut.store(true, Relaxed);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (returned, _returned_link) = phone(server.socket()).await;
+    announce(&returned, "back").await;
     let pending = {
         let dead = dead.clone();
         tokio::spawn(async move {
@@ -364,6 +433,13 @@ async fn liveness() {
         everyone.contains(&"device-dead".into())
             && dropped_at.is_some_and(|at| at < NOTICED_WITHIN),
         json!({ "within_s": NOTICED_WITHIN.as_secs() }),
+    );
+
+    let told = idle_asks.lock().unwrap().clone();
+    j.guard(
+        "another desktop is told once of the ask only that link had heard, not of the answered one, nor of one whose driver came back",
+        while_driven.is_empty() && told == [left_open],
+        json!({ "told_while_driven": while_driven.len(), "told": told.len() }),
     );
 
     j.step("an idle link outlives the deadline");

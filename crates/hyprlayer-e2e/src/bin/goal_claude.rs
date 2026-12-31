@@ -81,6 +81,9 @@ fn oneshot(base: &Path, system: &str, stdin: &mut impl BufRead) -> ! {
     let failed = r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#;
     if system.starts_with("You name coding requests") {
         drain(stdin);
+        while base.join("hold-title").is_file() {
+            std::thread::sleep(SPIN);
+        }
         emit(r#"{"type":"result","subtype":"success","is_error":false,"result":"Goal E2E"}"#);
     } else if system.starts_with("You judge whether a coding goal is met") {
         log_prompt(base, "evaluator.log", stdin);

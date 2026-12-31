@@ -922,6 +922,17 @@ impl Shell {
         target
     }
 
+    pub fn click_dismisses(&mut self, title: &str) -> bool {
+        self.nav(|n, _, cx| n.go(hyprlayer_desktop::navigation::Route::Home, cx));
+        self.set_active(false);
+        // WHY: while a list is being read again the app can't tell, and a click opens.
+        self.wait(Duration::from_secs(1), |_| false);
+        let from = self.dump()["shell"]["route"].clone();
+        self.click_notification(title);
+        self.wait(Duration::from_millis(1500), |_| false);
+        !self.is_active() && self.dump()["shell"]["route"] == from
+    }
+
     pub fn on_screen(&mut self, id: &str, within: &str) -> bool {
         let edges = self.bounds_of(id).zip(self.bounds_of(within));
         edges.is_some_and(|(b, w)| {

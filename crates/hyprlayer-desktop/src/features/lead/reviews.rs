@@ -311,6 +311,10 @@ impl LeadReviews {
         }
     }
 
+    pub(crate) fn decided(&self, message: &str, cx: &App) -> bool {
+        (self.waiting.read(cx).fresh(cx)).is_some_and(|l| l.iter().all(|r| r.message.id != message))
+    }
+
     pub(crate) fn open_at(&mut self, message: String, cx: &mut Context<Self>) {
         if self.list(cx).iter().any(|r| r.message.id == message) {
             self.first = Some(message);

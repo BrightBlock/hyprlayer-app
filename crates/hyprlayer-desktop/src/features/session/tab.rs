@@ -56,7 +56,7 @@ use crate::navigation::HarnessTab;
 use crate::navigation::Navigation;
 use crate::navigation::toast::{Toast, Tone};
 use crate::notifications::{self, By, Need};
-use crate::notify::About;
+use crate::notify::{About, Ask};
 use crate::query::Query;
 use crate::tabs::kinds::{self, Change, TabKind, TabPlace, TabUpdate};
 use crate::tabs::tree::Picks;
@@ -1440,6 +1440,13 @@ impl SessionTab {
             about: About::Session {
                 session_id: row.session.id.clone(),
             },
+            ask: Some(Ask {
+                request: asked.and_then(|e| {
+                    let question = e.view.pending_question.as_ref().map(|q| &q.request_id);
+                    let permission = e.view.pending_permission.as_ref().map(|p| &p.request_id);
+                    question.or(permission).cloned()
+                }),
+            }),
         };
         let (need, what) = asked.map_or((Need::Answer, String::new()), |entry| {
             let need = match entry.view.pending_question {

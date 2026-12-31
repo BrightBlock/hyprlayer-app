@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hyprlayer_proto::frame::encode_control;
+use hyprlayer_proto::frame::{Decoder, Frame, encode_control, encode_data};
 use hyprlayer_server::socket;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::runtime::Handle;
@@ -30,6 +30,7 @@ pub struct Proxy {
     hello_os: Arc<Mutex<HelloOs>>,
     said: Arc<Mutex<Vec<u8>>>,
     commands: Arc<Mutex<Vec<String>>>,
+    held: Arc<Mutex<Option<String>>>,
 }
 
 impl Proxy {
@@ -54,6 +55,8 @@ impl Proxy {
         let says = said.clone();
         let commands = Arc::new(Mutex::new(Vec::new()));
         let recorded = commands.clone();
+        let held = Arc::new(Mutex::new(None));
+        let holds = held.clone();
         rt.spawn(async move {
             while let Ok(down) = listener.accept().await {
                 // Dropping `down`, cut or with the server down, is the refused connect the client sees.
@@ -70,6 +73,7 @@ impl Proxy {
                         os,
                         key,
                         replace,
+                        held: holds.clone(),
                     };
                     tokio::spawn(pipe(
                         down,
@@ -92,7 +96,16 @@ impl Proxy {
             hello_os,
             said,
             commands,
+            held,
         }
+    }
+
+    pub fn hold_requests(&self, command: &str) {
+        *self.held.lock().expect("the held command") = Some(command.to_string());
+    }
+
+    pub fn release_requests(&self) {
+        *self.held.lock().expect("the held command") = None;
     }
 
     pub fn said(&self, text: &str) -> usize {
@@ -145,6 +158,7 @@ struct Edits {
     os: HelloOs,
     key: Option<String>,
     replace: Option<(String, String)>,
+    held: Arc<Mutex<Option<String>>>,
 }
 
 struct ReplaceStream {
@@ -230,7 +244,9 @@ async fn pipe(
         os: hello_os,
         key,
         replace,
+        held,
     } = edits;
+    let holds = held.lock().expect("the held command").is_some();
     let mut blank = key.as_deref().map(Blank::new);
     let mut replacer = replace
         .as_ref()
@@ -240,8 +256,20 @@ async fn pipe(
     let to_server = async {
         let mut buf = vec![0u8; 16 * 1024];
         let mut line = Vec::new();
+        let (mut decoder, mut waiting) = (Decoder::new(), Vec::new());
         loop {
-            let n = match down_rd.read(&mut buf).await {
+            let held = held.lock().expect("the held command").clone();
+            if held.is_none() && !waiting.is_empty() {
+                let sent = std::mem::take(&mut waiting);
+                if up_wr.write_all(&sent).await.is_err() {
+                    break;
+                }
+            }
+            let read = down_rd.read(&mut buf);
+            let Ok(read) = tokio::time::timeout(Duration::from_millis(50), read).await else {
+                continue;
+            };
+            let n = match read {
                 Ok(0) | Err(_) => break,
                 Ok(n) => n,
             };
@@ -256,7 +284,23 @@ async fn pipe(
                     line.push(byte);
                 }
             }
-            if up_wr.write_all(&buf[..n]).await.is_err() {
+            let mut sent = buf[..n].to_vec();
+            if holds {
+                decoder.feed(&buf[..n]);
+                sent.clear();
+                while let Ok(Some(frame)) = decoder.next_frame() {
+                    let bytes = match &frame {
+                        Frame::Control(line) => encode_control(line),
+                        Frame::Data(payload) => encode_data(payload),
+                    };
+                    let command = extract_command(&bytes[..bytes.len() - 1]);
+                    match held.is_some() && command == held {
+                        true => waiting.extend(bytes),
+                        false => sent.extend(bytes),
+                    }
+                }
+            }
+            if up_wr.write_all(&sent).await.is_err() {
                 break;
             }
         }

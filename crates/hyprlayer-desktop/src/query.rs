@@ -197,6 +197,11 @@ impl<K: Clone + Send + 'static, T: Send + 'static> Query<K, T> {
     }
 
     /// The last value read, on any connection: what a page keeps showing while the link is down.
+    pub fn fresh(&self, cx: &App) -> Option<&T> {
+        self.current(cx)
+            .filter(|_| self.settled() && self.error.is_none())
+    }
+
     pub fn last(&self) -> Option<&T> {
         self.value.as_ref().map(|(_, value)| value)
     }

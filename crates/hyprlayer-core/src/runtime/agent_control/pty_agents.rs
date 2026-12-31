@@ -1707,7 +1707,15 @@ impl PtyAgents {
         }
     }
 
-    fn notify_asking(&self, Entry { agent, session, .. }: &Entry) {
+    fn notify_asking(
+        &self,
+        Entry {
+            agent,
+            session,
+            ask,
+            ..
+        }: &Entry,
+    ) {
         let asked = agent.activity.as_deref().unwrap_or_default();
         let question = (asked.strip_prefix("AskUserQuestion").map(str::trim))
             .or((agent.state == PtyAgentState::AwaitingQuestion).then_some(""));
@@ -1730,6 +1738,7 @@ impl PtyAgents {
                 asking: Some(Asking {
                     driver: session.driver().filter(|_| agent.spawned_by.is_none()),
                     tool: tool.map(str::to_string),
+                    request: Some(ask.to_string()),
                 }),
             },
         });
