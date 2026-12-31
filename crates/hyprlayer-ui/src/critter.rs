@@ -467,17 +467,16 @@ impl CritterCache {
                     .expect("embedded critter light PNG")
                     .into_luma8()
             };
-            let (armour_bytes, light_bytes, face_bytes, busy_bytes) =
-                embedded_part(light, role, part);
-            let armour = image::load_from_memory_with_format(armour_bytes, ImageFormat::Png)
+            let embedded = embedded_part(light, role, part);
+            let armour = image::load_from_memory_with_format(embedded.armour, ImageFormat::Png)
                 .expect("embedded critter armour PNG")
                 .into_rgba8();
-            let light = decode_luma(light_bytes);
-            let face = face_bytes.map(decode_luma);
-            let busy_eyes = busy_bytes.map(|(open, closed, glance)| BusyEyes {
-                open: decode_luma(open),
-                closed: decode_luma(closed),
-                glance: glance.map(decode_luma),
+            let light = decode_luma(embedded.light);
+            let face = embedded.face.map(decode_luma);
+            let busy_eyes = embedded.busy_eyes.map(|eyes| BusyEyes {
+                open: decode_luma(eyes.open),
+                closed: decode_luma(eyes.closed),
+                glance: eyes.glance.map(decode_luma),
             });
             DecodedPart {
                 armour,
@@ -870,148 +869,150 @@ fn to_render_image(mut rgba: RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![Frame::new(rgba)]))
 }
 
-type BusyEyeBytes = (&'static [u8], &'static [u8], Option<&'static [u8]>);
+struct BusyEyeBytes {
+    open: &'static [u8],
+    closed: &'static [u8],
+    glance: Option<&'static [u8]>,
+}
+
+struct EmbeddedPart {
+    armour: &'static [u8],
+    light: &'static [u8],
+    face: Option<&'static [u8]>,
+    busy_eyes: Option<BusyEyeBytes>,
+}
 
 macro_rules! pair {
     ($mode:literal, $name:literal) => {
-        (
-            include_bytes!(concat!("../assets/critters/", $mode, "/", $name, ".png")),
-            include_bytes!(concat!(
+        EmbeddedPart {
+            armour: include_bytes!(concat!("../assets/critters/", $mode, "/", $name, ".png")),
+            light: include_bytes!(concat!(
                 "../assets/critters/",
                 $mode,
                 "/",
                 $name,
                 ".light.png"
             )),
-            None,
-            None,
-        )
+            face: None,
+            busy_eyes: None,
+        }
     };
 }
 
 macro_rules! rest_triple {
     ($mode:literal, $role:literal) => {
-        (
-            include_bytes!(concat!(
+        EmbeddedPart {
+            armour: include_bytes!(concat!(
                 "../assets/critters/",
                 $mode,
                 "/",
                 $role,
                 "-rest.png"
             )),
-            include_bytes!(concat!(
+            light: include_bytes!(concat!(
                 "../assets/critters/",
                 $mode,
                 "/",
                 $role,
                 "-rest.light.png"
             )),
-            Some(include_bytes!(concat!(
+            face: Some(include_bytes!(concat!(
                 "../assets/critters/",
                 $mode,
                 "/",
                 $role,
                 "-face.light.png"
-            )) as &'static [u8]),
-            None,
-        )
+            ))),
+            busy_eyes: None,
+        }
     };
 }
 
 macro_rules! busy_with_glance {
     ($mode:literal, $role:literal) => {
-        (
-            include_bytes!(concat!(
+        EmbeddedPart {
+            armour: include_bytes!(concat!(
                 "../assets/critters/",
                 $mode,
                 "/",
                 $role,
                 "-busy.png"
             )),
-            include_bytes!(concat!(
+            light: include_bytes!(concat!(
                 "../assets/critters/",
                 $mode,
                 "/",
                 $role,
                 "-busy.light.png"
             )),
-            None,
-            Some((
-                include_bytes!(concat!(
+            face: None,
+            busy_eyes: Some(BusyEyeBytes {
+                open: include_bytes!(concat!(
                     "../assets/critters/",
                     $mode,
                     "/",
                     $role,
                     "-busy-eyes.light.png"
-                )) as &'static [u8],
-                include_bytes!(concat!(
+                )),
+                closed: include_bytes!(concat!(
                     "../assets/critters/",
                     $mode,
                     "/",
                     $role,
                     "-busy-closed.light.png"
-                )) as &'static [u8],
-                Some(include_bytes!(concat!(
+                )),
+                glance: Some(include_bytes!(concat!(
                     "../assets/critters/",
                     $mode,
                     "/",
                     $role,
                     "-busy-glance.light.png"
-                )) as &'static [u8]),
-            )),
-        )
+                ))),
+            }),
+        }
     };
 }
 
 macro_rules! busy_no_glance {
     ($mode:literal, $role:literal) => {
-        (
-            include_bytes!(concat!(
+        EmbeddedPart {
+            armour: include_bytes!(concat!(
                 "../assets/critters/",
                 $mode,
                 "/",
                 $role,
                 "-busy.png"
             )),
-            include_bytes!(concat!(
+            light: include_bytes!(concat!(
                 "../assets/critters/",
                 $mode,
                 "/",
                 $role,
                 "-busy.light.png"
             )),
-            None,
-            Some((
-                include_bytes!(concat!(
+            face: None,
+            busy_eyes: Some(BusyEyeBytes {
+                open: include_bytes!(concat!(
                     "../assets/critters/",
                     $mode,
                     "/",
                     $role,
                     "-busy-eyes.light.png"
-                )) as &'static [u8],
-                include_bytes!(concat!(
+                )),
+                closed: include_bytes!(concat!(
                     "../assets/critters/",
                     $mode,
                     "/",
                     $role,
                     "-busy-closed.light.png"
-                )) as &'static [u8],
-                None,
-            )),
-        )
+                )),
+                glance: None,
+            }),
+        }
     };
 }
 
-fn embedded_part(
-    light: bool,
-    role: Role,
-    part: Part,
-) -> (
-    &'static [u8],
-    &'static [u8],
-    Option<&'static [u8]>,
-    Option<BusyEyeBytes>,
-) {
+fn embedded_part(light: bool, role: Role, part: Part) -> EmbeddedPart {
     match (light, role, part) {
         (false, Role::Implementer, Part::Rest) => rest_triple!("dark", "implementer"),
         (false, Role::Implementer, Part::Busy) => busy_no_glance!("dark", "implementer"),
