@@ -1156,7 +1156,7 @@ impl SessionService<'_> {
             let h = home.clone();
             let store = store_root.clone();
             let agents = blocking(move || {
-                Ok(crate::agents::list_agents(
+                Ok(crate::agents::list_claude_agents(
                     Some(&cwd),
                     Some(&h),
                     store.as_deref(),
@@ -2221,16 +2221,18 @@ impl SessionService<'_> {
             .filter(|k| !k.is_empty())
             .filter(|_| !lineage.lead && lineage.origin != SessionOrigin::Goal);
 
-        let (
-            harness,
-            model,
-            effort,
-            permission_mode,
-            permission_mode_origin,
-            resolved_agent_key,
-            resolved_agent_name,
-            agent_snapshot_json,
-        ) = match agent_key {
+        struct ResolvedStart {
+            harness: Harness,
+            model: Option<String>,
+            effort: Option<String>,
+            permission_mode: Option<PermissionMode>,
+            permission_mode_origin: Option<PermissionModeOrigin>,
+            agent_key: Option<String>,
+            agent_name: Option<String>,
+            agent_snapshot: Option<String>,
+        }
+
+        let resolved = match agent_key {
             Some(key) => {
                 let settings = self.runtime.settings.get().await;
                 let worktree_path = PathBuf::from(&workstream.worktree_path);
@@ -2342,28 +2344,38 @@ impl SessionService<'_> {
                 };
                 let snapshot_json = serde_json::to_string(&snapshot)
                     .map_err(|e| CoreError::Io(std::io::Error::other(e)))?;
-                (
-                    resolved_harness,
-                    resolved_model,
-                    resolved_effort,
-                    resolved_mode,
-                    mode_origin,
-                    Some(snapshot.key),
-                    Some(snapshot.name),
-                    Some(snapshot_json),
-                )
+                ResolvedStart {
+                    harness: resolved_harness,
+                    model: resolved_model,
+                    effort: resolved_effort,
+                    permission_mode: resolved_mode,
+                    permission_mode_origin: mode_origin,
+                    agent_key: Some(snapshot.key),
+                    agent_name: Some(snapshot.name),
+                    agent_snapshot: Some(snapshot_json),
+                }
             }
-            None => (
-                harness.unwrap_or_default(),
+            None => ResolvedStart {
+                harness: harness.unwrap_or_default(),
                 model,
                 effort,
                 permission_mode,
-                None,
-                None,
-                None,
-                None,
-            ),
+                permission_mode_origin: None,
+                agent_key: None,
+                agent_name: None,
+                agent_snapshot: None,
+            },
         };
+        let ResolvedStart {
+            harness,
+            model,
+            effort,
+            permission_mode,
+            permission_mode_origin,
+            agent_key: resolved_agent_key,
+            agent_name: resolved_agent_name,
+            agent_snapshot: agent_snapshot_json,
+        } = resolved;
         let first_input = Some(input.trim().to_string()).filter(|t| !t.is_empty());
         let bodies = self.action_prompt_bodies(stage, &workstream).await;
         let prompt = pipeline::stage_prompt(
@@ -2718,18 +2730,15 @@ impl SessionService<'_> {
         };
         let session = params.session.clone();
         let session_id = session.id.clone();
-        let (requested, requested_origin) = match session.agent_key.is_some() {
-            true => {
-                if params.permission_mode != session.requested_permission_mode {
-                    (params.permission_mode, Some(PermissionModeOrigin::Person))
-                } else {
-                    (
-                        session.requested_permission_mode,
-                        session.permission_mode_origin,
-                    )
-                }
-            }
-            false => (params.permission_mode, None),
+        let (requested, requested_origin) = if session.agent_key.is_none() {
+            (params.permission_mode, None)
+        } else if params.permission_mode != session.requested_permission_mode {
+            (params.permission_mode, Some(PermissionModeOrigin::Person))
+        } else {
+            (
+                session.requested_permission_mode,
+                session.permission_mode_origin,
+            )
         };
         if requested_origin == Some(PermissionModeOrigin::Agent)
             && requested == Some(PermissionMode::BypassPermissions)
@@ -3661,24 +3670,35 @@ impl SessionService<'_> {
                     allowed_tools.extend(inject::mcp_allow_rules());
                     inject::claude_mcp_config(&endpoint.ctl, &identity_env).to_string()
                 });
-                let (chat_tools, chat_hooks, chat_guard_policy, chat_prompt) = match chat_agent
-                    .as_ref()
-                {
+                #[derive(Default)]
+                struct ClaudeChatConfig {
+                    tools: Option<Vec<String>>,
+                    hooks: Option<serde_json::Value>,
+                    guard_policy: Option<crate::agent_helpers::HelperGuardPolicy>,
+                    prompt: Option<String>,
+                }
+                let chat_cfg = match chat_agent.as_ref() {
                     Some(snap) => {
                         allowed_tools.extend(snap.claude_mcp_allowed_tools());
                         disallowed_tools.extend(snap.claude_extra_disallowed_tools());
                         if let Some(merged) = snap.claude_merged_mcp_config(mcp_config.as_deref()) {
                             mcp_config = Some(merged);
                         }
-                        (
-                            snap.claude_tools_flag(),
-                            snap.hooks.clone(),
-                            snap.claude_delegate_guard_policy(permission_mode),
-                            snap.system_prompt_appendix(true),
-                        )
+                        ClaudeChatConfig {
+                            tools: snap.claude_tools_flag(),
+                            hooks: snap.hooks.clone(),
+                            guard_policy: snap.claude_guard_policy(permission_mode),
+                            prompt: snap.system_prompt_appendix(true),
+                        }
                     }
-                    None => (None, None, None, None),
+                    None => ClaudeChatConfig::default(),
                 };
+                let ClaudeChatConfig {
+                    tools: chat_tools,
+                    hooks: chat_hooks,
+                    guard_policy: chat_guard_policy,
+                    prompt: chat_prompt,
+                } = chat_cfg;
 
                 let path = self.runtime.binaries.augmented_path().await;
                 let mut env = vec![("PATH".to_string(), path.to_string_lossy().into_owned())];

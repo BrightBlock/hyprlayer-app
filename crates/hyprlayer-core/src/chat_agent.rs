@@ -13,8 +13,8 @@ use crate::agent_helpers::{
 };
 use crate::agents::{
     self, AgentFile, canonical_claude_model, claude_agent_name, effective_effort,
-    effective_permission_mode, has_unimplemented_protections, list_agents, overlay_lookup_keys,
-    parse_frontmatter_json, resolve_overlay,
+    effective_permission_mode, has_unimplemented_protections, list_claude_agents,
+    overlay_lookup_keys, parse_frontmatter_json, resolve_overlay,
 };
 use crate::error::{CoreError, Result};
 use crate::pipeline::PromptVars;
@@ -245,16 +245,20 @@ impl ChatAgentSnapshot {
         out
     }
 
-    pub fn claude_delegate_guard_policy(
-        &self,
-        parent_mode: PermissionMode,
-    ) -> Option<HelperGuardPolicy> {
-        let allowed = self.resolved_delegates.clone()?;
+    pub fn claude_guard_policy(&self, parent_mode: PermissionMode) -> Option<HelperGuardPolicy> {
+        let allowed_delegates = self.resolved_delegates.clone();
+        let allowed_skills = self.restrict_skills.then(|| self.skills.clone());
+        if allowed_delegates.is_none() && allowed_skills.is_none() {
+            return None;
+        }
         Some(HelperGuardPolicy {
             helper_name: self.claude_name(),
             permission_mode: None,
             parent_mode,
-            allowed_delegates: Some(allowed),
+            allowed_delegates,
+            allowed_skills,
+            safe_delegates: None,
+            deny_all: false,
         })
     }
 
@@ -463,7 +467,7 @@ pub fn needed_git_vars_for_chat_agent(
     home: &Path,
     store_root: Option<&Path>,
 ) -> NeededGitVars {
-    let all = list_agents(Some(worktree), Some(home), store_root);
+    let all = list_claude_agents(Some(worktree), Some(home), store_root);
     let Some(agent) = find_agent_by_key(&all, agent_key, Some(project_root)) else {
         return NeededGitVars::default();
     };
@@ -486,7 +490,7 @@ pub fn agent_exists_in_list(
 }
 
 pub fn resolve_chat_agent(input: &ChatAgentResolveInput<'_>) -> Result<ChatAgentSnapshot> {
-    let all_agents = list_agents(Some(input.worktree), Some(input.home), input.store_root);
+    let all_agents = list_claude_agents(Some(input.worktree), Some(input.home), input.store_root);
     let Some(agent) = find_agent_by_key(&all_agents, input.agent_key, Some(input.project_root))
     else {
         return Err(CoreError::ChatAgentMissing {
@@ -594,9 +598,15 @@ pub fn resolve_chat_agent(input: &ChatAgentResolveInput<'_>) -> Result<ChatAgent
             if !peer_blocked
                 && delegate_matches(peer, &peer_name, &overlay.delegates, input.project_root)
             {
-                push_unique(&mut allowed, peer_name);
+                push_unique(&mut allowed, peer_name.clone());
+                if peer.source == "plugin" && peer.modified && peer.name != peer_name {
+                    push_unique(&mut allowed, peer.name.clone());
+                }
             } else {
-                push_unique(&mut denied, peer_name);
+                push_unique(&mut denied, peer_name.clone());
+                if peer.source == "plugin" && peer.modified && peer.name != peer_name {
+                    push_unique(&mut denied, peer.name.clone());
+                }
             }
         }
         (Some(allowed), denied)

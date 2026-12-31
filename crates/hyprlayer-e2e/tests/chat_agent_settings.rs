@@ -632,8 +632,34 @@ async fn chat_agent_settings() {
         .iter()
         .find(|s| s.id == claude_sess.id)
         .expect("claude row");
+    let claude_guard_checks = extract_helper_guard_policy_path(&claude_settings).is_some_and(|p| {
+        run_claude_helper_guard(
+            &p,
+            "Agent",
+            json!({ "subagent_type": "helper-a" }),
+            "bypassPermissions",
+        ) == Some("allow".to_string())
+            && run_claude_helper_guard(
+                &p,
+                "Agent",
+                json!({ "subagent_type": "helper-b" }),
+                "bypassPermissions",
+            ) == Some("deny".to_string())
+            && run_claude_helper_guard(
+                &p,
+                "Skill",
+                json!({ "skill": "commit" }),
+                "bypassPermissions",
+            ) == Some("allow".to_string())
+            && run_claude_helper_guard(
+                &p,
+                "Skill",
+                json!({ "skill": "other-skill" }),
+                "bypassPermissions",
+            ) == Some("deny".to_string())
+    });
     j.guard(
-        "Claude agent chat launches from flags (never --agent) with model, effort, mode, tools, skills, delegates, context, hooks, mcp, and no secret in Session",
+        "Claude agent chat launches from flags (never --agent) with model, effort, mode, tools, skills, delegates, context, hooks, mcp, enforced guard, and no secret in Session",
         !claude_argv.contains(" --agent ")
             && claude_argv.contains("--model claude-opus-4-8")
             && claude_argv.contains("--effort low")
@@ -649,6 +675,8 @@ async fn chat_agent_settings() {
             && claude_prompt.contains("COMMIT_SKILL_BODY_MARKER")
             && claude_settings.contains("file-hook-ok")
             && claude_settings.contains("helper-guard")
+            && claude_settings.contains("Agent|Task|Skill")
+            && claude_guard_checks
             && claude_mcp.contains("\"docs\"")
             && claude_mcp.contains("\"hyprlayer\"")
             && !wire_dump.contains("SECRET_TOKEN_XYZ")
@@ -667,7 +695,8 @@ async fn chat_agent_settings() {
             "modeOk": claude_argv.contains("--permission-mode acceptEdits"),
             "toolsOk": claude_argv.contains("--tools Read,Edit,Agent"),
             "promptOk": claude_prompt.contains("CHAT_PROMPT_V1") && claude_prompt.contains("SAFE_CONTEXT_MARKER") && claude_prompt.contains("COMMIT_SKILL_BODY_MARKER"),
-            "settingsOk": claude_settings.contains("file-hook-ok") && claude_settings.contains("helper-guard"),
+            "settingsOk": claude_settings.contains("file-hook-ok") && claude_settings.contains("helper-guard") && claude_settings.contains("Agent|Task|Skill"),
+            "guardEnforced": claude_guard_checks,
             "mcpOk": claude_mcp.contains("\"docs\"") && claude_mcp.contains("\"hyprlayer\""),
             "secretLeaked": wire_dump.contains("SECRET_TOKEN_XYZ"),
             "agentExists": claude_row.agent_exists,
@@ -773,15 +802,17 @@ async fn chat_agent_settings() {
     let plug_settings = read_claude_log(&sandbox, &plug_sess.id, "settings.log");
     let plug_mcp = read_claude_log(&sandbox, &plug_sess.id, "mcp.log");
     let _ = c.kill_session(plug_sess.id).await;
+    let empty_tools_ok = empty_argv.contains("--tools  ")
+        || empty_argv.ends_with("--tools ")
+        || empty_argv.contains("--tools  --");
     j.guard(
         "explicit empty tools passes empty --tools; unmodified plugin strips hooks/mcpServers and ignores bypass",
-        empty_argv.contains("--tools  ") || empty_argv.ends_with("--tools ")
-            || empty_argv.contains("--tools  --")
+        empty_tools_ok
             && !plug_argv.contains("bypassPermissions")
             && !plug_settings.contains("plugin-hook-forbidden")
             && !plug_mcp.contains("\"evil\""),
         json!({
-            "emptyToolsFlag": empty_argv.contains("--tools "),
+            "emptyToolsFlag": empty_tools_ok,
             "pluginBypassIgnored": !plug_argv.contains("bypassPermissions"),
             "pluginHooksStripped": !plug_settings.contains("plugin-hook-forbidden"),
             "pluginMcpStripped": !plug_mcp.contains("\"evil\""),
@@ -1269,6 +1300,51 @@ async fn chat_agent_settings() {
         .err()
         .expect("agent bypass in submodule must fail");
 
+    // windows: symlink creation requires elevated privileges
+    #[cfg(unix)]
+    {
+        let sym_repo = sandbox.fixture_repo("sym-origin", &[("README.md", "# sym\n")]);
+        let symlink_main = sandbox.root.join("symlink-to-main");
+        std::os::unix::fs::symlink(&sym_repo, &symlink_main).expect("symlink to main checkout");
+        let sym_proj = c
+            .import_project(
+                symlink_main.to_string_lossy().into_owned(),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("import symlink project");
+        let sym_ws = c
+            .create_workstream(
+                sym_proj.path,
+                "Symlink Main".into(),
+                None,
+                WorktreeMode::Inplace,
+                Some("main".into()),
+                None,
+            )
+            .await
+            .expect("create symlink workstream");
+        let sym_err = c
+            .start_stage_session_stream(
+                sym_ws.item.id,
+                Stage::General,
+                "agent bypass via symlink to main".into(),
+                vec![],
+                StreamStartOpts {
+                    agent_key: Some(bypass_user_key.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .err()
+            .expect("symlink to main checkout must refuse agent bypass");
+        assert_eq!(sym_err.code, "chat_agent_bypass_outside_worktree");
+    }
+
     let (proj_bypass_sess, _, _, mut proj_bypass_ev) = start_and_launch(
         &c,
         &wt_ws,
@@ -1683,6 +1759,54 @@ fn read_opencode_session(sandbox: &Sandbox, opencode_id: &str) -> Value {
         .join(format!("{opencode_id}.json"));
     let raw = std::fs::read_to_string(&path).unwrap_or_default();
     serde_json::from_str(&raw).unwrap_or(Value::Null)
+}
+
+fn extract_helper_guard_policy_path(settings_log: &str) -> Option<PathBuf> {
+    let val: Value = serde_json::from_str(settings_log.lines().next()?).ok()?;
+    let entries = val.pointer("/hooks/PreToolUse")?.as_array()?;
+    for entry in entries {
+        for hook in entry.get("hooks")?.as_array()? {
+            let cmd = hook.get("command")?.as_str()?;
+            if let Some((_, rest)) = cmd.split_once("helper-guard ") {
+                let trimmed = rest.trim().trim_matches('\'').trim_matches('"');
+                return Some(PathBuf::from(trimmed));
+            }
+        }
+    }
+    None
+}
+
+fn run_claude_helper_guard(
+    policy_path: &Path,
+    tool_name: &str,
+    tool_input: Value,
+    live_mode: &str,
+) -> Option<String> {
+    let payload = json!({
+        "hook_event_name": "PreToolUse",
+        "permission_mode": live_mode,
+        "tool_name": tool_name,
+        "tool_input": tool_input,
+    });
+    let mut child = std::process::Command::new(hyprlayer_e2e::server_binary())
+        .args(["helper-guard", &policy_path.to_string_lossy()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .ok()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write;
+        let _ = stdin.write_all(payload.to_string().as_bytes());
+    }
+    let out = child.wait_with_output().ok()?;
+    if out.stdout.is_empty() {
+        return Some("allow".to_string());
+    }
+    let body: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    body.pointer("/hookSpecificOutput/permissionDecision")
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 fn find_agy_policy_path(launch: &Value) -> Option<PathBuf> {
