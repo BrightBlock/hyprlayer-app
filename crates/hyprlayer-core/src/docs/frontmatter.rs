@@ -82,13 +82,132 @@ fn loose_recover(block: &str, warnings: &mut Vec<String>) -> Frontmatter {
     from_yaml_value(&serde_yaml::Value::Mapping(map), warnings)
 }
 
+fn block_base_indent(block: &str) -> &str {
+    let candidate = block
+        .lines()
+        .map(|l| l.trim_end_matches('\r'))
+        .filter(|l| {
+            let t = l.trim();
+            !t.is_empty() && !t.starts_with('#')
+        })
+        .map(|l| {
+            let n = l.bytes().take_while(|b| *b == b' ' || *b == b'\t').count();
+            &l[..n]
+        })
+        .min_by_key(|s| s.len())
+        .unwrap_or("");
+    if candidate.is_empty() {
+        return "";
+    }
+    let all_share = block
+        .lines()
+        .map(|l| l.trim_end_matches('\r'))
+        .filter(|l| {
+            let t = l.trim();
+            !t.is_empty() && !t.starts_with('#')
+        })
+        .all(|l| l.starts_with(candidate));
+    if all_share { candidate } else { "" }
+}
+
+#[derive(Clone, Copy)]
+enum BlockStyle {
+    Literal,
+    Folded,
+}
+
+fn parse_block_scalar_header(rest: &str) -> Option<(BlockStyle, Option<usize>)> {
+    let mut chars = rest.chars();
+    let style = match chars.next()? {
+        '|' => BlockStyle::Literal,
+        '>' => BlockStyle::Folded,
+        _ => return None,
+    };
+    let tail = chars.as_str();
+    let header = match tail.find('#') {
+        Some(i) if i == 0 || tail[..i].ends_with(|c: char| c.is_whitespace()) => tail[..i].trim(),
+        _ => tail.trim(),
+    };
+    let mut chomp = false;
+    let mut indent: Option<usize> = None;
+    for ch in header.chars() {
+        match ch {
+            '-' | '+' if !chomp => chomp = true,
+            '1'..='9' if indent.is_none() => indent = Some((ch as u8 - b'0') as usize),
+            _ => return None,
+        }
+    }
+    Some((style, indent))
+}
+
+fn finish_block_scalar(style: BlockStyle, lines: &[String]) -> String {
+    match style {
+        BlockStyle::Literal => lines.join("\n"),
+        BlockStyle::Folded => {
+            let mut out = String::new();
+            let mut prev_blank = false;
+            for (i, line) in lines.iter().enumerate() {
+                if line.is_empty() {
+                    if !out.is_empty() {
+                        out.push('\n');
+                    }
+                    prev_blank = true;
+                } else {
+                    if i > 0 && !out.is_empty() {
+                        out.push(if prev_blank { '\n' } else { ' ' });
+                    }
+                    out.push_str(line);
+                    prev_blank = false;
+                }
+            }
+            out
+        }
+    }
+}
+
 fn loose_recover_entries(block: &str, warnings: &mut Vec<String>) -> serde_yaml::Mapping {
+    let base_indent = block_base_indent(block);
     let mut entries: Vec<(String, serde_yaml::Value)> = Vec::new();
     let mut current: Option<usize> = None;
+    let mut active_block: Option<(usize, BlockStyle, Option<usize>, Vec<String>, usize)> = None;
+
+    let flush_block =
+        |entries: &mut Vec<(String, serde_yaml::Value)>,
+         active: &mut Option<(usize, BlockStyle, Option<usize>, Vec<String>, usize)>| {
+            if let Some((idx, style, _, lines, _)) = active.take() {
+                entries[idx].1 = serde_yaml::Value::String(finish_block_scalar(style, &lines));
+            }
+        };
 
     for raw in block.lines() {
-        let line = raw.trim_end_matches('\r');
+        let full = raw.trim_end_matches('\r');
+        let line = full.strip_prefix(base_indent).unwrap_or(full);
         let trimmed = line.trim();
+
+        if let Some((_, _, ref mut block_indent, ref mut lines, ref mut pending_blanks)) =
+            active_block
+        {
+            if trimmed.is_empty() {
+                *pending_blanks += 1;
+                continue;
+            }
+            let leading = line
+                .bytes()
+                .take_while(|b| *b == b' ' || *b == b'\t')
+                .count();
+            if leading > 0 {
+                let strip = *block_indent.get_or_insert(leading);
+                for _ in 0..*pending_blanks {
+                    lines.push(String::new());
+                }
+                *pending_blanks = 0;
+                let cut = strip.min(leading);
+                lines.push(line[cut..].to_string());
+                continue;
+            }
+            flush_block(&mut entries, &mut active_block);
+        }
+
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
@@ -119,20 +238,25 @@ fn loose_recover_entries(block: &str, warnings: &mut Vec<String>) -> serde_yaml:
         match (key_colon, key) {
             (Some(colon), Some(key)) if !key.is_empty() => {
                 let rest = line[colon + 1..].trim();
-                let value = if rest.is_empty() {
+                let block_header = parse_block_scalar_header(rest);
+                let value = if rest.is_empty() || block_header.is_some() {
                     serde_yaml::Value::Null
                 } else {
                     loose_scalar(rest)
                 };
-                if let Some(idx) = entries.iter().position(|(k, _)| *k == key) {
+                let idx = if let Some(idx) = entries.iter().position(|(k, _)| *k == key) {
                     warnings.push(format!(
                         "duplicate frontmatter key `{key}`: last value wins"
                     ));
                     entries[idx].1 = value;
-                    current = Some(idx);
+                    idx
                 } else {
                     entries.push((key, value));
-                    current = Some(entries.len() - 1);
+                    entries.len() - 1
+                };
+                current = Some(idx);
+                if let Some((style, indent)) = block_header {
+                    active_block = Some((idx, style, indent, Vec::new(), 0));
                 }
             }
             _ => {
@@ -141,6 +265,8 @@ fn loose_recover_entries(block: &str, warnings: &mut Vec<String>) -> serde_yaml:
             }
         }
     }
+
+    flush_block(&mut entries, &mut active_block);
 
     let mut map = serde_yaml::Mapping::new();
     for (k, v) in entries {
@@ -467,6 +593,7 @@ pub(crate) fn tokenize_keys(block: &str) -> Vec<String> {
 }
 
 fn tokenize_block(block: &str) -> (Vec<Span>, usize) {
+    let base_indent = block_base_indent(block);
     let mut spans: Vec<Span> = Vec::new();
     let mut pending_start: Option<usize> = None;
     let mut offset = 0usize;
@@ -474,7 +601,8 @@ fn tokenize_block(block: &str) -> (Vec<Span>, usize) {
     for line in block.split_inclusive('\n') {
         let start = offset;
         offset += line.len();
-        let no_eol = line.trim_end_matches(['\r', '\n']);
+        let raw_no_eol = line.trim_end_matches(['\r', '\n']);
+        let no_eol = raw_no_eol.strip_prefix(base_indent).unwrap_or(raw_no_eol);
         let trimmed = no_eol.trim();
 
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -534,7 +662,9 @@ impl WorkBody<'_> {
 }
 
 fn has_foreign_line(block: &str) -> bool {
-    block.lines().any(|line| {
+    let base_indent = block_base_indent(block);
+    block.lines().any(|raw| {
+        let line = raw.strip_prefix(base_indent).unwrap_or(raw);
         let trimmed = line.trim();
         !(trimmed.is_empty()
             || trimmed.starts_with('#')
@@ -566,6 +696,7 @@ fn patch_block(
     let closing = &original[bom + open_len + block.len()..body_offset];
     let body = &original[body_offset..];
 
+    let base_indent = block_base_indent(block);
     let (spans, tail_start) = tokenize_block(block);
     let tail = &block[tail_start..];
 
@@ -582,13 +713,13 @@ fn patch_block(
 
     for (key, value) in &patch.set {
         if let Some(item) = items.iter_mut().rev().find(|item| item.key == *key) {
-            let rendered = render_span(key, value, first_eol(item.body.text()))?;
+            let rendered = render_span(key, value, first_eol(item.body.text()), base_indent)?;
             item.body = WorkBody::Rendered(rendered);
             continue;
         }
         let idx = insertion_index(&items, key);
         let before = idx.checked_sub(1).map_or(opening, |i| items[i].body.text());
-        let rendered = render_span(key, value, last_eol(before))?;
+        let rendered = render_span(key, value, last_eol(before), base_indent)?;
         items.insert(
             idx,
             WorkItem {
@@ -631,32 +762,44 @@ fn insertion_index(items: &[WorkItem<'_>], key: &str) -> usize {
     0
 }
 
-fn render_span(key: &str, value: &FmValue, eol: &str) -> Result<String, FmError> {
+fn render_span(key: &str, value: &FmValue, eol: &str, indent: &str) -> Result<String, FmError> {
     Ok(match value {
-        FmValue::Null => format!("{key}:{eol}"),
-        FmValue::Str(s) => format!("{key}: {}{eol}", render_scalar(key, s, eol)?),
-        FmValue::List(items) if items.is_empty() => format!("{key}: []{eol}"),
+        FmValue::Null => format!("{indent}{key}:{eol}"),
+        FmValue::Str(s) => {
+            let scalar = render_scalar(key, s, eol, indent)?;
+            format!("{indent}{key}: {scalar}{eol}")
+        }
+        FmValue::List(items) if items.is_empty() => format!("{indent}{key}: []{eol}"),
         FmValue::List(items) => {
-            let mut out = format!("{key}:{eol}");
+            let mut out = format!("{indent}{key}:{eol}");
+            let item_indent = format!("{indent}  ");
             for item in items {
-                out.push_str(&format!("  - {}{eol}", render_scalar(key, item, eol)?));
+                out.push_str(&format!(
+                    "{item_indent}- {}{eol}",
+                    render_scalar(key, item, eol, &item_indent)?
+                ));
             }
             out
         }
     })
 }
 
-fn render_scalar(key: &str, s: &str, eol: &str) -> Result<String, FmError> {
+fn render_scalar(key: &str, s: &str, eol: &str, indent: &str) -> Result<String, FmError> {
     let rendered = serde_yaml::to_string(s).map_err(|source| FmError::Render {
         key: key.to_string(),
         source,
     })?;
     let rendered = rendered.trim_end_matches('\n');
-    Ok(if eol == "\n" {
+    let with_eol = if eol == "\n" {
         rendered.to_string()
     } else {
         rendered.replace('\n', eol)
-    })
+    };
+    if indent.is_empty() || !with_eol.contains('\n') {
+        return Ok(with_eol);
+    }
+    let sep = format!("{eol}{indent}");
+    Ok(with_eol.replace(eol, &sep))
 }
 
 fn synthesize_block(
@@ -679,7 +822,7 @@ fn synthesize_block(
     out.push_str(&original[..bom]);
     out.push_str(&format!("---{eol}"));
     for (key, value) in entries {
-        out.push_str(&render_span(key, value, eol)?);
+        out.push_str(&render_span(key, value, eol, "")?);
     }
     out.push_str("---");
     out.push_str(eol);

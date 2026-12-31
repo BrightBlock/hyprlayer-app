@@ -7,6 +7,7 @@ mod parts;
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -170,6 +171,16 @@ pub struct AgentLibrary {
 }
 
 impl EventEmitter<WorkshopRequest> for AgentLibrary {}
+
+pub static FAIL_AGENT_SETTINGS_SAVES: AtomicUsize = AtomicUsize::new(0);
+pub static FAIL_AGENT_SETTINGS_DELAY_MS: AtomicU64 = AtomicU64::new(0);
+
+fn take_fail_agent_settings_save() -> Option<u64> {
+    let prev = FAIL_AGENT_SETTINGS_SAVES
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+        .ok()?;
+    (prev > 0).then(|| FAIL_AGENT_SETTINGS_DELAY_MS.swap(0, Ordering::SeqCst))
+}
 
 fn no_agents_dir() -> WireError {
     WireError {
@@ -610,15 +621,18 @@ impl AgentLibrary {
                     let mut settings = match c.get_app_settings().await {
                         Ok(s) => s,
                         Err(err) => {
-                            if file_changed {
-                                rollback_agent_file(
+                            if file_changed
+                                && let Some(partial) = rollback_agent_file(
                                     &c,
                                     needs_new_path,
                                     &saved,
                                     &original_base.agent,
                                     stored_file.as_ref(),
+                                    project.clone(),
                                 )
-                                .await;
+                                .await
+                            {
+                                return Err(partial);
                             }
                             return Err(err);
                         }
@@ -631,16 +645,32 @@ impl AgentLibrary {
                         cleaned_overlay,
                         is_default,
                     );
-                    if let Err(err) = c.set_app_settings(settings).await {
-                        if file_changed {
-                            rollback_agent_file(
+                    let settings_result = if let Some(delay_ms) = take_fail_agent_settings_save() {
+                        if delay_ms > 0 {
+                            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        }
+                        Err(WireError {
+                            code: "settings_save_failed".into(),
+                            message: "Settings could not be saved.".into(),
+                            remedy: None,
+                            stale_transcript: None,
+                        })
+                    } else {
+                        c.set_app_settings(settings).await
+                    };
+                    if let Err(err) = settings_result {
+                        if file_changed
+                            && let Some(partial) = rollback_agent_file(
                                 &c,
                                 needs_new_path,
                                 &saved,
                                 &original_base.agent,
                                 stored_file.as_ref(),
+                                project.clone(),
                             )
-                            .await;
+                            .await
+                        {
+                            return Err(partial);
                         }
                         return Err(err);
                     }
@@ -1796,23 +1826,50 @@ fn follow_combo(combo: &Entity<FolderCombo>, cx: &mut Context<AgentLibrary>) -> 
     })
 }
 
+fn rollback_skipped_error() -> WireError {
+    WireError {
+        code: "agent_rollback_skipped".into(),
+        message: "The agent file was saved, but settings could not be saved. The file has changed on disk since, so it was left untouched.".into(),
+        remedy: None,
+        stale_transcript: None,
+    }
+}
+
 async fn rollback_agent_file(
     client: &RpcClient,
     created_new: bool,
     saved: &AgentFile,
     base: &AgentFile,
     raw_stored: Option<&AgentFile>,
-) {
+    project: Option<String>,
+) -> Option<WireError> {
+    let Some(expected_fp) = saved.fingerprint.clone() else {
+        return Some(rollback_skipped_error());
+    };
     if created_new {
-        let _ = client.delete_agent_file(saved.path.clone()).await;
-    } else {
-        let restore = raw_stored.unwrap_or(base).clone();
-        let _ = client
-            .save_agent_file(AgentFile {
-                fingerprint: None,
-                updated_at: None,
-                ..restore
-            })
-            .await;
+        let still_same = client
+            .list_agent_files(project)
+            .await
+            .ok()
+            .and_then(|files| files.into_iter().find(|a| a.path == saved.path))
+            .is_some_and(|cur| cur.fingerprint.as_deref() == Some(expected_fp.as_str()));
+        if !still_same {
+            return Some(rollback_skipped_error());
+        }
+        return client
+            .delete_agent_file(saved.path.clone())
+            .await
+            .err()
+            .map(|_| rollback_skipped_error());
     }
+    let restore = raw_stored.unwrap_or(base).clone();
+    client
+        .save_agent_file(AgentFile {
+            fingerprint: Some(expected_fp),
+            updated_at: None,
+            ..restore
+        })
+        .await
+        .err()
+        .map(|_| rollback_skipped_error())
 }

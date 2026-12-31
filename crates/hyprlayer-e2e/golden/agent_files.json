@@ -250,6 +250,56 @@
       "guards": [
         {
           "evidence": {
+            "anchoredRefused": true,
+            "anchoredUntouched": true,
+            "indentedOk": true,
+            "looseBlockDesc": [
+              "Line one.\nLine two.",
+              true
+            ],
+            "promptOnly": [
+              [
+                "af-alias-model.md",
+                true,
+                true
+              ],
+              [
+                "af-anchored-model.md",
+                true,
+                true
+              ],
+              [
+                "af-list-tools.md",
+                true,
+                true
+              ],
+              [
+                "af-string-tools.md",
+                true,
+                true
+              ],
+              [
+                "af-bom-crlf.md",
+                true,
+                true
+              ],
+              [
+                "af-loose-block.md",
+                true,
+                true
+              ]
+            ]
+          },
+          "guard": "prompt-only saves keep frontmatter byte-for-byte, anchored model edit is refused untouched, and indented and loose block-scalar files round-trip",
+          "ok": true
+        }
+      ],
+      "step": "prompt-only saves preserve frontmatter bytes, anchored edits refuse broken YAML, and indented or block-scalar files round-trip"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "exit": 0,
             "listening": false
           },

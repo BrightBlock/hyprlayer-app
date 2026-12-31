@@ -359,6 +359,155 @@ async fn agent_files() {
         json!({ "agents": names(&after), "on_disk": std::path::Path::new(&path).exists() }),
     );
 
+    j.step("prompt-only saves preserve frontmatter bytes, anchored edits refuse broken YAML, and indented or block-scalar files round-trip");
+    let user_agents_dir = sandbox.home.join(".claude/agents");
+    std::fs::create_dir_all(&user_agents_dir).expect("create user agents dir");
+    let prompt_only_cases: Vec<(&str, String)> = vec![
+        (
+            "af-alias-model.md",
+            "---\nname: af-alias-model\ndescription: Alias model.\nmodel: sonnet-4-6\n---\nOld prompt.\n"
+                .into(),
+        ),
+        (
+            "af-anchored-model.md",
+            "---\nname: af-anchored-model\ndescription: Anchored model.\nmodel: &shared sonnet-4-6\nextra: *shared\n---\nOld prompt.\n"
+                .into(),
+        ),
+        (
+            "af-list-tools.md",
+            "---\nname: af-list-tools\ndescription: List tools and skills.\ntools:\n  - Read\n  - Grep\nskills:\n  - review-skill\n---\nOld prompt.\n"
+                .into(),
+        ),
+        (
+            "af-string-tools.md",
+            "---\nname: af-string-tools\ndescription: String tools and skills.\ntools: Read, Grep\nskills: review-skill\n---\nOld prompt.\n"
+                .into(),
+        ),
+        (
+            "af-bom-crlf.md",
+            "\u{FEFF}---\r\n# keep comment\r\nname: af-bom-crlf\r\ndescription: BOM and CRLF.\r\nmodel: opus-4-8\r\n---\r\nOld prompt.\r\n"
+                .into(),
+        ),
+        (
+            "af-loose-block.md",
+            "---\nname: af-loose-block\nnote: a: b\ndescription: |\n  Line one.\n  Line two.\n---\nOld prompt.\n"
+                .into(),
+        ),
+    ];
+    let mut prompt_paths = Vec::new();
+    for (fname, content) in &prompt_only_cases {
+        let p = user_agents_dir.join(fname);
+        std::fs::write(&p, content.as_bytes()).expect("write prompt-only fixture");
+        prompt_paths.push(p);
+    }
+    let indented_path = user_agents_dir.join("af-indented.md");
+    let indented_orig = "---\n  name: af-indented\n  description: Indented top-level keys.\n  model: sonnet\n---\nPrompt.\n";
+    std::fs::write(&indented_path, indented_orig).expect("write af-indented.md");
+
+    let listed_all: Vec<AgentFile> = serde_json::from_value(
+        j.call(&client, Request::ListAgentFiles { project_path: None })
+            .await
+            .expect("list_agent_files for preservation"),
+    )
+    .expect("decode agent files");
+
+    let mut prompt_only_results = Vec::new();
+    for (fname, orig) in &prompt_only_cases {
+        let p = user_agents_dir.join(fname);
+        let p_str = p.to_string_lossy().into_owned();
+        let mut agent = listed_all
+            .iter()
+            .find(|a| a.path == p_str)
+            .expect("listed prompt-only fixture")
+            .clone();
+        agent.prompt = "Updated prompt only.".into();
+        let _ = j
+            .call(&client, Request::SaveAgentFile { agent })
+            .await
+            .expect("save prompt-only fixture");
+        let after = std::fs::read_to_string(&p).expect("read saved prompt-only fixture");
+        let (orig_head, _) = orig.split_once("Old prompt.").expect("orig prompt marker");
+        let (after_head, after_tail) = after
+            .split_once("Updated prompt only.")
+            .expect("updated prompt marker");
+        prompt_only_results.push((
+            *fname,
+            orig_head == after_head,
+            after_tail.trim().is_empty(),
+        ));
+    }
+
+    let loose_block_desc = listed_all
+        .iter()
+        .find(|a| a.name == "af-loose-block")
+        .map(|a| (a.description.clone(), a.field_warnings.is_empty()));
+
+    let anchored_path = user_agents_dir.join("af-anchored-model.md");
+    let anchored_before_bad = std::fs::read(&anchored_path).expect("read anchored before edit");
+    let mut anchored_agent = serde_json::from_value::<Vec<AgentFile>>(
+        j.call(&client, Request::ListAgentFiles { project_path: None })
+            .await
+            .expect("list after prompt-only saves"),
+    )
+    .expect("decode list")
+    .into_iter()
+    .find(|a| a.name == "af-anchored-model")
+    .expect("find af-anchored-model");
+    anchored_agent.model = Some("haiku".into());
+    let anchored_refused = j
+        .call(
+            &client,
+            Request::SaveAgentFile {
+                agent: anchored_agent,
+            },
+        )
+        .await
+        .is_err();
+    let anchored_untouched =
+        std::fs::read(&anchored_path).expect("read anchored after refusal") == anchored_before_bad;
+
+    let mut indented_agent = listed_all
+        .iter()
+        .find(|a| a.name == "af-indented")
+        .expect("find af-indented")
+        .clone();
+    indented_agent.description = "Updated description.".into();
+    let _ = j
+        .call(
+            &client,
+            Request::SaveAgentFile {
+                agent: indented_agent,
+            },
+        )
+        .await
+        .expect("save indented agent");
+    let indented_after = std::fs::read_to_string(&indented_path).expect("read indented after");
+    let indented_ok = indented_after.contains("  name: af-indented\n")
+        && indented_after.contains("  description: Updated description.\n")
+        && indented_after.contains("  model: sonnet\n");
+
+    j.guard(
+        "prompt-only saves keep frontmatter byte-for-byte, anchored model edit is refused untouched, and indented and loose block-scalar files round-trip",
+        prompt_only_results
+            .iter()
+            .all(|(_, head_eq, tail_ok)| *head_eq && *tail_ok)
+            && loose_block_desc == Some(("Line one.\nLine two.".into(), true))
+            && anchored_refused
+            && anchored_untouched
+            && indented_ok,
+        json!({
+            "promptOnly": prompt_only_results,
+            "looseBlockDesc": loose_block_desc,
+            "anchoredRefused": anchored_refused,
+            "anchoredUntouched": anchored_untouched,
+            "indentedOk": indented_ok,
+        }),
+    );
+
+    for p in prompt_paths.iter().chain(std::iter::once(&indented_path)) {
+        let _ = std::fs::remove_file(p);
+    }
+
     j.step("shutdown");
     let stopped = server.shutdown(&client).await;
     j.guard(

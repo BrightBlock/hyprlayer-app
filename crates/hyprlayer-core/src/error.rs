@@ -496,7 +496,7 @@ pub enum CoreError {
     #[error("Agent file {} is larger than {} MiB.", .path.display(), max_bytes / (1024 * 1024))]
     AgentFileTooLarge { path: PathBuf, max_bytes: u64 },
 
-    #[error("Agent file {} couldn't be read: {detail}", .path.display())]
+    #[error("Agent file {}: {detail}", .path.display())]
     AgentFileMalformed { path: PathBuf, detail: String },
 
     #[error("This agent file changed on disk since you opened it.")]

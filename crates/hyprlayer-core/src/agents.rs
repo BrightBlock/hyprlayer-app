@@ -999,17 +999,17 @@ pub fn render_agent(original: &str, agent: &AgentFile) -> Result<String> {
             detail,
         });
     }
-    let written = crate::docs::frontmatter::parse(original).fm.extra;
+    let was_strict_yaml = extract_block(original)
+        .is_some_and(|(block, _)| serde_yaml::from_str::<serde_yaml::Value>(block).is_ok());
     let mut patch = FmPatch::default();
-    // Claude Code skips an agent file whose frontmatter lacks `name` or
-    // `description`, so a key parse_agent filled from the file stem is written.
     for (key, was, now) in [
         (KEY_NAME, &current.name, &agent.name),
         (KEY_DESCRIPTION, &current.description, &agent.description),
     ] {
+        let now_trimmed = now.trim();
         let has_warning = current.field_warnings.contains_key(key);
-        let missing = !has_warning && written.get(key).is_none_or(|v| v.trim().is_empty());
-        if was != now || (missing && !now.is_empty()) {
+        let synthesize_new = original.is_empty() && !has_warning && !now_trimmed.is_empty();
+        if was.trim() != now_trimmed || synthesize_new {
             patch.set.push((key.into(), FmValue::Str(now.clone())));
         }
     }
@@ -1047,32 +1047,43 @@ pub fn render_agent(original: &str, agent: &AgentFile) -> Result<String> {
                 .push((KEY_SKILLS.into(), FmValue::Str(agent.skills.join(", "))));
         }
     }
-    let normalized_model = agent
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .map(canonical_claude_model);
+    let opt_trimmed = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let current_model = opt_trimmed(&current.model).map(|m| canonical_claude_model(&m));
+    let next_model = opt_trimmed(&agent.model).map(|m| canonical_claude_model(&m));
+    let current_color = opt_trimmed(&current.color);
+    let next_color = opt_trimmed(&agent.color);
+    let current_memory = opt_trimmed(&current.memory);
+    let next_memory = opt_trimmed(&agent.memory);
+    let current_category = opt_trimmed(&current.category);
+    let next_category = opt_trimmed(&agent.category);
+    let current_effort = opt_trimmed(&current.effort);
+    let next_effort = opt_trimmed(&agent.effort);
     let effective_mode = agent
         .permission_mode
         .filter(|m| !(*m == PermissionMode::BypassPermissions && agent.source != "user"))
         .map(|m| m.as_str().to_string());
     let current_mode = current.permission_mode.map(|m| m.as_str().to_string());
     for (key, was, now) in [
-        (KEY_MODEL, &current.model, &normalized_model),
-        (KEY_COLOR, &current.color, &agent.color),
-        (KEY_MEMORY, &current.memory, &agent.memory),
-        (KEY_CATEGORY, &current.category, &agent.category),
-        (KEY_EFFORT, &current.effort, &agent.effort),
+        (KEY_MODEL, &current_model, &next_model),
+        (KEY_COLOR, &current_color, &next_color),
+        (KEY_MEMORY, &current_memory, &next_memory),
+        (KEY_CATEGORY, &current_category, &next_category),
+        (KEY_EFFORT, &current_effort, &next_effort),
         (KEY_PERMISSION_MODE, &current_mode, &effective_mode),
     ] {
         match now {
-            Some(v) if !v.is_empty() => {
+            Some(v) => {
                 if was.as_deref() != Some(v.as_str()) {
                     patch.set.push((key.into(), FmValue::Str(v.clone())));
                 }
             }
-            _ => {
+            None => {
                 if was.is_some() {
                     patch.remove.push(key.into());
                 }
@@ -1080,7 +1091,25 @@ pub fn render_agent(original: &str, agent: &AgentFile) -> Result<String> {
         }
     }
 
-    let patched = patch_frontmatter(original, &patch)?;
+    let patched = if patch.set.is_empty() && patch.remove.is_empty() {
+        original.to_string()
+    } else {
+        let out = patch_frontmatter(original, &patch)?;
+        if was_strict_yaml
+            && let Some((new_block, _)) = extract_block(&out)
+            && let Err(e) = serde_yaml::from_str::<serde_yaml::Value>(new_block)
+        {
+            let clean = e.to_string();
+            return Err(CoreError::AgentFileMalformed {
+                path: PathBuf::from(&agent.path),
+                detail: format!(
+                    "Saving this change would break the file's YAML ({}). Edit the file on disk instead.",
+                    clean.trim_end_matches('.')
+                ),
+            });
+        }
+        out
+    };
     if agent.prompt.replace("\r\n", "\n") == current.prompt.replace("\r\n", "\n") {
         return Ok(patched);
     }

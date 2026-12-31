@@ -1242,10 +1242,10 @@ fn verify_truthful_agent_editor(
             })
         });
     j.guard(
-        "Save normalizes opus-4-8, preserves comments/hooks/mcpServers/disallowedTools/Glob/Grep/CRLF, and writes legacy-readable settings",
+        "Save leaves untouched opus-4-8 alone, preserves comments/hooks/mcpServers/disallowedTools/Glob/Grep/CRLF, and writes legacy-readable settings",
         rich_saved
             && rich_saved_text.contains("effort: medium\r\n")
-            && rich_saved_text.contains("model: claude-opus-4-8\r\n")
+            && rich_saved_text.contains("model: opus-4-8\r\n")
             && rich_saved_text.contains("# keep this comment\r\n")
             && rich_saved_text.contains("tools: Glob, Grep\r\n")
             && rich_saved_text.contains("disallowedTools: Write\r\n")
@@ -1265,6 +1265,17 @@ fn verify_truthful_agent_editor(
         }),
     );
 
+    open_in_editor(shell, &legacy_choice_str, AgentTab::Yours);
+    shell.wait(SETTLE, |d| {
+        editor_view(d)["path"] == legacy_choice_str.as_str()
+    });
+    shell.click("agent-model:opus-4-8");
+    shell.click("agent-save");
+    shell.wait(SETTLE, |d| editor_view(d).is_null());
+    let legacy_model_saved =
+        std::fs::read_to_string(&legacy_choice_path).expect("read legacy choice file");
+    let canonical_model_written = legacy_model_saved.contains("model: claude-opus-4-8\n");
+
     open_in_editor(shell, &custom_model_str, AgentTab::Yours);
     shell.wait(SETTLE, |d| {
         editor_view(d)["path"] == custom_model_str.as_str()
@@ -1275,10 +1286,14 @@ fn verify_truthful_agent_editor(
     let custom_model_saved =
         std::fs::read_to_string(&custom_model_path).expect("read custom model file");
     j.guard(
-        "an unknown full model id is kept verbatim across Save",
+        "an unknown full model id is kept verbatim across Save, and picking Opus 4.8 writes claude-opus-4-8",
         custom_model_saved.contains("model: claude-custom-20990101\n")
-            && custom_model_saved.contains("effort: high\n"),
-        json!({ "kept": custom_model_saved.contains("model: claude-custom-20990101\n") }),
+            && custom_model_saved.contains("effort: high\n")
+            && canonical_model_written,
+        json!({
+            "kept": custom_model_saved.contains("model: claude-custom-20990101\n"),
+            "canonicalWritten": canonical_model_written,
+        }),
     );
 
     j.step("loose colon descriptions and bad field values stay editable while unrecoverable files lock safely");
@@ -1844,6 +1859,136 @@ fn verify_truthful_agent_editor(
         }),
     );
 
+    let rollback_path = user_agents_dir.join("pr1-rollback.md");
+    let rollback_orig =
+        "---\nname: pr1-rollback\ndescription: Rollback safety check.\n---\nOriginal prompt.\n";
+    std::fs::write(&rollback_path, rollback_orig).expect("write pr1-rollback.md");
+    let rollback_str = rollback_path.to_string_lossy().into_owned();
+    let rollback_del_path = user_agents_dir.join("pr1-rollback-del.md");
+    let rollback_del_orig =
+        "---\nname: pr1-rollback-del\ndescription: Rollback delete check.\n---\nOriginal prompt.\n";
+    std::fs::write(&rollback_del_path, rollback_del_orig).expect("write pr1-rollback-del.md");
+    let rollback_del_str = rollback_del_path.to_string_lossy().into_owned();
+
+    shell.click("workshop-section:skills");
+    shell.click("workshop-section:agents");
+    shell.wait(SETTLE, |d| painted(d, "agent-library:yours"));
+
+    open_in_editor(shell, &rollback_str, AgentTab::Yours);
+    shell.wait(SETTLE, |d| editor_view(d)["path"] == rollback_str.as_str());
+    shell.click("agent-effort:low");
+    shell.click("agent-editor-tab:permissions");
+    shell.wait(SETTLE, |d| painted(d, "agent-outside"));
+    shell.click("agent-outside");
+    let toast_before_rb_clean = toast_view(&shell.dump())["shown"]
+        .as_u64()
+        .unwrap_or_default();
+    hyprlayer_desktop::features::agents::FAIL_AGENT_SETTINGS_DELAY_MS
+        .store(0, std::sync::atomic::Ordering::SeqCst);
+    hyprlayer_desktop::features::agents::FAIL_AGENT_SETTINGS_SAVES
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    shell.click("agent-save");
+    let (rb_clean_toast, _) = shell.wait(SETTLE, |d| {
+        toast_view(d)["shown"].as_u64().unwrap_or_default() > toast_before_rb_clean
+            && toast_view(d)["bad"] == true
+    });
+    let rb_clean_restored =
+        std::fs::read_to_string(&rollback_path).unwrap_or_default() == rollback_orig;
+
+    let external_during_rb =
+        "---\nname: pr1-rollback\ndescription: Outside edit during save.\n---\nExternal body.\n";
+    let toast_before_rb_ext = toast_view(&shell.dump())["shown"]
+        .as_u64()
+        .unwrap_or_default();
+    hyprlayer_desktop::features::agents::FAIL_AGENT_SETTINGS_DELAY_MS
+        .store(450, std::sync::atomic::Ordering::SeqCst);
+    hyprlayer_desktop::features::agents::FAIL_AGENT_SETTINGS_SAVES
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let rb_path_bg = rollback_path.clone();
+    let bg_edit = std::thread::spawn(move || {
+        for _ in 0..80 {
+            if std::fs::read_to_string(&rb_path_bg).is_ok_and(|s| s.contains("effort: low")) {
+                let _ = std::fs::write(&rb_path_bg, external_during_rb);
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    });
+    shell.click("agent-save");
+    let (rb_ext_toast, d_rb_ext) = shell.wait(SETTLE, |d| {
+        toast_view(d)["shown"].as_u64().unwrap_or_default() > toast_before_rb_ext
+            && toast_view(d)["bad"] == true
+    });
+    let bg_edited = bg_edit.join().unwrap_or(false);
+    let rb_ext_kept =
+        std::fs::read_to_string(&rollback_path).unwrap_or_default() == external_during_rb;
+    let rb_ext_msg = toast_view(&d_rb_ext)["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    open_in_editor(shell, &rollback_del_str, AgentTab::Yours);
+    shell.wait(SETTLE, |d| {
+        editor_view(d)["path"] == rollback_del_str.as_str()
+    });
+    shell.click("agent-editor-tab:setup");
+    shell.wait(SETTLE, |d| painted(d, "agent-effort:low"));
+    shell.click("agent-effort:low");
+    shell.click("agent-editor-tab:permissions");
+    shell.wait(SETTLE, |d| painted(d, "agent-outside"));
+    shell.click("agent-outside");
+    let toast_before_rb_del = toast_view(&shell.dump())["shown"]
+        .as_u64()
+        .unwrap_or_default();
+    hyprlayer_desktop::features::agents::FAIL_AGENT_SETTINGS_DELAY_MS
+        .store(450, std::sync::atomic::Ordering::SeqCst);
+    hyprlayer_desktop::features::agents::FAIL_AGENT_SETTINGS_SAVES
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let rb_del_bg = rollback_del_path.clone();
+    let bg_del = std::thread::spawn(move || {
+        for _ in 0..80 {
+            if std::fs::read_to_string(&rb_del_bg).is_ok_and(|s| s.contains("effort: low")) {
+                let _ = std::fs::remove_file(&rb_del_bg);
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    });
+    shell.click("agent-save");
+    let (rb_del_toast, d_rb_del) = shell.wait(SETTLE, |d| {
+        toast_view(d)["shown"].as_u64().unwrap_or_default() > toast_before_rb_del
+            && toast_view(d)["bad"] == true
+    });
+    let bg_deleted = bg_del.join().unwrap_or(false);
+    let rb_del_stayed_gone = !rollback_del_path.exists();
+    let rb_del_msg = toast_view(&d_rb_del)["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    j.guard(
+        "failed settings rollback restores untouched files, leaves external edits intact, never recreates deleted files, and explains plainly",
+        rb_clean_toast
+            && rb_clean_restored
+            && bg_edited
+            && rb_ext_toast
+            && rb_ext_kept
+            && rb_ext_msg.contains("file has changed on disk since")
+            && bg_deleted
+            && rb_del_toast
+            && rb_del_stayed_gone
+            && rb_del_msg.contains("file has changed on disk since"),
+        json!({
+            "cleanRestored": rb_clean_restored,
+            "externalKept": rb_ext_kept,
+            "deletedStayedGone": rb_del_stayed_gone,
+            "externalMessage": rb_ext_msg,
+            "deletedMessage": rb_del_msg,
+        }),
+    );
+
     let mut rw_perms = std::fs::metadata(&ro_path)
         .expect("readonly metadata")
         .permissions();
@@ -1863,6 +2008,8 @@ fn verify_truthful_agent_editor(
         &ro_path,
         &tools_path,
         &dup_path,
+        &rollback_path,
+        &rollback_del_path,
         &plugins_json,
     ] {
         let _ = std::fs::remove_file(p);

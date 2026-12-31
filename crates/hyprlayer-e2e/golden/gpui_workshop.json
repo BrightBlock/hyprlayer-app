@@ -433,14 +433,15 @@
             "overlayVersion": 1,
             "saved": true
           },
-          "guard": "Save normalizes opus-4-8, preserves comments/hooks/mcpServers/disallowedTools/Glob/Grep/CRLF, and writes legacy-readable settings",
+          "guard": "Save leaves untouched opus-4-8 alone, preserves comments/hooks/mcpServers/disallowedTools/Glob/Grep/CRLF, and writes legacy-readable settings",
           "ok": true
         },
         {
           "evidence": {
+            "canonicalWritten": true,
             "kept": true
           },
-          "guard": "an unknown full model id is kept verbatim across Save",
+          "guard": "an unknown full model id is kept verbatim across Save, and picking Opus 4.8 writes claude-opus-4-8",
           "ok": true
         }
       ],
@@ -523,6 +524,17 @@
             "systemMoveMinimal": true
           },
           "guard": "harness switch, export, duplicate, plugin update, system move, default delete, concurrent draft, old-app write and restart persistence all hold",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "cleanRestored": true,
+            "deletedMessage": "The agent file was saved, but settings could not be saved. The file has changed on disk since, so it was left untouched.",
+            "deletedStayedGone": true,
+            "externalKept": true,
+            "externalMessage": "The agent file was saved, but settings could not be saved. The file has changed on disk since, so it was left untouched."
+          },
+          "guard": "failed settings rollback restores untouched files, leaves external edits intact, never recreates deleted files, and explains plainly",
           "ok": true
         }
       ],
