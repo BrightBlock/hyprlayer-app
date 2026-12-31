@@ -328,6 +328,13 @@ impl Tour {
         !self.suspended && self.store.active().is_some()
     }
 
+    pub fn intro_step(&self) -> bool {
+        self.store
+            .active()
+            .filter(|_| !self.suspended)
+            .is_some_and(|t| t.step.anchor.is_none())
+    }
+
     pub fn practice_board(&self) -> Option<Entity<PracticeBoard>> {
         let active = self.store.active().filter(|_| !self.suspended)?;
         (active.step.reveal == Reveal::PracticeBoard).then(|| self.practice.clone())

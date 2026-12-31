@@ -1902,6 +1902,100 @@ fn gpui_lead_ways_in() {
         (shop, orders)
     });
     let mut shell = Shell::open(&io, &sandbox);
+
+    j.step("before the first message, lead.open focuses the ask box on the board and from a workstream");
+    at_home(&mut shell);
+    shell.chord("lead.open");
+    let home_stays = pump(&mut shell, 1)["shell"]["route"]["page"] == "home";
+    let orders_board = open_board(&mut shell, &orders);
+    shell.chord("view.toggleLeadPanel");
+    let (panel_hidden, _) = shell.wait(SETTLE, |d| lead(d)["panel"] == false);
+    shell.chord("lead.open");
+    shell.type_text("a");
+    let (board_focused, d_board) = shell.wait(Duration::from_secs(5), |d| lead(d)["ask"] == "a");
+    let board_clean =
+        board_focused && lead(&d_board)["dock"] == "closed" && lead(&d_board)["panel"] == false;
+    shell.chord("lead.open");
+    shell.type_text("b");
+    let (twice_focused, d_twice) = shell.wait(Duration::from_secs(5), |d| lead(d)["ask"] == "ab");
+    let twice_clean = twice_focused && lead(&d_twice)["dock"] == "closed";
+    shell.chord("view.toggleLeadPanel");
+    shell.wait(SETTLE, |d| lead(d)["panel"] == true);
+    shell.chord("search.open");
+    let (search_open, _) = shell.wait(SETTLE, |d| !d["shell"]["overlay"].is_null());
+    shell.chord("lead.open");
+    let overlay_kept = search_open && !pump(&mut shell, 1)["shell"]["overlay"].is_null();
+    shell.key("escape");
+    shell.wait(SETTLE, |d| d["shell"]["overlay"].is_null());
+    shell.chord("ws.new");
+    let (dialog_open, _) = shell.wait(SETTLE, |d| !d["shell"]["createWorkstream"].is_null());
+    shell.chord("lead.open");
+    let dialog_kept = dialog_open && !pump(&mut shell, 1)["shell"]["createWorkstream"].is_null();
+    shell.key("escape");
+    shell.wait(SETTLE, |d| d["shell"]["createWorkstream"].is_null());
+    let fresh = io.handle().block_on(async {
+        let view = create_workstream(&mut j, &client, &orders, "Fresh check").await;
+        text(&view, "/item/id")
+    });
+    j.alias(&fresh, "$FRESH_WS");
+    shell.nav({
+        let orders = orders.clone();
+        let fresh = fresh.clone();
+        move |n, _, cx| n.go(Route::workstream(&orders, &fresh), cx)
+    });
+    let (ws_ready, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == fresh.as_str() && painted(d, "composer:input")
+    });
+    focus_composer(&mut shell);
+    shell.type_text("draft");
+    let (draft_typed, _) = shell.wait(Duration::from_secs(5), |d| {
+        tabs(d).any(|t| t["view"]["composer"]["text"] == "draft")
+    });
+    shell.chord("lead.open");
+    shell.type_text("c");
+    let (from_ws_focused, d_ws) = shell.wait(Duration::from_secs(5), |d| {
+        d["shell"]["route"]["page"] == "board"
+            && d["shell"]["route"]["project"] == orders.as_str()
+            && lead(d)["ask"] == "abc"
+    });
+    let from_ws_clean =
+        from_ws_focused && lead(&d_ws)["dock"] == "closed" && lead_tabs(&mut shell, &[]) == 0;
+    shell.chord("nav.back");
+    let (back_draft, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == fresh.as_str()
+            && tabs(d).any(|t| t["view"]["composer"]["text"] == "draft")
+    });
+    shell.chord("lead.open");
+    shell.wait(Duration::from_secs(5), |d| {
+        d["shell"]["route"]["page"] == "board" && lead(d)["ask"] == "abc"
+    });
+    for _ in 0..3 {
+        shell.key("backspace");
+    }
+    shell.wait(SETTLE, |d| lead(d)["ask"] == "");
+    io.handle()
+        .block_on(client.archive_workstream(fresh, true))
+        .expect("archive fresh workstream");
+    j.guard(
+        "with no project open it does nothing, on a fresh project it focuses the ask box without opening an empty panel or disturbing overlays or drafts",
+        home_stays
+            && orders_board
+            && panel_hidden
+            && board_clean
+            && twice_clean
+            && overlay_kept
+            && dialog_kept
+            && ws_ready
+            && draft_typed
+            && from_ws_clean
+            && back_draft,
+        json!({
+            "homeStays": home_stays, "panelHidden": panel_hidden, "board": board_clean,
+            "twice": twice_clean, "overlayKept": overlay_kept, "dialogKept": dialog_kept,
+            "fromWorkstream": from_ws_clean, "backDraft": back_draft,
+        }),
+    );
+
     let on_board = open_board(&mut shell, &shop);
     let first = io.handle().block_on(message_lead(&mut j, &client, &shop));
     j.alias(&first, "$LEAD_ONE");
@@ -1988,6 +2082,14 @@ fn gpui_lead_ways_in() {
     shell.nav(|n, _, cx| n.go(Route::workstream(&shop, &mine), cx));
     let way = comes_in(&mut shell, &first, |s| s.chord("lead.open").1);
     ways.insert("the shortcut, from a workstream".into(), way);
+    shell.chord("lead.open");
+    let (returned, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == mine.as_str()
+    });
+    ways.insert(
+        "the shortcut, back to the workstream".into(),
+        json!(returned),
+    );
     at_home(&mut shell);
     let there = open_beside(&mut shell, &lead_ws, &beside);
     let way = comes_in(&mut shell, &first, |s| picked_in_sessions(s, &listed_row));
@@ -2010,7 +2112,10 @@ fn gpui_lead_ways_in() {
         "back" => -1,
         _ => 1,
     };
-    let all = ways.iter().all(|(way, seen)| *seen == came(steps(way)));
+    let all = ways.iter().all(|(way, seen)| match way.as_str() {
+        "the shortcut, back to the workstream" => *seen == json!(true),
+        _ => *seen == came(steps(way)),
+    });
     j.guard(
         "each ends on the board with the panel open on its chat and the keyboard in it, and none flashes",
         there && elsewhere && all,
@@ -2071,6 +2176,22 @@ fn gpui_lead_ways_in() {
     shell.wait(SETTLE, |d| live(d, &first));
     focus_lead(&mut shell);
     let old_gone = clear(&mut shell) && cleared(&mut shell, &first);
+    shell.nav({
+        let shop = shop.clone();
+        let mine = mine.clone();
+        move |n, _, cx| n.go(Route::workstream(&shop, &mine), cx)
+    });
+    let (left_cleared, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == mine.as_str()
+    });
+    shell.chord("lead.open");
+    shell.type_text("k");
+    let (cleared_ask, d_cleared_ask) = shell.wait(Duration::from_secs(5), |d| {
+        d["shell"]["route"]["page"] == "board" && lead(d)["ask"] == "k"
+    });
+    let cleared_focus = left_cleared && cleared_ask && lead(&d_cleared_ask)["dock"] == "closed";
+    shell.key("backspace");
+    shell.wait(SETTLE, |d| lead(d)["ask"] == "");
     ask(&mut shell, "E2E_NEWER");
     let second = next_lead(&mut shell, &first);
     j.alias(&second, "$LEAD_TWO");
@@ -2090,6 +2211,7 @@ fn gpui_lead_ways_in() {
     j.guard(
         "it shows in the panel with the notice, whose button goes to the newer one and its draft",
         old_gone
+            && cleared_focus
             && way == came(1)
             && notice
             && to_current
@@ -2097,8 +2219,8 @@ fn gpui_lead_ways_in() {
             && composer(&d)["text"] == "E2E_KEEP"
             && lead_tabs(&mut shell, &[&first, &second]) == 0,
         json!({
-            "cleared": old_gone, "way": way, "notice": notice, "toCurrent": current,
-            "draft": composer(&d)["text"],
+            "cleared": old_gone, "clearedFocus": cleared_focus, "way": way, "notice": notice,
+            "toCurrent": current, "draft": composer(&d)["text"],
         }),
     );
 
