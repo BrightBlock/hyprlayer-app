@@ -1,6 +1,59 @@
 {
   "versions": [
     {
+      "version": "0.11.0-rc.2.3",
+      "date": "2026-12-30",
+      "summary": "This release adds a merge queue that tests finished pull requests together and merges them in order, and Volt, a new default look in dark and light. The Lead's chat now lives only in the board's panel, and notifications say what an agent needs and open it.",
+      "headline": "Merge finished work",
+      "accent": "in one tested queue.",
+      "improvements": [
+        "Line up finished pull requests in a merge queue on the board, which tests them together, merges them in order and holds any with a failing check",
+        "Start in Volt, the new default look in dark and light, and keep any theme you already picked",
+        "Find the Lead's chat in one place, the board's panel, where Clear starts a new conversation and the running agents carry on",
+        "Say in each notification what an agent needs, and open that chat, terminal or question when you click it",
+        "Show the server's CPU, memory, swap, running agents and workstreams in the status bar when you turn it on in quick settings",
+        "Name the project of each search result, and show its provider and stage",
+        "Show waiting cards like the other cards on the board, with yellow only on the dot and the text",
+        "Reorder projects by dragging them in the left rail",
+        "Rewind Antigravity chats too, and have agents forget the turns you remove or say when they can't",
+        "Filter the skills.sh list by official skills or by owner",
+        "Show slanted main buttons, new title fonts and train drawings across the app"
+      ],
+      "fixes": [
+        "Keep a working server when an update can't start, on this machine and on remote hosts",
+        "Stop terminal agent restarts from hanging or starting a second agent",
+        "Turn the spinner while a workstream archives, and every other loading wheel",
+        "Draw the right sidebar at once when you switch workstreams or projects",
+        "Keep your messages to Claude through a crash, a restart or a lost connection",
+        "Keep one Lead working per project when you reopen an older Lead's chat",
+        "Show status and send notifications for Codex terminals when the server's path has a space",
+        "Keep Antigravity agents in bypass mode in Validate and Commit",
+        "Install and update the RPM on openSUSE, and refuse systems too old to run it"
+      ],
+      "notes": [
+        "Line up finished pull requests in a merge queue on the board, which tests them together, merges them in order and holds any with a failing check",
+        "Start in Volt, the new default look in dark and light, and keep any theme you already picked",
+        "Find the Lead's chat in one place, the board's panel, where Clear starts a new conversation and the running agents carry on",
+        "Say in each notification what an agent needs, and open that chat, terminal or question when you click it",
+        "Show the server's CPU, memory, swap, running agents and workstreams in the status bar when you turn it on in quick settings",
+        "Name the project of each search result, and show its provider and stage",
+        "Show waiting cards like the other cards on the board, with yellow only on the dot and the text",
+        "Reorder projects by dragging them in the left rail",
+        "Rewind Antigravity chats too, and have agents forget the turns you remove or say when they can't",
+        "Filter the skills.sh list by official skills or by owner",
+        "Show slanted main buttons, new title fonts and train drawings across the app",
+        "Keep a working server when an update can't start, on this machine and on remote hosts",
+        "Stop terminal agent restarts from hanging or starting a second agent",
+        "Turn the spinner while a workstream archives, and every other loading wheel",
+        "Draw the right sidebar at once when you switch workstreams or projects",
+        "Keep your messages to Claude through a crash, a restart or a lost connection",
+        "Keep one Lead working per project when you reopen an older Lead's chat",
+        "Show status and send notifications for Codex terminals when the server's path has a space",
+        "Keep Antigravity agents in bypass mode in Validate and Commit",
+        "Install and update the RPM on openSUSE, and refuse systems too old to run it"
+      ]
+    },
+    {
       "version": "0.11.0-rc.2.2",
       "date": "2026-12-28",
       "summary": "This release adds native Antigravity chats, a three-step setup that installs the CLIs you need, and Lead Engineers that can hand work to each other across projects. It also lets you review changes from the keyboard and makes archiving and Git safer for your notes on Windows.",
