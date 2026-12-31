@@ -108,11 +108,10 @@ enum FromAgy {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 enum Event {
-    #[default]
-    Relaunched,
     Echo(Message),
     Declined(Message),
     Ask,
+    #[default]
     AskResolved,
     AskedToolResult,
     OtherToolResult,
@@ -444,7 +443,6 @@ impl StopLog {
                     self.owed = Debt::Stopped;
                 }
             }
-            Event::Relaunched => self = self.cut_off(),
             Event::AskResolved | Event::AskedToolResult => {}
         }
         self
@@ -1138,7 +1136,7 @@ impl AgyTurns {
         let event = self.bus.pop()?;
         self.stop_log = self.stop_log.after(event);
         match event {
-            Event::Relaunched | Event::OtherToolResult => {}
+            Event::OtherToolResult => {}
             Event::Echo(message) => {
                 self.in_turn = true;
                 self.stored.insert(message);
@@ -1229,9 +1227,10 @@ impl AgyTurns {
         self.ask_pending = false;
         self.driver_ended = false;
         self.stdin_open = true;
-        self.bus = Seq::of(&[Event::Relaunched]);
+        self.bus.clear();
         self.owed_echoes.clear();
-        self.debt = self.stop_log.cut_off().owed;
+        self.stop_log = self.stop_log.cut_off();
+        self.debt = self.stop_log.owed;
         self.live = true;
         self.procs += 1;
 
@@ -1446,9 +1445,8 @@ impl AgyTurns {
     // WHY: only the log of an earlier launch is read again, so once no launch can follow, storing
     // these changes nothing but the queue; a state without them is the one after they are stored.
     fn skip_idle_news(&mut self, consts: &Consts) {
-        let idle = |event: &Event| matches!(event, Event::Relaunched | Event::OtherToolResult);
-        if self.procs >= consts.max_procs && self.bus.iter().any(idle) {
-            self.bus.retain(|event| !idle(event));
+        if self.procs >= consts.max_procs && self.bus.has(&Event::OtherToolResult) {
+            self.bus.retain(|event| *event != Event::OtherToolResult);
         }
     }
 

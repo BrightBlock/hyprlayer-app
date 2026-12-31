@@ -100,7 +100,7 @@ When one of these is fixed in the code, change the model to match, run
 Run this from the repo root:
 
 ```sh
-cargo xtask verify diff wire-protocol 49f66af266b42c1e08985eb88a2994e3e8208c75
+cargo xtask verify diff wire-protocol 289bf5a9f5b2d66e9274cff9e486a37657e9d597
 ```
 
 Anything listed means: read the diff against the tables below. A change to an
@@ -114,7 +114,7 @@ client counts `lost` does move them.
 
 `StreamCredit`:
 
-| Model action | Code (at the sync commit) |
+| Model action | Code (line numbers are older than the sync commit: go by the names) |
 |---|---|
 | `Consts::batch` | `credit_batch` in `RpcClient`'s hello handling, client.rs:243 (`stream_window / 4`, at least 1, only with `flow_control`) |
 | `window`, `announced` | `STREAM_WINDOW`, proto lib.rs:173; the server's hello, server lib.rs:783; `spawn_stream`'s `Credit::new(window)`, streams.rs:1239 |
@@ -132,7 +132,7 @@ client counts `lost` does move them.
 
 `EventGaps`:
 
-| Model action | Code (at the sync commit) |
+| Model action | Code (line numbers are older than the sync commit: go by the names) |
 |---|---|
 | `SrvQueue`, `SrvDrop` | `Outbound::push_event`, outbound.rs:493 (no room while a gap is open, past `EVENT_QUEUE_FRAMES`, or past `EVENT_QUEUE_BYTES`; an unserializable event is dropped too) |
 | `SrvLag` | `Outbound::missed`, outbound.rs:539, from `clients.missed(n)` on a lagged broadcast, events.rs:495 |
@@ -205,4 +205,4 @@ is wrong: fix the action, re-run, and say what you changed.
    forward only after you have read the covered code at the new commit and
    confirmed the models describe it.
 
-Last confirmed against: `49f66af266b42c1e08985eb88a2994e3e8208c75`.
+Last confirmed against: `289bf5a9f5b2d66e9274cff9e486a37657e9d597`.

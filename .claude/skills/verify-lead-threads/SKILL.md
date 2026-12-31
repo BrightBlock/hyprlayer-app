@@ -112,6 +112,16 @@ handed over against the rules, but two rules fail:
   The `lead_messages` row stays `sending` with no `read_by`, so the message is posted again or given back
   to you. Marking it read there closes that half.
 
+## Does a change touch the verified code?
+
+Run this from the repo root:
+
+```sh
+cargo xtask verify diff lead-threads 289bf5a9f5b2d66e9274cff9e486a37657e9d597
+```
+
+Anything listed means: read the diff against the table below.
+
 ## How the model maps to the code
 
 Paths are `crates/hyprlayer-core/src/` unless they name another crate.
@@ -191,3 +201,7 @@ Each action is one step where the code makes it one: a transaction, or what one 
    `is_unread` ignore `seen`: `current-seat_lost` then fails `NeverLost`.
 3. Run `check.sh`. Change `expected.txt` only for the verdicts the change meant to move,
    and say why in the commit.
+4. Move the commit in the `verify diff` above and the line below forward only once the model describes the code at
+   the new commit.
+
+Last confirmed against: `289bf5a9f5b2d66e9274cff9e486a37657e9d597`.

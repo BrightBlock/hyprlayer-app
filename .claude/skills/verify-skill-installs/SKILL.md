@@ -151,7 +151,7 @@ that rule's lines in `expected.txt` to `PASS`.
 Run this from the repo root:
 
 ```sh
-cargo xtask verify diff skill-installs f3de2861d23e1671af4b5c23021049bd8b4fe085
+cargo xtask verify diff skill-installs 289bf5a9f5b2d66e9274cff9e486a37657e9d597
 ```
 
 Anything listed means: read the diff against the table. Some changes do not move
@@ -160,7 +160,7 @@ the listing's presentation. These do move it: the order of filesystem steps, wha
 an undo puts back, the ownership predicate, what restore or relink repairs, what
 gets swept, and which calls hold the scope mutex.
 
-| Model action | Code (line numbers at `e74a55c8a`) |
+| Model action | Code (line numbers are older than the sync commit: go by the names) |
 |---|---|
 | `is_owned`, `state` (a copy is `Healthy` or `Stale`, never `Foreign`) | `layout::owned` / `link_state`, layout.rs:56/86; the marker check, `COPY_MARKER` / `mark_copy`, layout.rs:79/81 |
 | `Making` | `Layout::link_skill`, layout.rs:471 (symlink; on Windows junction or copy; the copy is `Layout::copy_dir`, layout.rs:503: tmp beside, `mark_copy`, rename) |
@@ -245,4 +245,4 @@ the way a new call does. Fix the action, re-run, and say what you changed.
    after you have read the covered code at the new commit and confirmed the model
    describes it.
 
-Last confirmed against: `f3de2861d23e1671af4b5c23021049bd8b4fe085`.
+Last confirmed against: `289bf5a9f5b2d66e9274cff9e486a37657e9d597`.

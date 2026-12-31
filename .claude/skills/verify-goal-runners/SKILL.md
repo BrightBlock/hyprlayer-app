@@ -108,7 +108,7 @@ When one of these is fixed in the code, change the model to match, run
 Run this from the repo root:
 
 ```sh
-cargo xtask verify diff goal-runners f3de2861d23e1671af4b5c23021049bd8b4fe085
+cargo xtask verify diff goal-runners 289bf5a9f5b2d66e9274cff9e486a37657e9d597
 ```
 
 Anything listed means: read the diff against the table below. A change to the
@@ -117,7 +117,7 @@ check commands, prompts, spend arithmetic or `decide_boundary`'s order beyond
 `step`, what holds `transitions`, when a control is read, or what `spawn`,
 `Registration` or `finishing` do does move it.
 
-| Model action | Code (at the sync commit) |
+| Model action | Code (line numbers are older than the sync commit: go by the names) |
 |---|---|
 | `Spawn` | `GoalRunners::spawn`, goals/mod.rs:385 (no-op on a live runner; chain after a finishing one) |
 | `RunnerChain` | the `earlier.changed()` wait in `spawn`'s task |
@@ -132,7 +132,7 @@ check commands, prompts, spend arithmetic or `decide_boundary`'s order beyond
 | `Pause*` | `GoalService::pause` (704) → `try_pause` (1061; writes `control_request` on `Delivered`), `wait_exit` (449) |
 | `Stop*` | `stop` (753) → `end` (1047) → `try_end` (1096; writes `control_request` on `Delivered`) |
 | `Resume*` | `GoalService::resume` (719), `running_again` (299) |
-| `Restart` | server exit + `stop_all`; `spawn_after_restart` (wake.rs:29, from runtime/mod.rs:530) runs the `Srv*` steps, then the waker's (`held::sweep_after_restart` after them, which resumes a session no runner or wake did when an agent's message or a report waits for it, as a new message would, shares the waker's `is_a_goals`, so `WakerCheck` stands for it too; the PTY agents' `resume_after_restart` beside them is not modeled) |
+| `Restart` | server exit (`GoalRunners::take_all`, then `stop_tasks`); `spawn_after_restart` (wake.rs:29, from runtime/mod.rs:530) runs the `Srv*` steps, then the waker's (`held::sweep_after_restart` after them, which resumes a session no runner or wake did when an agent's message or a report waits for it, as a new message would, shares the waker's `is_a_goals`, so `WakerCheck` stands for it too; the PTY agents' `resume_after_restart` beside them is not modeled) |
 | `Srv*` | `resume_running` (465) → `resume_one` (519); `handed` is the set of sessions it returns |
 | `WakerCheck`, `WakerWake` | `wake::check`, wake.rs (skips a goal's session, `is_a_goals`: the goal runs, or `resume_running` left it with a runner); `wake_one` (197; skips a session a person stopped, wake.rs:207, and records the wake before sending it, 220) |
 
@@ -182,4 +182,4 @@ what you changed.
    forward only after you have read the covered code at the new commit and
    confirmed the model describes it.
 
-Last confirmed against: `f3de2861d23e1671af4b5c23021049bd8b4fe085`.
+Last confirmed against: `289bf5a9f5b2d66e9274cff9e486a37657e9d597`.

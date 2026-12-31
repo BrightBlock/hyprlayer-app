@@ -149,7 +149,7 @@ rules pass in every config that runs them in order:
 1. **Was a bug (claude): a spawner's `answer_prompt` on a startup prompt left
    the agent Working at rest, and its first prompt was never pasted.**
    `answered()` set `Working`, and `SessionStart` idles only from
-   `Starting`/`Exited`. Now `answered(terminal_id, ask)` (pty_agents.rs:812)
+   `Starting`/`Exited`. Now `answered(terminal_id, ask, hold)` (pty_agents.rs:812)
    takes `entry.startup_prompt` and hands the agent back to `Starting`
    (`unprompt`), for `SessionStart` to idle. Was
    `PtyAskFold-claude.IdleAfterStop`, `.FirstPromptLands`.
@@ -551,7 +551,7 @@ to match, run `check.sh`, and change that rule's lines in `expected.txt` to
 Run this from the repo root:
 
 ```sh
-cargo xtask verify diff pty-hook-fold 49f66af266b42c1e08985eb88a2994e3e8208c75
+cargo xtask verify diff pty-hook-fold 289bf5a9f5b2d66e9274cff9e486a37657e9d597
 ```
 
 Anything listed means: read the diff against the tables below. These do not
@@ -579,14 +579,14 @@ it ends the old PTY.
 
 `PtyAskFold` ([`pty_ask_fold.rs`](../../../crates/hyprlayer-verify/src/models/pty_hook_fold/pty_ask_fold.rs)):
 
-| Model action | Code (at the sync commit) |
+| Model action | Code (line numbers are older than the sync commit: go by the names) |
 |---|---|
 | `Deliver` | `report_signal` (mod.rs:646), or `hold_permission` (mod.rs:710) for a held `PermissionRequest`, which folds before it holds → `apply` (pty_agents.rs:1055): `signals` bumps, `startup_prompt` taken and `unprompt` (:1075, :1829), `fold` (:1869, arms :1932-2011, asks cleared off an ask :2013), holds settled (`permission_holds::settle`, :1103), `entry.turn` bumps on a turn's start (`fold_turn`, :1653, :1114), `publish` (:1390, `entry.ask` bumps on entering an ask) |
 | `SettleWake` | `settle` (:1458): stale on a newer signal or a state `settles` (:1861) rejects; idles on 2 s quiet with claude's input box (`ready`) or an embedded codex's composer (`codex_ready`) shown (`read_screen`, :1850), keeps waiting on a prompt on screen, gives up 30 s after the last input; output under the input box while asking closes the ask (`close_ask`, :1819) and the settle goes on. `note_input` (:1427) arms it only with a screen to read, so a codex over its app-server and opencode never settle on quiet (`Status::settles`) |
-| `RequestSeen` | codex_remote.rs `receive` (:460) → `requested` (:589): an approval request for the thread it follows, kept with `ask_of`, and held for a spawner (`hold`, :605 → `hold_permission`, pty_agents.rs:825) while the agent asks |
+| `RequestSeen` | codex_remote.rs `receive` (:460) → `requested` (:589): an approval request for the thread it follows, kept with the ask `remote_ask` gives it, and held for a spawner (`hold`, :605 → `hold_permission`, pty_agents.rs:825) while the agent asks |
 | `RequestMissed` | an approval request sent before `subscribe_loaded` (codex_remote.rs) has resumed the thread; once the remote has heard one request or `turn/completed`, it misses none |
 | `ThreadLoaded`, `ThreadLoadUnseen` | a resume launch's thread seen loaded (`loaded_resume` → `thread_started`, a bare `SessionStart` through `apply`), or `LOADED_WAIT` running out first |
-| `ResolvedLands` | `notified`'s `serverRequest/resolved` (codex_remote.rs:514) → `release_hold`, `approval_resolved(terminal_id, ask)` (pty_agents.rs:900) |
+| `ResolvedLands` | `notified`'s `serverRequest/resolved` (codex_remote.rs:514) → `release_hold`, `approval_resolved(terminal_id, ask, remaining)`, which closes the ask once no other approval of it is open (pty_agents.rs:900) |
 | `AskGuardian`, `GuardianSettles`, `GuardianHandsOver` | codex's Guardian under auto review, in codex itself: an approved call runs to its `PostToolUse`, a denied one sends none, and a handed-over one opens the ask. `fold` leaves a `PermissionRequest` under auto review as Working; the app-server's approval request (`RequestSeen`) shows the ask |
 | `PromoteDeferred` | `watch_codex_deferred_ask` → `promote_deferred_ask` (pty_agents.rs): an embedded codex under auto review keeps the asks its hooks named (`entry.deferred_asks`) and reads asking once `codex_dialog` shows on screen |
 | `RemoteHears` | `notified`'s `turn/completed` (codex_remote.rs:540): keeps the turn id it names (`turn.id`) and sleeps `TURN_HOOK_WAIT` (5 s); a turn that started before it heard (`OfAnEarlierTurn`) leaves the timer stale |
@@ -597,7 +597,7 @@ it ends the old PTY.
 | `CodexDraws` | codex 0.174's TUI: the folder-trust prompt or hook review drawn over the composer about 250 ms after it (tmux and the server's screen, 2026-12-12) |
 | `SendFirst` | `first_prompt`: paste at `Idle` (`idle`, spawn.rs:1649), for opencode and codex after a quiet spell too (opencode's plugin's ready can come before the TUI draws; codex idles on a composer it then draws a dialog over; `painted`), or for codex after a quiet spell while `Starting` (:1698). The model's codex never pastes in `ComposerBeforeDialog`. |
 | `SpawnerTrust`, `SpawnerAnswersQuestion`, `Decline` by the spawner | `answer_screen` (prompts.rs:362) → `choose_on_screen` (:433) → `choose_with` (pty_controls.rs:1169, returns once the prompt is gone :1193), for a prompt no hold keeps on an engine with a screen; `hook_backed` (prompts.rs:572) refuses it for a codex over its app-server and opencode, and `readable` (:167) for an embedded codex, since a snapshot carries only claude's screen (pty_agents.rs `register`, `snapshot`) |
-| `AnswerLands` | `answered(terminal_id, ask)` (pty_agents.rs:812), with the `ask` `choose_on_screen` captured (prompts.rs:442), then `note_input` (prompts.rs:492-494) |
+| `AnswerLands` | `answered(terminal_id, ask, hold)` (pty_agents.rs:812), with the `ask` `choose_on_screen` captured (prompts.rs:442), then `note_input` (prompts.rs:492-494) |
 | `SpawnerAnswersHeld` | `answer_screen` → `answer_held` (prompts.rs:393): `decide` (pty_agents.rs:845) hands the hold its decision, then `answered` (prompts.rs:420), with no `note_input`. claude's hook prints it (hook.rs `claude_decision`), codex's remote sends `accept` or `decline` (codex_remote.rs `hold`), opencode's hook prints `once` or `reject` and its plugin replies (`opencode_plugin.js` `hold`, :44). `permission_holds::holds` keeps no question or plan approval |
 | `PersonTrust`, `PersonPrompt`, `PersonAllow`, `Decline`, `Interrupt` | a person's keys: terminals.rs `write` → `note_input` (:281); a spawner's Esc → `note_input` (spawn.rs:1530) |
 | `Boot`, `ToolStart`, `AskQuestion`, `AskPermission`, `ToolEnd`, `TurnEnds`, `IdleNotice` | the agent's hooks (`CLAUDE_HOOK_EVENTS` inject.rs:7, `CODEX_HOOK_EVENTS` :28), each a `<ctl> hook <engine> <Event>` run (hook.rs:60); opencode's plugin (`opencode_plugin.js` `report` :117, one hook at a time, sent again while unlanded; a `permission.asked` goes to `hold`, which holds no report behind it, and a `permission.replied` report waits for a running hold to exit, `after`) maps `hyprlayer.ready`, `session.created`, `session.execution.*`, `session.tool.*`, `permission.*` and `form.*` through `trim_opencode` (hook.rs:551) |
@@ -605,7 +605,7 @@ it ends the old PTY.
 
 `PtySessionRow` ([`pty_session_row.rs`](../../../crates/hyprlayer-verify/src/models/pty_hook_fold/pty_session_row.rs)):
 
-| Model action | Code (at the sync commit) |
+| Model action | Code (line numbers are older than the sync commit: go by the names) |
 |---|---|
 | `Deliver` | `apply` → `fold`'s session-id and new-session clear (:1894-1928), plan (:1929), state arms; `apply` starts `read_rollout` (embedded codex only) or `read_claude_tasks` (claude, on UserPromptSubmit, PostToolUse, Stop, StopFailure, Interrupt), each tagged with the session the entry is in once folded (:1122-1150) |
 | `save` (inside the steps) | `emit` (:1514) → `save_entry` (:1549) → `next_saved` (:1678) → `StoreOp::Sync` (:1574) |
@@ -618,10 +618,10 @@ it ends the old PTY.
 
 `PtyReopen` ([`pty_reopen.rs`](../../../crates/hyprlayer-verify/src/models/pty_hook_fold/pty_reopen.rs)):
 
-| Model action | Code (at the sync commit) |
+| Model action | Code (line numbers are older than the sync commit: go by the names) |
 |---|---|
 | `Turn`, `Clear` | a turn's reply and `/clear`'s new session, as `PtySessionRow` folds them; the tab hears `PtyAgentChanged` (`agent.rs` `follow_agent` → `follow_session`) |
-| `CloseTab` | `terminals.rs` `close` → `end_agent(Ended::Closed)`, under the resume lock: kills the PTY, drops the row |
+| `CloseTab` | `terminals.rs` `close` → `end_agent(Ended::Closed)`, under the terminal's lock (`WorkstreamLocks::lock_terminal`): kills the PTY, drops the row |
 | `Exit` | the agent exits on its own: the exit watcher's `release` (pty_agents.rs:557) keeps the row, marked `exited` (`StoreOp::Exited`, :582); before finding 23 it dropped it |
 | `DesktopRestart` | the desktop quits and reopens its tabs: `TerminalView::new` takes `TabSpec.session`; a running agent's tab hears its session again (`reconcile_agent`) |
 | `Down` | `shutdown` → `server_stopping`, or a crash: every PTY dies, rows stay |
@@ -629,7 +629,7 @@ it ends the old PTY.
 | `ServerLaunches(t)` | `relaunch` (:269; `resumable` decides resume or fresh) → `launch_agent` under the same id, then the lock goes; the tab follows (`follow_agent`, `come_back`) |
 | `Click` | the tab's Restart: `pty.rs` `restart` → `stream.rs` `relaunch` (:95), resuming the tab's session (for an engine checked nowhere on disk, once `conversed`, view/mod.rs); `hands_over` (:89) keeps the old PTY, else `close` first |
 | `ClickInPlace` | an adopted tab's Restart: `pty.rs` `tab_controls` (an engine-less `Focused` for an agent listed nowhere) → `restart_in_place` → `resume.rs` `restart_pty_agent` under the resume lock → `relaunch`; a refusal toasts `Agent not restarted: <reason>` |
-| `DeskLaunches` | `launch_agent` (terminals.rs:471) → `supersede` (:378) under the holder's lock, taking its row, or with none `rebuild_last_reply` (resume.rs, any engine since #505); then `launch_replacing` (stream.rs:146) ends the old PTY |
+| `DeskLaunches` | `launch_agent` → `hold_for_launch`: finds the conversation's holder (`conversation_holder`), takes that terminal's lock, then the workstream's, and reads the holder again until it is the one locked. Then `supersede` takes its row, or with none `rebuild_last_reply` (resume.rs, any engine since #505); then `launch_replacing` (stream.rs:146) ends the old PTY |
 
 Granularity: an action is one step only where the code makes it one. That
 means one `apply` under the entries lock, one settle wake, one
@@ -821,7 +821,4 @@ also takes the session claude's first statusLine names before its
    forward only after you have read the covered code at the new commit and
    confirmed the models describe it.
 
-Findings 27 and 28 and the steps they name were read at `5a8cc5407`; the rest of the tables were not
-reread there, so the sync commit stays where it was.
-
-Last confirmed against: `49f66af266b42c1e08985eb88a2994e3e8208c75`.
+Last confirmed against: `289bf5a9f5b2d66e9274cff9e486a37657e9d597`.
