@@ -3183,10 +3183,8 @@ impl SessionService<'_> {
                 )
                 .into_iter()
                 .filter(|a| {
-                    library
-                        .overlays
-                        .get(&a.path)
-                        .is_some_and(|o| o.status == "draft")
+                    agents::resolve_overlay(&library.overlays, a, Some(Path::new(project_path)))
+                        .is_draft()
                 })
                 .map(|a| a.name)
                 .collect();
