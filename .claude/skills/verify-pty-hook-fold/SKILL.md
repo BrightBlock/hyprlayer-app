@@ -1,6 +1,6 @@
 ---
 name: verify-pty-hook-fold
-description: Model-check, with klaw, how the server folds a hooked PTY agent's (claude, codex or opencode) hook signals into its state and its stored row. It shows asking exactly while an ask is open, settles Idle after Stop, Interrupt or a cancelled ask, never reads Working at rest, pastes its first prompt, keeps a new session's data apart from the last one's, and its stored row says what the live agent shows, so a restart resumes the turn it cut, in its own conversation, and an open tab's agent comes back after a server stop or crash, once, in the conversation it was in, while a closed tab's stays down. Use before merging a change to agent_control/pty_agents.rs (apply, fold, fold_turn, asking, settles, unprompt, answered, startup_prompt, note_input, settle, publish, emit, save_entry, next_saved, PtyStore, report_status, read_rollout, read_claude_tasks, thread_started, register, release, server_stopping, hold_permission, decide, remote_turn_ended), permission_holds.rs (holds, settle), mod.rs's hold_permission, codex_remote.rs's thread/started, tokenUsage, turn/completed and approvals (notified, replaced_by, requested, hold, serverRequest/resolved), approval_resolved, watch_codex_tui, watch_claude_startup, before_first_turn, tui_up, pty_controls.rs codex_ready and codex_dialog, store/pty_agents.rs (sync_pty_agent, upsert_pty_agent), resume.rs (restart_skip, relaunch, resumable, resume_after_restart, resume_pty, ResumeCause), terminals.rs's seed from the stored row or the transcript, supersede, session_exists, close and end_agent, engines.rs checks_session_on_disk, the desktop's PTY Restart (hyprlayer-desktop terminal/view stream.rs relaunch, hands_over, retire; agent.rs follow_agent, reconcile_agent, follow_session; session_extras/pty.rs restart; tabs/tree.rs TabSpec.session), spawn.rs's first_prompt, prompts.rs's answer_screen and answer_held, claude_tasks.rs, rollout.rs, the hook side (hook.rs run_hook, hold and trim_opencode, report_agent_signal, inject.rs CLAUDE_HOOK_EVENTS and CODEX_HOOK_EVENTS, opencode_plugin.js report, hold and settle). Also use whenever a PTY agent stays asking, Working at rest, Idle mid-turn, never gets its first prompt, shows another session's reply, tasks or context, or a restart resumes the wrong turn or conversation, leaves an open tab at "[agent exited]", or runs two agents on one conversation, or a codex or claude reads idle under its folder-trust or another startup dialog, or a Restart after a desktop or server restart starts a fresh conversation or blanks the reply.
+description: Model-check, with klaw, how the server folds a hooked PTY agent's (claude, codex or opencode) hook signals into its state and its stored row. It shows asking exactly while an ask is open, settles Idle after Stop, Interrupt or a cancelled ask, never reads Working at rest, pastes its first prompt, keeps a new session's data apart from the last one's, and its stored row says what the live agent shows, so a restart resumes the turn it cut, in its own conversation, and an open tab's agent comes back after a server stop or crash, once, in the conversation it was in, while a closed tab's stays down. Use before merging a change to agent_control/pty_agents.rs (apply, raises_ask, watch_codex_deferred_ask, promote_deferred_ask, another_deferred_shows, fold, fold_turn, asking, settles, unprompt, answered, startup_prompt, note_input, settle, publish, emit, save_entry, next_saved, PtyStore, report_status, read_rollout, read_claude_tasks, thread_started, register, release, server_stopping, hold_permission, decide, remote_turn_ended), permission_holds.rs (holds, settle), mod.rs's hold_permission, codex_remote.rs's thread/started, tokenUsage, turn/completed and approvals (notified, replaced_by, requested, hold, serverRequest/resolved), approval_resolved, watch_codex_tui, watch_claude_startup, before_first_turn, tui_up, pty_controls.rs codex_ready and codex_dialog, store/pty_agents.rs (sync_pty_agent, upsert_pty_agent), resume.rs (restart_skip, relaunch, resumable, resume_after_restart, resume_pty, ResumeCause), terminals.rs's seed from the stored row or the transcript, supersede, session_exists, close and end_agent, engines.rs checks_session_on_disk, the desktop's PTY Restart (hyprlayer-desktop terminal/view stream.rs relaunch, hands_over, retire; agent.rs follow_agent, reconcile_agent, follow_session; session_extras/pty.rs restart; tabs/tree.rs TabSpec.session), spawn.rs's first_prompt, prompts.rs's answer_screen and answer_held, claude_tasks.rs, rollout.rs, the hook side (hook.rs run_hook, hold and trim_opencode, report_agent_signal, inject.rs CLAUDE_HOOK_EVENTS and CODEX_HOOK_EVENTS, opencode_plugin.js report, hold and settle). Also use whenever a PTY agent stays asking, Working at rest, Idle mid-turn, never gets its first prompt, shows another session's reply, tasks or context, or a restart resumes the wrong turn or conversation, leaves an open tab at "[agent exited]", or runs two agents on one conversation, or a codex or claude reads idle under its folder-trust or another startup dialog, or a Restart after a desktop or server restart starts a fresh conversation or blanks the reply.
 ---
 
 # Verify the PTY hook fold
@@ -61,6 +61,7 @@ with its constants and rules):
 | `-codex-dialog`, `-codex-dialog-embedded`, `-codex-dialog-prompt` | `PtyAskFold`: codex 0.174 drawing its composer and then a startup dialog over it (`codex_startup_dialog`: folder trust, hook review), with its app-server or embedded and no first prompt (`has_first_prompt: false`, a tab the person opened), and embedded with one. The server's screen watch (`WatchPoll`) runs until codex's first hook. |
 | `-claude-trust` | `PtyAskFold`: claude on its folder-trust prompt with no first prompt (`has_first_prompt: false`) and no spawner to answer it, the tab the person opened. The server's screen watch (`WatchPoll`) runs until claude's first hook (finding 22). |
 | `-codex-embedded-parallel` | `PtyAskFold`: an embedded codex with a call running beside the one that asked, as a sub-agent's does (finding 28). |
+| `-codex-embedded-late-dialog` | `-codex-embedded-parallel` with codex drawing each approval dialog a moment after its hook folded (`draws_dialog_after_hook`), its composer on screen until then. The person's next key comes once every dialog due is drawn (finding 28). |
 | `-codex-embedded-autoreview`, `-codex-embedded-autoreview-parallel` | `PtyAskFold`: an embedded codex under auto review, whose hooks' asks the server puts off until the dialog shows (`PromoteDeferred`): one call at a time, and with a sub-agent's call beside the main thread's (findings 27 and 28). |
 | `-codex-missed-request` | `PtyAskFold`: codex over its app-server asking before the remote has subscribed to its thread (`remote_may_miss_requests`). The hook alone shows the ask and its call's `PostToolUse` ends it, so `AnsweredNotAsking` fails, a known bound. |
 | `-codex-resume` | `PtyAskFold`: a resume over the app-server with a nudge to paste (`resumes_thread`). Its composer doesn't idle it (`composer_idles`, terminals.rs:933): the loaded thread does, and the server may give up on that after `LOADED_WAIT` (60 s). The paste on a quiet screen while `Starting` is then its only way out. |
@@ -502,39 +503,38 @@ The GPUI feature map's spot check of `2d32b3520` (`PtyReopen`):
     the milliseconds between a hold hook's start and its fold can still
     overtake it.
 
-Embedded codex (Windows, or a long socket path) with calls side by side. These two were found by
-walking the new configs' paths through the code at `5a8cc5407`, whose line numbers they cite;
-neither was replayed on a real codex:
+Embedded codex (Windows, or a long socket path) with calls side by side. Both were found by walking
+the new configs' paths through the code; neither was replayed on a real codex. The codex stub's
+hooks and screen replay both in `codex_auto_review_asks`:
 
-27. **Open bug (embedded codex under auto review): showing one put-off ask forgets the others.**
-    The hooks of calls under review are kept in `entry.deferred_asks` (pty_agents.rs:1195), and a
-    watch raises the ask once a dialog is on screen. `promote_deferred_ask` can't tell whose dialog
-    it is, so it drains every key into `asks` (:1522-1527). The person answers the one on screen and
-    `close_ask` clears them all (:2030). With `deferred_asks` empty the watch ends (:1482-1489), so
-    when Guardian then hands the other call to the person, its dialog shows and nothing says so: the
-    agent reads Working, and neither the person nor its spawner is told
-    (`-autoreview-parallel.PersonAskShown`, no race needed). When the answered call ends before the
-    settle reads the screen, the others' keys stay in `asks` instead, and the agent reads asking for a
-    call Guardian is reviewing or has denied, until the turn ends (`.AskingIffAsk`, both configs).
-28. **Open bug (a race, where the settle reads the screen): another call's hook keeps an answered ask
+27. **Was a bug (embedded codex under auto review): showing one put-off ask forgot the others.**
+    The hooks of calls under review are kept in `entry.deferred_asks`, and a watch raises the ask once
+    a dialog is on screen. `promote_deferred_ask` can't tell whose dialog it is, and drained every key
+    into `asks`, so the answer cleared them all and the watch ended. When Guardian then handed another
+    call to the person, its dialog showed over an agent reading Working. Or a denied call's key stayed
+    in `asks`, and the agent read asking until the turn ended. Now a promoted ask leaves
+    `deferred_asks` as it was: a call leaves it by its `PostToolUse`, and the rest go when the turn or
+    session ends. Such a `PostToolUse` closes the ask too, unless a dialog another put-off call may
+    own is still on screen (`another_deferred_shows`): closing it would have the watch raise that
+    dialog a second time. Was `-autoreview-parallel.PersonAskShown`, and `.AskingIffAsk` of both
+    configs.
+28. **Was a bug (a race, where the settle reads the screen): another call's hook kept an answered ask
     open.** The person's key arms the settle, which closes the ask on the first output under the
-    composer (:1680). A hook folded in between bumps `entry.signals`, so the settle finds itself
-    stale (:1673) and ends (:1695), though that hook left the agent asking and answered nothing. The
-    agent then reads asking until the allowed call's `PostToolUse`, as before finding 10's fix. The
-    window is the few milliseconds until the TUI repaints, longer on a loaded machine
-    (`-codex-embedded-parallel.AnsweredNotAsking`, `-autoreview-parallel`'s too, and its
-    `AutoReviewSilent`).
+    composer. A hook folded in between bumped `entry.signals`, so the settle found itself stale and
+    ended, though that hook left the agent asking and answered nothing. The agent then read asking
+    until the allowed call's `PostToolUse`. Now `apply` re-arms the settle on a hook that finds the
+    agent asking and leaves it asking, unless the hook raises an ask of its own (`raises_ask`: a
+    `PermissionRequest` not under auto review, or a question). codex draws a dialog only after its
+    hook returns, so a settle kept alive past one would read the composer in between as the answer
+    and hide the new ask (`-codex-embedded-late-dialog.PersonAskShown`). Was
+    `-codex-embedded-parallel.AnsweredNotAsking`, and `-autoreview-parallel`'s with its
+    `AutoReviewSilent`.
 
 Suggested fixes for what is left. `crash_safe_writes: true` in `PtySessionRow-claude-fixed`
 models the one for 7 and passes:
 
 - For 7 (modeled as crash-safe writes): write the turn flag before
   publishing, or flush on the change that flips `working`.
-- For 27 (tried in the model): keep `deferred_asks` when promoting, so the watch raises the next
-  dialog, and let any promoted call's `PostToolUse` close the ask. `PersonAskShown` then passes.
-- For 28 (tried in the model): re-arm the settle, rather than let it go stale, on a hook that finds
-  the agent asking and leaves it asking. With both fixes every rule of the three embedded configs
-  passes.
 - For 8 the models suggest nothing. It needs an order the hooks don't
   carry: codex's `turn_id`, or a per-token sequence the hook command stamps.
 - For 9 (embedded codex) the models suggest nothing: it needs a signal of
@@ -582,13 +582,14 @@ it ends the old PTY.
 | Model action | Code (line numbers are older than the sync commit: go by the names) |
 |---|---|
 | `Deliver` | `report_signal` (mod.rs:646), or `hold_permission` (mod.rs:710) for a held `PermissionRequest`, which folds before it holds → `apply` (pty_agents.rs:1055): `signals` bumps, `startup_prompt` taken and `unprompt` (:1075, :1829), `fold` (:1869, arms :1932-2011, asks cleared off an ask :2013), holds settled (`permission_holds::settle`, :1103), `entry.turn` bumps on a turn's start (`fold_turn`, :1653, :1114), `publish` (:1390, `entry.ask` bumps on entering an ask) |
-| `SettleWake` | `settle` (:1458): stale on a newer signal or a state `settles` (:1861) rejects; idles on 2 s quiet with claude's input box (`ready`) or an embedded codex's composer (`codex_ready`) shown (`read_screen`, :1850), keeps waiting on a prompt on screen, gives up 30 s after the last input; output under the input box while asking closes the ask (`close_ask`, :1819) and the settle goes on. `note_input` (:1427) arms it only with a screen to read, so a codex over its app-server and opencode never settle on quiet (`Status::settles`) |
+| `SettleWake` | `settle` (:1458): stale on a newer signal, but one `apply` re-armed it past (`raises_ask`, finding 28), or a state `settles` (:1861) rejects; idles on 2 s quiet with claude's input box (`ready`) or an embedded codex's composer (`codex_ready`) shown (`read_screen`, :1850), keeps waiting on a prompt on screen, gives up 30 s after the last input; output under the input box while asking closes the ask (`close_ask`, :1819) and the settle goes on. `note_input` (:1427) arms it only with a screen to read, so a codex over its app-server and opencode never settle on quiet (`Status::settles`) |
 | `RequestSeen` | codex_remote.rs `receive` (:460) → `requested` (:589): an approval request for the thread it follows, kept with the ask `remote_ask` gives it, and held for a spawner (`hold`, :605 → `hold_permission`, pty_agents.rs:825) while the agent asks |
 | `RequestMissed` | an approval request sent before `subscribe_loaded` (codex_remote.rs) has resumed the thread; once the remote has heard one request or `turn/completed`, it misses none |
 | `ThreadLoaded`, `ThreadLoadUnseen` | a resume launch's thread seen loaded (`loaded_resume` → `thread_started`, a bare `SessionStart` through `apply`), or `LOADED_WAIT` running out first |
 | `ResolvedLands` | `notified`'s `serverRequest/resolved` (codex_remote.rs:514) → `release_hold`, `approval_resolved(terminal_id, ask, remaining)`, which closes the ask once no other approval of it is open (pty_agents.rs:900) |
 | `AskGuardian`, `GuardianSettles`, `GuardianHandsOver` | codex's Guardian under auto review, in codex itself: an approved call runs to its `PostToolUse`, a denied one sends none, and a handed-over one opens the ask. `fold` leaves a `PermissionRequest` under auto review as Working; the app-server's approval request (`RequestSeen`) shows the ask |
-| `PromoteDeferred` | `watch_codex_deferred_ask` → `promote_deferred_ask` (pty_agents.rs): an embedded codex under auto review keeps the asks its hooks named (`entry.deferred_asks`) and reads asking once `codex_dialog` shows on screen |
+| `PromoteDeferred` | `watch_codex_deferred_ask` → `promote_deferred_ask` (pty_agents.rs): an embedded codex under auto review keeps the asks its hooks named (`entry.deferred_asks`) and reads asking once `codex_dialog` shows on screen, keeping them (finding 27) |
+| `DialogDrawn` | codex's TUI drawing an approval's dialog once its `PermissionRequest` hook has returned (only `-codex-embedded-late-dialog`; the other configs draw it in the asking step) |
 | `RemoteHears` | `notified`'s `turn/completed` (codex_remote.rs:540): keeps the turn id it names (`turn.id`) and sleeps `TURN_HOOK_WAIT` (5 s); a turn that started before it heard (`OfAnEarlierTurn`) leaves the timer stale |
 | `RemoteTurnEnded` | `remote_turn_ended` (pty_agents.rs:876): when the entry's turn (`entry.turn_id`, set where `entry.turn` bumps, :1115) is the one it names and not `Idle`, `apply` of a bare `Interrupt` |
 | `PluginIdle` | `opencode_plugin.js` `settle` (:127): once `session.wait` resolves and `SETTLE_GRACE_MS` pass, `report`s `hyprlayer.idle` if no newer run or prompt (`still`), which `trim_opencode` (hook.rs:595) makes a `Stop` |
@@ -699,10 +700,15 @@ deadlock; the codex configs run the same server steps and do show it.
   holds that since `OutputRing::advance` moves a reader only up to what the screen
   was fed (`fed`, terminal/mod.rs, #489); before, a settle could read the screen
   before its last flush and idle an ask without `Working` between.
-- `PtyAskFold` repaints at once: `Interrupt` and an answer show the input box in
+- `PtyAskFold` repaints at once, but for `-codex-embedded-late-dialog`'s new dialogs: `Interrupt` and an answer show the input box in
   the same step. A box that paints more than 2 s after the Esc, which a settle that
   ended on the prompt missed for good, is `pty_ask_cancelled`'s slow-repaint step.
   One more than 30 s late still leaves the ask open.
+- Out of `PtyAskFold`: which put-off call a promoted ask names. With several under review the server
+  names the last (`promote_deferred_ask`), which may not be the one on screen. Nor does a rule see a
+  dialog raised twice, which `another_deferred_shows` prevents; `codex_auto_review_asks` does.
+- Out of `-codex-embedded-late-dialog`: a key typed in the moment between an ask's hook and its dialog,
+  which arms a settle over the composer still on screen.
 - Out of `PtyAskFold` and `PtySessionRow`: hooks lost outright (a report that never reaches the server
   outside a restart; `remote_turn_ended` and the plugin's `hyprlayer.idle` are
   in `PtyAskFold` only for what they do when no hook is lost), the codex
@@ -798,6 +804,9 @@ also takes the session claude's first statusLine names before its
    | `PtyAskFold-opencode-spawner.AskingIffAsk` | `spawner_answers_held` closes the ask while another is open |
    | `PtyAskFold-codex-embedded-autoreview.PersonAskShown` | nothing promotes a put-off ask |
    | `PtyAskFold-codex-autoreview.PersonAskShown` | `request_seen` leaves the agent Working |
+   | `PtyAskFold-codex-embedded-autoreview-parallel.PersonAskShown`, `.AskingIffAsk` | `PromoteDeferred` empties `deferred`, as before finding 27's fix |
+   | `PtyAskFold-codex-embedded-parallel.AnsweredNotAsking`, `-late-dialog`'s, `-autoreview-parallel`'s and its `.AutoReviewSilent` | every hook makes the settle stale, as before finding 28's fix |
+   | `PtyAskFold-codex-embedded-late-dialog.PersonAskShown`, `.AskingIffAsk` | every hook that leaves the agent asking re-arms the settle (no `raises_ask`) |
    | every rule still unresolved, as `ERROR` (a deadlock) | in `PtyAskFold-codex-embedded`, a stale settle never ends; in `PtySessionRow-codex-embedded`, the writer stops at a finished turn; in `PtyReopen`, `server_reads` keeps the resume lock of a row it leaves down |
    | `PtyReopen.OneAgent` | `supersede` drops the old agent's row and leaves its process running |
    | `PtyReopen-adopted.ExitedStaysDown` | `server_reads` ignores `exited`, as before finding 24's fix |
@@ -813,7 +822,7 @@ also takes the session claude's first statusLine names before its
      `-idle-stays` fails `OpenTabsComeBack`; `-unlocked` fails `OneAgent`;
      `-tab-forgets` and `-unseen-fresh` fail `ResumesItsConversation`;
      `-no-transcript` fails `KeepsItsReply`.
-   - The other expected failures are the code itself (findings 7, 8, 9, 27 and 28, and the missed request), and 7 passes under
+   - The other expected failures are the code itself (findings 7, 8 and 9, and the missed request), and 7 passes under
      `-claude-fixed`.
 3. Run `check.sh`. Update `expected.txt` only for a rule whose verdict the
    change was meant to move, and say so in the PR.

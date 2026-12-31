@@ -26,6 +26,7 @@ pub struct Consts {
     spawner_answers: bool,
     codex_goes_on_after_decline: bool,
     guardian_reviews: bool,
+    draws_dialog_after_hook: bool,
     resumes_thread: bool,
     remote_may_miss_requests: bool,
     has_first_prompt: bool,
@@ -125,6 +126,7 @@ pub struct PtyAskFold {
     running: Calls,
     reviewing: Calls,
     open: Calls,
+    undrawn: Calls,
     asked: Calls,
     allowed: Calls,
     status: Status,
@@ -173,6 +175,7 @@ pub enum Action {
     RemoteHears,
     PluginIdle,
     CodexDraws,
+    DialogDrawn(Call),
     PersonTrust,
     SpawnerTrust,
     Boot,
@@ -333,6 +336,16 @@ impl fmt::Debug for Requests {
     }
 }
 
+impl Hook {
+    fn raises_ask(self, consts: &Consts) -> bool {
+        match self {
+            Self::PermissionRequest(_) => !(consts.engine.is_codex() && consts.guardian_reviews),
+            Self::PreToolUse(call) => call == Call::Question,
+            _ => false,
+        }
+    }
+}
+
 impl Status {
     fn is_asking(self) -> bool {
         matches!(self, Self::AwaitingPermission | Self::AwaitingQuestion)
@@ -396,11 +409,12 @@ impl PtyAskFold {
             Hook::PreToolUse(Call::Question) => {
                 (Status::AwaitingQuestion, asks.with(Call::Question))
             }
-            Hook::PostToolUse(call) if asking && asks.has(call) => {
+            Hook::PostToolUse(call) if asking && asks.or(self.deferred).has(call) => {
                 let rest = asks.without(call);
                 let request_open = consts.engine == Engine::CodexOverServer
                     && self.has_open_approval(self.ask_number);
-                if rest.is_empty() && !request_open {
+                let keep_asking = request_open || self.another_deferred_shows(call);
+                if rest.is_empty() && !keep_asking {
                     (Status::Working, rest)
                 } else {
                     (status, rest)
@@ -438,6 +452,10 @@ impl PtyAskFold {
         (status, asks)
     }
 
+    fn another_deferred_shows(&self, ended: Call) -> bool {
+        !self.deferred.without(ended).is_empty() && self.dialog_shown()
+    }
+
     fn defer(&self, hook: Hook, status: Status) -> Calls {
         match hook {
             _ if !status.is_mid_turn() => Calls::NONE,
@@ -458,6 +476,8 @@ impl PtyAskFold {
 
     fn apply(&mut self, consts: &Consts, hook: Hook) {
         let (status, asks) = self.fold(consts, hook);
+        let leaves_ask_open =
+            self.status.is_asking() && status.is_asking() && !hook.raises_ask(consts);
         if consts.codex_defers_asks() {
             self.deferred = self.defer(hook, status);
         }
@@ -468,7 +488,7 @@ impl PtyAskFold {
         self.asks = asks;
         self.startup_covers = None;
         self.signalled = true;
-        if self.settle == Settle::Armed {
+        if self.settle == Settle::Armed && !leaves_ask_open {
             self.settle = Settle::Stale;
         }
     }
@@ -479,8 +499,12 @@ impl PtyAskFold {
         }
     }
 
+    fn ask_on_screen(&self) -> bool {
+        !self.open.within(self.undrawn)
+    }
+
     fn shows_input_box(&self, consts: &Consts) -> bool {
-        self.open.is_empty()
+        !self.ask_on_screen()
             && match consts.engine {
                 Engine::Claude => self.phase == Phase::InputBox,
                 _ => self.phase != Phase::StartupDialog,
@@ -490,7 +514,7 @@ impl PtyAskFold {
     fn settle_wake(&mut self, consts: &Consts) -> Option<()> {
         when(self.settle != Settle::Off)?;
         let armed = self.settle == Settle::Armed && self.status.settles(consts);
-        let quiet = self.phase != Phase::Turn || !self.open.is_empty();
+        let quiet = self.phase != Phase::Turn || self.ask_on_screen();
         if armed && self.status.is_asking() && !quiet {
             self.close_ask();
             return Some(());
@@ -499,16 +523,17 @@ impl PtyAskFold {
         if armed && quiet && self.shows_input_box(consts) {
             self.status = Status::Idle;
             self.asks = Calls::NONE;
+            self.deferred = Calls::NONE;
         }
         Some(())
     }
 
     fn dialog_shown(&self) -> bool {
-        self.phase == Phase::StartupDialog || !self.open.is_empty()
+        self.phase == Phase::StartupDialog || self.ask_on_screen()
     }
 
     fn composer_shown(&self) -> bool {
-        self.open.is_empty()
+        !self.ask_on_screen()
             && matches!(
                 self.phase,
                 Phase::ComposerBeforeDialog | Phase::InputBox | Phase::Turn
@@ -577,7 +602,7 @@ impl PtyAskFold {
         consts.codex_defers_asks()
             && !self.deferred.is_empty()
             && self.status == Status::Working
-            && !self.open.is_empty()
+            && self.ask_on_screen()
     }
 
     fn emit(&mut self, consts: &Consts, hooks: &[Hook]) -> Option<()> {
@@ -676,6 +701,7 @@ impl PtyAskFold {
 
     fn is_shown(&self, consts: &Consts, call: Call) -> bool {
         self.open.has(call)
+            && self.undrawn.is_empty()
             && (consts.engine != Engine::CodexOverServer || self.delivered.has(call))
     }
 
@@ -711,6 +737,7 @@ impl PtyAskFold {
         self.running = Calls::NONE;
         self.reviewing = Calls::NONE;
         self.open = Calls::NONE;
+        self.undrawn = Calls::NONE;
         self.allowed = Calls::NONE;
         self.resolve(Call::ALL.into_iter().collect());
     }
@@ -822,6 +849,9 @@ impl PtyAskFold {
         if self.is_held(consts, call) {
             out.extend([true, false].map(|allows| Action::SpawnerAnswersHeld { call, allows }));
         }
+        if self.undrawn.has(call) {
+            out.push(Action::DialogDrawn(call));
+        }
         if self.reviewing.has(call) {
             out.push(Action::GuardianHandsOver(call));
             out.extend([true, false].map(|approves| Action::GuardianSettles { call, approves }));
@@ -889,8 +919,6 @@ impl PtyAskFold {
             Action::PromoteDeferred => {
                 when(self.promotes_deferred(consts))?;
                 self.show(Status::AwaitingPermission);
-                self.asks = self.asks.or(self.deferred);
-                self.deferred = Calls::NONE;
             }
             Action::ThreadLoaded => {
                 when(self.thread_load == ThreadLoad::Awaited)?;
@@ -928,6 +956,10 @@ impl PtyAskFold {
             Action::CodexDraws => {
                 when(self.phase == Phase::ComposerBeforeDialog)?;
                 self.phase = Phase::StartupDialog;
+            }
+            Action::DialogDrawn(call) => {
+                when(self.undrawn.has(call))?;
+                self.undrawn = self.undrawn.without(call);
             }
             Action::PersonTrust => {
                 when(self.phase == Phase::StartupDialog)?;
@@ -976,6 +1008,9 @@ impl PtyAskFold {
                 }
                 self.asked = self.asked.with(call);
                 self.open = self.open.with(call);
+                if consts.draws_dialog_after_hook {
+                    self.undrawn = self.undrawn.with(call);
+                }
             }
             Action::AskGuardian(call) => {
                 self.emit(consts, &[Hook::PermissionRequest(call)])?;
@@ -1067,6 +1102,7 @@ impl PtyAskFold {
             && self.resolving.is_empty()
             && self.allowed.is_empty()
             && self.reviewing.is_empty()
+            && self.undrawn.is_empty()
             && self.thread_load == ThreadLoad::Over
             && (consts.engine != Engine::CodexOverServer || self.open.within(self.delivered))
             && !self.promotes_deferred(consts)
@@ -1214,6 +1250,7 @@ impl Model for PtyAskFold {
             running: Calls::NONE,
             reviewing: Calls::NONE,
             open: Calls::NONE,
+            undrawn: Calls::NONE,
             asked: Calls::NONE,
             allowed: Calls::NONE,
             status: Status::Starting,
@@ -1299,6 +1336,9 @@ impl Model for PtyAskFold {
             Action::RemoteHears => "codex's app-server says the turn completed".into(),
             Action::PluginIdle => "opencode's plugin reports the session idle".into(),
             Action::CodexDraws => "codex draws its startup dialog over the composer".into(),
+            Action::DialogDrawn(call) => {
+                format!("codex draws the approval dialog for {}", call.name())
+            }
             Action::PersonTrust => "you answer the startup dialog".into(),
             Action::SpawnerTrust => "the spawner answers the startup prompt".into(),
             Action::Boot => "the agent starts its session".into(),
@@ -1407,6 +1447,17 @@ const REVIEW_RULES: &[&str] = &[
     "NeverAnswered",
 ];
 
+const LATE_DIALOG_RULES: &[&str] = &[
+    "TypeOK",
+    "PersonAskShown",
+    "AskingIffAsk",
+    "IdleAfterStop",
+    "BusyWhileTurn",
+    "FirstPromptLands",
+    "AnsweredNotAsking",
+    "NeverAnswered",
+];
+
 fn launch(engine: Engine) -> Consts {
     Consts {
         engine,
@@ -1419,6 +1470,7 @@ fn launch(engine: Engine) -> Consts {
         spawner_answers: false,
         codex_goes_on_after_decline: false,
         guardian_reviews: false,
+        draws_dialog_after_hook: false,
         resumes_thread: false,
         remote_may_miss_requests: false,
         has_first_prompt: true,
@@ -1538,6 +1590,15 @@ pub fn checks() -> Vec<Box<dyn Check>> {
                 ..embedded
             },
             RULES,
+        ),
+        check(
+            "PtyAskFold-codex-embedded-late-dialog",
+            Consts {
+                parallel_calls: true,
+                draws_dialog_after_hook: true,
+                ..embedded
+            },
+            LATE_DIALOG_RULES,
         ),
         check(
             "PtyAskFold-codex-embedded-autoreview",
