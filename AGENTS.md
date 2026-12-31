@@ -5,7 +5,7 @@
 | Command | What it does |
 |---|---|
 | `cargo fmt --all` | Format the Rust workspace — **run before every push** |
-| `cargo clippy --workspace --all-targets --features hyprlayer-e2e/gpui -- -D warnings` | Must be warning-free |
+| `cargo clippy --workspace --all-targets --features hyprlayer-e2e/gpui -- -D warnings` | Must be warning-free. CI runs it, so don't run it before a push |
 | `cargo xtask lint` | No unit tests, no private names/signing values/key files in tracked files, no unmarked comments added since origin/main, `affected.toml` validation, that each klaw model whose code changed was changed or reviewed, a specific `// windows:` blocker on every E2E platform gate, and the server compat check |
 | `cargo nextest run -p hyprlayer-e2e` | The E2E scenarios, one process each, in parallel; the only Rust tests the repo keeps |
 | `cargo build -p hyprlayer-desktop -p hyprlayer-server` | Build the GPUI desktop (`hyprlayer-native`) and server binaries |
@@ -41,8 +41,8 @@ containers or on the Windows hosts, listed in `docs/RELEASING-desktop.md`.
 
 **Lean testing** (the Mac and the test hosts are shared). Implementers run `cargo xtask e2e affected`: it runs only
 the E2E and gpui scenarios the branch's own changes reach, per `crates/hyprlayer-e2e/affected.toml`, and any
-change outside that map runs the full tier. Where a change needs a validator, it runs the same per PR or stack: `affected`, the compile gate and
-any triggered klaw model. `cargo xtask e2e full` runs once on main after a batch of stacks merges, not per stack (the release
+change outside that map runs the full tier. Where a change needs a validator, it runs the same per PR or stack: `affected` and
+any triggered klaw model. It reads the compile gate's result from the PR's checks. `cargo xtask e2e full` runs once on main after a batch of stacks merges, not per stack (the release
 gate still runs its own): on macOS it runs three legs at once, the full suite with the GPUI and container tiers on the
 Linux test host, the scenarios that build on Windows with the GPUI tier on the Windows test host (`HL_WINDOWS_HOST`,
 compiled natively there, and only while that host runs neither Hyprlayer nor its server), and the full non-container
@@ -52,7 +52,7 @@ suite with the GPUI tier here. Each leg logs to `target/e2e-<platform>.log`, its
 skipped, never passed; an unreachable host, or reports that did not all come back, fails its leg. Every leg takes
 `--no-fail-fast` unless the args set it or `--max-fail`. `E2E_HOST=local` runs only this host's legs. The Windows leg first prunes its per-checkout dirs there whose worktree is archived or that sat idle for 3 days, lists any unknown entry beside them, and refuses to start under 40 GB free; `cargo xtask e2e prune-windows [--list]` runs or lists that prune by hand. `cargo xtask e2e list` prints the choice without running it. Both reuse a server built once per main
 commit in `${XDG_CACHE_HOME:-~/.cache}/hyprlayer-e2e/server/` unless the branch changes the server's crates.
-After merging main into a branch, rerun only the compile gate and the scenarios the conflicts touched. Live checks
+After merging main into a branch, rerun only the scenarios the conflicts touched; CI reruns the compile gate. Live checks
 (verify-hyprlayer) drive only what the builder didn't capture; validators reuse the builder's parity captures.
 Only one heavy job (full E2E, the container tier) runs at a time per host, across all agents.
 A new scenario, or one that starts covering a new area, adds its lines to `affected.toml`.
@@ -217,8 +217,14 @@ validator: the passing run is the validation. A small PR with no klaw trigger (a
 or docs cleanup) may merge once the Lead has read the diff and checked its logic. A larger change no klaw
 check covers, or any PR the owner asks to have validated, needs a validator's `verdict: promote` for its
 head. Once validated, no further approval is needed. `main` needs a PR and the `CLAAssistant`,
-`Lint` and `Clippy` checks but no approving review, so squash with plain `gh pr merge`,
-pinned to the validated head:
+`Lint` and `Clippy` checks but no approving review.
+
+Land it with `merge_line_join`. The queue combines the waiting PRs, runs the project's check once on the result, takes
+out the one that breaks it, and merges the rest in order, stacks included. The squash commit is the PR's title and
+description, so keep both fit for `main`'s history.
+
+Merge by hand only what the queue can't take, such as a PR with no workstream or a host whose server has no queue. The
+rest of this section is for that. Use plain `gh pr merge`, pinned to the validated head:
 
 ```sh
 n=<PR number> sha=<validated head SHA> below=<validated head of the PR below, or origin/main>
@@ -227,9 +233,7 @@ gh pr merge $n --squash --match-head-commit $sha \
   --body "$(git log --no-merges --format=%B $below..$sha)"
 ```
 
-Pass `--body` every time. GitHub's default squash body lists every commit on the branch, so
-a PR higher in a stack would repeat the commit messages of the PRs below it. Keep
-attribution trailers and WIP or resume notes out of every commit, read the body before
+Keep attribution trailers and WIP or resume notes out of every commit, read the body before
 merging, and check `git log -1 --format=%B origin/main` after each merge.
 
 A stack merges bottom-up, one PR at a time. The repository deletes a merged head branch,
