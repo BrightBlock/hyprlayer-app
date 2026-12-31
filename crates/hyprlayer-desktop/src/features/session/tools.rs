@@ -793,6 +793,14 @@ fn result_preview(content: &str, is_error: bool) -> String {
     }
 }
 
+pub fn plain_refusal(text: &str) -> &str {
+    static CODE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\s*(?:[a-z]+(?:_[a-z]+)+: )?(?:agent control refused this: )?")
+            .expect("a valid pattern")
+    });
+    CODE.find(text).map_or(text, |code| &text[code.end()..])
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ResultLine {
     pub text: String,

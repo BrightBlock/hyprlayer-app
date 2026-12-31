@@ -188,7 +188,9 @@ impl Delivery {
             .filter(|v| v.get("success") == Some(&false.into()))
             .map(|v| v["message"].as_str().unwrap_or_default().to_string())
             .or_else(|| result.is_error.then(|| answer.clone()));
-        let refused = refused.map(|why| tools::result_line("", "", &why, true).text);
+        let refused = refused
+            .map(|why| tools::result_line("", "", &why, true).text)
+            .map(|why| tools::plain_refusal(&why).to_string());
         match refused {
             Some(why) if message.waits => Self::Failed { why },
             Some(why) => Self::NotSent { why },
@@ -1078,7 +1080,14 @@ impl<'a> Fold<'a> {
             label: tools::message_to(&to, self.ctx.naming),
             result: result
                 .clone()
-                .filter(|_| message.waits || (receipt.is_none() && delivery.why().is_some())),
+                .filter(|_| message.waits || (receipt.is_none() && delivery.why().is_some()))
+                .map(|result| match result.is_error {
+                    true => ToolResult {
+                        content: tools::plain_refusal(&answer_text(&result.content)).to_string(),
+                        ..result
+                    },
+                    false => result,
+                }),
             text: message.text,
             delivery,
         })
