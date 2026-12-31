@@ -745,8 +745,8 @@ impl PromptLibrary {
                                     .map(|el| {
                                         if on {
                                             el.border_color(t.accent)
-                                                .bg(t.accent)
-                                                .text_color(t.accent_ink)
+                                                .bg(t.panel_2)
+                                                .text_color(t.ink)
                                         } else {
                                             el.border_color(t.edge)
                                                 .bg(t.panel)
