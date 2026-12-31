@@ -51,6 +51,9 @@ fn main() {
             "--max-budget-usd" => launch.budget = value(),
             "--system-prompt" => launch.system = value(),
             "--agents" => launch.agents = value(),
+            "--append-system-prompt-file" => launch.append_prompt = value(),
+            "--settings" => launch.settings = value(),
+            "--mcp-config" => launch.mcp_config = value(),
             "--output-format" => launch.oneshot = value() == "json",
             _ => {}
         }
@@ -69,6 +72,9 @@ struct Launch {
     system: String,
     oneshot: bool,
     agents: String,
+    append_prompt: String,
+    settings: String,
+    mcp_config: String,
 }
 
 fn oneshot(base: &Path, system: &str, stdin: &mut impl BufRead) -> ! {
@@ -149,6 +155,26 @@ impl Session {
             append(
                 &dir.join("agents.log"),
                 format!("{}\n", agents.replace('\n', " ")).as_bytes(),
+            );
+        }
+        if let Ok(prompt) = fs::read_to_string(&launch.append_prompt) {
+            append(
+                &dir.join("append-prompt.log"),
+                format!("{}\n", prompt.replace('\n', "\\n")).as_bytes(),
+            );
+        }
+        if !launch.settings.is_empty() {
+            let content =
+                fs::read_to_string(&launch.settings).unwrap_or_else(|_| launch.settings.clone());
+            append(
+                &dir.join("settings.log"),
+                format!("{}\n", content.replace('\n', " ")).as_bytes(),
+            );
+        }
+        if let Ok(mcp) = fs::read_to_string(&launch.mcp_config) {
+            append(
+                &dir.join("mcp.log"),
+                format!("{}\n", mcp.replace('\n', " ")).as_bytes(),
             );
         }
         let display = std::env::var_os("DISPLAY").unwrap_or_default();

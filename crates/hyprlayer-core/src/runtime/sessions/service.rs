@@ -3826,9 +3826,11 @@ impl SessionService<'_> {
                     disallowed_tools: agy_disallowed_tools,
                 };
                 let plugin_dir = endpoint.and_then(|e| e.plugin_dir.as_deref());
-                let needs_agent_hook = guard_policy.has_tool_restrictions()
-                    && self.runtime.agent_control_endpoint.is_some();
-                let launch_dir = if posture.needs_hook() || needs_agent_hook {
+                let posture = posture.with_tool_guard(
+                    guard_policy.has_tool_restrictions()
+                        && self.runtime.agent_control_endpoint.is_some(),
+                );
+                let launch_dir = if posture.needs_hook() {
                     let ctl_endpoint =
                         self.runtime
                             .agent_control_endpoint

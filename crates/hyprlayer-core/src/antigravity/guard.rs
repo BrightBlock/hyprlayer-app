@@ -23,6 +23,7 @@ pub struct AgyPosture {
     pub bypass: bool,
     pub dont_ask: bool,
     pub stage_guard: AgyStageGuard,
+    pub tool_guard: bool,
 }
 
 impl AgyPosture {
@@ -33,36 +34,42 @@ impl AgyPosture {
                 bypass: false,
                 dont_ask: false,
                 stage_guard: AgyStageGuard::None,
+                tool_guard: false,
             },
             PermissionMode::AcceptEdits => Self {
                 acp_mode: "accept-edits",
                 bypass: false,
                 dont_ask: false,
                 stage_guard: AgyStageGuard::None,
+                tool_guard: false,
             },
             PermissionMode::Auto => Self {
                 acp_mode: "auto",
                 bypass: false,
                 dont_ask: false,
                 stage_guard: AgyStageGuard::None,
+                tool_guard: false,
             },
             PermissionMode::Plan => Self {
                 acp_mode: "plan",
                 bypass: false,
                 dont_ask: false,
                 stage_guard: AgyStageGuard::None,
+                tool_guard: false,
             },
             PermissionMode::DontAsk => Self {
                 acp_mode: "default",
                 bypass: false,
                 dont_ask: true,
                 stage_guard: AgyStageGuard::None,
+                tool_guard: false,
             },
             PermissionMode::BypassPermissions => Self {
                 acp_mode: "auto",
                 bypass: true,
                 dont_ask: false,
                 stage_guard: AgyStageGuard::None,
+                tool_guard: false,
             },
         }
     }
@@ -78,6 +85,7 @@ impl AgyPosture {
                 bypass: mode == PermissionMode::BypassPermissions,
                 dont_ask: mode == PermissionMode::DontAsk,
                 stage_guard: AgyStageGuard::Validate,
+                tool_guard: false,
             },
             Stage::Commit => Self {
                 acp_mode: match mode {
@@ -90,14 +98,20 @@ impl AgyPosture {
                 bypass: mode == PermissionMode::BypassPermissions,
                 dont_ask: mode == PermissionMode::DontAsk,
                 stage_guard: AgyStageGuard::Commit,
+                tool_guard: false,
             },
             _ => Self::from_permission_mode(mode),
         }
     }
 
+    pub fn with_tool_guard(mut self, guarded: bool) -> Self {
+        self.tool_guard = guarded;
+        self
+    }
+
     // WHY: agy lets a call through when its hook fails, so a guarded stage's asks must reach the driver.
     pub fn skips_permissions(&self) -> bool {
-        self.bypass && self.stage_guard == AgyStageGuard::None
+        self.bypass && self.stage_guard == AgyStageGuard::None && !self.tool_guard
     }
 
     pub fn answers_asks(&self) -> bool {
@@ -105,7 +119,7 @@ impl AgyPosture {
     }
 
     pub fn needs_hook(&self) -> bool {
-        self.stage_guard != AgyStageGuard::None || self.dont_ask
+        self.stage_guard != AgyStageGuard::None || self.dont_ask || self.tool_guard
     }
 
     pub fn needs_relaunch(self, next: Self) -> bool {
@@ -113,6 +127,7 @@ impl AgyPosture {
             || self.needs_hook() != next.needs_hook()
             || self.stage_guard != next.stage_guard
             || self.dont_ask != next.dont_ask
+            || self.tool_guard != next.tool_guard
     }
 }
 

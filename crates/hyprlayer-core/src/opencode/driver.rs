@@ -1137,10 +1137,13 @@ impl OpenCodeDriver {
             ),
         };
         let resumed = lost.is_none() && resume.is_some();
+        let mut agent_prompt_id = None;
         if !resumed && let Some(prompt) = opts.system_prompt.as_deref().filter(|p| !p.is_empty()) {
+            let id = message_id();
             server
-                .post_synthetic(&session_id, &message_id(), prompt, "agent")
+                .post_synthetic(&session_id, &id, prompt, "agent")
                 .await?;
+            agent_prompt_id = Some(id);
         }
         let rewound = match owed_cut.filter(|_| resumed) {
             Some(cut) => {
@@ -1167,6 +1170,7 @@ impl OpenCodeDriver {
         let settled = newest
             .iter()
             .map(|message| stored_id(message).to_string())
+            .chain(agent_prompt_id)
             .collect();
 
         // OpenCode's prompt route does not parse slash commands: a typed `/name` runs through
