@@ -368,7 +368,7 @@
             "posted": [
               [
                 "Hooked CLI: Claude Code needs permission",
-                "Bash rm -rf build"
+                "Bash · rm -rf build"
               ]
             ],
             "told": true
@@ -384,7 +384,7 @@
             "posted": [
               [
                 "Hooked CLI: Claude Code needs permission",
-                "Bash rm -rf build"
+                "Bash · rm -rf build"
               ]
             ],
             "prior": "Idle",
@@ -401,13 +401,13 @@
             "neverOpened": [
               [
                 "Never opened CLI: Goal E2E needs permission",
-                "Bash rm -rf build"
+                "Bash · rm -rf build"
               ]
             ],
             "outOfView": [
               [
                 "Hooked CLI: Claude Code needs permission",
-                "Bash rm -rf build"
+                "Bash · rm -rf build"
               ]
             ],
             "ready": true,

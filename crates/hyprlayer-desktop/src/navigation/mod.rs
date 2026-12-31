@@ -375,6 +375,7 @@ pub struct Navigation {
     pub(crate) panel_fold: Option<drawer::PanelFold>,
     panel_folds: usize,
     pub(crate) early_target: Option<crate::notify::Target>,
+    pub(crate) unposted: crate::features::system::notices::Unposted,
     /// `asideViewChosen`: the person picked an aside panel this run, so auto-open leaves it alone.
     pub aside_view_chosen: bool,
     /// `autoOpened`: the sessions whose plan has already opened the aside, once each per run.
@@ -703,11 +704,13 @@ impl Navigation {
             cx.observe(&workstreams, |this, _, cx| {
                 this.drop_gone_item(cx);
                 this.open_early_target(cx);
+                this.post_held(cx);
             }),
             cx.observe(&sessions, |this, _, cx| {
                 this.take_lead_tabs(cx);
                 this.adopt_session_titles(cx);
                 this.reconcile_spawned_sessions(cx);
+                this.post_held(cx);
                 cx.notify();
             }),
             cx.observe(&archived, |this, _, cx| {
@@ -744,7 +747,8 @@ impl Navigation {
                     this.show_toast(Toast::new(message.clone(), tone), cx);
                 }
             }),
-            cx.observe(&services.settings, |_, store, cx| {
+            cx.observe(&services.settings, |this, store, cx| {
+                this.post_held(cx);
                 if let Some(s) = store.read(cx).view() {
                     rebind(&s.keybindings.overrides, cx);
                 }
@@ -910,6 +914,7 @@ impl Navigation {
             panel_fold: None,
             panel_folds: 0,
             early_target: None,
+            unposted: Default::default(),
             lead_threads,
             last_items: HashMap::new(),
             board,

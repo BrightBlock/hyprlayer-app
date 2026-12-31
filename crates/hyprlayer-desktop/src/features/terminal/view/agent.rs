@@ -5,6 +5,7 @@ use hyprlayer_core::models::RuntimeEvent;
 use hyprlayer_models::PtyAgentState;
 
 use super::{Detected, Kind, TerminalView};
+use crate::features::session::tools::{Naming, asked_line};
 use crate::features::terminal::detect::{self, AgentState};
 use crate::features::terminal::kind;
 use crate::navigation::{ShellServices, Toast, Tone};
@@ -170,7 +171,14 @@ impl TerminalView {
                 _ if question.is_some() => {
                     self.notify_blocked(engine, Need::Question, question.unwrap_or_default(), cx)
                 }
-                _ => self.notify_blocked(engine, Need::Permission, activity, cx),
+                _ => {
+                    let asked = match activity.split_once(' ') {
+                        _ if activity.is_empty() => String::new(),
+                        Some((tool, target)) => asked_line(tool, target, Naming::default()),
+                        None => asked_line(activity, "", Naming::default()),
+                    };
+                    self.notify_blocked(engine, Need::Permission, &asked, cx)
+                }
             }
         }
     }

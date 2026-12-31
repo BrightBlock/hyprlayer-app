@@ -1080,7 +1080,7 @@ fn gpui_agent_tab() {
     );
     let hooked_ask = (
         "Hooked CLI: Claude Code needs permission".to_string(),
-        "Bash rm -rf build".to_string(),
+        "Bash · rm -rf build".to_string(),
     );
     let blocked_once = |shell: &mut Shell, write: &dyn Fn(&str) -> bool| {
         let asked = write("ask\n");

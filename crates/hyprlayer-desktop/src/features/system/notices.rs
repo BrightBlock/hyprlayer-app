@@ -1,11 +1,13 @@
 //! Notifications runtime events earn: a goal's transitions (`goalBridge.ts`) and an agent's own
 //! `notify_user`, `request_attention` and asks (`agentControlBridge.ts`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::time::Duration;
 
-use gpui::{App, Context, Global};
+use gpui::{App, Context, Global, Task};
+use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::models::RuntimeEvent;
-use hyprlayer_models::{NoticeAbout, UiRequest};
+use hyprlayer_models::{LogCursor, PtyAgentState, UiRequest};
 
 use crate::features::goals::notice::{self, Change};
 use crate::features::session::ask;
@@ -23,6 +25,87 @@ use crate::tabs::tree::{LEAD_CHAT, SESSION, TabSpec};
 struct Seen(HashMap<String, Change>);
 
 impl Global for Seen {}
+
+const HELD: usize = 32;
+const NAMED_WITHIN: Duration = Duration::from_secs(3);
+const CHECK_WITHIN: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+pub(crate) struct Unposted {
+    held: VecDeque<Notice>,
+    checking: Option<Task<()>>,
+    naming: Option<Task<()>>,
+}
+
+#[derive(Clone)]
+struct Ask {
+    request: Option<String>,
+}
+
+struct Notice {
+    workstream: String,
+    title: String,
+    body: String,
+    about: About,
+    ask: Option<Ask>,
+    server_named: bool,
+    view_posts: bool,
+    unnamed: bool,
+}
+
+impl Notice {
+    fn new(workstream: &str, title: &str, body: String, about: About, ask: Option<Ask>) -> Self {
+        Self {
+            workstream: workstream.into(),
+            title: title.into(),
+            body,
+            about,
+            server_named: ask.as_ref().is_some_and(|a| a.request.is_some()),
+            view_posts: ask.is_some(),
+            ask,
+            unnamed: false,
+        }
+    }
+}
+
+#[derive(PartialEq)]
+enum Known {
+    Yes,
+    NotYet,
+    Unnamed,
+    Never,
+}
+
+async fn still_open(client: &RpcClient, about: &About, ask: &Ask) -> bool {
+    let open = async {
+        match about {
+            About::Session { session_id } => {
+                let read = client.list_session_turns(session_id.clone(), LogCursor::Tail, 1);
+                let open = read.await.ok().and_then(|page| page.open_request_ids);
+                open.is_none_or(|open| match &ask.request {
+                    Some(asked) => open.contains(asked),
+                    None => !open.is_empty(),
+                })
+            }
+            About::Terminal { terminal_id } => {
+                client.list_pty_agents(None).await.map_or(true, |agents| {
+                    agents.iter().any(|a| {
+                        a.terminal_id == *terminal_id
+                            && matches!(
+                                a.state,
+                                PtyAgentState::AwaitingPermission | PtyAgentState::AwaitingQuestion
+                            )
+                    })
+                })
+            }
+            _ => true,
+        }
+    };
+    // WHY: an ask that can't be checked is better told than lost.
+    tokio::time::timeout(CHECK_WITHIN, open)
+        .await
+        .unwrap_or(true)
+}
 
 impl Navigation {
     pub(crate) fn notify_runtime(&mut self, event: &RuntimeEvent, cx: &mut Context<Self>) {
@@ -60,33 +143,27 @@ impl Navigation {
                         ..
                     },
             } => {
-                // WHY: a view posts its own asks, and one on screen may still be attaching.
-                let own = session_id.as_deref().is_some_and(|s| self.streams(s, cx))
-                    || terminal_id.as_deref().is_some_and(|t| self.binds(t, cx))
-                    || (session_id.as_deref().or(terminal_id.as_deref()))
-                        .is_some_and(|id| self.on_screen(id, workstream_id, cx));
-                let settings = self.services.settings.read(cx).view();
-                let muted = asking.is_some()
-                    && terminal_id.is_some()
-                    && settings.is_some_and(|s| !s.multiplexer.notify_on_blocked);
-                let seen = matches!(about, Some(NoticeAbout::MergeQueue { project_path })
-                    if self.board_in_view(project_path, cx));
-                if !own && !muted && !seen {
-                    let about = (session_id
-                        .clone()
-                        .map(|session_id| About::Session { session_id }))
-                    .or(terminal_id
-                        .clone()
-                        .map(|terminal_id| About::Terminal { terminal_id }))
-                    .or(about.clone().map(About::from))
-                    .unwrap_or(About::Workstream);
-                    let tool = asking.as_ref().and_then(|a| a.tool.as_deref());
-                    let named = tool.and_then(|t| Some((t, body.strip_prefix(t)?.trim())));
-                    let body = named.map_or(body.clone(), |(tool, target)| {
-                        tools::asked_line(tool, target, Naming::default())
-                    });
-                    self.agent_notice(workstream_id, title, &body, about, cx);
-                }
+                let about = (session_id
+                    .clone()
+                    .map(|session_id| About::Session { session_id }))
+                .or(terminal_id
+                    .clone()
+                    .map(|terminal_id| About::Terminal { terminal_id }))
+                .or(about.clone().map(About::from))
+                .unwrap_or(About::Workstream);
+                let tool = asking.as_ref().and_then(|a| a.tool.as_deref());
+                let named = tool.and_then(|t| Some((t, body.strip_prefix(t)?.trim())));
+                let body = named.map_or(body.clone(), |(tool, target)| {
+                    tools::asked_line(tool, target, Naming::default())
+                });
+                let ask = asking.as_ref().map(|a| Ask {
+                    request: a.request.clone(),
+                });
+                let notice = Notice {
+                    view_posts: session_id.is_some() || terminal_id.is_some(),
+                    ..Notice::new(workstream_id, title, body, about, ask)
+                };
+                self.announce(notice, cx);
             }
             _ => {}
         }
@@ -111,28 +188,148 @@ impl Navigation {
         let Some((title, body)) = found else {
             return;
         };
-        if self.on_screen(session, workstream, cx) {
+        let session_id = session.to_string();
+        if !change.asks() {
+            let about = About::Goal { session_id };
+            return self.announce(Notice::new(workstream, &title, body, about, None), cx);
+        }
+        // WHY: a server that announces asks sent this one.
+        if self.server_announces_asks(cx) {
             return;
         }
-        if change.asks() {
-            // WHY: a server that announces asks sent this one, and an open chat posts its own.
-            if self.server_announces_asks(cx) || self.streams(session, cx) {
-                return;
-            }
-            let tool = !body.is_empty() && !body.contains(char::is_whitespace);
-            let body = match tool {
-                true => tools::asked_line(&body, "", Naming::default()),
-                false => body,
-            };
-            let about = About::Session {
-                session_id: session.to_string(),
-            };
-            return self.agent_notice(workstream, &title, &body, about, cx);
-        }
-        let about = About::Goal {
-            session_id: session.to_string(),
+        let tool = !body.is_empty() && !body.contains(char::is_whitespace);
+        let body = match tool {
+            true => tools::asked_line(&body, "", Naming::default()),
+            false => body,
         };
-        self.agent_notice(workstream, &title, &body, about, cx);
+        let (about, ask) = (About::Session { session_id }, Ask { request: None });
+        self.announce(Notice::new(workstream, &title, body, about, Some(ask)), cx);
+    }
+
+    fn announce(&mut self, notice: Notice, cx: &mut Context<Self>) {
+        if !self.wanted(&notice, cx) {
+            return;
+        }
+        if self.unposted.checking.is_none() && self.known(&notice, cx) == Known::Yes {
+            return self.agent_notice(&notice, cx);
+        }
+        let settled = self.workstreams.read(cx).settled();
+        if self.workstream(&notice.workstream, cx).is_none() && settled {
+            // WHY: a read that landed before this workstream was made would drop it.
+            self.workstreams.update(cx, |q, cx| q.invalidate(cx));
+        }
+        let held = &mut self.unposted.held;
+        if held.len() == HELD {
+            log::warn!("too many notices wait for their workstream; dropping the oldest");
+            held.pop_front();
+        }
+        held.push_back(notice);
+        self.post_held(cx);
+    }
+
+    pub(crate) fn post_held(&mut self, cx: &mut Context<Self>) {
+        if self.unposted.held.is_empty() || self.unposted.checking.is_some() {
+            return;
+        }
+        let Some(client) = self.services.connection.read(cx).client() else {
+            return;
+        };
+        let (mut ready, mut unnamed) = (Vec::new(), false);
+        for notice in std::mem::take(&mut self.unposted.held) {
+            match self.known(&notice, cx) {
+                Known::Yes => ready.push(notice),
+                Known::Never => {}
+                Known::Unnamed => {
+                    unnamed = true;
+                    self.unposted.held.push_back(notice);
+                }
+                Known::NotYet => self.unposted.held.push_back(notice),
+            }
+        }
+        if unnamed && self.unposted.naming.is_none() {
+            self.unposted.naming = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(NAMED_WITHIN).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.unposted.naming = None;
+                    this.unposted.held.iter_mut().for_each(|n| n.unnamed = true);
+                    this.post_held(cx);
+                });
+            }));
+        }
+        if ready.is_empty() {
+            return;
+        }
+        let checks: Vec<_> = (ready.iter())
+            .map(|n| {
+                let (client, about, ask) = (client.clone(), n.about.clone(), n.ask.clone());
+                (self.services.io).spawn(async move {
+                    match ask {
+                        Some(ask) => still_open(&client, &about, &ask).await,
+                        None => true,
+                    }
+                })
+            })
+            .collect();
+        self.unposted.checking = Some(cx.spawn(async move |this, cx| {
+            let mut open = Vec::with_capacity(checks.len());
+            for check in checks {
+                open.push(check.await.unwrap_or(true));
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.unposted.checking = None;
+                for (notice, open) in ready.iter().zip(open) {
+                    if open && this.wanted(notice, cx) {
+                        this.agent_notice(notice, cx);
+                    }
+                }
+                this.post_held(cx);
+            });
+        }));
+    }
+
+    fn known(&self, notice: &Notice, cx: &App) -> Known {
+        let query = self.workstreams.read(cx);
+        if self.workstream(&notice.workstream, cx).is_none() {
+            let read = query.current(cx).is_some() && query.settled() && query.error().is_none();
+            return if read { Known::Never } else { Known::NotYet };
+        }
+        let Some(settings) = self.services.settings.read(cx).view() else {
+            return Known::NotYet;
+        };
+        let titled = |id: &str| {
+            (self.sessions.read(cx).last().into_iter().flatten()).any(|a| {
+                a.session.id == id
+                    && (a.session.lead || a.session.title.is_some() || !settings.tab_titles.enabled)
+            })
+        };
+        match &notice.about {
+            About::Session { session_id }
+                if notice.server_named && !notice.unnamed && !titled(session_id) =>
+            {
+                Known::Unnamed
+            }
+            _ => Known::Yes,
+        }
+    }
+
+    fn wanted(&self, notice: &Notice, cx: &App) -> bool {
+        let ws = &notice.workstream;
+        match &notice.about {
+            // WHY: a view posts its own asks, and one on screen may still be attaching.
+            About::Session { .. } | About::Terminal { .. } if !notice.view_posts => true,
+            About::Session { session_id: id } => {
+                !self.streams(id, cx) && !self.on_screen(id, ws, cx)
+            }
+            About::Terminal { terminal_id: id } => {
+                let muted = notice.ask.is_some()
+                    && (self.services.settings.read(cx).view())
+                        .is_some_and(|s| !s.multiplexer.notify_on_blocked);
+                !muted && !self.binds(id, cx) && !self.on_screen(id, ws, cx)
+            }
+            About::Goal { session_id } => !self.on_screen(session_id, ws, cx),
+            About::MergeQueue { project_path } => !self.board_in_view(project_path, cx),
+            About::Review { .. } | About::Workstream => true,
+        }
     }
 
     fn server_announces_asks(&self, cx: &App) -> bool {
@@ -184,20 +381,14 @@ impl Navigation {
         })
     }
 
-    fn agent_notice(
-        &mut self,
-        workstream: &str,
-        title: &str,
-        body: &str,
-        about: About,
-        cx: &mut Context<Self>,
-    ) {
+    fn agent_notice(&self, notice: &Notice, cx: &mut Context<Self>) {
+        let (workstream, about) = (&notice.workstream, &notice.about);
         let Some(ws) = self.workstream(workstream, cx) else {
             return;
         };
         let settings = self.services.settings.read(cx).view();
         let from_lead = ws.item.lead
-            && match &about {
+            && match about {
                 About::Session { session_id } | About::Goal { session_id } => {
                     let chat = TabSpec::keyed(SESSION, session_id.clone(), "");
                     self.is_lead_chat(workstream, &chat, cx)
@@ -214,10 +405,31 @@ impl Navigation {
         let from = Source {
             id: &ws.item.id,
             by,
-            about,
+            about: about.clone(),
         };
-        let body = notifications::brief(body).unwrap_or_default();
-        notifications::post(settings.as_ref(), from, title, body, cx);
+        let title = self.current_title(notice, cx);
+        let body = notifications::brief(&notice.body).unwrap_or_default();
+        notifications::post(settings.as_ref(), from, &title, body, cx);
+    }
+
+    // WHY: the server names a new session after its first ask, so its notice may lack the name.
+    fn current_title(&self, notice: &Notice, cx: &App) -> String {
+        let named = match &notice.about {
+            About::Session { session_id } if notice.server_named => {
+                (self.sessions.read(cx).last().into_iter().flatten())
+                    .find(|a| a.session.id == *session_id && !a.session.lead)
+                    .and_then(|a| a.session.title.as_deref())
+            }
+            _ => None,
+        };
+        let need = ["needs permission", "has a question"]
+            .into_iter()
+            .find(|need| notice.title.ends_with(need));
+        named
+            .zip(need)
+            .map_or(notice.title.clone(), |(name, need)| {
+                format!("{name} {need}")
+            })
     }
 
     pub(crate) fn open_returned(&mut self, ws: &str, cx: &mut Context<Self>) {

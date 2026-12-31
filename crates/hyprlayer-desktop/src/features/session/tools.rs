@@ -112,7 +112,7 @@ pub fn asked_line(name: &str, target: &str, naming: Naming) -> String {
     match (name, target) {
         ("ExitPlanMode" | "ProposedPlan" | "plan_exit", "") => "A plan to approve".into(),
         (_, "") => format!("{} permission", display_name(name, naming)),
-        (_, target) => format!("{} {target}", display_name(name, naming)),
+        (_, target) => format!("{} · {target}", display_name(name, naming)),
     }
 }
 

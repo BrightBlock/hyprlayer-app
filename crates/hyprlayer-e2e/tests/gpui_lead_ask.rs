@@ -1428,7 +1428,7 @@ fn gpui_lead_ask() {
     let own_ask = |body: &str| [pair("Own: Goal E2E needs permission", body)];
     j.guard(
         "each ask posts exactly one notice: the chat never opened, the chat open but out of view, the Lead's panel never opened",
-        unopened == own_ask("Bash echo hi")
+        unopened == own_ask("Bash · echo hi")
             && asking
             && settled
             && sent
@@ -1437,6 +1437,120 @@ fn gpui_lead_ask() {
             && answered
             && matches!(lead_posts.as_slice(), [(title, body)] if title == "demo Lead has a question" && body == "Ship it?"),
         json!({ "unopened": unopened, "asking": asking, "settled": settled, "opened": opened, "lead": lead_posts, "answered": answered }),
+    );
+
+    let begin = |prompt: &str| {
+        io.handle().block_on(async {
+            let (sess, _, stream, events) = client
+                .start_stage_session_stream(
+                    own_ws.clone(),
+                    Stage::General,
+                    prompt.into(),
+                    vec![],
+                    StreamStartOpts {
+                        harness: Some(Harness::Claude),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("start a session");
+            goal_stub::control_for(&sandbox, &sess.id, "ask", "");
+            client
+                .launch_and_converse(sess.id.clone())
+                .await
+                .expect("launch the session");
+            let _ = client.cancel_stream(stream).await;
+            drop(events);
+            sess.id
+        })
+    };
+    let open_ask = |id: &str| {
+        io.handle().block_on(async {
+            for _ in 0..300 {
+                let page = client
+                    .list_session_turns(id.to_string(), LogCursor::Tail, 1)
+                    .await
+                    .expect("read the session");
+                let asked = page.open_request_ids.and_then(|open| open.first().cloned());
+                if let Some(asked) = asked {
+                    return asked;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("the session never asked");
+        })
+    };
+    let kill = |ids: Vec<String>| {
+        io.handle().block_on(async {
+            for id in ids {
+                let _ = client.kill_session(id).await;
+            }
+        })
+    };
+    j.step("an ask that comes before the app has read its lists or its settings posts once they land, unless it was answered first");
+    for (read, command) in [
+        ("workstreams", "list_all_workstreams"),
+        ("settings", "get_bootstrap"),
+    ] {
+        shell.link().hold_requests(command);
+        shell = shell.reopen(&io, &sandbox);
+        shell.wait(SETTLE, |d| d["connection"]["state"] == "connected");
+        shell.nav(|n, _, cx| n.go(Route::Home, cx));
+        shell.set_active(true);
+        let from = notified(&shell.dump()).len();
+        let (waits, answered) = (begin("E2E_EARLY"), begin("E2E_ANSWERED"));
+        j.alias(&waits, format!("$EARLY_{read}"));
+        j.alias(&answered, format!("$ANSWERED_{read}"));
+        open_ask(&waits);
+        let request = open_ask(&answered);
+        shell.wait(Duration::from_secs(2), |_| false);
+        let early = notified_since(&shell.dump(), from);
+        io.handle()
+            .block_on(client.respond_permission(answered.clone(), request, true, None))
+            .expect("answer the second ask");
+        shell.link().release_requests();
+        let late = posts(&mut shell, from);
+        shell.click_notification("Own: Goal E2E needs permission");
+        let (landed, _) = shell.wait(SETTLE, |d| d["session"]["id"] == json!(waits));
+        shell.nav(|n, _, cx| n.go(Route::Home, cx));
+        kill(vec![waits, answered]);
+        j.guard(
+            &format!("its {read} unread, nothing posts; read, only the ask still open does"),
+            early.is_empty() && late == own_ask("Bash · echo hi") && landed,
+            json!({ "early": early, "late": late, "landed": landed }),
+        );
+    }
+
+    j.step("an ask from a session with no name yet waits a moment for it");
+    goal_stub::control(&sandbox, "hold-title", "");
+    let from = notified(&shell.dump()).len();
+    let named = begin("E2E_NAMED_LATE");
+    j.alias(&named, "$NAMED_LATE");
+    open_ask(&named);
+    shell.wait(Duration::from_secs(1), |_| false);
+    let early = notified_since(&shell.dump(), from);
+    goal_stub::clear(&sandbox, "hold-title");
+    let late = posts(&mut shell, from);
+    j.guard(
+        "it posts once, with the name",
+        early.is_empty() && late == own_ask("Bash · echo hi"),
+        json!({ "early": early, "late": late }),
+    );
+    goal_stub::control(&sandbox, "hold-title", "");
+    let from = notified(&shell.dump()).len();
+    let unnamed = begin("E2E_NEVER_NAMED");
+    j.alias(&unnamed, "$NEVER_NAMED");
+    let never = posts(&mut shell, from);
+    goal_stub::clear(&sandbox, "hold-title");
+    kill(vec![named, unnamed]);
+    j.guard(
+        "a name that never comes doesn't hold it back",
+        never
+            == [pair(
+                "Own: general session needs permission",
+                "Bash · echo hi",
+            )],
+        json!({ "posted": never }),
     );
 
     let start_goal = |condition: &str| Request::StartGoal {
@@ -1532,9 +1646,10 @@ fn gpui_lead_ask() {
     let held = io.handle().block_on(eventually(SETTLE, || {
         goal_stub::turns(&sandbox, &gone) == 1
     }));
+    let from = notified(&shell.dump()).len();
     drop(other);
     there.shutdown_timeout(Duration::from_secs(5));
-    shell.wait(Duration::from_secs(1), |_| false);
+    let inherited = posts(&mut shell, from);
     let from = notified(&shell.dump()).len();
     goal_stub::control(&sandbox, "release", "");
     let left = posts(&mut shell, from);
@@ -1547,14 +1662,15 @@ fn gpui_lead_ask() {
         }
     });
     j.guard(
-        "nothing posts here while the other desktop is connected; with it gone the ask posts once",
+        "nothing posts here while the other desktop is connected; with it gone its open ask posts once, and so does the next",
         ran && waiting
             && elsewhere.is_empty()
+            && inherited == own_ask("Bash · echo hi")
             && ran_gone
             && held
             && left.len() == 1
-            && left[0].1 == "Bash echo hi",
-        json!({ "ran": ran, "asked": waiting, "whileDriven": elsewhere, "ranGone": ran_gone, "held": held, "asksOnceGone": asks, "onceGone": left }),
+            && left[0].1 == "Bash · echo hi",
+        json!({ "ran": ran, "asked": waiting, "whileDriven": elsewhere, "ranGone": ran_gone, "held": held, "asksOnceGone": asks, "leftOpen": inherited, "onceGone": left }),
     );
 
     shell.nav(|n, _, cx| n.go(Route::Home, cx));
@@ -1588,7 +1704,7 @@ fn gpui_lead_ask() {
         .block_on(client.kill_session(goal.session_id.clone()));
     j.guard(
         "a running goal's ask posts one notice with its command: its chat never opened, then open but out of view",
-        goal_unopened == own_ask("Bash echo hi")
+        goal_unopened == own_ask("Bash · echo hi")
             && goal_asking
             && allowed
             && goal_opened == own_ask("Bash · echo hi"),

@@ -496,7 +496,7 @@
             "unopened": [
               [
                 "Own: Goal E2E needs permission",
-                "Bash echo hi"
+                "Bash · echo hi"
               ]
             ]
           },
@@ -510,20 +510,89 @@
       "guards": [
         {
           "evidence": {
+            "early": [],
+            "landed": true,
+            "late": [
+              [
+                "Own: Goal E2E needs permission",
+                "Bash · echo hi"
+              ]
+            ]
+          },
+          "guard": "its workstreams unread, nothing posts; read, only the ask still open does",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "early": [],
+            "landed": true,
+            "late": [
+              [
+                "Own: Goal E2E needs permission",
+                "Bash · echo hi"
+              ]
+            ]
+          },
+          "guard": "its settings unread, nothing posts; read, only the ask still open does",
+          "ok": true
+        }
+      ],
+      "step": "an ask that comes before the app has read its lists or its settings posts once they land, unless it was answered first"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "early": [],
+            "late": [
+              [
+                "Own: Goal E2E needs permission",
+                "Bash · echo hi"
+              ]
+            ]
+          },
+          "guard": "it posts once, with the name",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "posted": [
+              [
+                "Own: general session needs permission",
+                "Bash · echo hi"
+              ]
+            ]
+          },
+          "guard": "a name that never comes doesn't hold it back",
+          "ok": true
+        }
+      ],
+      "step": "an ask from a session with no name yet waits a moment for it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "asked": true,
             "asksOnceGone": 1,
             "held": true,
+            "leftOpen": [
+              [
+                "Own: Goal E2E needs permission",
+                "Bash · echo hi"
+              ]
+            ],
             "onceGone": [
               [
                 "Own: Goal E2E needs permission",
-                "Bash echo hi"
+                "Bash · echo hi"
               ]
             ],
             "ran": true,
             "ranGone": true,
             "whileDriven": []
           },
-          "guard": "nothing posts here while the other desktop is connected; with it gone the ask posts once",
+          "guard": "nothing posts here while the other desktop is connected; with it gone its open ask posts once, and so does the next",
           "ok": true
         },
         {
@@ -539,7 +608,7 @@
             "unopened": [
               [
                 "Own: Goal E2E needs permission",
-                "Bash echo hi"
+                "Bash · echo hi"
               ]
             ]
           },
