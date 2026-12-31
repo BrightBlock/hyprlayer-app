@@ -62,6 +62,8 @@ pub fn toggle(id: impl Into<SharedString>, on: bool, enabled: bool, cx: &App) ->
             .map(|el| {
                 if enabled {
                     el.cursor_pointer()
+                        .tab_index(0)
+                        .focus_visible(|s| s.opacity(0.85))
                 } else {
                     el.opacity(0.5)
                 }

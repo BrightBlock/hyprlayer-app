@@ -1,29 +1,35 @@
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
+use hyprlayer_models::{Harness, PermissionMode};
 use same_file::Handle;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::docs::frontmatter::{
-    FmPatch, FmValue, bom_len, extract_block, first_eol, patch_frontmatter,
+    FmPatch, FmValue, bom_len, extract_block, first_eol, loose_recover_mapping, patch_frontmatter,
 };
 use crate::docs::parts::match_eol;
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 use crate::hyprcli::AiPlatformStatus;
 
-const MAX_AGENT_BYTES: u64 = 1024 * 1024;
+pub const MAX_AGENT_BYTES: u64 = 1024 * 1024;
 
 const KEY_NAME: &str = "name";
 const KEY_DESCRIPTION: &str = "description";
 const KEY_TOOLS: &str = "tools";
+const KEY_DISALLOWED_TOOLS: &str = "disallowedTools";
 const KEY_MODEL: &str = "model";
 const KEY_COLOR: &str = "color";
 const KEY_MEMORY: &str = "memory";
 const KEY_SKILLS: &str = "skills";
 const KEY_CATEGORY: &str = "category";
+const KEY_EFFORT: &str = "effort";
+const KEY_PERMISSION_MODE: &str = "permissionMode";
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AgentFile {
     pub path: String,
     pub source: String,
@@ -32,13 +38,31 @@ pub struct AgentFile {
     pub name: String,
     pub description: String,
     pub tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tools_explicit: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disallowed_tools: Vec<String>,
     pub skills: Vec<String>,
     pub model: Option<String>,
     pub color: Option<String>,
     pub memory: Option<String>,
     pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_permission_mode"
+    )]
+    pub permission_mode: Option<PermissionMode>,
     pub prompt: String,
     pub updated_at: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parse_error: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub field_warnings: BTreeMap<String, String>,
     pub shipped_path: Option<String>,
     pub modified: bool,
 }
@@ -80,11 +104,131 @@ fn count_files(dir: &Path, ext: &str) -> u32 {
         .unwrap_or(0)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentStatus {
+    #[default]
+    Published,
+    Draft,
+}
+
+impl AgentStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Published => "published",
+            Self::Draft => "draft",
+        }
+    }
+
+    pub fn try_parse(s: &str) -> Option<Self> {
+        match s {
+            "published" => Some(Self::Published),
+            "draft" => Some(Self::Draft),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentRuleAction {
+    Allow,
+    #[default]
+    Ask,
+    Deny,
+}
+
+impl AgentRuleAction {
+    pub const ALL: [Self; 3] = [Self::Allow, Self::Ask, Self::Deny];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Ask => "ask",
+            Self::Deny => "deny",
+        }
+    }
+
+    pub fn try_parse(s: &str) -> Option<Self> {
+        match s {
+            "allow" => Some(Self::Allow),
+            "ask" => Some(Self::Ask),
+            "deny" => Some(Self::Deny),
+            _ => None,
+        }
+    }
+}
+
+// WHY: tolerant deserializers keep one unknown or legacy empty value from failing the entire settings.json load.
+fn deserialize_rule_action<'de, D>(
+    deserializer: D,
+) -> std::result::Result<AgentRuleAction, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    Ok(raw
+        .as_str()
+        .and_then(AgentRuleAction::try_parse)
+        .unwrap_or_default())
+}
+
+fn deserialize_opt_nonempty_string<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    Ok(raw
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string))
+}
+
+fn deserialize_opt_harness<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Harness>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    Ok(match raw.as_str() {
+        Some("claude") => Some(Harness::Claude),
+        Some("codex") => Some(Harness::Codex),
+        Some("opencode") => Some(Harness::Opencode),
+        Some("antigravity" | "agy") => Some(Harness::Antigravity),
+        _ => None,
+    })
+}
+
+fn deserialize_opt_status<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<AgentStatus>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    Ok(raw.as_str().and_then(AgentStatus::try_parse))
+}
+
+fn deserialize_opt_permission_mode<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<PermissionMode>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    Ok(raw.as_str().and_then(PermissionMode::try_parse))
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentRule {
     pub id: String,
-    pub action: String,
+    #[serde(default, deserialize_with = "deserialize_rule_action")]
+    pub action: AgentRuleAction,
     pub pattern: String,
 }
 
@@ -96,40 +240,255 @@ pub struct AgentCollaborator {
     pub role: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentOverlay {
-    pub effort: String,
-    pub harness: String,
-    pub folder: String,
-    pub status: String,
-    pub permission_mode: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_nonempty_string"
+    )]
+    pub effort: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_harness"
+    )]
+    pub harness: Option<Harness>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_nonempty_string"
+    )]
+    pub folder: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_status"
+    )]
+    pub status: Option<AgentStatus>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_permission_mode"
+    )]
+    pub permission_mode: Option<PermissionMode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<AgentRule>,
-    pub network: bool,
-    pub outside_worktree: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside_worktree: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub delegates: Vec<String>,
-    pub visibility: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_nonempty_string"
+    )]
+    pub visibility: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collaborators: Vec<AgentCollaborator>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restrict_skills: Option<bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub harness_models: BTreeMap<String, String>,
 }
 
-impl Default for AgentOverlay {
-    fn default() -> Self {
-        Self {
-            effort: "high".into(),
-            harness: "claude".into(),
-            folder: String::new(),
-            status: "published".into(),
-            permission_mode: "default".into(),
-            rules: Vec::new(),
-            network: true,
-            outside_worktree: false,
-            context: Vec::new(),
-            delegates: Vec::new(),
-            visibility: "private".into(),
-            collaborators: Vec::new(),
+impl AgentOverlay {
+    pub fn is_empty(&self) -> bool {
+        self.effort.is_none()
+            && self.harness.is_none()
+            && self.folder.is_none()
+            && self.status.is_none()
+            && self.permission_mode.is_none()
+            && self.rules.is_empty()
+            && self.network.is_none()
+            && self.outside_worktree.is_none()
+            && self.context.is_empty()
+            && self.delegates.is_empty()
+            && self.visibility.is_none()
+            && self.collaborators.is_empty()
+            && self.restrict_skills.is_none()
+            && self.harness_models.is_empty()
+    }
+
+    pub fn is_draft(&self) -> bool {
+        self.status == Some(AgentStatus::Draft)
+    }
+
+    pub fn strip_legacy_defaults(&mut self) {
+        self.strip_legacy_defaults_keeping(None);
+    }
+
+    pub fn strip_legacy_defaults_keeping(&mut self, stored: Option<&AgentOverlay>) {
+        if self.effort.as_deref() == Some("high")
+            && stored.and_then(|s| s.effort.as_deref()) != Some("high")
+        {
+            self.effort = None;
+        }
+        if self.harness == Some(Harness::Claude)
+            && stored.and_then(|s| s.harness) != Some(Harness::Claude)
+        {
+            self.harness = None;
+        }
+        if self.folder.as_deref().is_some_and(str::is_empty) {
+            self.folder = None;
+        }
+        if self.status == Some(AgentStatus::Published)
+            && stored.and_then(|s| s.status) != Some(AgentStatus::Published)
+        {
+            self.status = None;
+        }
+        if self.permission_mode == Some(PermissionMode::Default)
+            && stored.and_then(|s| s.permission_mode) != Some(PermissionMode::Default)
+        {
+            self.permission_mode = None;
+        }
+        if self.network == Some(true) && stored.and_then(|s| s.network) != Some(true) {
+            self.network = None;
+        }
+        if self.outside_worktree == Some(false)
+            && stored.and_then(|s| s.outside_worktree) != Some(false)
+        {
+            self.outside_worktree = None;
+        }
+        if self.visibility.as_deref() == Some("private")
+            && stored.and_then(|s| s.visibility.as_deref()) != Some("private")
+        {
+            self.visibility = None;
+        }
+        if let Some(prev) = stored {
+            if self.restrict_skills.is_none() {
+                self.restrict_skills = prev.restrict_skills;
+            }
+            if self.harness_models.is_empty() && !prev.harness_models.is_empty() {
+                self.harness_models = prev.harness_models.clone();
+            }
         }
     }
+
+    pub fn harness_model(&self, harness: Harness) -> Option<&str> {
+        self.harness_models
+            .get(harness.as_str())
+            .map(String::as_str)
+            .filter(|m| !m.is_empty())
+    }
+
+    pub fn set_harness_model(&mut self, harness: Harness, model: Option<String>) {
+        match model
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty())
+        {
+            Some(m) => {
+                self.harness_models.insert(harness.as_str().into(), m);
+            }
+            None => {
+                self.harness_models.remove(harness.as_str());
+            }
+        }
+    }
+}
+
+pub fn overlay_key(agent: &AgentFile, project_root: Option<&Path>) -> String {
+    if agent.source == "plugin"
+        && let Some(plugin) = agent.plugin.as_deref().filter(|p| !p.is_empty())
+    {
+        return format!("plugin:{plugin}/{}", agent.name);
+    }
+    if agent.source == "project"
+        && let Some(root) = project_root
+    {
+        let path = Path::new(&agent.path);
+        let rel = path
+            .strip_prefix(root)
+            .ok()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .or_else(|| {
+                path.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| format!(".claude/agents/{n}"))
+            });
+        if let Some(rel) = rel {
+            return format!("project:{}::{rel}", root.to_string_lossy());
+        }
+    }
+    agent.path.clone()
+}
+
+pub fn overlay_lookup_keys(agent: &AgentFile, project_root: Option<&Path>) -> Vec<String> {
+    let mut keys = Vec::new();
+    let mut push = |key: String| {
+        if !key.is_empty() && !keys.contains(&key) {
+            keys.push(key);
+        }
+    };
+    push(overlay_key(agent, project_root));
+    push(agent.path.clone());
+    if let Some(shipped) = &agent.shipped_path {
+        push(shipped.clone());
+    }
+    keys
+}
+
+pub fn resolve_overlay(
+    overlays: &HashMap<String, AgentOverlay>,
+    agent: &AgentFile,
+    project_root: Option<&Path>,
+) -> AgentOverlay {
+    overlay_lookup_keys(agent, project_root)
+        .into_iter()
+        .find_map(|key| overlays.get(&key).cloned())
+        .unwrap_or_default()
+}
+
+pub fn remove_overlay_keys(
+    overlays: &mut HashMap<String, AgentOverlay>,
+    agent: &AgentFile,
+    project_root: Option<&Path>,
+) {
+    for key in overlay_lookup_keys(agent, project_root) {
+        overlays.remove(&key);
+    }
+}
+
+pub fn canonical_claude_model(raw: &str) -> String {
+    match raw.trim() {
+        "sonnet-1m" => "sonnet[1m]".into(),
+        "sonnet-4-6" => "claude-sonnet-4-6".into(),
+        "sonnet-4-6-1m" => "claude-sonnet-4-6[1m]".into(),
+        "opus-4-8" => "claude-opus-4-8".into(),
+        "opus-4-8-1m" => "claude-opus-4-8[1m]".into(),
+        "opus-4-7" => "claude-opus-4-7".into(),
+        "opus-4-7-1m" => "claude-opus-4-7[1m]".into(),
+        "opus-4-6" => "claude-opus-4-6".into(),
+        "opus-4-6-1m" => "claude-opus-4-6[1m]".into(),
+        "opus-4-1" => "claude-opus-4-1".into(),
+        other => other.to_string(),
+    }
+}
+
+pub fn effective_effort(agent: &AgentFile, overlay: &AgentOverlay) -> Option<String> {
+    agent
+        .effort
+        .as_deref()
+        .or(overlay.effort.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+pub fn effective_permission_mode(
+    agent: &AgentFile,
+    overlay: &AgentOverlay,
+) -> Option<PermissionMode> {
+    let mode = agent.permission_mode.or(overlay.permission_mode)?;
+    if mode == PermissionMode::BypassPermissions && agent.source != "user" {
+        return None;
+    }
+    Some(mode)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -173,16 +532,193 @@ pub fn agents_dir_for(
         .map(|(dir, _)| dir)
 }
 
-pub fn parse_agent(path: &Path, source: &str, text: &str) -> AgentFile {
-    let parsed = crate::docs::frontmatter::parse(text);
-    let pick = |key: &str| {
-        parsed
-            .fm
-            .extra
-            .get(key)
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn yaml_get<'a>(map: &'a serde_yaml::Mapping, key: &str) -> Option<&'a serde_yaml::Value> {
+    map.get(serde_yaml::Value::String(key.into()))
+}
+
+fn format_yaml_value(value: &serde_yaml::Value) -> String {
+    let raw = match value {
+        serde_yaml::Value::Null => "null".into(),
+        serde_yaml::Value::Bool(b) => b.to_string(),
+        serde_yaml::Value::Number(n) => n.to_string(),
+        serde_yaml::Value::String(s) => s.trim().to_string(),
+        serde_yaml::Value::Sequence(seq) => {
+            let items: Vec<String> = seq.iter().map(format_yaml_value).collect();
+            format!("[{}]", items.join(", "))
+        }
+        serde_yaml::Value::Mapping(_) => "{...}".into(),
+        serde_yaml::Value::Tagged(t) => format_yaml_value(&t.value),
     };
+    let single = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if single.chars().count() > 64 {
+        let head: String = single.chars().take(61).collect();
+        format!("{head}...")
+    } else {
+        single
+    }
+}
+
+fn known_effort(value: &str) -> bool {
+    matches!(
+        value,
+        "low" | "medium" | "high" | "xhigh" | "max" | "ultracode"
+    )
+}
+
+fn yaml_text_field(
+    map: &serde_yaml::Mapping,
+    key: &str,
+    warnings: &mut BTreeMap<String, String>,
+) -> Option<String> {
+    match yaml_get(map, key) {
+        None | Some(serde_yaml::Value::Null) => None,
+        Some(serde_yaml::Value::String(s)) => Some(s.trim().to_string()).filter(|s| !s.is_empty()),
+        Some(other) => {
+            let shown = format_yaml_value(other);
+            warnings.insert(
+                key.into(),
+                format!(
+                    "File sets {key} to {shown}. Shown as not set and kept unless you change it."
+                ),
+            );
+            None
+        }
+    }
+}
+
+fn yaml_list_field(
+    map: &serde_yaml::Mapping,
+    key: &str,
+    warnings: &mut BTreeMap<String, String>,
+) -> (Vec<String>, bool) {
+    match yaml_get(map, key) {
+        None | Some(serde_yaml::Value::Null) => (Vec::new(), false),
+        Some(serde_yaml::Value::String(s)) => (split_scalar(s), true),
+        Some(serde_yaml::Value::Sequence(seq)) => {
+            let mut out = Vec::new();
+            let mut bad = Vec::new();
+            for item in seq {
+                match item {
+                    serde_yaml::Value::String(s) => out.extend(split_scalar(s)),
+                    other => bad.push(format_yaml_value(other)),
+                }
+            }
+            if !bad.is_empty() {
+                warnings.insert(
+                    key.into(),
+                    format!(
+                        "File has non-text {key} entry {}. Kept unless you change {key}.",
+                        bad.join(", ")
+                    ),
+                );
+            }
+            (out, true)
+        }
+        Some(other) => {
+            let shown = format_yaml_value(other);
+            warnings.insert(
+                key.into(),
+                format!(
+                    "File sets {key} to {shown}. Shown as not set and kept unless you change it."
+                ),
+            );
+            (Vec::new(), false)
+        }
+    }
+}
+
+fn yaml_effort_field(
+    map: &serde_yaml::Mapping,
+    warnings: &mut BTreeMap<String, String>,
+) -> Option<String> {
+    match yaml_get(map, KEY_EFFORT) {
+        None | Some(serde_yaml::Value::Null) => None,
+        Some(serde_yaml::Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else if known_effort(trimmed) {
+                Some(trimmed.to_string())
+            } else {
+                warnings.insert(
+                    KEY_EFFORT.into(),
+                    format!(
+                        "File sets effort to {trimmed}. Shown as not set and kept unless you pick one."
+                    ),
+                );
+                None
+            }
+        }
+        Some(serde_yaml::Value::Number(n)) => {
+            warnings.insert(
+                KEY_EFFORT.into(),
+                format!("File sets effort to {n}. Shown as not set and kept unless you pick one."),
+            );
+            None
+        }
+        Some(other) => {
+            let shown = format_yaml_value(other);
+            warnings.insert(
+                KEY_EFFORT.into(),
+                format!(
+                    "File sets effort to {shown}. Shown as not set and kept unless you pick one."
+                ),
+            );
+            None
+        }
+    }
+}
+
+fn yaml_permission_mode_field(
+    map: &serde_yaml::Mapping,
+    source: &str,
+    warnings: &mut BTreeMap<String, String>,
+) -> Option<PermissionMode> {
+    match yaml_get(map, KEY_PERMISSION_MODE) {
+        None | Some(serde_yaml::Value::Null) => None,
+        Some(serde_yaml::Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            match PermissionMode::try_parse(trimmed) {
+                Some(PermissionMode::BypassPermissions) if source != "user" => None,
+                Some(mode) => Some(mode),
+                None => {
+                    warnings.insert(
+                        KEY_PERMISSION_MODE.into(),
+                        format!(
+                            "File sets permissionMode to {trimmed}. Ignored and kept unless you pick one."
+                        ),
+                    );
+                    None
+                }
+            }
+        }
+        Some(other) => {
+            let shown = format_yaml_value(other);
+            warnings.insert(
+                KEY_PERMISSION_MODE.into(),
+                format!(
+                    "File sets permissionMode to {shown}. Ignored and kept unless you pick one."
+                ),
+            );
+            None
+        }
+    }
+}
+
+fn unclosed_frontmatter(text: &str) -> bool {
+    let rest = &text[bom_len(text)..];
+    rest.starts_with("---\n") || rest.starts_with("---\r\n") || rest == "---"
+}
+
+fn error_agent(path: &Path, source: &str, detail: String, text: Option<&str>) -> AgentFile {
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -191,36 +727,125 @@ pub fn parse_agent(path: &Path, source: &str, text: &str) -> AgentFile {
     AgentFile {
         path: path.to_string_lossy().into_owned(),
         source: source.to_string(),
-        plugin: None,
-        managed: false,
-        name: pick(KEY_NAME).unwrap_or(stem),
-        description: pick(KEY_DESCRIPTION).unwrap_or_default(),
-        tools: pick(KEY_TOOLS)
-            .as_deref()
-            .map(split_list)
-            .unwrap_or_default(),
-        skills: pick(KEY_SKILLS)
-            .as_deref()
-            .map(split_list)
-            .unwrap_or_default(),
-        model: pick(KEY_MODEL),
-        color: pick(KEY_COLOR),
-        memory: pick(KEY_MEMORY),
-        category: pick(KEY_CATEGORY),
-        prompt: text[parsed.body_offset..]
-            .trim_start_matches(['\r', '\n'])
-            .to_string(),
+        name: stem,
         updated_at: mtime_ms(path),
-        shipped_path: None,
-        modified: false,
+        fingerprint: text.map(|t| sha256_hex(t.as_bytes())),
+        parse_error: Some(detail),
+        ..AgentFile::default()
     }
 }
 
-fn split_list(raw: &str) -> Vec<String> {
-    if let Ok(items) = serde_json::from_str::<Vec<String>>(raw) {
-        return items.into_iter().flat_map(|s| split_scalar(&s)).collect();
+struct ParsedFrontmatter {
+    map: Option<serde_yaml::Mapping>,
+    body_offset: usize,
+    was_strict_yaml: bool,
+}
+
+fn parse_frontmatter_map(text: &str) -> std::result::Result<ParsedFrontmatter, String> {
+    match extract_block(text) {
+        Some((block, body_offset)) => match serde_yaml::from_str::<serde_yaml::Value>(block) {
+            Ok(serde_yaml::Value::Mapping(map)) => Ok(ParsedFrontmatter {
+                map: Some(map),
+                body_offset,
+                was_strict_yaml: true,
+            }),
+            Ok(serde_yaml::Value::Null) => Ok(ParsedFrontmatter {
+                map: None,
+                body_offset,
+                was_strict_yaml: true,
+            }),
+            Ok(_) => Err("Frontmatter must be a YAML mapping.".into()),
+            Err(e) => match loose_recover_mapping(block) {
+                Some(map) => Ok(ParsedFrontmatter {
+                    map: Some(map),
+                    body_offset,
+                    was_strict_yaml: false,
+                }),
+                None => {
+                    let msg = e.to_string();
+                    let clean = msg.trim_end_matches('.');
+                    Err(format!("Frontmatter could not be parsed as YAML: {clean}."))
+                }
+            },
+        },
+        None => {
+            if unclosed_frontmatter(text) {
+                return Err("Frontmatter is missing its closing ---.".into());
+            }
+            Ok(ParsedFrontmatter {
+                map: None,
+                body_offset: bom_len(text),
+                was_strict_yaml: false,
+            })
+        }
     }
-    split_scalar(raw)
+}
+
+fn yaml_text_missing(map: &serde_yaml::Mapping, key: &str) -> bool {
+    match yaml_get(map, key) {
+        None | Some(serde_yaml::Value::Null) => true,
+        Some(serde_yaml::Value::String(s)) => s.trim().is_empty(),
+        Some(_) => false,
+    }
+}
+
+pub fn parse_agent(path: &Path, source: &str, text: &str) -> AgentFile {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_string();
+    let fingerprint = Some(sha256_hex(text.as_bytes()));
+    let ParsedFrontmatter {
+        map, body_offset, ..
+    } = match parse_frontmatter_map(text) {
+        Ok(parsed) => parsed,
+        Err(detail) => return error_agent(path, source, detail, Some(text)),
+    };
+
+    let empty = serde_yaml::Mapping::new();
+    let map = map.as_ref().unwrap_or(&empty);
+    let mut field_warnings = BTreeMap::new();
+    let name = yaml_text_field(map, KEY_NAME, &mut field_warnings).unwrap_or(stem);
+    let description =
+        yaml_text_field(map, KEY_DESCRIPTION, &mut field_warnings).unwrap_or_default();
+    let (tools, tools_explicit) = yaml_list_field(map, KEY_TOOLS, &mut field_warnings);
+    let (disallowed_tools, _) = yaml_list_field(map, KEY_DISALLOWED_TOOLS, &mut field_warnings);
+    let (skills, _) = yaml_list_field(map, KEY_SKILLS, &mut field_warnings);
+    let model = yaml_text_field(map, KEY_MODEL, &mut field_warnings);
+    let color = yaml_text_field(map, KEY_COLOR, &mut field_warnings);
+    let memory = yaml_text_field(map, KEY_MEMORY, &mut field_warnings);
+    let category = yaml_text_field(map, KEY_CATEGORY, &mut field_warnings);
+    let effort = yaml_effort_field(map, &mut field_warnings);
+    let permission_mode = yaml_permission_mode_field(map, source, &mut field_warnings);
+
+    AgentFile {
+        path: path.to_string_lossy().into_owned(),
+        source: source.to_string(),
+        plugin: None,
+        managed: false,
+        name,
+        description,
+        tools,
+        tools_explicit,
+        disallowed_tools,
+        skills,
+        model,
+        color,
+        memory,
+        category,
+        effort,
+        permission_mode,
+        prompt: text[body_offset..]
+            .trim_start_matches(['\r', '\n'])
+            .to_string(),
+        updated_at: mtime_ms(path),
+        fingerprint,
+        parse_error: None,
+        field_warnings,
+        shipped_path: None,
+        modified: false,
+    }
 }
 
 fn split_scalar(raw: &str) -> Vec<String> {
@@ -275,19 +900,35 @@ fn collect_with_store_root(
         if path.extension().and_then(|e| e.to_str()) != Some("md") {
             continue;
         }
-        if entry
-            .metadata()
-            .map(|m| m.len() > MAX_AGENT_BYTES)
-            .unwrap_or(true)
-        {
-            continue;
-        }
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            let mut agent = parse_agent(&path, source, &text);
-            agent.plugin = plugin.map(|p| p.to_string());
-            agent.managed = store_root.is_some_and(|root| link_targets_store(&path, root));
-            out.push(agent);
-        }
+        let mut agent = match std::fs::metadata(&path) {
+            Ok(meta) if meta.len() > MAX_AGENT_BYTES => {
+                error_agent(&path, source, "File is larger than 1 MiB.".into(), None)
+            }
+            Ok(_) => match std::fs::read_to_string(&path) {
+                Ok(text) => parse_agent(&path, source, &text),
+                Err(e) => error_agent(
+                    &path,
+                    source,
+                    format!(
+                        "Couldn't read file: {}.",
+                        e.to_string().trim_end_matches('.')
+                    ),
+                    None,
+                ),
+            },
+            Err(e) => error_agent(
+                &path,
+                source,
+                format!(
+                    "Couldn't read file: {}.",
+                    e.to_string().trim_end_matches('.')
+                ),
+                None,
+            ),
+        };
+        agent.plugin = plugin.map(|p| p.to_string());
+        agent.managed = store_root.is_some_and(|root| link_targets_store(&path, root));
+        out.push(agent);
     }
 }
 
@@ -373,51 +1014,151 @@ pub fn list_agents(
 }
 
 pub fn render_agent(original: &str, agent: &AgentFile) -> Result<String> {
+    let parsed_fm =
+        parse_frontmatter_map(original).map_err(|detail| CoreError::AgentFileMalformed {
+            path: PathBuf::from(&agent.path),
+            detail,
+        })?;
     let current = parse_agent(Path::new(&agent.path), &agent.source, original);
-    let written = crate::docs::frontmatter::parse(original).fm.extra;
+    if let Some(detail) = current.parse_error {
+        return Err(CoreError::AgentFileMalformed {
+            path: PathBuf::from(&agent.path),
+            detail,
+        });
+    }
+    let empty_map = serde_yaml::Mapping::new();
+    let fm_map = parsed_fm.map.as_ref().unwrap_or(&empty_map);
+    let was_strict_yaml = parsed_fm.was_strict_yaml;
     let mut patch = FmPatch::default();
-    // Claude Code skips an agent file whose frontmatter lacks `name` or
-    // `description`, so a key parse_agent filled from the file stem is written.
     for (key, was, now) in [
         (KEY_NAME, &current.name, &agent.name),
         (KEY_DESCRIPTION, &current.description, &agent.description),
     ] {
-        let missing = written.get(key).is_none_or(|v| v.trim().is_empty());
-        if was != now || (missing && !now.is_empty()) {
+        if was.trim() != now.trim() {
             patch.set.push((key.into(), FmValue::Str(now.clone())));
         }
     }
-    for (key, was, now) in [
-        (KEY_TOOLS, &current.tools, &agent.tools),
-        (KEY_SKILLS, &current.skills, &agent.skills),
-    ] {
-        if was == now && !now.is_empty() {
-            continue;
-        }
-        if now.is_empty() {
-            patch.remove.push(key.into());
-        } else {
-            patch.set.push((key.into(), FmValue::Str(now.join(", "))));
+    let tools_unchanged = current.field_warnings.contains_key(KEY_TOOLS)
+        && agent.tools == current.tools
+        && agent.tools_explicit == current.tools_explicit;
+    let wants_explicit_tools = agent.tools_explicit || !agent.tools.is_empty();
+    if !tools_unchanged {
+        if wants_explicit_tools {
+            if agent.tools.is_empty() {
+                if !(current.tools_explicit && current.tools.is_empty()) {
+                    patch
+                        .set
+                        .push((KEY_TOOLS.into(), FmValue::List(Vec::new())));
+                }
+            } else if current.tools != agent.tools || !current.tools_explicit {
+                patch
+                    .set
+                    .push((KEY_TOOLS.into(), FmValue::Str(agent.tools.join(", "))));
+            }
+        } else if current.tools_explicit || !current.tools.is_empty() {
+            patch.remove.push(KEY_TOOLS.into());
         }
     }
+    let skills_unchanged =
+        current.field_warnings.contains_key(KEY_SKILLS) && agent.skills == current.skills;
+    if !skills_unchanged {
+        if agent.skills.is_empty() {
+            if !current.skills.is_empty() {
+                patch.remove.push(KEY_SKILLS.into());
+            }
+        } else if current.skills != agent.skills {
+            patch
+                .set
+                .push((KEY_SKILLS.into(), FmValue::Str(agent.skills.join(", "))));
+        }
+    }
+    let opt_trimmed = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let current_model = opt_trimmed(&current.model).map(|m| canonical_claude_model(&m));
+    let next_model = opt_trimmed(&agent.model).map(|m| canonical_claude_model(&m));
+    let current_color = opt_trimmed(&current.color);
+    let next_color = opt_trimmed(&agent.color);
+    let current_memory = opt_trimmed(&current.memory);
+    let next_memory = opt_trimmed(&agent.memory);
+    let current_category = opt_trimmed(&current.category);
+    let next_category = opt_trimmed(&agent.category);
+    let current_effort = opt_trimmed(&current.effort);
+    let next_effort = opt_trimmed(&agent.effort);
+    let effective_mode = agent
+        .permission_mode
+        .filter(|m| !(*m == PermissionMode::BypassPermissions && agent.source != "user"))
+        .map(|m| m.as_str().to_string());
+    let current_mode = current.permission_mode.map(|m| m.as_str().to_string());
     for (key, was, now) in [
-        (KEY_MODEL, &current.model, &agent.model),
-        (KEY_COLOR, &current.color, &agent.color),
-        (KEY_MEMORY, &current.memory, &agent.memory),
-        (KEY_CATEGORY, &current.category, &agent.category),
+        (KEY_MODEL, &current_model, &next_model),
+        (KEY_COLOR, &current_color, &next_color),
+        (KEY_MEMORY, &current_memory, &next_memory),
+        (KEY_CATEGORY, &current_category, &next_category),
+        (KEY_EFFORT, &current_effort, &next_effort),
+        (KEY_PERMISSION_MODE, &current_mode, &effective_mode),
     ] {
         match now {
-            Some(v) if !v.is_empty() => {
+            Some(v) => {
                 if was.as_deref() != Some(v.as_str()) {
                     patch.set.push((key.into(), FmValue::Str(v.clone())));
                 }
             }
-            _ => patch.remove.push(key.into()),
+            None => {
+                if was.is_some() {
+                    patch.remove.push(key.into());
+                }
+            }
         }
     }
 
-    let patched = patch_frontmatter(original, &patch)?;
-    if agent.prompt.replace("\r\n", "\n") == current.prompt.replace("\r\n", "\n") {
+    let prompt_changed = agent.prompt.replace("\r\n", "\n") != current.prompt.replace("\r\n", "\n");
+    let has_edit =
+        original.is_empty() || prompt_changed || !patch.set.is_empty() || !patch.remove.is_empty();
+    if has_edit {
+        // WHY: Claude Code skips agent files whose frontmatter lacks name or description, so saved edits fill missing ones in.
+        let mut synth = Vec::new();
+        for (key, now) in [
+            (KEY_NAME, &agent.name),
+            (KEY_DESCRIPTION, &agent.description),
+        ] {
+            if !now.trim().is_empty()
+                && !current.field_warnings.contains_key(key)
+                && yaml_text_missing(fm_map, key)
+                && !patch.set.iter().any(|(k, _)| k == key)
+            {
+                synth.push((key.into(), FmValue::Str(now.clone())));
+            }
+        }
+        if !synth.is_empty() {
+            patch.set.splice(0..0, synth);
+        }
+    }
+
+    let patched = if patch.set.is_empty() && patch.remove.is_empty() {
+        original.to_string()
+    } else {
+        let out = patch_frontmatter(original, &patch)?;
+        if was_strict_yaml
+            && let Some((new_block, _)) = extract_block(&out)
+            && let Err(e) = serde_yaml::from_str::<serde_yaml::Value>(new_block)
+        {
+            let clean = e.to_string();
+            return Err(CoreError::AgentFileMalformed {
+                path: PathBuf::from(&agent.path),
+                detail: format!(
+                    "Saving this change would break the file's YAML ({}). Edit the file on disk instead.",
+                    clean.trim_end_matches('.')
+                ),
+            });
+        }
+        out
+    };
+    if !prompt_changed {
         return Ok(patched);
     }
 
@@ -442,12 +1183,46 @@ pub fn render_agent(original: &str, agent: &AgentFile) -> Result<String> {
 pub fn save_agent(agent: &AgentFile, store_root: Option<&Path>) -> Result<AgentFile> {
     let path = PathBuf::from(&agent.path);
     reject_managed_link(&path, store_root)?;
-    let original = std::fs::read_to_string(&path).unwrap_or_default();
+    let (original, existed) = match std::fs::metadata(&path) {
+        Ok(meta) => {
+            if meta.len() > MAX_AGENT_BYTES {
+                return Err(CoreError::AgentFileTooLarge {
+                    path,
+                    max_bytes: MAX_AGENT_BYTES,
+                });
+            }
+            if meta.permissions().readonly() {
+                return Err(CoreError::AgentFileReadOnly { path });
+            }
+            let text = std::fs::read_to_string(&path)?;
+            if let Some(expected) = agent.fingerprint.as_deref()
+                && sha256_hex(text.as_bytes()) != expected
+            {
+                return Err(CoreError::AgentFileConflict { path });
+            }
+            (text, true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if agent.fingerprint.is_some() {
+                return Err(CoreError::AgentFileConflict { path });
+            }
+            (String::new(), false)
+        }
+        Err(e) => return Err(e.into()),
+    };
     let contents = render_agent(&original, agent)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+    if contents.len() as u64 > MAX_AGENT_BYTES {
+        return Err(CoreError::AgentFileTooLarge {
+            path,
+            max_bytes: MAX_AGENT_BYTES,
+        });
     }
-    std::fs::write(&path, contents.as_bytes())?;
+    if !existed || contents != original {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, contents.as_bytes())?;
+    }
     let mut saved = parse_agent(&path, &agent.source, &contents);
     saved.plugin = agent.plugin.clone();
     saved.shipped_path = agent.shipped_path.clone();
@@ -688,20 +1463,91 @@ pub fn agent_deny_rules(names: &[String]) -> Vec<String> {
 pub fn export_agent(agent: &AgentFile, overlay: &AgentOverlay, dir: &Path) -> Result<String> {
     std::fs::create_dir_all(dir)?;
     let target = dir.join(format!("{}.agent.json", file_stem_for(&agent.name)));
-    let body = serde_json::json!({
-        "name": agent.name,
-        "description": agent.description,
-        "tools": agent.tools,
-        "skills": agent.skills,
-        "model": agent.model,
-        "color": agent.color,
-        "category": agent.category,
-        "prompt": agent.prompt,
-        "hyprlayer": overlay,
-    });
+    let harness = overlay.harness.unwrap_or(Harness::Claude);
+    let model = match harness {
+        Harness::Claude => agent
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(canonical_claude_model),
+        other => overlay.harness_model(other).map(str::to_string),
+    };
+    let effort = effective_effort(agent, overlay);
+    let permission_mode = effective_permission_mode(agent, overlay)
+        .filter(|m| !(harness == Harness::Opencode && *m == PermissionMode::Auto));
+    let tools = (harness != Harness::Codex && (agent.tools_explicit || !agent.tools.is_empty()))
+        .then(|| agent.tools.clone());
+    let disallowed_tools = (harness != Harness::Codex && !agent.disallowed_tools.is_empty())
+        .then(|| agent.disallowed_tools.clone());
+    let skills =
+        (harness == Harness::Claude && !agent.skills.is_empty()).then(|| agent.skills.clone());
+    let memory = (harness == Harness::Claude)
+        .then(|| agent.memory.clone())
+        .flatten();
+    let exported_overlay = AgentOverlay {
+        effort: None,
+        harness: overlay.harness,
+        folder: overlay.folder.clone(),
+        status: overlay.status,
+        permission_mode: None,
+        rules: overlay.rules.clone(),
+        network: matches!(harness, Harness::Claude | Harness::Codex)
+            .then_some(overlay.network)
+            .flatten(),
+        outside_worktree: matches!(harness, Harness::Claude | Harness::Codex)
+            .then_some(overlay.outside_worktree)
+            .flatten(),
+        context: overlay.context.clone(),
+        delegates: if harness != Harness::Antigravity {
+            overlay.delegates.clone()
+        } else {
+            Vec::new()
+        },
+        visibility: overlay.visibility.clone(),
+        collaborators: overlay.collaborators.clone(),
+        restrict_skills: matches!(harness, Harness::Claude | Harness::Opencode)
+            .then_some(overlay.restrict_skills)
+            .flatten(),
+        harness_models: BTreeMap::new(),
+    };
+    let mut body = serde_json::Map::new();
+    body.insert("name".into(), serde_json::json!(agent.name));
+    body.insert("description".into(), serde_json::json!(agent.description));
+    if let Some(tools) = tools {
+        body.insert("tools".into(), serde_json::json!(tools));
+    }
+    if let Some(disallowed) = disallowed_tools {
+        body.insert("disallowedTools".into(), serde_json::json!(disallowed));
+    }
+    if let Some(skills) = skills {
+        body.insert("skills".into(), serde_json::json!(skills));
+    }
+    if let Some(model) = model {
+        body.insert("model".into(), serde_json::json!(model));
+    }
+    if let Some(effort) = effort {
+        body.insert("effort".into(), serde_json::json!(effort));
+    }
+    if let Some(mode) = permission_mode {
+        body.insert("permissionMode".into(), serde_json::json!(mode));
+    }
+    if let Some(memory) = memory {
+        body.insert("memory".into(), serde_json::json!(memory));
+    }
+    if let Some(color) = &agent.color {
+        body.insert("color".into(), serde_json::json!(color));
+    }
+    if let Some(category) = &agent.category {
+        body.insert("category".into(), serde_json::json!(category));
+    }
+    body.insert("prompt".into(), serde_json::json!(agent.prompt));
+    if !exported_overlay.is_empty() {
+        body.insert("hyprlayer".into(), serde_json::json!(exported_overlay));
+    }
     std::fs::write(
         &target,
-        serde_json::to_string_pretty(&body).unwrap_or_default(),
+        serde_json::to_string_pretty(&serde_json::Value::Object(body)).unwrap_or_default(),
     )?;
     Ok(target.to_string_lossy().into_owned())
 }

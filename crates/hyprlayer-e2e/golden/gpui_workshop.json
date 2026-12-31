@@ -390,6 +390,160 @@
       "guards": [
         {
           "evidence": {
+            "antigravityPainted": true,
+            "dirty": false,
+            "effort": "low",
+            "harness": null,
+            "network": null,
+            "outsideWorktree": null,
+            "permissionMode": null
+          },
+          "guard": "opening and closing writes neither settings.json nor the agent file, and shows true file values",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "dirty": false,
+            "effort": "max",
+            "network": false,
+            "outsideWorktree": null,
+            "permissionMode": "plan"
+          },
+          "guard": "non-default legacy overlay choices survive migration and show cleanly without marking dirty",
+          "ok": true
+        }
+      ],
+      "step": "updating from main migrates legacy defaults in memory without writing files or adding limits"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "dirty": false,
+            "effort": "low",
+            "permissionMode": null
+          },
+          "guard": "project agent file beats saved effort, ignores bypassPermissions, and disables picking bypass",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "legacyReadable": true,
+            "noNullOverlayFields": true,
+            "overlayVersion": 1,
+            "saved": true
+          },
+          "guard": "Save leaves untouched opus-4-8 alone, preserves comments/hooks/mcpServers/disallowedTools/Glob/Grep/CRLF, and writes legacy-readable settings",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "canonicalWritten": true,
+            "kept": true
+          },
+          "guard": "an unknown full model id is kept verbatim across Save, and picking Opus 4.8 writes claude-opus-4-8",
+          "ok": true
+        }
+      ],
+      "step": "project and plugin bypass is ignored, and Save preserves unknown keys, comments, CRLF and models"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "badFieldKept": true,
+            "badFieldReplaced": true,
+            "badListOk": true,
+            "colonOk": true,
+            "effortWarnPainted": true,
+            "permWarnPainted": true,
+            "refusals": [
+              [
+                "unclosed",
+                true,
+                true
+              ],
+              [
+                "non_mapping",
+                true,
+                true
+              ],
+              [
+                "huge",
+                true,
+                true
+              ],
+              [
+                "readonly",
+                true,
+                true
+              ]
+            ],
+            "unclosedError": true
+          },
+          "guard": "loose colon files and single bad fields stay editable and preserved, while unrecoverable files lock untouched",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "conflictFailed": true,
+            "externalKept": true,
+            "roFailed": true,
+            "roUntouched": true
+          },
+          "guard": "read-only Save and external-edit Save both fail with an error toast and leave the file untouched",
+          "ok": true
+        }
+      ],
+      "step": "loose colon descriptions and bad field values stay editable while unrecoverable files lock safely"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "readOnlyTools": [
+              "Read"
+            ],
+            "reopenedExplicit": true,
+            "savedEmpty": true
+          },
+          "guard": "Read-only preset sets only Read, and turning off all tools saves tools: [] without becoming all tools",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "bothSaved": true,
+            "choiceSurvivedRestart": true,
+            "defaultCleared": true,
+            "draftSurvived": true,
+            "duplicateOverlayKept": true,
+            "exportCodex": true,
+            "oldAppRoundtripKeptChoice": true,
+            "pluginUpdateKept": true,
+            "preservedAcrossSwitch": true,
+            "systemMoveMinimal": true
+          },
+          "guard": "harness switch, export, duplicate, plugin update, system move, default delete, concurrent draft, old-app write and restart persistence all hold",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "cleanRestored": true,
+            "deletedMessage": "The agent file was saved, but settings could not be saved. The file has changed on disk since, so it was left untouched.",
+            "deletedStayedGone": true,
+            "externalKept": true,
+            "externalMessage": "The agent file was saved, but settings could not be saved. The file has changed on disk since, so it was left untouched."
+          },
+          "guard": "failed settings rollback restores untouched files, leaves external edits intact, never recreates deleted files, and explains plainly",
+          "ok": true
+        }
+      ],
+      "step": "read-only preset, empty tools list, harness switching, export, duplicate, delete and concurrent saves work"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "kept": true,
             "notice": true,
             "page": "workshop"
