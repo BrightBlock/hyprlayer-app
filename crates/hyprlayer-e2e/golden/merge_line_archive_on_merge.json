@@ -5,6 +5,35 @@
       "guards": [
         {
           "evidence": {
+            "freshKept": true,
+            "offmergeKept": true
+          },
+          "guard": "attaching an already-merged PR and a merge from before enabling both stay active",
+          "ok": true
+        }
+      ],
+      "step": "attaching an already-merged PR to a fresh workstream leaves it active, and a merge while the setting was off stays"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answeredMidScript": true,
+            "archivedAfterAnswer": true,
+            "deferredMidScript": true,
+            "entered": true,
+            "sentMidScript": true
+          },
+          "guard": "the archive defers when a message lands during the archive script, answers it, and archives once idle",
+          "ok": true
+        }
+      ],
+      "step": "a message sent while the archive script runs defers the archive and is answered"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "archived": true,
             "recordKept": true
           },
@@ -31,16 +60,19 @@
       "guards": [
         {
           "evidence": {
+            "fastrestartArchivedAfterRestart": true,
+            "fastrestartEntered": true,
+            "fastrestartStayedBeforeRestart": true,
             "newoffArchivedAfterRestart": true,
             "oldoffKept": true,
             "rebusyArchivedAfterRestart": true,
             "rebusyStayedBeforeRestart": true
           },
-          "guard": "rebusy archives after restart from persisted pending state, newoff archives as merged while off, and oldoff merged before enabling stays active",
+          "guard": "rebusy, fastrestart, and newoff archive after restart while oldoff merged before enabling stays active",
           "ok": true
         }
       ],
-      "step": "pending busy archive and merges while the server is off survive a restart"
+      "step": "pending busy archive, restart right after merge is seen, and merges while the server is off survive a restart"
     }
   ]
 }

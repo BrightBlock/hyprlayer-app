@@ -3173,21 +3173,82 @@ async fn merge_line_shutdown() {
 async fn merge_line_archive_on_merge() {
     let mut sandbox = Sandbox::new();
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
-    let gh = stage(&mut sandbox, &[("README.md", "# demo\n")]);
+    let archive_script = if cfg!(windows) {
+        r#"[scripts]
+archive = 'if (Test-Path -LiteralPath "$env:HOME/hold-archive") { New-Item -ItemType File -Force -Path "$env:HOME/archive-entered" | Out-Null; while (-not (Test-Path -LiteralPath "$env:HOME/release-archive")) { Start-Sleep -Milliseconds 100 } }'
+"#
+    } else {
+        r#"[scripts]
+archive = 'if [ -f "$HOME/hold-archive" ]; then : > "$HOME/archive-entered"; while [ ! -f "$HOME/release-archive" ]; do sleep 0.1; done; fi'
+"#
+    };
+    let gh = stage(
+        &mut sandbox,
+        &[
+            ("README.md", "# demo\n"),
+            (".hyprlayer/settings.toml", archive_script),
+        ],
+    );
     let mut j = Journey::new("merge_line_archive_on_merge", &sandbox);
     gh.push(&sandbox, "oldoff", "main", &[("oldoff", "work\n")]);
+    gh.push(&sandbox, "offmerge", "main", &[("offmerge", "work\n")]);
     gh.push(&sandbox, "qmerge", "main", &[("qmerge", "work\n")]);
     gh.push(&sandbox, "waiter", "main", &[("waiter", "work\n")]);
     gh.push(&sandbox, "rebusy", "main", &[("rebusy", "work\n")]);
+    gh.push(&sandbox, "midscript", "main", &[("midscript", "work\n")]);
+    gh.push(
+        &sandbox,
+        "freshmerged",
+        "main",
+        &[("freshmerged", "work\n")],
+    );
+    gh.push(
+        &sandbox,
+        "fastrestart",
+        "main",
+        &[("fastrestart", "work\n")],
+    );
     open_pr(&gh.state, "oldoff", ready(20));
+    open_pr(&gh.state, "offmerge", ready(27));
     open_pr(&gh.state, "qmerge", ready(21));
     open_pr(&gh.state, "waiter", ready(22));
     open_pr(&gh.state, "rebusy", ready(23));
+    open_pr(&gh.state, "midscript", ready(25));
+    open_pr(&gh.state, "fastrestart", ready(28));
+    open_pr(
+        &gh.state,
+        "freshmerged",
+        FakePr {
+            state: "MERGED",
+            merged_at: Some("2099-01-01T00:00:00Z"),
+            ..ready(26)
+        },
+    );
 
     let server = Server::start(&sandbox).await;
     let c = server.client();
     let project = onboard_and_import(&mut j, &c, &sandbox, &gh.repo).await;
     let oldoff = workstream(&mut j, &c, &project, "oldoff").await;
+    let offmerge = workstream(&mut j, &c, &project, "offmerge").await;
+    c.set_foreground(true).await.expect("focus before toggle");
+    c.fetch_workstream_remote(offmerge.clone())
+        .await
+        .expect("poll offmerge open while setting off");
+    let _ = eventually(IO, || {
+        std::fs::read_to_string(gh.state.join("calls.log"))
+            .unwrap_or_default()
+            .contains("branch=offmerge")
+    })
+    .await;
+    open_pr(
+        &gh.state,
+        "offmerge",
+        FakePr {
+            state: "MERGED",
+            merged_at: Some("2020-01-01T00:00:00Z"),
+            ..ready(27)
+        },
+    );
     c.set_foreground(false)
         .await
         .expect("unfocus before toggle");
@@ -3204,6 +3265,9 @@ async fn merge_line_archive_on_merge() {
     let qmerge = workstream(&mut j, &c, &project, "qmerge").await;
     let waiter = workstream(&mut j, &c, &project, "waiter").await;
     let rebusy = workstream(&mut j, &c, &project, "rebusy").await;
+    let midscript = workstream(&mut j, &c, &project, "midscript").await;
+    let freshmerged = workstream(&mut j, &c, &project, "freshmerged").await;
+    let fastrestart = workstream(&mut j, &c, &project, "fastrestart").await;
 
     async fn is_archived(client: &RpcClient, id: &str) -> bool {
         client
@@ -3223,6 +3287,117 @@ async fn merge_line_archive_on_merge() {
         }
         false
     }
+
+    j.step("attaching an already-merged PR to a fresh workstream leaves it active, and a merge while the setting was off stays");
+    c.attach_workstream_pr(freshmerged.clone(), 26)
+        .await
+        .expect("attach freshmerged PR");
+    c.set_foreground(true).await.expect("focus for offmerge");
+    c.fetch_workstream_remote(offmerge.clone())
+        .await
+        .expect("kick offmerge pr");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let fresh_kept = !is_archived(&c, &freshmerged).await;
+    let offmerge_kept = !is_archived(&c, &offmerge).await;
+    c.set_foreground(false)
+        .await
+        .expect("unfocus after offmerge");
+    j.guard(
+        "attaching an already-merged PR and a merge from before enabling both stay active",
+        fresh_kept && offmerge_kept,
+        json!({ "freshKept": fresh_kept, "offmergeKept": offmerge_kept }),
+    );
+
+    j.step("a message sent while the archive script runs defers the archive and is answered");
+    goal_stub::control(&sandbox, "idle-turn", "");
+    let (mid_session, _, _, mut mid_events) = c
+        .start_stage_session_stream(
+            midscript.clone(),
+            Stage::General,
+            "first turn".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start midscript session");
+    c.launch_and_converse(mid_session.id.clone())
+        .await
+        .expect("launch midscript session");
+    let _ = tokio::time::timeout(IO, async {
+        while let Some(event) = mid_events.recv().await {
+            if matches!(event, SessionEvent::TurnDone { .. }) {
+                return;
+            }
+        }
+    })
+    .await;
+    std::fs::write(sandbox.home.join("hold-archive"), "").expect("hold archive script");
+    open_pr(
+        &gh.state,
+        "midscript",
+        FakePr {
+            state: "MERGED",
+            merged_at: Some("2099-01-01T00:00:00Z"),
+            ..ready(25)
+        },
+    );
+    c.set_foreground(true)
+        .await
+        .expect("focus for midscript poll");
+    c.fetch_workstream_remote(midscript.clone())
+        .await
+        .expect("kick midscript pr");
+    let entered = eventually(IO, || sandbox.home.join("archive-entered").exists()).await;
+    goal_stub::control(&sandbox, "hold", "");
+    let sent_mid_script = c
+        .send_user_message(
+            mid_session.id.clone(),
+            "sent during archive script".into(),
+            vec![],
+            None,
+            None,
+            None,
+        )
+        .await
+        .is_ok();
+    std::fs::remove_file(sandbox.home.join("hold-archive")).expect("unhold future scripts");
+    std::fs::write(sandbox.home.join("release-archive"), "").expect("release archive script");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let deferred_mid_script = !is_archived(&c, &midscript).await;
+    goal_stub::control(&sandbox, "release", "");
+    let mut answered_mid_script = false;
+    let _ = tokio::time::timeout(Duration::from_secs(8), async {
+        while let Some(event) = mid_events.recv().await {
+            if matches!(event, SessionEvent::TurnDone { .. }) {
+                answered_mid_script = true;
+                return;
+            }
+        }
+    })
+    .await;
+    let _ = std::fs::remove_file(sandbox.root.join("goal-control").join("hold"));
+    let _ = std::fs::remove_file(sandbox.root.join("goal-control").join("release"));
+    let _ = std::fs::remove_file(sandbox.home.join("archive-entered"));
+    let _ = std::fs::remove_file(sandbox.home.join("release-archive"));
+    let archived_after_answer = wait_archived(&c, &midscript).await;
+    drop(mid_events);
+    c.set_foreground(false)
+        .await
+        .expect("unfocus after midscript");
+    j.guard(
+        "the archive defers when a message lands during the archive script, answers it, and archives once idle",
+        entered && sent_mid_script && deferred_mid_script && answered_mid_script && archived_after_answer,
+        json!({
+            "entered": entered,
+            "sentMidScript": sent_mid_script,
+            "deferredMidScript": deferred_mid_script,
+            "answeredMidScript": answered_mid_script,
+            "archivedAfterAnswer": archived_after_answer,
+        }),
+    );
 
     j.step("merge queue archives the merged workstream and keeps its merged record");
     join(&mut j, &c, &qmerge, MergePlace::Back).await;
@@ -3274,9 +3449,10 @@ async fn merge_line_archive_on_merge() {
             ..ready(22)
         },
     );
-    c.attach_workstream_pr(waiter.clone(), 22)
+    c.set_foreground(true).await.expect("focus for waiter");
+    c.fetch_workstream_remote(waiter.clone())
         .await
-        .expect("attach waiter merged PR");
+        .expect("kick waiter merged PR");
     tokio::time::sleep(Duration::from_secs(2)).await;
     let stayed_while_busy = !is_archived(&c, &waiter).await;
     goal_stub::control(&sandbox, "release", "");
@@ -3289,13 +3465,14 @@ async fn merge_line_archive_on_merge() {
     })
     .await;
     let archived_when_idle = wait_archived(&c, &waiter).await;
+    c.set_foreground(false).await.expect("unfocus after waiter");
     j.guard(
         "waiter stays active while mid-turn and archives once idle",
         stayed_while_busy && archived_when_idle,
         json!({ "stayedWhileBusy": stayed_while_busy, "archivedWhenIdle": archived_when_idle }),
     );
 
-    j.step("pending busy archive and merges while the server is off survive a restart");
+    j.step("pending busy archive, restart right after merge is seen, and merges while the server is off survive a restart");
     let _ = std::fs::remove_file(sandbox.root.join("goal-control").join("release"));
     let (rebusy_session, _, _, mut rebusy_events) = c
         .start_stage_session_stream(
@@ -3330,14 +3507,41 @@ async fn merge_line_archive_on_merge() {
             ..ready(23)
         },
     );
-    c.attach_workstream_pr(rebusy.clone(), 23)
+    std::fs::write(sandbox.home.join("hold-archive"), "").expect("hold fastrestart script");
+    open_pr(
+        &gh.state,
+        "fastrestart",
+        FakePr {
+            state: "MERGED",
+            merged_at: Some("2099-01-01T00:00:00Z"),
+            ..ready(28)
+        },
+    );
+    c.set_foreground(true)
         .await
-        .expect("attach rebusy merged PR");
-    tokio::time::sleep(Duration::from_secs(2)).await;
+        .expect("focus for rebusy & fastrestart");
+    c.fetch_workstream_remote(rebusy.clone())
+        .await
+        .expect("kick rebusy merged PR");
+    c.fetch_workstream_remote(fastrestart.clone())
+        .await
+        .expect("kick fastrestart merged PR");
+    let fastrestart_entered =
+        eventually(IO, || sandbox.home.join("archive-entered").exists()).await;
     let rebusy_stayed_before_restart = !is_archived(&c, &rebusy).await;
+    let fastrestart_stayed_before_restart = !is_archived(&c, &fastrestart).await;
     drop(waiter_events);
     drop(rebusy_events);
+    let release_after_stop = sandbox.home.join("release-archive");
+    let releaser = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let _ = std::fs::write(&release_after_stop, "");
+    });
     server.shutdown(&c).await;
+    let _ = releaser.await;
+    let _ = std::fs::remove_file(sandbox.home.join("hold-archive"));
+    let _ = std::fs::remove_file(sandbox.home.join("archive-entered"));
+    let _ = std::fs::remove_file(sandbox.home.join("release-archive"));
 
     open_pr(
         &gh.state,
@@ -3362,18 +3566,25 @@ async fn merge_line_archive_on_merge() {
     let c = server.client();
     c.set_foreground(true).await.expect("focus after restart");
     let rebusy_archived_after_restart = wait_archived(&c, &rebusy).await;
+    let fastrestart_archived_after_restart = wait_archived(&c, &fastrestart).await;
     let newoff_archived_after_restart = wait_archived(&c, &newoff).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     let oldoff_kept = !is_archived(&c, &oldoff).await;
     j.guard(
-        "rebusy archives after restart from persisted pending state, newoff archives as merged while off, and oldoff merged before enabling stays active",
-        rebusy_stayed_before_restart
+        "rebusy, fastrestart, and newoff archive after restart while oldoff merged before enabling stays active",
+        fastrestart_entered
+            && rebusy_stayed_before_restart
+            && fastrestart_stayed_before_restart
             && rebusy_archived_after_restart
+            && fastrestart_archived_after_restart
             && newoff_archived_after_restart
             && oldoff_kept,
         json!({
+            "fastrestartEntered": fastrestart_entered,
             "rebusyStayedBeforeRestart": rebusy_stayed_before_restart,
+            "fastrestartStayedBeforeRestart": fastrestart_stayed_before_restart,
             "rebusyArchivedAfterRestart": rebusy_archived_after_restart,
+            "fastrestartArchivedAfterRestart": fastrestart_archived_after_restart,
             "newoffArchivedAfterRestart": newoff_archived_after_restart,
             "oldoffKept": oldoff_kept,
         }),

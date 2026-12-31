@@ -15,6 +15,8 @@ pub struct PendingMergeArchive {
     pub pr_ref: String,
     pub number: u32,
     pub head_ref_oid: String,
+    #[serde(default)]
+    pub failures: u32,
 }
 
 pub struct NewWorkstream {
@@ -586,23 +588,59 @@ impl Db {
         head: Option<&str>,
         tip: Option<&str>,
     ) -> Result<bool> {
+        self.record_pr_observation_with_pending(id, observed, pr_ref, head, tip, None)
+    }
+
+    pub fn record_pr_observation_with_pending(
+        &self,
+        id: &str,
+        observed: Option<ObservedPr>,
+        pr_ref: &str,
+        head: Option<&str>,
+        tip: Option<&str>,
+        pending_archive: Option<&PendingMergeArchive>,
+    ) -> Result<bool> {
+        let pending_raw = pending_archive
+            .filter(|_| observed.is_some_and(|o| o.state == PrState::Merged))
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| crate::error::CoreError::OutputParse {
+                program: "archive_on_merge_pending".into(),
+                detail: e.to_string(),
+            })?;
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
-            let (number, state, seen, same_marks): (
+            let (number, state, seen, same_marks, had_pending): (
                 Option<u32>,
                 Option<String>,
                 Option<String>,
                 bool,
+                bool,
             ) = tx.query_row(
                 "SELECT observed_pr_number, observed_pr_state, observed_ref,
-                    observed_pr_head IS ?2 AND observed_pr_tip IS ?3
+                    observed_pr_head IS ?2 AND observed_pr_tip IS ?3,
+                    archive_on_merge_pending IS NOT NULL
                  FROM workstreams WHERE id = ?1",
                 params![id, head, tip],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )?;
             let moved = seen.as_deref().is_some_and(|s| s != pr_ref);
             let changed = moved || observed_pr(number, state) != observed;
-            if !changed && seen.is_some() && same_marks {
+            let clear_pending = moved || observed.is_some_and(|now| now.state == PrState::Open);
+            if !changed
+                && seen.is_some()
+                && same_marks
+                && pending_raw.is_none()
+                && !(clear_pending && had_pending)
+            {
                 return Ok(false);
             }
             if moved && observed.is_none_or(|now| now.state != PrState::Merged) {
@@ -613,14 +651,22 @@ impl Db {
             }
             tx.execute(
                 "UPDATE workstreams SET observed_pr_number = ?2, observed_pr_state = ?3,
-                    observed_ref = ?4, observed_pr_head = ?5, observed_pr_tip = ?6 WHERE id = ?1",
+                    observed_ref = ?4, observed_pr_head = ?5, observed_pr_tip = ?6,
+                    archive_on_merge_pending = CASE
+                        WHEN ?7 IS NOT NULL THEN ?7
+                        WHEN ?8 = 1 THEN NULL
+                        ELSE archive_on_merge_pending
+                    END
+                 WHERE id = ?1",
                 params![
                     id,
                     observed.map(|o| o.number),
                     observed.map(|o| o.state.as_str()),
                     pr_ref,
                     head,
-                    tip
+                    tip,
+                    pending_raw,
+                    i32::from(clear_pending),
                 ],
             )?;
             tx.commit()?;

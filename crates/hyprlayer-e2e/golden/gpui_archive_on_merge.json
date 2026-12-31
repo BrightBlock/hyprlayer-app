@@ -61,15 +61,16 @@
       "guards": [
         {
           "evidence": {
-            "listed": true,
-            "noRetryLoop": true,
+            "archived": 1,
+            "retriedAndArchived": true,
+            "stayedDuringBackoff": true,
             "tried": true
           },
-          "guard": "the failing archive runs once, does not loop, and leaves the workstream active",
+          "guard": "the failing archive fails once, backs off, and archives on retry once fixed",
           "ok": true
         }
       ],
-      "step": "a failing archive tries once and does not loop on subsequent polls"
+      "step": "a failing archive backs off and succeeds on its retry once the failure clears"
     },
     {
       "guards": [

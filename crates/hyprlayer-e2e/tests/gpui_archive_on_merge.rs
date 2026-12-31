@@ -39,26 +39,9 @@ fn listed(dump: &Value, id: &str) -> bool {
         .is_some_and(|l| l.iter().any(|r| r["key"].as_str() == Some(id)))
 }
 
-/// Publishes `number` in `state` under its number and the branch, then (re-)attaches it so every
-/// client re-reads.
-#[expect(clippy::too_many_arguments)] // the scenario's handles, each needed for one publish
-fn publish(
-    j: &mut Journey,
-    io: &Io,
-    client: &RpcClient,
-    gh: &Path,
-    ws: &str,
-    branch: &str,
-    number: u32,
-    state: &'static str,
-) {
-    publish_with_head(j, io, client, gh, ws, branch, number, state, None);
-}
-
 // WHY: the scenario's handles are each needed for one publish
 #[expect(clippy::too_many_arguments)]
 fn publish_with_head(
-    j: &mut Journey,
     io: &Io,
     client: &RpcClient,
     gh: &Path,
@@ -67,23 +50,19 @@ fn publish_with_head(
     number: u32,
     state: &'static str,
     head_oid: Option<String>,
+    merged_at: Option<&'static str>,
 ) {
     let pr = FakePr {
         merge_state: "CLEAN",
         head_oid,
+        merged_at,
         ..FakePr::new(number, state)
     };
     set_pr(gh, &number.to_string(), &pr);
     set_pr(gh, branch, &pr);
-    io.handle()
-        .block_on(j.call(
-            client,
-            Request::AttachWorkstreamPr {
-                id: ws.to_string(),
-                pr_number: number,
-            },
-        ))
-        .expect("attach_workstream_pr");
+    let _ = io
+        .handle()
+        .block_on(client.fetch_workstream_remote(ws.to_string()));
 }
 
 fn draft_text(d: &Value) -> String {
@@ -132,17 +111,32 @@ fn gpui_archive_on_merge() {
         &project,
         "Merged before",
     ));
-    let (pre_ws, pre_branch) = (text(&pre, "/item/id"), text(&pre, "/item/branch"));
+    let (pre_ws, pre_branch, pre_wt) = (
+        text(&pre, "/item/id"),
+        text(&pre, "/item/branch"),
+        PathBuf::from(text(&pre, "/item/worktreePath")),
+    );
+    let pre_oid = sandbox.git(&pre_wt, &["rev-parse", "HEAD"]);
     j.alias(&pre_ws, "$PRE");
     let shown = io
         .handle()
         .block_on(create_workstream(&mut j, &client, &project, "Merge me"));
-    let (ws, branch) = (text(&shown, "/item/id"), text(&shown, "/item/branch"));
+    let (ws, branch, shown_wt) = (
+        text(&shown, "/item/id"),
+        text(&shown, "/item/branch"),
+        PathBuf::from(text(&shown, "/item/worktreePath")),
+    );
+    let shown_oid = sandbox.git(&shown_wt, &["rev-parse", "HEAD"]);
     j.alias(&ws, "$WS");
     let other = io
         .handle()
         .block_on(create_workstream(&mut j, &client, &project, "Not shown"));
-    let (other_ws, other_branch) = (text(&other, "/item/id"), text(&other, "/item/branch"));
+    let (other_ws, other_branch, other_wt) = (
+        text(&other, "/item/id"),
+        text(&other, "/item/branch"),
+        PathBuf::from(text(&other, "/item/worktreePath")),
+    );
+    let other_oid = sandbox.git(&other_wt, &["rev-parse", "HEAD"]);
     j.alias(&other_ws, "$OTHER");
     let dirty = io.handle().block_on(create_workstream(
         &mut j,
@@ -155,6 +149,7 @@ fn gpui_archive_on_merge() {
         text(&dirty, "/item/branch"),
         PathBuf::from(text(&dirty, "/item/worktreePath")),
     );
+    let dirty_oid = sandbox.git(&dirty_wt, &["rev-parse", "HEAD"]);
     j.alias(&dirty_ws, "$DIRTY");
     std::fs::write(dirty_wt.join("wip.txt"), "uncommitted\n").expect("write uncommitted file");
     let ahead = io
@@ -179,11 +174,26 @@ fn gpui_archive_on_merge() {
         &project,
         "Failing archive",
     ));
-    let (failing_ws, failing_branch) = (text(&failing, "/item/id"), text(&failing, "/item/branch"));
+    let (failing_ws, failing_branch, failing_wt) = (
+        text(&failing, "/item/id"),
+        text(&failing, "/item/branch"),
+        PathBuf::from(text(&failing, "/item/worktreePath")),
+    );
+    let failing_oid = sandbox.git(&failing_wt, &["rev-parse", "HEAD"]);
     j.alias(&failing_ws, "$FAILING");
 
     j.step("turning Archive on merge on does not sweep a workstream already merged");
-    publish(&mut j, &io, &client, &gh, &pre_ws, &pre_branch, 6, "MERGED");
+    publish_with_head(
+        &io,
+        &client,
+        &gh,
+        &pre_ws,
+        &pre_branch,
+        6,
+        "MERGED",
+        Some(pre_oid),
+        Some("2020-01-01T00:00:00Z"),
+    );
     let mut shell = Shell::open(&io, &sandbox);
     shell.resize(1400.0, 860.0);
     let project_row = format!("projects:{project}");
@@ -220,7 +230,17 @@ fn gpui_archive_on_merge() {
     );
 
     j.step("an open PR on the shown workstream leaves it alone");
-    publish(&mut j, &io, &client, &gh, &ws, &branch, 7, "OPEN");
+    publish_with_head(
+        &io,
+        &client,
+        &gh,
+        &ws,
+        &branch,
+        7,
+        "OPEN",
+        Some(shown_oid.clone()),
+        None,
+    );
     let (read, d) = shell.wait(SETTLE, |d| {
         d["shell"]["changes"]["pr"]["number"] == 7 && d["shell"]["changes"]["pr"]["state"] == "open"
     });
@@ -236,8 +256,7 @@ fn gpui_archive_on_merge() {
     j.step(
         "a merged PR on a workstream not shown archives it while leaving the open workstream alone",
     );
-    publish(
-        &mut j,
+    publish_with_head(
         &io,
         &client,
         &gh,
@@ -245,6 +264,8 @@ fn gpui_archive_on_merge() {
         &other_branch,
         8,
         "MERGED",
+        Some(other_oid),
+        Some("2099-01-01T00:00:00Z"),
     );
     let (other_gone, d_other) = shell.wait(SETTLE, |d| !listed(d, &other_ws));
     let draft_kept_on_other_archive = draft_text(&d_other) == "keep this draft";
@@ -264,8 +285,7 @@ fn gpui_archive_on_merge() {
     );
 
     j.step("uncommitted changes or commits not in the merged PR prevent auto-archive");
-    publish(
-        &mut j,
+    publish_with_head(
         &io,
         &client,
         &gh,
@@ -273,9 +293,10 @@ fn gpui_archive_on_merge() {
         &dirty_branch,
         9,
         "MERGED",
+        Some(dirty_oid),
+        Some("2099-01-01T00:00:00Z"),
     );
     publish_with_head(
-        &mut j,
         &io,
         &client,
         &gh,
@@ -284,6 +305,7 @@ fn gpui_archive_on_merge() {
         10,
         "MERGED",
         Some(ahead_merged_oid),
+        Some("2099-01-01T00:00:00Z"),
     );
     let (_, d_kept) = shell.wait(Duration::from_secs(4), |_| false);
     j.guard(
@@ -298,12 +320,11 @@ fn gpui_archive_on_merge() {
         }),
     );
 
-    j.step("a failing archive tries once and does not loop on subsequent polls");
+    j.step("a failing archive backs off and succeeds on its retry once the failure clears");
     let runs_before_fail = runs(&sandbox.home);
     let fail = sandbox.home.join("archive-fail");
     std::fs::write(&fail, "").expect("fail the archive script");
-    publish(
-        &mut j,
+    publish_with_head(
         &io,
         &client,
         &gh,
@@ -311,21 +332,43 @@ fn gpui_archive_on_merge() {
         &failing_branch,
         12,
         "MERGED",
+        Some(failing_oid),
+        Some("2099-01-01T00:00:00Z"),
     );
     let (tried, _) = shell.wait(SETTLE, |_| runs(&sandbox.home) > runs_before_fail);
     let failed_runs = runs(&sandbox.home);
-    let (_, d_fail) = shell.wait(Duration::from_secs(5), |_| false);
-    let no_retry_loop = runs(&sandbox.home) == failed_runs && failed_runs == runs_before_fail + 1;
+    let stayed_during_backoff =
+        failed_runs == runs_before_fail + 1 && archived(&io, &client, &failing_ws) == 0;
     std::fs::remove_file(&fail).expect("let the archive script pass");
+    let (retried_and_archived, d_retried) = shell.wait(SETTLE, |d| !listed(d, &failing_ws));
     j.guard(
-        "the failing archive runs once, does not loop, and leaves the workstream active",
-        tried && no_retry_loop && listed(&d_fail, &failing_ws) && archived(&io, &client, &failing_ws) == 0,
-        json!({ "tried": tried, "noRetryLoop": no_retry_loop, "listed": listed(&d_fail, &failing_ws) }),
+        "the failing archive fails once, backs off, and archives on retry once fixed",
+        tried
+            && stayed_during_backoff
+            && retried_and_archived
+            && !listed(&d_retried, &failing_ws)
+            && archived(&io, &client, &failing_ws) == 1,
+        json!({
+            "tried": tried,
+            "stayedDuringBackoff": stayed_during_backoff,
+            "retriedAndArchived": retried_and_archived,
+            "archived": archived(&io, &client, &failing_ws),
+        }),
     );
 
     j.step("when the shown workstream merges, it archives, the window moves to the board, and restoring keeps its draft");
     let runs_before_shown = runs(&sandbox.home);
-    publish(&mut j, &io, &client, &gh, &ws, &branch, 7, "MERGED");
+    publish_with_head(
+        &io,
+        &client,
+        &gh,
+        &ws,
+        &branch,
+        7,
+        "MERGED",
+        Some(shown_oid),
+        Some("2099-01-01T00:00:00Z"),
+    );
     let (gone, d) = shell.wait(SETTLE, |d| !listed(d, &ws) && page(d) != "workstream");
     let restored = io
         .handle()

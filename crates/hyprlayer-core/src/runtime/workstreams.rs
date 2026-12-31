@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
-use hyprlayer_models::{ChildWorkstream, DocStateChange, RuntimeEvent};
+use hyprlayer_models::{ChildWorkstream, DocStateChange, RuntimeEvent, Session};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::Harness;
@@ -951,6 +951,7 @@ impl WorkstreamService<'_> {
         let item_for_write = item.clone();
         let head_ref = head_ref.to_string();
         let status_for_write = status.clone();
+        let git_settings = self.runtime.settings.get().await.git;
         let outcome = blocking(move || {
             let worktree = PathBuf::from(&item_for_write.worktree_path);
             if !worktree_on_branch(&worktree, &head_ref) {
@@ -972,18 +973,38 @@ impl WorkstreamService<'_> {
             ) else {
                 return Ok(None);
             };
+            let was_merged = item_for_write.observed_pr
+                == Some(ObservedPr {
+                    number: status_for_write.number,
+                    state: PrState::Merged,
+                })
+                && item_for_write.observed_ref.as_deref() == Some(pr_ref.as_str());
+            let pending = (status_for_write.state == PrState::Merged
+                && !was_merged
+                && super::archive_on_merge::eligible_static(&item_for_write)
+                && git_settings.archive_on_merge
+                && status_for_write
+                    .merged_at
+                    .is_none_or(|m| git_settings.archive_on_merge_since.is_none_or(|s| m >= s)))
+            .then(|| crate::store::PendingMergeArchive {
+                pr_ref: pr_ref.clone(),
+                number: status_for_write.number,
+                head_ref_oid: status_for_write.head_ref_oid.clone(),
+                failures: 0,
+            });
             let recorded = if own_pr && worktree_on_branch(&worktree, &head_ref) {
                 let observed = ObservedPr {
                     number: status_for_write.number,
                     state: status_for_write.state,
                 };
                 let tip = crate::gitops::local_tip(&worktree, &pr_ref);
-                db.record_pr_observation(
+                db.record_pr_observation_with_pending(
                     &item_for_write.id,
                     Some(observed),
                     &pr_ref,
                     Some(&status_for_write.head_ref_oid),
                     tip.as_deref(),
+                    pending.as_ref(),
                 )
                 .unwrap_or_else(|e| {
                     tracing::warn!("recording {}'s merged PR failed: {e}", item_for_write.id);
@@ -992,12 +1013,12 @@ impl WorkstreamService<'_> {
             } else {
                 false
             };
-            Ok(Some((pr_ref, changed, recorded)))
+            Ok(Some((pr_ref, changed, recorded, pending.is_some())))
         })
         .await
         .ok()
         .flatten();
-        let Some((pr_ref, changed, recorded)) = outcome else {
+        let Some((_pr_ref, changed, recorded, queued_archive)) = outcome else {
             self.runtime.watchers.pr_kick.kick(&item.id);
             return;
         };
@@ -1018,21 +1039,9 @@ impl WorkstreamService<'_> {
                 observed_pr_changed: recorded,
             });
         }
-        let was_merged = item.observed_pr
-            == Some(ObservedPr {
-                number: status.number,
-                state: PrState::Merged,
-            })
-            && item.observed_ref.as_deref() == Some(pr_ref.as_str());
-        super::archive_on_merge::queue_observed_merge(
-            self.runtime,
-            &item,
-            &pr_ref,
-            &status,
-            was_merged,
-            true,
-        )
-        .await;
+        if queued_archive {
+            self.runtime.watchers.archive_wake.notify_one();
+        }
     }
 
     pub async fn pr_status(&self, req: WorkstreamPrStatusRequest) -> Result<WorkstreamPrStatus> {
@@ -1348,12 +1357,6 @@ impl WorkstreamService<'_> {
                     return Err(pr_not_found(pr_number, Some(e)));
                 }
             };
-        let was_merged = item.observed_pr
-            == Some(ObservedPr {
-                number: status.number,
-                state: PrState::Merged,
-            })
-            && item.observed_ref.as_deref() == Some(pr_ref.as_str());
         self.set_pr(id, Some(pr_number)).await?;
         self.runtime
             .merge_lines()
@@ -1372,17 +1375,6 @@ impl WorkstreamService<'_> {
             workstream_id: id.to_string(),
             observed_pr_changed: true,
         });
-        let mut updated = item;
-        updated.pr_number = Some(pr_number);
-        super::archive_on_merge::queue_observed_merge(
-            self.runtime,
-            &updated,
-            &pr_ref,
-            &status,
-            was_merged,
-            false,
-        )
-        .await;
         Ok(Some(status))
     }
 
@@ -1451,7 +1443,68 @@ impl WorkstreamService<'_> {
         )
         .await?;
         if let Some(pr_ref) = pr_ref {
-            self.lookup_and_store(&item, &pr_ref, false).await;
+            let lookup = self.lookup_and_store(&item, &pr_ref, false).await;
+            if let PrLookup::Found { pr } = lookup
+                && pr.state == PrState::Merged
+            {
+                let was_merged = item.observed_pr
+                    == Some(ObservedPr {
+                        number: pr.number,
+                        state: PrState::Merged,
+                    })
+                    && item.observed_ref.as_deref() == Some(pr_ref.as_str());
+                let pending = super::archive_on_merge::pending_for_observed_merge(
+                    self.runtime,
+                    &item,
+                    &pr_ref,
+                    &pr,
+                    was_merged,
+                    true,
+                )
+                .await;
+                if has_own_pr(&item) {
+                    let db = self.runtime.db.clone();
+                    let wid = item.id.clone();
+                    let reference = pr_ref.clone();
+                    let head = pr.head_ref_oid.clone();
+                    let tip = crate::gitops::local_tip(pr_dir(&item), &pr_ref);
+                    let observed = ObservedPr {
+                        number: pr.number,
+                        state: pr.state,
+                    };
+                    let pending_write = pending.clone();
+                    let recorded = blocking(move || {
+                        db.record_pr_observation_with_pending(
+                            &wid,
+                            Some(observed),
+                            &reference,
+                            Some(&head),
+                            tip.as_deref(),
+                            pending_write.as_ref(),
+                        )
+                    })
+                    .await
+                    .unwrap_or(false);
+                    doc_status::settle_workstream(
+                        self.runtime.db.clone(),
+                        &self.runtime.config,
+                        &item.id,
+                        &item.project_path,
+                        pr.number,
+                        pr.state,
+                    )
+                    .await;
+                    if recorded {
+                        let _ = self.runtime.events.send(RuntimeEvent::PrStatusChanged {
+                            workstream_id: item.id.clone(),
+                            observed_pr_changed: true,
+                        });
+                    }
+                    if pending.is_some() {
+                        self.runtime.watchers.archive_wake.notify_one();
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -2182,10 +2235,39 @@ impl WorkstreamService<'_> {
         by: StartedBy,
     ) -> Result<Workstream> {
         let what = format!("archive workstream {}", req.id);
-        let archived = logged(&what, self.archive_inner(req, by)).await?;
+        let archived = logged(&what, async {
+            self.archive_inner(req, by, None)
+                .await
+                .map_err(ArchiveInnerError::into_core)
+        })
+        .await?;
         self.runtime.merge_lines().pr_changed(&archived, None).await;
         self.announce_list_change(&archived.project_path);
         Ok(archived)
+    }
+
+    pub(crate) async fn archive_auto(
+        &self,
+        id: &str,
+        pending: &crate::store::PendingMergeArchive,
+        stop: std::sync::Arc<tokio::sync::Notify>,
+    ) -> super::archive_on_merge::AutoArchiveOutcome {
+        use super::archive_on_merge::AutoArchiveOutcome;
+        let req = ArchiveWorkstreamRequest {
+            id: id.to_string(),
+            skip_scripts: false,
+        };
+        let auto = AutoArchive { pending, stop };
+        match self.archive_inner(req, StartedBy::Other, Some(auto)).await {
+            Ok(archived) => {
+                self.runtime.merge_lines().pr_changed(&archived, None).await;
+                self.announce_list_change(&archived.project_path);
+                AutoArchiveOutcome::Archived
+            }
+            Err(ArchiveInnerError::Auto(outcome)) => outcome,
+            Err(ArchiveInnerError::Core(CoreError::RuntimeStopped)) => AutoArchiveOutcome::Stopped,
+            Err(ArchiveInnerError::Core(e)) => AutoArchiveOutcome::Failed(e.to_string()),
+        }
     }
 
     /// The workstream's own lock, held while an agent starts so an archive cannot stop agents
@@ -2224,7 +2306,9 @@ impl WorkstreamService<'_> {
         &self,
         req: ArchiveWorkstreamRequest,
         by: StartedBy,
-    ) -> Result<Workstream> {
+        auto: Option<AutoArchive<'_>>,
+    ) -> std::result::Result<Workstream, ArchiveInnerError> {
+        use super::archive_on_merge::{self, AutoArchiveOutcome};
         ensure_running(self.runtime)?;
         let ArchiveWorkstreamRequest { id, skip_scripts } = req;
         let peek = self.find(&id).await?;
@@ -2237,10 +2321,13 @@ impl WorkstreamService<'_> {
         if item.status == WorkstreamStatus::Archived {
             return Ok(item);
         }
+        if auto.is_some() && !archive_on_merge::eligible_static(&item) {
+            return Err(ArchiveInnerError::Auto(AutoArchiveOutcome::Ineligible));
+        }
         let archiving = Archiving::announce(&self.runtime.events, &item);
 
         if !item.app_owns_worktree() {
-            let (_, pr) = self.stop_for_archive(&item).await;
+            let (_, pr) = self.stop_for_archive(&item, None).await;
             let db = self.runtime.db.clone();
             let aid = id.clone();
             let found = pr.map(|s| (s.number, s.state));
@@ -2251,14 +2338,64 @@ impl WorkstreamService<'_> {
             .await?;
             self.drop_lead_sandbox_dirs(&id).await;
             archiving.done();
-            return self.find(&id).await;
+            return Ok(self.find(&id).await?);
         }
 
-        if !skip_scripts
-            && self.run_lifecycle(&item, ScriptKind::Archive, by).await? == Some(RunPhase::Failed)
-        {
-            return Err(CoreError::ArchiveScriptFailed);
+        if !skip_scripts {
+            let phase = match &auto {
+                Some(check) => tokio::select! {
+                    res = self.run_lifecycle(&item, ScriptKind::Archive, by) => res?,
+                    _ = check.stop.notified() => {
+                        return Err(ArchiveInnerError::Auto(AutoArchiveOutcome::Stopped));
+                    }
+                },
+                None => self.run_lifecycle(&item, ScriptKind::Archive, by).await?,
+            };
+            if phase == Some(RunPhase::Failed) {
+                return Err(CoreError::ArchiveScriptFailed.into());
+            }
         }
+
+        let locked_sessions = match &auto {
+            Some(check) => {
+                if !self.runtime.settings.get().await.git.archive_on_merge {
+                    return Err(ArchiveInnerError::Auto(AutoArchiveOutcome::Ineligible));
+                }
+                let db = self.runtime.db.clone();
+                let sid = id.clone();
+                let mut sessions = blocking(move || db.list_sessions(&sid)).await?;
+                sessions.sort_by(|a, b| a.id.cmp(&b.id));
+                if sessions.iter().any(|s| s.lead) {
+                    return Err(ArchiveInnerError::Auto(AutoArchiveOutcome::Ineligible));
+                }
+                // WHY: session sends take op_lock before workstream_locks; try_lock_owned defers instead of inverting lock order.
+                let mut op_guards = Vec::with_capacity(sessions.len());
+                for session in &sessions {
+                    let lock = self.runtime.sessions().op_lock(&session.id).await;
+                    match lock.try_lock_owned() {
+                        Ok(guard) => op_guards.push(guard),
+                        Err(_) => {
+                            return Err(ArchiveInnerError::Auto(AutoArchiveOutcome::Deferred));
+                        }
+                    }
+                }
+                if archive_on_merge::workstream_busy_for_sessions(self.runtime, &id, &sessions)
+                    .await
+                {
+                    return Err(ArchiveInnerError::Auto(AutoArchiveOutcome::Deferred));
+                }
+                if archive_on_merge::check_checkout_local(&item, check.pending).await
+                    != crate::gitops::CheckoutSafety::Safe
+                {
+                    return Err(ArchiveInnerError::Auto(AutoArchiveOutcome::Ineligible));
+                }
+                if self.runtime.coordinator.is_stopped() {
+                    return Err(ArchiveInnerError::Auto(AutoArchiveOutcome::Stopped));
+                }
+                Some((sessions, op_guards))
+            }
+            None => None,
+        };
 
         let git = self.runtime.binaries.require(BinaryKind::Git).await?;
         let project_path = Path::new(&item.project_path);
@@ -2269,7 +2406,7 @@ impl WorkstreamService<'_> {
             worktree::prepare_archive_destination(&archive_path)?;
         }
 
-        let (pr_ref, pr) = self.stop_for_archive(&item).await;
+        let (pr_ref, pr) = self.stop_for_archive(&item, locked_sessions).await;
         let rolled_back = |cause: CoreError, pruned: bool| CoreError::ArchiveRolledBack {
             title: item.title.clone(),
             cause: cause.to_string(),
@@ -2358,7 +2495,7 @@ impl WorkstreamService<'_> {
                     self.relink_thoughts(&item.project_path, worktree_path)
                         .await;
                 }
-                return Err(rolled_back(e, pruned));
+                return Err(rolled_back(e, pruned).into());
             }
         };
         drop(watch);
@@ -2396,13 +2533,13 @@ impl WorkstreamService<'_> {
                     "archive of {id} not recorded, and its worktree stays at {}: {back}",
                     archive_path.display()
                 );
-                return Err(e);
+                return Err(e.into());
             }
             if unmapped {
                 self.relink_thoughts(&item.project_path, worktree_path)
                     .await;
             }
-            return Err(rolled_back(e, pruned));
+            return Err(rolled_back(e, pruned).into());
         }
 
         if moved && let Err(e) = worktree::ensure_archive_excluded(project_path) {
@@ -2445,22 +2582,30 @@ impl WorkstreamService<'_> {
             );
         }
         archiving.done();
-        self.find(&id).await
+        Ok(self.find(&id).await?)
     }
 
-    async fn stop_for_archive(&self, item: &Workstream) -> (Option<String>, Option<pr::PrStatus>) {
+    async fn stop_for_archive(
+        &self,
+        item: &Workstream,
+        locked_sessions: Option<(Vec<Session>, Vec<tokio::sync::OwnedMutexGuard<()>>)>,
+    ) -> (Option<String>, Option<pr::PrStatus>) {
         let id = &item.id;
-        let sessions = {
-            let db = self.runtime.db.clone();
-            let sid = id.clone();
-            blocking(move || db.list_sessions(&sid))
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!(
-                        "archive of {id} cannot see its sessions, so none are stopped: {e}"
-                    );
-                    Vec::new()
-                })
+        let (sessions, op_guards) = match locked_sessions {
+            Some((sessions, guards)) => (sessions, Some(guards)),
+            None => {
+                let db = self.runtime.db.clone();
+                let sid = id.clone();
+                let sessions = blocking(move || db.list_sessions(&sid))
+                    .await
+                    .unwrap_or_else(|e| {
+                        tracing::warn!(
+                            "archive of {id} cannot see its sessions, so none are stopped: {e}"
+                        );
+                        Vec::new()
+                    });
+                (sessions, None)
+            }
         };
         self.runtime.goals().stop_for_workstream(id).await;
         for session in &sessions {
@@ -2473,6 +2618,7 @@ impl WorkstreamService<'_> {
                 .sent_docs
                 .forget_session(&session.id);
         }
+        drop(op_guards);
         let mut killed = self.runtime.terminals.remove_for_workstream(id).await;
         for agent in self.runtime.pty_agents.list(Some(id)) {
             self.runtime.pty_agents.release(&agent.terminal_id);
@@ -3369,6 +3515,31 @@ fn changed_files(worktree: &Path) -> Vec<String> {
         Err(e) => {
             tracing::warn!("{}: its changes are unreadable: {e}", worktree.display());
             Vec::new()
+        }
+    }
+}
+
+struct AutoArchive<'a> {
+    pending: &'a crate::store::PendingMergeArchive,
+    stop: Arc<tokio::sync::Notify>,
+}
+
+enum ArchiveInnerError {
+    Core(CoreError),
+    Auto(super::archive_on_merge::AutoArchiveOutcome),
+}
+
+impl From<CoreError> for ArchiveInnerError {
+    fn from(err: CoreError) -> Self {
+        Self::Core(err)
+    }
+}
+
+impl ArchiveInnerError {
+    fn into_core(self) -> CoreError {
+        match self {
+            Self::Core(e) => e,
+            Self::Auto(_) => CoreError::RuntimeStopped,
         }
     }
 }

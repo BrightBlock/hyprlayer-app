@@ -13,7 +13,7 @@ use crate::gitops;
 use crate::index::watcher::WatchHandle;
 use crate::pr::{self, PrLookup, PrLookupFailure, PrState, PrStatus, Quota};
 use crate::process::binaries::{BinaryKind, BinaryResolver};
-use crate::store::{Db, ObservedPr, Workstream, now_ms};
+use crate::store::{Db, ObservedPr, PendingMergeArchive, Workstream, now_ms};
 use hyprlayer_models::RuntimeEvent;
 
 use super::HyprlayerRuntime;
@@ -331,10 +331,14 @@ pub fn spawn(ctx: PrWatcherContext) -> TrackedTask {
         let mut archiver = MergeArchiver::default();
         if let Some(rt) = ctx.runtime.upgrade() {
             archiver.sync_setting(&rt, &state.tracked).await;
-            archiver.drain_pending(&rt).await;
+            archiver.schedule_pending(&rt).await;
         }
         loop {
             if !ctx.focused.load(Ordering::Relaxed) {
+                let wait = archiver
+                    .next_wake()
+                    .map(|at| at.saturating_duration_since(Instant::now()))
+                    .map_or(SLOW, |d| d.min(SLOW));
                 tokio::select! {
                     _ = ctx.focus_changed.notified() => {}
                     _ = ctx.kick.notify.notified() => {}
@@ -342,28 +346,50 @@ pub fn spawn(ctx: PrWatcherContext) -> TrackedTask {
                         archiver.note_wake();
                         if let Some(rt) = ctx.runtime.upgrade() {
                             archiver.sync_setting(&rt, &state.tracked).await;
-                            archiver.drain_pending(&rt).await;
+                            archiver.schedule_pending(&rt).await;
+                        }
+                    }
+                    Some(done) = archiver.recv_done() => {
+                        if let Some(rt) = ctx.runtime.upgrade() {
+                            archiver.on_task_done(&rt, done).await;
+                            archiver.schedule_pending(&rt).await;
                         }
                     }
                     ev = events.recv(), if events_open => {
                         handle_event(ev, &ctx, &state.tracked, &mut archiver, &mut events_open).await;
                     }
-                    _ = tokio::time::sleep(SLOW) => {}
+                    _ = tokio::time::sleep(wait) => {
+                        if archiver.has_pending()
+                            && let Some(rt) = ctx.runtime.upgrade()
+                        {
+                            archiver.schedule_pending(&rt).await;
+                        }
+                    }
                     _ = stop.notified() => return,
                 }
                 continue;
             }
 
             let delay = tick(&ctx, &mut state, &mut archiver).await;
+            let wait = archiver
+                .next_wake()
+                .map(|at| at.saturating_duration_since(Instant::now()))
+                .map_or(delay, |d| d.min(delay));
             tokio::select! {
-                _ = tokio::time::sleep(delay) => {}
+                _ = tokio::time::sleep(wait) => {}
                 _ = ctx.focus_changed.notified() => {}
                 _ = ctx.kick.notify.notified() => {}
                 _ = ctx.archive_wake.notified() => {
                     archiver.note_wake();
                     if let Some(rt) = ctx.runtime.upgrade() {
                         archiver.sync_setting(&rt, &state.tracked).await;
-                        archiver.drain_pending(&rt).await;
+                        archiver.schedule_pending(&rt).await;
+                    }
+                }
+                Some(done) = archiver.recv_done() => {
+                    if let Some(rt) = ctx.runtime.upgrade() {
+                        archiver.on_task_done(&rt, done).await;
+                        archiver.schedule_pending(&rt).await;
                     }
                 }
                 ev = events.recv(), if events_open => {
@@ -398,7 +424,7 @@ async fn handle_event(
             if archiver.has_pending()
                 && let Some(rt) = ctx.runtime.upgrade()
             {
-                archiver.drain_pending(&rt).await;
+                archiver.schedule_pending(&rt).await;
             }
         }
         Err(RecvError::Closed) => *events_open = false,
@@ -671,8 +697,6 @@ async fn tick(
         });
         let head = own.map(|s| s.head_ref_oid.clone());
         let tip = own.and(settled.as_ref()).and_then(|s| s.tip_then.clone());
-        let recorded = record_observed(ctx.db.clone(), &id, observed, &pr_ref, head, tip).await;
-        let due = polled_at + cadence(&status, active.contains(&id));
         let merged_status = status
             .as_ref()
             .filter(|s| s.state == PrState::Merged)
@@ -685,7 +709,34 @@ async fn tick(
                 })
                 && item.observed_ref.as_deref() == Some(pr_ref.as_str())
         });
-        let pr_ref_for_archive = pr_ref.clone();
+        let pending_archive = match &merged_status {
+            Some(s) => match ctx.runtime.upgrade() {
+                Some(rt) => {
+                    archiver
+                        .pending_for_poll(&rt, &item, &pr_ref, s, was_merged)
+                        .await
+                }
+                None => None,
+            },
+            None => {
+                archiver.note_not_merged(&id);
+                None
+            }
+        };
+        let recorded = record_observed(
+            ctx.db.clone(),
+            &id,
+            observed,
+            &pr_ref,
+            head,
+            tip,
+            pending_archive.clone(),
+        )
+        .await;
+        if pending_archive.is_some() {
+            archiver.note_wake();
+        }
+        let due = polled_at + cadence(&status, active.contains(&id));
         st.tracked.insert(
             id.clone(),
             Tracked {
@@ -702,20 +753,10 @@ async fn tick(
                 observed_pr_changed: recorded,
             });
         }
-        match merged_status {
-            Some(s) => {
-                if let Some(rt) = ctx.runtime.upgrade() {
-                    archiver
-                        .on_poll_merged(&rt, &item, &pr_ref_for_archive, &s, was_merged)
-                        .await;
-                }
-            }
-            None => archiver.note_not_merged(&id),
-        }
     }
 
     if let Some(rt) = ctx.runtime.upgrade() {
-        archiver.drain_pending(&rt).await;
+        archiver.schedule_pending(&rt).await;
     }
 
     let sweep_due = st
@@ -786,10 +827,18 @@ async fn record_observed(
     pr_ref: &str,
     head: Option<String>,
     tip: Option<String>,
+    pending_archive: Option<PendingMergeArchive>,
 ) -> bool {
     let (wid, reference) = (id.to_string(), pr_ref.to_string());
     let written = tokio::task::spawn_blocking(move || {
-        db.record_pr_observation(&wid, observed, &reference, head.as_deref(), tip.as_deref())
+        db.record_pr_observation_with_pending(
+            &wid,
+            observed,
+            &reference,
+            head.as_deref(),
+            tip.as_deref(),
+            pending_archive.as_ref(),
+        )
     })
     .await;
     match written {

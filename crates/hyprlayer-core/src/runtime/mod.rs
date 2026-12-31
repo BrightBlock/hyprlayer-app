@@ -146,6 +146,7 @@ pub struct HyprlayerRuntime {
     session_actors: Arc<SessionActors>,
     goal_runners: Arc<goals::GoalRunners>,
     merge_runners: Arc<merge_line::runner::MergeRunners>,
+    pub(crate) archive_runners: Arc<archive_on_merge::ArchiveRunners>,
     attribution: Arc<DocAttribution>,
     session_titler: Arc<sessions::titles::SessionTitler>,
     lead_summaries: Arc<sessions::lead_summary::LeadSummaries>,
@@ -420,6 +421,7 @@ impl HyprlayerRuntime {
                 session_actors,
                 goal_runners: Arc::default(),
                 merge_runners: Arc::default(),
+                archive_runners: Arc::default(),
                 attribution,
                 session_titler: Arc::default(),
                 lead_summaries: Arc::default(),
@@ -863,6 +865,7 @@ impl HyprlayerRuntime {
                 let mut tasks = std::mem::take(&mut *self.tasks.lock().await);
                 tasks.extend(self.goal_runners.take_all());
                 tasks.extend(self.merge_runners.take_all());
+                tasks.extend(self.archive_runners.take_all());
                 let (forced, forced_notices) = tokio::join!(
                     shutdown::stop_tasks(tasks, deadline),
                     self.land_stops(start + shutdown::STOP_LANDS, deadline),

@@ -413,51 +413,58 @@ pub(crate) fn has_work_past(
     }
 }
 
-pub(crate) fn worktree_clean_and_merged(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CheckoutSafety {
+    Safe,
+    MissingPrHead,
+    Unsafe,
+}
+
+pub(crate) fn check_checkout_merged(
     dir: &Path,
     expected_branch: Option<&str>,
-    base_branch: &str,
     head_oid: &str,
-) -> bool {
+) -> CheckoutSafety {
     let Ok(repo) = open_repo(dir) else {
-        return false;
+        return CheckoutSafety::Unsafe;
     };
+    if repo.state() != git2::RepositoryState::Clean {
+        return CheckoutSafety::Unsafe;
+    }
     let Ok(changes) = read_changes(&repo, git2::StatusShow::IndexAndWorkdir) else {
-        return false;
+        return CheckoutSafety::Unsafe;
     };
     if !changes.is_empty() {
-        return false;
+        return CheckoutSafety::Unsafe;
     }
     let Ok(head_ref) = repo.head() else {
-        return false;
+        return CheckoutSafety::Unsafe;
     };
+    if !head_ref.is_branch() {
+        return CheckoutSafety::Unsafe;
+    }
     if let Some(expected) = expected_branch
-        && (!head_ref.is_branch() || head_ref.shorthand() != Some(expected))
+        && head_ref.shorthand() != Some(expected)
     {
-        return false;
+        return CheckoutSafety::Unsafe;
     }
     let Some(local_head) = head_ref.target() else {
-        return false;
+        return CheckoutSafety::Unsafe;
     };
-    let contained_in = |target: git2::Oid| {
-        local_head == target
-            || repo
-                .graph_descendant_of(target, local_head)
-                .unwrap_or(false)
+    let Ok(pr_head) = git2::Oid::from_str(head_oid) else {
+        return CheckoutSafety::Unsafe;
     };
-    match git2::Oid::from_str(head_oid)
-        .ok()
-        .filter(|h| has_object(&repo, *h))
+    if !has_object(&repo, pr_head) {
+        return CheckoutSafety::MissingPrHead;
+    }
+    if local_head == pr_head
+        || repo
+            .graph_descendant_of(pr_head, local_head)
+            .unwrap_or(false)
     {
-        Some(pr_head) => contained_in(pr_head),
-        None => [
-            format!("refs/remotes/{base_branch}"),
-            format!("refs/remotes/origin/{base_branch}"),
-            format!("refs/heads/{base_branch}"),
-        ]
-        .iter()
-        .find_map(|name| repo.refname_to_id(name).ok())
-        .is_some_and(contained_in),
+        CheckoutSafety::Safe
+    } else {
+        CheckoutSafety::Unsafe
     }
 }
 
