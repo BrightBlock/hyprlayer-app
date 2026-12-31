@@ -1314,7 +1314,34 @@ fn gpui_agent_tab() {
     shell.wait(SETTLE, |d| notified(d).len() > from);
     shell.wait(Duration::from_secs(2), |_| false);
     let next_asked = notified_since(&shell.dump(), from);
+    let titled = "Never opened CLI: Goal E2E needs permission";
+    shell.nav(|n, _, cx| n.go(Route::Home, cx));
+    shell.set_active(false);
+    shell.click_notification(titled);
+    let (opens, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == json!(unopened)
+    });
+    let opens = opens && shell.is_active();
     write_unopened("\x1b");
+    idle(&terminal);
+    shell.wait(Duration::from_secs(1), |_| false);
+    let ignored = shell.click_dismisses(titled);
+    shell.link().cut(true);
+    let (lost, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "lost");
+    shell.click_notification(titled);
+    let (unsure, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == json!(unopened)
+    });
+    let unsure = lost && unsure && shell.is_active();
+    shell.link().cut(false);
+    shell.wait(Duration::from_secs(60), |d| {
+        d["connection"]["state"] == "connected"
+    });
+    j.guard(
+        "a click on that ask's notification opens the terminal while it is open, only dismisses it once it is closed, and opens it when the link is down",
+        opens && ignored && unsure,
+        json!({ "opens": opens, "ignored": ignored, "linkDown": unsure }),
+    );
     j.guard(
         "opened while the window is behind, that terminal posts nothing more for the ask, and its next ask posts once, under the title it has by then",
         read && once_opened.is_empty() && named && next && next_asked == [("Never opened CLI: Goal E2E needs permission".to_string(), hooked_ask.1.clone())],

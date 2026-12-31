@@ -3,6 +3,14 @@
 pub struct Target {
     pub workstream_id: String,
     pub about: About,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Ask>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Ask {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -60,19 +68,26 @@ pub fn send(
 impl Target {
     // WHY: macOS hands back only this id, maybe to a later run or an older app, which reads what follows `:ws:`.
     pub fn to_id(&self, nanos: u128) -> String {
-        let about = serde_json::to_string(&self.about).unwrap_or_default();
-        format!("hyprlayer:{nanos}:about:{about}:ws:{}", self.workstream_id)
+        let target = serde_json::to_string(self).unwrap_or_default();
+        format!(
+            "hyprlayer:{nanos}:target:{target}:ws:{}",
+            self.workstream_id
+        )
     }
 
     pub fn from_id(id: &str) -> Option<Self> {
         let (head, workstream_id) = id.rsplit_once(":ws:").filter(|(_, ws)| !ws.is_empty())?;
-        let about = (head.split_once(":about:"))
-            .and_then(|(_, about)| serde_json::from_str(about).ok())
-            .unwrap_or(About::Workstream);
-        Some(Self {
-            workstream_id: workstream_id.to_string(),
-            about,
-        })
+        let target =
+            (head.split_once(":target:")).and_then(|(_, target)| serde_json::from_str(target).ok());
+        Some(target.unwrap_or_else(|| Self::workstream(workstream_id)))
+    }
+
+    fn workstream(id: impl Into<String>) -> Self {
+        Self {
+            workstream_id: id.into(),
+            about: About::Workstream,
+            ask: None,
+        }
     }
 }
 
@@ -105,10 +120,7 @@ pub fn listen() {
 }
 
 pub fn click_workstream(workstream_id: impl Into<String>) {
-    click(Target {
-        workstream_id: workstream_id.into(),
-        about: About::Workstream,
-    });
+    click(Target::workstream(workstream_id));
 }
 
 #[cfg(target_os = "macos")]

@@ -346,10 +346,12 @@
       "guards": [
         {
           "evidence": {
-            "reopened": true,
+            "finished": true,
+            "ignored": true,
+            "linkDown": true,
             "typed": "E2E_LATE"
           },
-          "guard": "clicked again once the ask is answered, it opens the chat with the keyboard in the composer",
+          "guard": "clicked once the ask is answered, it changes no page and raises no window; a finished notice still opens with the keyboard in the composer, and with the link down the ask's opens too",
           "ok": true
         },
         {
@@ -376,6 +378,9 @@
               "about": {
                 "kind": "session",
                 "sessionId": "$DRIVEN_SESSION"
+              },
+              "ask": {
+                "request": "perm-2"
               },
               "workstreamId": "$WS"
             },
@@ -453,6 +458,13 @@
             "opened": true
           },
           "guard": "its id names no agent, so the workstream opens",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "ignored": true
+          },
+          "guard": "a click on the notification of an agent that ended only dismisses it",
           "ok": true
         },
         {

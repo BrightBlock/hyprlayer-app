@@ -827,6 +827,9 @@ impl Navigation {
                     Err(broadcast::error::RecvError::Closed) => return,
                 };
                 let opened = this.update_in(cx, |this, window, cx| {
+                    if this.dealt_with(&target, cx) {
+                        return;
+                    }
                     cx.activate(true);
                     window.activate_window();
                     this.open_target(target, cx);

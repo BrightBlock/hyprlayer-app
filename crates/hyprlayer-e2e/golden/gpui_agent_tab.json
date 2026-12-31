@@ -398,6 +398,15 @@
         },
         {
           "evidence": {
+            "ignored": true,
+            "linkDown": true,
+            "opens": true
+          },
+          "guard": "a click on that ask's notification opens the terminal while it is open, only dismisses it once it is closed, and opens it when the link is down",
+          "ok": true
+        },
+        {
+          "evidence": {
             "named": true,
             "next": [
               [

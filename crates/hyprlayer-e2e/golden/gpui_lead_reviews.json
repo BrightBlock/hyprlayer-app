@@ -128,6 +128,13 @@
         },
         {
           "evidence": {
+            "ignored": true
+          },
+          "guard": "clicked again once it is decided, the notification changes nothing",
+          "ok": true
+        },
+        {
+          "evidence": {
             "marked": true,
             "state": "accepted"
           },

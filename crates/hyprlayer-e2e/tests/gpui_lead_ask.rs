@@ -1119,20 +1119,31 @@ fn gpui_lead_ask() {
     shell.type_text("E2E_NEXT");
     let typed = shell.dump()["session"]["composer"]["text"].clone();
     shell.clear_field();
-    shell.nav(|n, _, cx| n.go(Route::Home, cx));
-    shell.set_active(false);
-    shell.click_notification("Driven: driven needs permission");
-    let (reopened, _) = shell.wait(SETTLE, |d| {
+    let ignored = shell.click_dismisses("Driven: driven needs permission");
+    shell.click_notification("Driven: Build finished");
+    let (finished, _) = shell.wait(SETTLE, |d| {
         d["session"]["id"] == json!(child) && painted(d, "composer:input")
     });
+    let finished = finished && shell.is_active();
     shell.next_frames(3);
     shell.type_text("E2E_LATE");
     let late = shell.dump()["session"]["composer"]["text"].clone();
     shell.clear_field();
+    shell.nav(|n, _, cx| n.go(Route::Home, cx));
+    shell.link().cut(true);
+    let (lost, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "lost");
+    shell.set_active(false);
+    shell.click_notification("Driven: driven needs permission");
+    let (unsure, _) = shell.wait(SETTLE, |d| d["shell"]["route"]["workstream"] == json!(ws));
+    let unsure = lost && unsure && shell.is_active();
+    shell.link().cut(false);
+    shell.wait(Duration::from_secs(60), |d| {
+        d["connection"]["state"] == "connected"
+    });
     j.guard(
-        "clicked again once the ask is answered, it opens the chat with the keyboard in the composer",
-        reopened && shell.is_active() && late == "E2E_LATE",
-        json!({ "reopened": reopened, "typed": late }),
+        "clicked once the ask is answered, it changes no page and raises no window; a finished notice still opens with the keyboard in the composer, and with the link down the ask's opens too",
+        ignored && finished && late == "E2E_LATE" && unsure,
+        json!({ "ignored": ignored, "finished": finished, "typed": late, "linkDown": unsure }),
     );
     j.guard(
         "the chat follows its end after the click, after a click on it scrolled up, and after the answer",
@@ -1312,6 +1323,13 @@ fn gpui_lead_ask() {
             && d["session"]["state"] == "killed"
             && d["session"]["pendingPermission"].is_null()
     });
+    let gone = shell.click_dismisses("Driven: driven needs permission");
+    shell.set_active(true);
+    j.guard(
+        "a click on the notification of an agent that ended only dismisses it",
+        gone,
+        json!({ "ignored": gone }),
+    );
     j.guard(
         "killed, the shown session's tab ends and drops its ask",
         settled,

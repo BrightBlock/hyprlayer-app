@@ -563,6 +563,13 @@ pub fn asks(view: &SessionView, request: &str) -> bool {
         })
 }
 
+pub fn decided(view: &SessionView, request: &str) -> bool {
+    // WHY: a relaunched harness can number its asks from the start again.
+    !asks(view, request) && view.items.iter().any(|it| {
+        matches!(&it.kind, ItemKind::Permission { request_id, decision: Some(_), .. } if request_id == request)
+    })
+}
+
 pub fn is_awaiting(view: &SessionView) -> bool {
     matches!(
         view.state,

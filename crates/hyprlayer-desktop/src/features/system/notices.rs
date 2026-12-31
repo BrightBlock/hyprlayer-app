@@ -4,20 +4,21 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
-use gpui::{App, Context, Global, Task};
+use gpui::{App, Context, Entity, Global, Task};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::models::RuntimeEvent;
-use hyprlayer_models::{LogCursor, PtyAgentState, UiRequest};
+use hyprlayer_models::{GoalStatus, LogCursor, PtyAgentState, SessionState, UiRequest};
 
 use crate::features::goals::notice::{self, Change};
 use crate::features::session::ask;
+use crate::features::session::store;
 use crate::features::session::tab::SessionTab;
 use crate::features::session::tools::{self, Naming};
 use crate::features::terminal::TerminalView;
 use crate::features::terminal::engine_label;
 use crate::navigation::{Navigation, Route};
 use crate::notifications::{self, By, Source};
-use crate::notify::{About, Target};
+use crate::notify::{About, Ask, Target};
 use crate::tabs::seed::{pty_tab, running};
 use crate::tabs::tree::{LEAD_CHAT, SESSION, TabSpec};
 
@@ -67,11 +68,6 @@ pub(crate) struct Unposted {
     naming: Option<Task<()>>,
 }
 
-#[derive(Clone)]
-struct Ask {
-    request: Option<String>,
-}
-
 struct Notice {
     workstream: String,
     title: String,
@@ -106,6 +102,13 @@ enum Known {
     Never,
 }
 
+fn asking(state: PtyAgentState) -> bool {
+    matches!(
+        state,
+        PtyAgentState::AwaitingPermission | PtyAgentState::AwaitingQuestion
+    )
+}
+
 async fn still_open(client: &RpcClient, about: &About, ask: &Ask) -> bool {
     let open = async {
         match about {
@@ -119,13 +122,9 @@ async fn still_open(client: &RpcClient, about: &About, ask: &Ask) -> bool {
             }
             About::Terminal { terminal_id } => {
                 client.list_pty_agents(None).await.map_or(true, |agents| {
-                    agents.iter().any(|a| {
-                        a.terminal_id == *terminal_id
-                            && matches!(
-                                a.state,
-                                PtyAgentState::AwaitingPermission | PtyAgentState::AwaitingQuestion
-                            )
-                    })
+                    agents
+                        .iter()
+                        .any(|a| a.terminal_id == *terminal_id && asking(a.state))
                 })
             }
             _ => true,
@@ -162,13 +161,7 @@ impl Navigation {
             }
             RuntimeEvent::PtyAgentChanged {
                 terminal_id, state, ..
-            } if !matches!(
-                state,
-                PtyAgentState::AwaitingPermission | PtyAgentState::AwaitingQuestion
-            ) =>
-            {
-                untell(terminal_id, cx)
-            }
+            } if !asking(*state) => untell(terminal_id, cx),
             RuntimeEvent::UiRequested {
                 request:
                     UiRequest::Notify {
@@ -230,7 +223,8 @@ impl Navigation {
         let session_id = session.to_string();
         if !change.asks() {
             let about = About::Goal { session_id };
-            return self.announce(Notice::new(workstream, &title, body, about, None), cx);
+            let ask = (change.status == GoalStatus::Paused).then_some(Ask { request: None });
+            return self.announce(Notice::new(workstream, &title, body, about, ask), cx);
         }
         // WHY: a server that announces asks sent this one.
         if self.server_announces_asks(cx) {
@@ -329,7 +323,7 @@ impl Navigation {
     fn known(&self, notice: &Notice, cx: &App) -> Known {
         let query = self.workstreams.read(cx);
         if self.workstream(&notice.workstream, cx).is_none() {
-            let read = query.current(cx).is_some() && query.settled() && query.error().is_none();
+            let read = query.fresh(cx).is_some();
             return if read { Known::Never } else { Known::NotYet };
         }
         let Some(settings) = self.services.settings.read(cx).view() else {
@@ -413,11 +407,13 @@ impl Navigation {
 
     /// `isTerminalBound`: a built terminal view holds it.
     fn binds(&self, terminal: &str, cx: &App) -> bool {
-        self.tab_views().into_iter().any(|view| {
-            view.clone()
-                .downcast::<TerminalView>()
-                .is_ok_and(|v| v.read(cx).terminal_id() == Some(terminal))
-        })
+        self.terminal_view(terminal, cx).is_some()
+    }
+
+    fn terminal_view(&self, terminal: &str, cx: &App) -> Option<Entity<TerminalView>> {
+        (self.tab_views().into_iter())
+            .filter_map(|view| view.clone().downcast::<TerminalView>().ok())
+            .find(|v| v.read(cx).terminal_id() == Some(terminal))
     }
 
     fn agent_notice(&self, notice: &Notice, cx: &mut Context<Self>) {
@@ -445,6 +441,7 @@ impl Navigation {
             id: &ws.item.id,
             by,
             about: about.clone(),
+            ask: notice.ask.clone(),
         };
         if let (About::Terminal { terminal_id }, Some(_)) = (about, &notice.ask) {
             tell(terminal_id, cx);
@@ -476,6 +473,69 @@ impl Navigation {
             _ => None,
         };
         format!("{} {need}", current.as_deref().unwrap_or(name))
+    }
+
+    pub(crate) fn dealt_with(&self, target: &Target, cx: &App) -> bool {
+        if (self.services.connection.read(cx).live_generation()).is_none() {
+            return false;
+        }
+        if let About::Review { message_id } = &target.about {
+            return self.lead_reviews.read(cx).decided(message_id, cx);
+        }
+        let Some(ask) = &target.ask else {
+            return false;
+        };
+        let ws = &target.workstream_id;
+        let gone =
+            (self.workstreams.read(cx).fresh(cx)).is_some() && self.workstream(ws, cx).is_none();
+        gone || match &target.about {
+            About::Session { session_id } => self.session_answered(session_id, ask, cx),
+            About::Terminal { terminal_id } => self.terminal_answered(ws, terminal_id, cx),
+            About::Goal { session_id } => (self.sessions.read(cx).fresh(cx)).is_some_and(|rows| {
+                !(rows.iter()).any(|a| {
+                    a.session.id == *session_id
+                        && (a.session.goal.as_ref()).is_some_and(|g| g.status == GoalStatus::Paused)
+                })
+            }),
+            _ => false,
+        }
+    }
+
+    fn session_answered(&self, session: &str, ask: &Ask, cx: &App) -> bool {
+        let model = (self.session_model(session, cx))
+            .or_else(|| self.lead_model(cx).filter(|m| m.read(cx).id() == session));
+        let decided = (ask.request.as_ref().zip(model)).is_some_and(|(request, model)| {
+            (model.read(cx).entry()).is_some_and(|e| store::decided(&e.view, request))
+        });
+        decided
+            || (self.sessions.read(cx).fresh(cx)).is_some_and(|rows| {
+                !(rows.iter()).any(|a| {
+                    a.session.id == session
+                        && matches!(
+                            a.session.state,
+                            SessionState::AwaitingPermission | SessionState::AwaitingQuestion
+                        )
+                })
+            })
+    }
+
+    fn terminal_answered(&self, ws: &str, terminal: &str, cx: &App) -> bool {
+        let Some(rows) = self.services.ptys.read(cx).fresh(cx) else {
+            return false;
+        };
+        let row = rows.iter().find(|a| a.terminal_id == terminal);
+        if let Some(agent) = row.filter(|a| a.hooked) {
+            return !asking(agent.state);
+        }
+        let asks = (self.terminal_view(terminal, cx)).map(|v| v.read(cx).asks());
+        let has_tab = (self.state.tabs.get(ws).into_iter())
+            .flat_map(|t| &t.tabs)
+            .any(|t| running(&t.spec) == Some(terminal));
+        match asks {
+            Some(Some(asks)) => !asks,
+            Some(None) => false,
+            None => row.is_none() && !has_tab,
+        }
     }
 
     pub(crate) fn open_early_target(&mut self, cx: &mut Context<Self>) {

@@ -283,6 +283,13 @@ fn gpui_lead_reviews() {
     );
     shell.click(&format!("lead-review:{work_id}:send"));
     shell.wait(SETTLE, |d| asks(d).is_empty());
+    let ignored = shell.click_dismisses(SENT_BACK);
+    shell.set_active(true);
+    j.guard(
+        "clicked again once it is decided, the notification changes nothing",
+        ignored,
+        json!({ "ignored": ignored }),
+    );
     let accepted = io.handle().block_on(async {
         arrives(&c, &maker, "The user approved", SETTLE).await;
         parsed(

@@ -11,7 +11,7 @@ use crate::features::terminal::detect::{self, AgentState};
 use crate::features::terminal::kind;
 use crate::navigation::{ShellServices, Toast, Tone};
 use crate::notifications::{self, Need};
-use crate::notify::About;
+use crate::notify::{About, Ask};
 use crate::tabs::kinds::{self, Change, TabUpdate};
 
 /// An agent PTY, whose state its output tells while no hooks report it.
@@ -253,8 +253,17 @@ impl TerminalView {
             about: (self.terminal.clone()).map_or(About::Workstream, |terminal_id| {
                 About::Terminal { terminal_id }
             }),
+            ask: Some(Ask { request: None }),
         };
         notifications::needs_attention(settings.as_ref(), from, &label, need, what, cx);
+    }
+
+    pub(crate) fn asks(&self) -> Option<bool> {
+        match self.detected {
+            _ if self.exited.is_some() => Some(false),
+            Some(state) if self.quiet.is_some() => Some(state == AgentState::Blocked),
+            _ => None,
+        }
     }
 
     /// An unhooked agent's state as its screen reads; `None` while hooks report it.
