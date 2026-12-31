@@ -161,18 +161,26 @@ pub fn title(token: Type, text: String, cx: &App) -> Div {
         text.chars()
             .all(|c| fonts.advance(font, gpui::px(1.0), c).is_ok())
     };
-    let el = div().typed(token);
-    let el = if covers(token.spec().family) {
-        el
-    } else {
-        let picked = fonts::sans().m20;
-        let family = [picked, fonts::SANS_FAMILIES[0].m20]
-            .into_iter()
-            .find(|family| covers(family))
-            .unwrap_or(picked);
-        el.font_family(family).font_weight(FontWeight::BOLD)
+    let face = |sans: fonts::Sans| match token {
+        Type::H3 => sans.m10,
+        _ => sans.m20,
     };
-    el.child(text)
+    let picked = face(fonts::sans());
+    let (family, weight) = match covers(fonts::DISPLAY_M20) {
+        true => (fonts::DISPLAY_M20, FontWeight::NORMAL),
+        false => (
+            [picked, face(fonts::SANS_FAMILIES[0])]
+                .into_iter()
+                .find(|family| covers(family))
+                .unwrap_or(picked),
+            FontWeight::BOLD,
+        ),
+    };
+    div()
+        .typed(token)
+        .font_family(family)
+        .font_weight(weight)
+        .child(text)
 }
 
 /// `ChordHint`: medium weight on the meta token, with macOS's `0.14em` tracking after each glyph.

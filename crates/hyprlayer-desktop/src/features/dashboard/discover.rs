@@ -907,9 +907,9 @@ fn spinner(t: Tokens) -> impl IntoElement {
 /// One centred paragraph with `gh auth login` in mono.
 fn signed_out(t: Tokens) -> AnyElement {
     let parts = [
-        ("No repositories found. Sign in with ", fonts::SANS),
-        ("gh auth login", fonts::MONO),
-        (" to browse yours here, then refresh.", fonts::SANS),
+        ("No repositories found. Sign in with ", fonts::sans().family),
+        ("gh auth login", fonts::mono().family),
+        (" to browse yours here, then refresh.", fonts::sans().family),
     ];
     let runs = (parts.iter())
         .map(|(text, family)| TextRun {

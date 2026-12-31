@@ -288,7 +288,7 @@ fn diff_popover(path: &str, diff: &EditDiff, cx: &App) -> gpui::Div {
                 .max_h(zpx(320. - 32.))
                 .overflow_scroll()
                 .p(zpx(8.))
-                .font_family(fonts::MONO)
+                .font_family(fonts::mono().family)
                 .children(diff.lines.iter().map(line)),
         )
 }

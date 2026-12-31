@@ -33,10 +33,11 @@ use gpui::{
     WeakEntity, Window, div,
 };
 use hyprlayer_ui::icon::{Key, Size, icon};
+use hyprlayer_ui::rows;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _};
+use hyprlayer_ui::type_scale::{self, Type, Typed as _};
 use serde_json::{Value, json};
 
 use crate::connection::Connection;
@@ -424,18 +425,7 @@ impl SettingsPage {
                 .cursor_pointer()
                 .overflow_hidden()
                 .when(selected, |el| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left_0()
-                            .w(zpx(3.0))
-                            .bg(t.accent),
-                    )
-                    .bg(t.accent_soft)
-                    .text_color(t.ink)
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    rows::chosen(el, &t).font_weight(gpui::FontWeight::SEMIBOLD)
                 })
                 .when(!selected, |el| {
                     el.text_color(t.ink_2)
@@ -526,6 +516,6 @@ fn heading(
         .flex()
         .flex_col()
         .gap(zpx(4.0))
-        .child(div().typed(Type::H3).text_color(t.ink).child(title))
+        .child(type_scale::title(Type::H3, title.into(), cx).text_color(t.ink))
         .children(description.map(|d| ui::card_desc(d, cx)))
 }

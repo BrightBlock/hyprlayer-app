@@ -21,7 +21,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
 use self::bundle::BundleFooter;
-use self::chrome::{NAV_WIDTH, bordered_row, error_note, menu};
+use self::chrome::{NAV_WIDTH, error_note, list_row, menu};
 use self::skills::SkillLibrary;
 use self::toast::{Toast, ToastView};
 use crate::error::UiError;
@@ -293,9 +293,9 @@ impl WorkshopPage {
         let id = format!("workshop-section:{}", section.key());
         tracked(
             id.clone(),
-            bordered_row(SharedString::from(id), selected, cx)
-                .px(zpx(10.0))
-                .py(zpx(8.0))
+            list_row(SharedString::from(id), selected, cx)
+                .px(zpx(11.0))
+                .py(zpx(9.0))
                 .typed(Type::Body)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_section(section, cx)))
                 .child(

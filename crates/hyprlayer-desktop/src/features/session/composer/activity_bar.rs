@@ -372,7 +372,7 @@ impl Composer {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .font_family(fonts::MONO)
+                                    .font_family(fonts::mono().family)
                                     .text_color(t.ink)
                                     .child(task.label.clone()),
                             )
@@ -462,7 +462,7 @@ impl Composer {
                 .items_center()
                 .gap(zpx(6.))
                 .px(zpx(4.))
-                .typed(Type::Meta)
+                .typed(Type::UiSm)
                 .text_color(t.ink_dim)
         };
         let dot = |c| div().size(zpx(6.)).rounded_full().bg(c);
@@ -492,7 +492,7 @@ impl Composer {
                     .child(
                         div()
                             .truncate()
-                            .font_family(fonts::MONO)
+                            .font_family(fonts::mono().family)
                             .text_color(t.ink)
                             .child(device.clone()),
                     )

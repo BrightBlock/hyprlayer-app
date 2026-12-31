@@ -946,7 +946,7 @@ impl BoardView {
         let answer = div().ml_auto().flex_none().typed(Type::Meta);
         let answer = match wait.question {
             Some(_) => answer
-                .font_family(fonts::MONO)
+                .font_family(fonts::mono().family)
                 .text_color(t.ink_dim)
                 .child(wait.answer()),
             None => answer
@@ -1903,7 +1903,7 @@ impl BoardView {
                     )
                     .child(
                         div()
-                            .font_family(fonts::MONO)
+                            .font_family(fonts::mono().family)
                             .typed(Type::Meta)
                             .text_color(column.count(t))
                             .child(count.to_string()),
@@ -1988,7 +1988,7 @@ impl BoardView {
                                     .flex()
                                     .justify_center()
                                     .cursor_pointer()
-                                    .font_family(fonts::MONO)
+                                    .font_family(fonts::mono().family)
                                     .typed(Type::Meta)
                                     .text_color(t.ink_4)
                                     .hover(move |s| s.text_color(ink))
@@ -2438,7 +2438,7 @@ impl Render for BoardView {
                     .px(zpx(24.0))
                     .pb(zpx(12.0))
                     .typed(Type::Meta)
-                    .font_family(fonts::MONO)
+                    .font_family(fonts::mono().family)
                     .text_color(t.ink_dim)
                     .child(icon(Key::Branch, Size::Xs))
                     .child(line)

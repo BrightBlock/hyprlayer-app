@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, deferred, div,
+    AnyElement, App, AppContext as _, Context, Div, DragMoveEvent, Hsla, InteractiveElement as _,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, deferred, div,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -17,6 +17,7 @@ use gpui_component::tooltip::Tooltip;
 use hyprlayer_core::settings::Engine;
 use hyprlayer_models::{PtyAgent, PtyAgentState, SessionState, Stage};
 use hyprlayer_ui::icon::{Key, Size, dot, icon};
+use hyprlayer_ui::list_frame::tab_box;
 use hyprlayer_ui::popover::context_menu_trigger;
 use hyprlayer_ui::reveal::reveal_offset;
 use hyprlayer_ui::scale::zpx;
@@ -931,34 +932,14 @@ impl Navigation {
                             .relative()
                             .flex_none()
                             .h(zpx(28.0))
-                            .pl(zpx(10.0))
-                            .pr(zpx(if closable { 4.0 } else { 10.0 }))
+                            .pl(zpx(11.0))
+                            .pr(zpx(if closable { 5.0 } else { 11.0 }))
                             .flex()
                             .items_center()
                             .gap(zpx(6.0))
-                            .rounded(zpx(3.0))
-                            .border_1()
                             .cursor_pointer()
-                            .typed(Type::Ui)
-                            .map(|el| match (selected, pane_focused) {
-                                (false, _) => el
-                                    .border_color(gpui::transparent_black())
-                                    .bg(t.panel_2)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(t.ink_dim)
-                                    .hover(move |s| s.text_color(t.ink)),
-                                (true, true) => el
-                                    .border_color(t.edge)
-                                    .bg(t.panel)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t.ink)
-                                    .shadow_sm(),
-                                (true, false) => el
-                                    .border_color(t.edge)
-                                    .bg(t.panel)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(t.ink_2),
-                            })
+                            .map(|el| tab_box(el, selected, t.panel_2, t))
+                            .when(selected && !pane_focused, |el| el.text_color(t.ink_2))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.tabs(&ws).focus_tab(id);
                                 this.save();

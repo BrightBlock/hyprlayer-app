@@ -13,7 +13,7 @@ use hyprlayer_ui::button::ButtonFrame;
 use hyprlayer_ui::elevation;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::input::Input;
-use hyprlayer_ui::rows::{Tier, row};
+use hyprlayer_ui::rows::{self, Tier, row};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::{tracked, tracked_with};
@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 
 use super::model::{BOXES, Group};
 use super::page::{Anchor, LibraryPage, Popup, Target};
-use super::{anchor_point, probe, scroll_area, spine};
+use super::{anchor_point, probe, scroll_area};
 use crate::features::search::fuzzy;
 use crate::keymap::format_chord;
 
@@ -76,10 +76,7 @@ fn nav_row(
         .typed(Type::Ui)
         .map(|el| {
             if active {
-                el.bg(t.accent_soft)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.ink)
-                    .child(spine(t))
+                rows::chosen(el, &t).font_weight(FontWeight::SEMIBOLD)
             } else {
                 el.text_color(t.ink_2)
             }
@@ -603,7 +600,7 @@ impl LibraryPage {
                                 .typed(Type::Ui)
                                 .text_color(if is_current { t.ink } else { t.ink_2 })
                                 .when(is_current, |el| el.font_weight(FontWeight::SEMIBOLD))
-                                .when(is_active, |el| el.bg(t.accent_soft).child(spine(t)))
+                                .when(is_active, |el| el.bg(t.accent_soft).child(rows::spine(&t)))
                                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                                     if *hovered && this.picker_active != i {
                                         this.picker_active = i;

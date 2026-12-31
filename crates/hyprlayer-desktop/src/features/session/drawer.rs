@@ -713,7 +713,7 @@ impl Drawer {
                     sm(button(
                         SharedString::from(id),
                         "Answer",
-                        Variant::Accent,
+                        Variant::Ghost,
                         Ground::Panel,
                         cx,
                     ))

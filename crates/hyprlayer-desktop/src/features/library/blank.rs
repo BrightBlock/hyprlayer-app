@@ -67,7 +67,7 @@ impl LibraryPage {
                             .child(
                                 div()
                                     .typed(Type::UiSm)
-                                    .font_family(hyprlayer_ui::fonts::MONO)
+                                    .font_family(hyprlayer_ui::fonts::mono().family)
                                     .child(command),
                             ),
                     )
