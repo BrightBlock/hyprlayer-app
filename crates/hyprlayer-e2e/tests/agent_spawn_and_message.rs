@@ -1407,9 +1407,11 @@ async fn agent_spawn_and_message() {
         .call("spawn_agent", json!({ "prompt": "E2E_C", "title": "C" }))
         .await;
     let third_spawned = !tool_failed(&third_res);
-    let third = third_spawned
-        .then(|| text(&parsed(&third_res), "/sessionId"))
-        .unwrap_or_default();
+    let third = if third_spawned {
+        text(&parsed(&third_res), "/sessionId")
+    } else {
+        String::new()
+    };
     if third_spawned {
         j.alias(&third, "$LIMITED_C");
         wait_idle(&mut limited_mcp, &third).await;
