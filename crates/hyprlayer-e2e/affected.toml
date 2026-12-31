@@ -107,6 +107,7 @@
 # Every window builds the hosts layer; its own scenarios drive it.
 "crates/hyprlayer-desktop/src/features/hosts/*" = ["@window", "gpui_hosts"]
 "crates/hyprlayer-desktop/src/features/system/*" = ["gpui_system", "gpui_agent_tab", "gpui_lead_ask", "gpui_lead_reviews", "gpui_merge_line"]
+"crates/hyprlayer-e2e/golden/gpui_quit_above_dialogs.json" = ["gpui_system"]
 "crates/hyprlayer-desktop/src/features/settings/ui.rs" = ["gpui_add_project", "gpui_ready_validate"]
 # the sidebar dot folds fleet.rs's server activity; the board's Lead card reads its pending line
 "crates/hyprlayer-desktop/src/features/dashboard/*" = ["gpui_dashboard", "gpui_discover", "gpui_sign_in_focus", "gpui_board_lead", "gpui_dialog_motion", "gpui_context_breakdown"]
