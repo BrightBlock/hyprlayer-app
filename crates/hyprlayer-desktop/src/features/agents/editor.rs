@@ -297,10 +297,14 @@ impl AgentLibrary {
                             .min_w_0()
                             .typed(Type::Meta)
                             .text_color(t.ink_dim)
-                            .child(div().truncate().child(format!(
-                                "{} · {where_}",
-                                effective_model_label(agent, &now.overlay, &catalog)
-                            )))
+                            .child(div().truncate().child(if agent.parse_error.is_some() {
+                                where_.to_string()
+                            } else {
+                                format!(
+                                    "{} · {where_}",
+                                    effective_model_label(agent, &now.overlay, &catalog)
+                                )
+                            }))
                             .when(dirty, |el| el.child(div().flex_none().child(" · Unsaved"))),
                     ),
             )
@@ -375,17 +379,17 @@ impl AgentLibrary {
         let agent = &now.agent;
         let system = is_system(agent);
         let notice = if let Some(err) = &agent.parse_error {
-            Some(
-                callout(
-                    Tone::Bad,
-                    Key::Warning,
-                    format!(
-                        "{err} Fix the file on disk before editing it here; the file has been left untouched."
-                    ),
-                    cx,
+            let text = if agent.path.is_empty() {
+                format!(
+                    "{err} Fix the file on disk before editing it here; the file has been left untouched."
                 )
-                .into_any_element(),
-            )
+            } else {
+                format!(
+                    "{} — {err} Fix the file on disk before editing it here; the file has been left untouched.",
+                    agent.path
+                )
+            };
+            Some(callout(Tone::Bad, Key::Warning, text, cx).into_any_element())
         } else if agent.managed {
             Some(callout(
                 Tone::Warn,
@@ -512,8 +516,8 @@ impl AgentLibrary {
                         format!("agent-model:custom:{id}"),
                         true,
                         ro,
-                        div().text_color(t.ink).child(id),
-                        Some("from file".into()),
+                        div().truncate().text_color(t.ink).child(id),
+                        Some("From file".into()),
                         None,
                         cx,
                     )
@@ -1074,10 +1078,9 @@ impl AgentLibrary {
                     .children(names.into_iter().map(|n| chip(n, t.panel_2, t.ink_dim, cx)))
             })
         };
-        let tools_desc = caps.tools.map_or_else(
-            || tool_summary(&agent),
-            |reason| format!("{reason} · {}", tool_summary(&agent)),
-        );
+        let tools_desc = caps
+            .tools
+            .map_or_else(|| tool_summary(&agent), str::to_string);
         let tools_section = editor_section(
             true,
             Some("Built-in tools"),
@@ -1305,7 +1308,7 @@ impl AgentLibrary {
         };
         let extra_skill_names = extra_skills(&agent.skills, &skills);
         let skills_desc = match caps.skills_preload {
-            Some(reason) => format!("{reason} · {}", skill_summary(&agent, &skills)),
+            Some(reason) => reason.to_string(),
             None => format!(
                 "Preloaded into this agent when it runs · {}",
                 skill_summary(&agent, &skills)
@@ -1491,7 +1494,7 @@ impl AgentLibrary {
             let reason = match mode {
                 PermissionMode::Auto => caps.auto_mode,
                 PermissionMode::BypassPermissions if agent.source != "user" => {
-                    Some("User agents only")
+                    Some("Global agents only")
                 }
                 _ => None,
             };

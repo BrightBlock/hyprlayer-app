@@ -160,6 +160,7 @@ pub struct AgentLibrary {
     codex_probe: Entity<Query<(), CodexProbe>>,
     antigravity_probe: Entity<Query<(), AntigravityProbe>>,
     saving: bool,
+    antigravity_seen: bool,
     menu: Option<Menu>,
     fields: HashMap<Field, (FieldState, Subscription)>,
     folder_combo: Option<(Entity<FolderCombo>, Subscription)>,
@@ -197,9 +198,16 @@ impl AgentLibrary {
         let codex_probe = services.codex_probe(cx);
         // server-compat: gated on antigravity_harness
         let antigravity_probe = services.antigravity_probe(cx);
+        let antigravity_seen = services.connection.read(cx).antigravity_supported();
         let subscriptions = vec![
             cx.observe(&services.settings, |_, _, cx| cx.notify()),
-            cx.observe(&services.connection, |_, _, cx| cx.notify()),
+            cx.observe(&services.connection, |this, conn, cx| {
+                let c = conn.read(cx);
+                if c.client().is_some() {
+                    this.antigravity_seen = c.antigravity_supported();
+                }
+                cx.notify();
+            }),
             cx.observe(&probe, |_, _, cx| cx.notify()),
             cx.observe(&codex_probe, |_, _, cx| cx.notify()),
             cx.observe(&antigravity_probe, |_, _, cx| cx.notify()),
@@ -225,6 +233,7 @@ impl AgentLibrary {
             codex_probe,
             antigravity_probe,
             saving: false,
+            antigravity_seen,
             menu: None,
             fields: HashMap::new(),
             folder_combo: None,
@@ -308,7 +317,12 @@ impl AgentLibrary {
     }
 
     pub(super) fn antigravity_supported(&self, cx: &App) -> bool {
-        self.services.connection.read(cx).antigravity_supported()
+        let conn = self.services.connection.read(cx);
+        if conn.client().is_some() {
+            conn.antigravity_supported()
+        } else {
+            self.antigravity_seen
+        }
     }
 
     pub(super) fn harness_model_choices(&self, harness: Harness, cx: &App) -> Vec<String> {

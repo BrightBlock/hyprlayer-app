@@ -593,7 +593,7 @@ fn locale_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 
 pub fn agent_meta(agent: &AgentFile, overlay: &AgentOverlay, catalog: &[ModelOption]) -> String {
     if agent.parse_error.is_some() {
-        return "Unreadable agent file".into();
+        return "Invalid agent file".into();
     }
     let tools = if inherits_all_tools(agent) {
         "all tools".to_string()

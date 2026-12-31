@@ -524,7 +524,7 @@ fn yaml_string_field(
         Some(serde_yaml::Value::String(s)) => {
             Ok(Some(s.trim().to_string()).filter(|s| !s.is_empty()))
         }
-        Some(_) => Err(format!("`{key}` must be a string.")),
+        Some(_) => Err(format!("{key} must be a string.")),
     }
 }
 
@@ -540,12 +540,12 @@ fn yaml_list_field(
             for item in seq {
                 match item {
                     serde_yaml::Value::String(s) => out.extend(split_scalar(s)),
-                    _ => return Err(format!("`{key}` entries must be strings.")),
+                    _ => return Err(format!("{key} entries must be strings.")),
                 }
             }
             Ok((out, true))
         }
-        Some(_) => Err(format!("`{key}` must be a string or list of strings.")),
+        Some(_) => Err(format!("{key} must be a string or list of strings.")),
     }
 }
 
