@@ -1052,6 +1052,53 @@
         }
       ],
       "step": "the link drops after Stop takes a message back and before this desktop hears it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "aheadInTheTurn": 0,
+            "sent": [
+              "/init",
+              "sixteenth note"
+            ],
+            "waiting": [
+              "/init",
+              "sixteenth note"
+            ]
+          },
+          "guard": "once approved both wait for the turn's end, then go out once each in the order typed",
+          "ok": true
+        }
+      ],
+      "step": "a command codex runs only between turns waits behind an approval, with a message after it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "ahead": 0,
+            "waiting": [
+              "/init",
+              "seventeenth note"
+            ]
+          },
+          "guard": "both wait for the reply, in the order typed",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "sent": [
+              "/init",
+              "seventeenth note"
+            ],
+            "sentByTheReply": true
+          },
+          "guard": "the reply sends them on by itself, once each in the order typed",
+          "ok": true
+        }
+      ],
+      "step": "the turn ends before the reply to a message codex declined, with another behind it"
     }
   ]
 }
