@@ -1,11 +1,11 @@
 ---
 name: verify-native-chat
-description: Model-check the native chat (composer) session protocol with klaw, per provider (claude, codex app-server, OpenCode, antigravity acp): messages reaching the harness exactly once, asks clearing, turns ending, interrupts, restart wakes, and a desktop converging on the event log. Use before merging a change to the desktop's session store in hyprlayer-desktop/src/features/session (store/: dispatch.rs's dispatch, apply_event; delivery.rs's hand_back, confirm, reask, settle_unconfirmed, settle_taken_back, settle_lost_rewind, awaits_answer, deliver_message, hand_over, send_into_turn, send_waiting_now; restore.rs's attached, restore, resync; controls.rs's stop_session, rewound; sync.rs's pull_page, revised; mod.rs's unsent; sync.rs's route; model/; tab.rs's SessionTabs::close and SessionTab::build; kept.rs), and hyprlayer-client's session/transcript.rs, sync.rs (merge_entries); to an AgentDriver's send_user_turn, send_next_step, send_now, send_waiting_now, waiting, unread_on_show or rewind_to_ordinal; claude/history.rs, the launch cuts in codex/driver.rs (cut_point, fork_before), antigravity/driver.rs (fork_after) and opencode/driver.rs (revert); claude/driver.rs (Inbox and its shown_unread, Stop, stay_stopped, write_loop, read_and_wait) or claude/protocol.rs's control lines; codex/driver.rs or codex/protocol.rs's Translator (active_turn, requested_turn, steering, restarts, pending_approvals); opencode/driver.rs (Core's send/take/stop/cut/recall/resync, its Stop, spawn_posts, send_post, note_stop, note_again, read_back) or opencode/runtime.rs (spawn_sse, watch_exit); antigravity/driver.rs or antigravity/protocol.rs's Translator (active_prompts, PromptSlot::stopped, held_back, owed, pending_permissions, pending_questions) or antigravity/stop_note.rs; runtime/sessions/ service.rs (send, rewind, launch_driver, claude_start, spawn_relay, list_turns), forwarder.rs, held.rs, delivery.rs, wake.rs (stop_stands), mod.rs (stops_landed); runtime/agent_control/ wake.rs (keep_notice, last_try, deliver) or spawn.rs (send_past_exit, past_exit, revive, revive_for_held); slash.rs's instructs or pipeline.rs's from_hyprlayer; runtime/sessions/registry.rs's remove or service.rs's kill_and_await_exit, end_harness, end_leftover or leftover; runtime/mod.rs's reap_orphans or process/orphan.rs's force_kill_group; store/sessions.rs's settle_stale_sessions, fail_unlaunched_sessions, append_failed_start, record_session_stops, session_rewinds, ask_rewind or knows_message; WorkstreamService::archive; or forward_session; and whenever a message or a child's report is lost, never read or sent twice, an ask won't clear, a session stays working, or a restart wakes one it should not.
+description: Model-check the native chat (composer) session protocol with klaw, per provider (claude, codex app-server, OpenCode, antigravity acp): messages reaching the harness exactly once, asks clearing, turns ending, interrupts, restart wakes, and a desktop converging on the event log. Use before merging a change to the desktop's session store in hyprlayer-desktop/src/features/session (store/: dispatch.rs's dispatch, apply_event; delivery.rs's hand_back, confirm, reask, settle_unconfirmed, settle_taken_back, settle_lost_rewind, awaits_answer, deliver_message, put_back, resolve, hand_over, send_into_turn, send_waiting_now; restore.rs's attached, restore, resync; controls.rs's stop_session, rewound; sync.rs's pull_page, revised; mod.rs's unsent; sync.rs's route; model/; tab.rs's SessionTabs::close and SessionTab::build; kept.rs), and hyprlayer-client's session/transcript.rs, sync.rs (merge_entries); to an AgentDriver's send_user_turn, send_next_step, send_now, send_waiting_now, waiting, unread_on_show or rewind_to_ordinal; claude/history.rs, the launch cuts in codex/driver.rs (cut_point, fork_before), antigravity/driver.rs (fork_after) and opencode/driver.rs (revert); claude/driver.rs (Inbox and its shown_unread, Stop, stay_stopped, write_loop, read_and_wait) or claude/protocol.rs's control lines; codex/driver.rs or codex/protocol.rs's Translator (active_turn, requested_turn, steering, restarts, pending_approvals); opencode/driver.rs (Core's send/take/stop/cut/recall/resync, its Stop, spawn_posts, send_post, note_stop, note_again, read_back) or opencode/runtime.rs (spawn_sse, watch_exit); antigravity/driver.rs or antigravity/protocol.rs's Translator (active_prompts, PromptSlot::stopped, held_back, owed, pending_permissions, pending_questions) or antigravity/stop_note.rs; runtime/sessions/ service.rs (send, rewind, launch_driver, claude_start, spawn_relay, list_turns), forwarder.rs, held.rs, delivery.rs, wake.rs (stop_stands), mod.rs (stops_landed); runtime/agent_control/ wake.rs (keep_notice, last_try, deliver) or spawn.rs (send_past_exit, past_exit, revive, revive_for_held); slash.rs's instructs or pipeline.rs's from_hyprlayer; runtime/sessions/registry.rs's remove or service.rs's kill_and_await_exit, end_harness, end_leftover or leftover; runtime/mod.rs's reap_orphans or process/orphan.rs's force_kill_group; store/sessions.rs's settle_stale_sessions, fail_unlaunched_sessions, append_failed_start, record_session_stops, session_rewinds, ask_rewind or knows_message; WorkstreamService::archive; or forward_session; and whenever a message or a child's report is lost, never read or sent twice, an ask won't clear, a session stays working, or a restart wakes one it should not.
 ---
 
 # Verify the native chat
 
-Sixteen models in Rust, one file each in
+Seventeen models in Rust, one file each in
 [`native_chat/`](../../../crates/hyprlayer-verify/src/models/native_chat), each checked by klaw
 over every order of its steps, up to the bounds of each config in its `checks()`. The session turn protocol has one model per provider:
 claude's stream-json over stdin with lifecycle frames, codex's JSON-RPC with
@@ -262,6 +262,10 @@ names, so each rule is checked per provider.
   session some time after its mark. `-overtaken` is the code itself, with events that can reach the desktop
   before the reply to a send, as they can in the app. `-passed` lets a later message go while a declined one
   waits for that reply, and `-unflushed` has the reply send nothing on (findings 54 and 55).
+- `parked_sends.rs` covers the desktop's sends that wait for a read of another device's turns (`deferred`):
+  three messages, typed for now or for the turn's end, a handed-back one whose reply is late, and the read
+  ending up to date, with more to come, or failing. `-place` is the code before the fix: a message goes back in by
+  its place in the queue, not by when it was typed (finding 56).
 - `old_harness.rs` covers a Restart while the harness it replaces is slow to die or ignores
   its first signal: `kill_and_await_exit`, the registry's one entry per session and its
   removal by the old harness's relay, and the op lock. `-gone` launches after the wait
@@ -350,6 +354,8 @@ harness" is claude, codex, OpenCode or agy.
 | `KeptSends.TakenBackStays` | Claude never reads one that a Stop cut or a rewind removed. | You rewind on your phone, and your laptop sends the removed message again. |
 | `KeptSends.ReadIsShown` | What claude read is in the chat, or its row is still there to put it there. | The server crashes as the agent starts on your message: the agent acts on it, and the chat never shows it. |
 | `KeptSends.RewindReachesClaude` | A rewind that meets a waiting message leaves claude without the turns it cut, or cuts nothing. | You rewind a mistake away, and the agent still acts on it. |
+| `ParkedSends.InTypedOrder` | No message goes out while one typed before it has yet to go, or has come back. | "Now undo that" is read before "that". |
+| `ParkedSends.GoesOn` | While a message waits, something can happen that is not a person's doing. | A message waits in an idle chat until you send another. |
 | `OldHarness.OneHarness` | One session never has two harnesses running. | Two agents work in one worktree. |
 | `OldHarness.Reachable` | A harness that runs, and was not told to end, is the one the registry holds. | You press Restart, and every send fails with "No live session". |
 | `OldHarness.StrangersLive` | Hyprlayer force-kills only the process it told to end. | The old agent ended, its pid went to your editor, and hyprlayer kills your editor. |
@@ -525,6 +531,7 @@ States of each config:
 | `HeldReads` | 67,858, `-echo` 51,420, `-lasttry` 79,668, `-sweep` 61,172, `-refuse` 60,223, `-store` 85,593, `-cut` 69,598, `-wait` 70,120, `-stopped` 70,107, `-latestop` 118,327 |
 | `CutReply` | 1,261,129 |
 | `KeptSends` | 13,563, `-overtaken` 27,676, `-passed` 55,556, `-unflushed` 27,844, `-ahead` 24,500, `-ask` 6,594, `-cutonly` 14,219, `-early` 151,893, `-forgets` 680,982, `-gate` 22,051, `-held` 164,807, `-late` 24,339, `-mark` 17,237, `-newid` 483,665, `-removed` 64,603, `-reply` 39,254, `-row` 269,955, `-spent` 46,703, `-stop` 17,497, `-twostep` 80,332, `-unlogged` 39,646, `-unshown` 43,962, `-unstored` 231,613 |
+| `ParkedSends` | 1,726, `-place` 11,693 |
 | `OldHarness` | 260, `-gone` 878, `-lock` 1,384, `-own` 1,358, `-who` 456 |
 | `RewindOwed` | 242,215, `-again` 242,610, `-early` 432,367, `-echo` 340,812, `-first` 239,097, `-gap` 288,733, `-half` 254,676, `-main` 210,225, `-revert` 269,282, `-uncut` 377,494, `-undo` 344,037 |
 
@@ -815,7 +822,7 @@ which changes nothing, so it is no step.
 One is open: 50, by design. The rest are fixed.
 
 Findings 1 to 5 and 17 are claude's (`SessionTurns`) and the shared models'; 6 to
-11, 19 and 33 are codex's; 21 to 30 and 36 are OpenCode 2's; 51 and 52 are the PTY agents'; 53 is antigravity's; 54 and 55 are the desktop's (`KeptSends`). Each path was walked step by step against the
+11, 19 and 33 are codex's; 21 to 30 and 36 are OpenCode 2's; 51 and 52 are the PTY agents'; 53 is antigravity's; 54 to 56 are the desktop's (`KeptSends`, `ParkedSends`). Each path was walked step by step against the
 code. A provider FAIL counts as confirmed only once it has been reproduced live
 in a debug instance; each says "reproduced live" (by whom, and the evidence) or
 "model only". Findings 2 and 5 are fixed, and each was reproduced live
@@ -1482,6 +1489,15 @@ When one of these is fixed in the code, change the model to match, run
     approval, `/init` was declined and the note behind it joined the turn. The desktop now keeps such a command,
     and all behind it, until the turn ends (`opens_its_own_turn`), unless you send it now. No model has that part.
 
+56. **Fixed (found in review and by the model): `ParkedSends-place.InTypedOrder`: messages parked for a read came back in the wrong order.**
+    `resolve` put each one in front of the first waiting chip. While a handed-back message A waited for its reply
+    the parked ones were not sent, so C went in front of B. The model found more: with A already back, B and C were sent
+    ahead of it; as a read ended with the turn over, the flush sent a message typed for the turn's end ahead of a parked
+    one; and one typed in an idle chat went behind a later one. Each message now carries when it was typed
+    (`QueuedMessage.typed`), `put_back` goes by it, and none leaves while an older one waits or is parked
+    (`waits_before`). `resolve` takes the oldest first and leaves the rest in sight. One that is held keeps the choice to
+    cut the turn or to go into it (`timing`).
+
 ## The GPUI client's desktop side
 
 The GPUI client implements the models' desktop steps in
@@ -1621,6 +1637,17 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 | `RewindTorn` | only in `-twostep`: the cut and the boundary were two commits |
 | `Stop` | `stop_session` and `ClaudeDriver::interrupt`. `cancel_queued_message` logs `withdrawn`, whose transaction deletes the row. `record_stop` deletes the cut rows (`unread_on_show`) with the stop marks, before the harness hears of it. `StopKind::Forced` is `kill_session`: `set_session_person_stopped` sets the mark and deletes the rows in one transaction, and `relaunch_held` drops what a session still marked had on show (a replaced Lead keeps its rows until then, since a switch can be taken back). `StopKind::LinkLost` drops the link before the desktop hears of the withdrawal |
 | `Releases` | only in `-late` and `-mark`: the rows went when claude's own answer to the Stop came back, or when the killed harness's exit was handled |
+
+`parked_sends.rs`:
+
+| Model action | Code |
+|---|---|
+| `Type` | `send_message`: into the queue and `hand_over`, or parked as `Later::Deliver` while `can_send` is false, or `deliver_message` |
+| `PullStarts`, `PullEnds` | `pull_now`, or a revision from another device; `pull_finished` (`flush_unless_ended`, then `resolve`), or `pull_failed`, which only resolves |
+| `Replies` | the reply to a send: `reask` when `send_receipts` says so |
+| `Declines` | a `cancelled` `CommandLifecycle` → `hand_back`, kept for the reply by `defer_hand_back` |
+| `Reads` | the echo → `settle_delivered`, then `dispatch`'s `hand_over` |
+| `TurnEnds`, `TurnStarts` | `TurnDone` → `flush_queued_message`; a turn the desktop did not open |
 
 `lead_notices.rs`:
 
@@ -2121,6 +2148,9 @@ attachment together).
   between check and wake stands in for them), goals (the goal resumer's
   sessions), the session's own `archived_at` (open to the same race), and
   claude crashing during a wake.
+- `ParkedSends`: three messages, and no limit on reads, declines or turns. Left out: dropped links and sends that wait for a
+  resume (`Until::Resumed`), Stop, send now (a held one keeps its `timing`), codex's own commands, and a send that crosses the
+  decline of an earlier one, as for `KeptSends`.
 - `KeptSends`: two messages. Dropped links, crashes, rewinds, Stops and turns have no limit, but for two dropped links in
   `-newid`, `-row`, `-held` and `-unstored` and two rewinds in `-early`, which would pile up sends without end. At most
   two rewinds wait unheard by the desktop (`MAX_UNHEARD_REWINDS`). An event passes a reply only in `-overtaken`, `-passed` and `-unflushed`.
@@ -2390,6 +2420,9 @@ wrong: fix the action, re-run, and say what you changed.
      leaves its pieces `NoneLeftOver` in 9, `ReplyOnce` in 12 and `SavedIsKept` in 16; an exit that stores nothing
      `SavedIsKept` in 8; a stop that saves nothing `StopLosesNothing` in 7; each piece holding the
      whole text so far `SavedIsKept` in 10.
+   - Finding 56, on `ParkedSends`: a held message put in front of the first waiting chip, one sent past an older one that waits, is
+     parked or was refused early, a flush or a `hand_over` that ignores parked ones, `resolve` in the order they were parked, and
+     `deliver_message` adding at the end each fail `InTypedOrder`; a flush slot never freed fails `GoesOn`; a parked message dropped fails `TypeOK`.
    - Findings 23, 29 and 30 were found on `OpenCodeTurns` (the main config,
      which has the subagent wake and the lost event together) and are not
      re-broken here: the main config is too large to search again for each break.
