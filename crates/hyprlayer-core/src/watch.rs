@@ -702,15 +702,20 @@ fn build_queue(
 fn fill_project_display(project: &mut WatchProject) {
     let server_id = project.server_id.as_deref().unwrap_or("local");
     project.key = format!("{server_id}:{}", project.path);
-    project.display_name = match project.server_name.as_deref() {
+    project.server_tag = match project.server_name.as_deref() {
         Some(srv) if project.show_server && !srv.is_empty() => {
             if server_id == "local" && srv == "This machine" {
-                format!("{} on this machine", project.name)
+                "on this machine".to_string()
             } else {
-                format!("{} on {srv}", project.name)
+                format!("on {srv}")
             }
         }
-        _ => project.name.clone(),
+        _ => String::new(),
+    };
+    project.display_name = if project.server_tag.is_empty() {
+        project.name.clone()
+    } else {
+        format!("{} {}", project.name, project.server_tag)
     };
     project.has_need = match &project.headline {
         Some(WatchHeadline::Need { .. }) => true,
@@ -887,6 +892,7 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
             show_server: false,
             key: String::new(),
             display_name: String::new(),
+            server_tag: String::new(),
             sub: String::new(),
             running_label: String::new(),
             has_need: false,
@@ -1037,6 +1043,14 @@ pub fn compute_rollup(
         String::new()
     };
 
+    let servers_attention = many_servers
+        && servers.iter().any(|s| {
+            !matches!(
+                s.state,
+                WatchServerState::Connected | WatchServerState::Connecting
+            )
+        });
+
     WatchRollup {
         collapsed_projects,
         needs,
@@ -1050,6 +1064,7 @@ pub fn compute_rollup(
         projects_hidden_note,
         queue_summary,
         servers_summary,
+        servers_attention,
     }
 }
 

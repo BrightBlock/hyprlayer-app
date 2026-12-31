@@ -116,6 +116,8 @@ pub struct WatchRollup {
     pub queue_summary: String,
     #[serde(default)]
     pub servers_summary: String,
+    #[serde(default)]
+    pub servers_attention: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,6 +234,8 @@ pub struct WatchProject {
     pub key: String,
     #[serde(default)]
     pub display_name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub server_tag: String,
     #[serde(default)]
     pub sub: String,
     #[serde(default)]

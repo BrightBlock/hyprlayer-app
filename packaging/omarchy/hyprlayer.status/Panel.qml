@@ -260,7 +260,7 @@ Panel {
       label: manyServers ? "Servers" : "Server",
       open: serverOpen,
       folds: true,
-      hot: false,
+      hot: manyServers && !!(rollup && rollup.serversAttention),
       note: srvNote
     })
     if (serverOpen) {
@@ -412,6 +412,7 @@ Panel {
     property string glyph: ""
     property color glyphColor: root.dim
     property string title: ""
+    property string titleSuffix: ""
     property string sub: ""
     property string trail: ""
     property bool strong: false
@@ -452,14 +453,35 @@ Panel {
       anchors.verticalCenter: parent.verticalCenter
       spacing: Style.space(1)
 
-      T {
-        id: titleText
-        width: parent.width
-        text: entry.title
+      TextMetrics {
+        id: titleMetrics
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.body
         font.bold: entry.strong
-        color: entry.muted ? root.dim : root.foreground
-        wrapMode: Text.Wrap
-        maximumLineCount: 2
+        text: entry.title
+      }
+
+      Flow {
+        id: titleFlow
+        width: parent.width
+        spacing: Style.space(5)
+        T {
+          id: titleText
+          width: entry.titleSuffix !== "" ? Math.min(Math.ceil(titleMetrics.advanceWidth) + 1, titleFlow.width) : titleFlow.width
+          text: entry.title
+          font.bold: entry.strong
+          color: entry.muted ? root.dim : root.foreground
+          wrapMode: Text.Wrap
+          maximumLineCount: 2
+        }
+        T {
+          visible: entry.titleSuffix !== ""
+          width: visible ? Math.min(Math.ceil(implicitWidth) + 1, titleFlow.width) : 0
+          text: entry.titleSuffix
+          font.bold: false
+          color: root.dim
+          elide: Text.ElideRight
+        }
       }
       Dim {
         width: parent.width
@@ -502,7 +524,7 @@ Panel {
 
     PanelToolTip {
       visible: entry.stop >= 0 && entry.stop === root.cursor && titleText.truncated
-      text: entry.title
+      text: entry.titleSuffix !== "" ? (entry.title + " " + entry.titleSuffix) : entry.title
       fontFamily: root.fontFamily
     }
   }
@@ -721,7 +743,16 @@ Panel {
         clip: true
         interactive: contentHeight > height
         boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        ScrollBar.vertical: ScrollBar {
+          policy: flick.contentHeight > flick.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+          width: Style.space(4)
+          contentItem: Rectangle {
+            implicitWidth: Style.space(4)
+            radius: Style.space(2)
+            color: root.dim
+            opacity: 0.55
+          }
+        }
 
         Column {
           id: column
@@ -836,7 +867,7 @@ Panel {
                         stop: cell.modelData.stop
                         title: parent.s.name
                         trail: parent.s.state === "connected" && parent.statsTrail ? parent.statsTrail : parent.s.trail
-                        trailColor: parent.s.actionable ? root.foreground : root.dim
+                        trailColor: parent.s.actionable ? root.urgent : root.dim
                         onActivated: root.activateRow(cell.modelData)
                       }
                     }
@@ -851,7 +882,8 @@ Panel {
                       Entry {
                         stop: cell.modelData.stop
                         strong: pr.p.hasNeed
-                        title: pr.p.displayName
+                        title: pr.p.name
+                        titleSuffix: pr.p.serverTag || ""
                         glyph: pr.p.hasNeed ? root.glyphFor(pr.p.headlineKind) : (pr.p.running.length > 0 ? "󰧞" : " ")
                         glyphColor: pr.p.hasNeed ? root.urgent : root.dim
                         sub: cell.modelData.bare ? "" : pr.p.sub
@@ -893,7 +925,8 @@ Panel {
                       bottomPadding: Style.space(3)
                       Entry {
                         stop: cell.modelData.stop
-                        title: parent.p.displayName
+                        title: parent.p.name
+                        titleSuffix: parent.p.serverTag || ""
                         sub: parent.p.queue.frontLabel || ""
                         subLines: 2
                         subColor: parent.p.queue.stopped ? root.urgent : root.dim

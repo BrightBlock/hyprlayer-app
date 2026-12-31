@@ -1389,6 +1389,7 @@ esac
                     name: format!("proj-{i}"),
                     key: String::new(),
                     display_name: String::new(),
+                    server_tag: String::new(),
                     sub: String::new(),
                     running_label: String::new(),
                     has_need: false,
