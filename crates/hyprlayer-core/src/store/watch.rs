@@ -10,7 +10,7 @@ use super::Db;
 use super::session_event_codec::decode_raw_event;
 use crate::error::Result;
 use crate::pipeline;
-use crate::watch::{WatchOpenAsk, WatchQueueItem, WatchWorkstreamMeta};
+use crate::watch::{WatchAskKind, WatchOpenAsk, WatchQueueItem, WatchWorkstreamMeta};
 
 pub(crate) struct WatchProjectRow {
     pub path: String,
@@ -109,7 +109,7 @@ fn needs_open_ask_lookup(session: &Session) -> bool {
 
 fn latest_open_ask(conn: &Connection, session_id: &str) -> rusqlite::Result<Option<WatchOpenAsk>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT payload, created_at
+        "SELECT seq, payload, created_at
            FROM session_events
           WHERE session_id = ?1
             AND kind IN ('permissionAsk', 'questionAsk', 'permissionResolved', 'questionAnswered')
@@ -118,8 +118,9 @@ fn latest_open_ask(conn: &Connection, session_id: &str) -> rusqlite::Result<Opti
     let mut rows = stmt.query(params![session_id])?;
     let mut resolved: HashSet<String> = HashSet::new();
     while let Some(row) = rows.next()? {
-        let payload: String = row.get(0)?;
-        let created_at: f64 = row.get(1)?;
+        let seq: i64 = row.get(0)?;
+        let payload: String = row.get(1)?;
+        let created_at: f64 = row.get(2)?;
         let Ok(event) = decode_raw_event(&payload) else {
             continue;
         };
@@ -128,10 +129,21 @@ fn latest_open_ask(conn: &Connection, session_id: &str) -> rusqlite::Result<Opti
             | SessionEvent::QuestionAnswered { request_id, .. } => {
                 resolved.insert(request_id);
             }
-            SessionEvent::PermissionAsk { request_id, .. }
-            | SessionEvent::QuestionAsk { request_id, .. } => {
+            SessionEvent::PermissionAsk { request_id, .. } => {
                 if !resolved.contains(&request_id) {
                     return Ok(Some(WatchOpenAsk {
+                        seq,
+                        kind: WatchAskKind::Permission,
+                        request_id,
+                        created_at,
+                    }));
+                }
+            }
+            SessionEvent::QuestionAsk { request_id, .. } => {
+                if !resolved.contains(&request_id) {
+                    return Ok(Some(WatchOpenAsk {
+                        seq,
+                        kind: WatchAskKind::Question,
                         request_id,
                         created_at,
                     }));

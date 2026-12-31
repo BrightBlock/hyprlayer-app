@@ -155,8 +155,16 @@ pub struct WatchWorkstreamMeta {
     pub title: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchAskKind {
+    Permission,
+    Question,
+}
+
 #[derive(Debug, Clone)]
 pub struct WatchOpenAsk {
+    pub seq: i64,
+    pub kind: WatchAskKind,
     pub request_id: String,
     pub created_at: f64,
 }
@@ -251,7 +259,7 @@ fn session_need_or_run(
                     let key = item
                         .open_ask
                         .as_ref()
-                        .map(|a| a.request_id.clone())
+                        .map(|a| format!("{}:{}", a.seq, a.request_id))
                         .unwrap_or_else(|| goal.iteration.to_string());
                     let since = item
                         .open_ask
@@ -279,9 +287,13 @@ fn session_need_or_run(
                     )
                 }
                 None => {
-                    let (kind, tag) = match session.state {
-                        SessionState::AwaitingQuestion => (WatchNeedKind::Question, "question"),
-                        _ => (WatchNeedKind::Permission, "permission"),
+                    let (kind, tag) = match item.open_ask.as_ref().map(|a| a.kind) {
+                        Some(WatchAskKind::Permission) => (WatchNeedKind::Permission, "permission"),
+                        Some(WatchAskKind::Question) => (WatchNeedKind::Question, "question"),
+                        None => match session.state {
+                            SessionState::AwaitingQuestion => (WatchNeedKind::Question, "question"),
+                            _ => (WatchNeedKind::Permission, "permission"),
+                        },
                     };
                     let since = item
                         .open_ask
@@ -291,7 +303,7 @@ fn session_need_or_run(
                     let key = item
                         .open_ask
                         .as_ref()
-                        .map(|a| a.request_id.clone())
+                        .map(|a| format!("{}:{}", a.seq, a.request_id))
                         .unwrap_or_else(|| {
                             since.map(|t| (t as i64).to_string()).unwrap_or_default()
                         });

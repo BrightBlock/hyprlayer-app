@@ -92,16 +92,19 @@
         },
         {
           "evidence": {
-            "distinct": true
+            "distinctFromQuestion": true,
+            "distinctReusedRequestId": true,
+            "remainingIsPermission": true,
+            "stateStillQuestion": true
           },
-          "guard": "second ask has a distinct need id",
+          "guard": "remaining ask keeps its own kind despite stale state and reused request id gets a new need id",
           "ok": true
         },
         {
           "evidence": {
             "cleared": true
           },
-          "guard": "answered question clears too",
+          "guard": "answered remaining permission clears too",
           "ok": true
         }
       ],
