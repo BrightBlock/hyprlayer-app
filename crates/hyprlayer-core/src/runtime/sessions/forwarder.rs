@@ -2099,15 +2099,24 @@ impl ActorState {
 
 impl ActorState {
     fn announce_ask(&self, event: &SessionEvent) {
-        let (need, body, tool) = match event {
+        let (request, need, body, tool) = match event {
             SessionEvent::PermissionAsk {
-                tool_name, input, ..
+                request_id,
+                tool_name,
+                input,
+                ..
             } => (
+                request_id.clone(),
                 "needs permission",
                 glance::activity(tool_name, crate::tool_actions::parse_input(input).as_ref()),
                 Some(tool_name.clone()),
             ),
-            SessionEvent::QuestionAsk { questions, .. } => (
+            SessionEvent::QuestionAsk {
+                request_id,
+                questions,
+                ..
+            } => (
+                request_id.clone(),
                 "has a question",
                 (questions.first().map(|q| q.question.clone())).unwrap_or_default(),
                 None,
@@ -2140,7 +2149,11 @@ impl ActorState {
                     terminal_id: None,
                     from_lead: false,
                     about: None,
-                    asking: Some(Asking { driver, tool }),
+                    asking: Some(Asking {
+                        driver,
+                        tool,
+                        request: Some(request),
+                    }),
                 },
             });
         });
