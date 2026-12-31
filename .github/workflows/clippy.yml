@@ -16,13 +16,17 @@ jobs:
   clippy:
     name: Clippy (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 30
+    env:
+      # The Windows runner's MSVC headers reject Zig 0.16's Clang, and only the SIMD code includes them.
+      LIBGHOSTTY_VT_SIMD: ${{ matrix.name != 'Windows' }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - { name: Linux, os: ubuntu-24.04 }
           - { name: macOS, os: macos-26 }
+          - { name: Windows, os: windows-2025 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,52 +52,3 @@ jobs:
           # Only main writes, so PRs share its cache instead of evicting it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets --features hyprlayer-e2e/gpui -- -D warnings
-
-  # Cross-compiled as `remote-host.sh win-clippy` does: libghostty-vt does not build with the Windows runner's MSVC.
-  windows:
-    name: Clippy (Windows)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    env:
-      CARGO_XWIN_VERSION: 0.23.1
-      XWIN_CACHE_DIR: /home/runner/xwin
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: "Install LLVM and cargo-xwin"
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang-19 lld-19 llvm-19
-          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
-          file="cargo-xwin-v$CARGO_XWIN_VERSION.x86_64-unknown-linux-musl.tar.gz"
-          base="https://github.com/rust-cross/cargo-xwin/releases/download/v$CARGO_XWIN_VERSION"
-          cd "$RUNNER_TEMP"
-          curl -fsSLO "$base/$file"
-          curl -fsSL "$base/$file.sha256" | sha256sum -c -
-          tar -xzf "$file" -C ~/.cargo/bin
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: 0.16.0
-      - name: "Seed Zig's packages from vendor/"
-        shell: bash
-        run: . scripts/zig.sh && hl_zig "$PWD"
-      - name: "Install the pinned Rust toolchain"
-        run: rustup toolchain install && rustup target add x86_64-pc-windows-msvc
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.XWIN_CACHE_DIR }}
-          key: xwin-${{ env.CARGO_XWIN_VERSION }}
-      - name: "Download the Windows SDK"
-        run: |
-          for try in 1 2 3; do
-            timeout 180 cargo xwin cache xwin && exit 0
-            echo "::warning::Windows SDK download attempt $try failed"
-          done
-          exit 1
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: |
-          eval "$(cargo xwin env --target x86_64-pc-windows-msvc)"
-          cargo clippy --locked --target x86_64-pc-windows-msvc --workspace --all-targets --features hyprlayer-e2e/gpui -- -D warnings
