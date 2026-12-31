@@ -1,74 +1,83 @@
 # Sci-fi critters: what to build
 
-A second set of sidebar robots, with a setting to choose between the two. Nothing here is built yet. Items marked **owner** are
-recommendations the owner has not confirmed.
+A second set of sidebar robots, with a setting to choose between the two. Nothing here is built yet. The owner has confirmed the
+32 px size, pale armour in light mode, hands that rise once and hold, the setting, the look of failed, and one figure in the empty
+chat. He has not yet seen the finished pictures in the sidebar.
 
-`robots.json` holds every drawing, colour recipe and timing. `render.py OUT.png [dark|light] [set] [zoom]` draws it (needs Pillow),
-so a build can be compared against it.
+`critters.json` holds the numbers and `dark/` and `light/` the pictures. `render.py OUT.png [dark|light] [size]` draws every robot,
+state and colour as the app should (needs Pillow), so a build can be compared with it. `render.py check` checks the files.
 
 ## The setting
 
 - Settings > Appearance, inside the Theme card, as the last row (under Volt's Auto/Light/Dark row when that shows). Label
   `Critters`, no subtext. `ui::row` with a top border, 12 px margin above it when the Volt row is hidden.
-- `ui::segmented` with `Match theme` (default), `Classic`, `Sci-fi` (**owner**: names). Left of it, 20 px gap, the four resting robots
-  of the set in use: 32 px boxes, 6 px apart, colour slots 0, 2, 5, 6, in the order implementer, validator, reviewer, explorer.
+- `ui::segmented` with `Match theme` (default), `Classic`, `Sci-fi`. Left of it, 20 px gap, the four resting robots of the set in use:
+  32 px boxes, 6 px apart, colour slots 0, 2, 5, 6, in the order implementer, validator, reviewer, explorer.
 - Match theme uses Sci-fi when the resolved theme is Volt, dark or light. Every other theme uses Classic, Omarchy and System included.
 - One lookup, `(choice, resolved theme) -> set`, is the only place that decides. A third set is one more value there. Build only two.
 - Classic is today's `critter.rs` drawing at 24 px, pixel for pixel.
 
-## Sizes
+## Files
 
-| Set in `robots.json` | Cells | Drawn at | Use |
-|---|---|---|---|
-| `bust64` | 64 | 32 px on a 2x screen | recommended (**owner**) |
-| `bust32` | 32 | 32 px on a 1x screen | recommended (**owner**) |
-| `head48` | 48 | 24 px on a 2x screen | only if 24 px is chosen |
-| `head24` | 24 | 24 px on a 1x screen | only if 24 px is chosen |
+For each of `dark/` and `light/`, and each robot (`implementer`, `validator`, `reviewer`, `explorer`):
+
+| File | Holds |
+|---|---|
+| `<robot>-rest`, `-busy`, `-failed` | head and shoulders, 128 x 128 |
+| `<robot>-needs_you` | the same without arms, 128 x 128 |
+| `<robot>-hands` | the raised arms alone, 128 x 128, drawn behind `needs_you` |
+| `<robot>-full` | the whole figure at rest, 336 x 336, for the empty chat |
+
+Each comes as two pictures. `<name>.png` is the armour: neutral colour and real transparency. `<name>.light.png` is gray: how much
+light each pixel gives off. Use `dark/` on a dark theme and `light/` on a light one, by the theme's own light flag. Ship them inside
+the app.
+
+## Colour
+
+- One set covers every hue. For each pixel and channel: `armour + light / 255 * tint`, capped at 255. Transparency is the armour's.
+- `tint` comes from the workstream's hue in the current theme, through HSV. Dark: saturation x 1.55 (at most 1), value 1. Light:
+  saturation x 1.45 (at most 1), value x 0.95. The hue itself does not change.
+- Take the hue and its slot from the existing `Critters`, so a theme with other hues, or fewer, needs no new pictures. `volt` in
+  `critters.json` lists the eight Volt hues for reference.
+- A failed robot uses the same rule. Its pictures hold little light, so it is almost neutral.
+
+## Size and place
 
 - Row height stays 50. Today: 10 left, 24 figure, 10 gap, title at 44. Sci-fi: 6 left, 32 figure, 6 gap, title at 44. The title
   must not move when the set changes. Right padding stays 10.
-- One cell is one device pixel at 100% zoom. Hard edges, no smoothing, no blur or glow. At other scales use the nearest whole
-  number of device pixels per cell that fits the box, and centre it; use `bust32` when `bust64` does not fit.
-- `full_figures` (110 cells, resting only) stands in the middle of an empty chat. The owner has approved this. One figure, still, at
-  2 device pixels per cell on a 2x screen (1 on a 1x screen), in the workstream's own kind and colour, gone at the first message.
-  Shown only while the Sci-fi set is in use: Classic keeps today's empty chat. Nowhere else.
+- The crop is the same for every state of a robot, so nothing jumps. `crop_in_cell` records it, in pixels of the 512 px source cell.
+  The explorer's square is slightly larger, so its pods fit and its head matches the others.
+- Tint the 128 px picture, then shrink it once to the exact device size (32 px at 1x, 64 at 2x) with an area-averaging filter and
+  premultiplied colour. Do not let the renderer shrink it. No blur or glow is added.
+- Empty chat: `<robot>-full` in a 112 px box (the figure is about 96 high), in the middle, in the workstream's own kind and colour.
+  Still, gone at the first message. Only while Sci-fi is in use: Classic keeps today's empty chat. Nowhere else.
 
-## Drawing format
+## States and motion
 
-- A frame is rows of letters. `.` is empty. `letters` maps a letter to an ink, `inks` maps an ink to a recipe.
-- Recipes: `["mix", a, b, p]` is `a*(1-p) + b*p` per sRGB channel. `["theme", l, d]` picks `l` on a light theme, `d` on a dark one.
-  `["alpha", a, o]` is `a` at opacity `o`. A plain name is another ink, a theme token (`surface`, `panel`, `panel_2`, `ink`), `white`,
-  `black`, `hue` (the workstream's colour), or `light` (`surface` on a light theme, `ink` on a dark one).
-- Result: near-black armour on dark themes, pale armour with a dark visor on light ones. `volt` lists the eight hues for reference;
-  in the app take them and the slot from the existing `Critters`.
-- `beam[tilt]` is a list of `[band, x, y, w, h]` painted over the busy frame with ink `beam<band>`.
-
-## Poses
-
-| Badge | Pose |
+| Badge | Picture |
 |---|---|
-| Working, Background | `busy`: head turned, beam from the eye |
-| Needs you | `needs_you`: lines brighter, hands up |
-| Failed | `failed`: lights out, one dim line, antenna or fins drooped |
+| Working, Background | `busy`, with the beam |
+| Needs you | `needs_you` over `hands` |
+| Failed | `failed` |
 | anything else | `rest` |
 
-Archiving and merging marks replace the figure as they do today.
+Archiving and merging marks replace the figure as they do today. The clock is today's: 45 steps in 9 s, 200 ms each, synced, with the
+same per-workstream offset. No second clock.
 
-## Timing
-
-- The clock is today's: 45 steps in 9 s, 200 ms each, synced, with the same per-workstream offset. No second clock.
-- Busy: `sweep[step]` is the beam's tilt, -6 to 6. Nothing else moves.
-- Needs you: `raise` is the full 45-step loop drawn in the mockups: `"rest"`, then lift 9, 5, 2, 0, with two short lifts to -2.
-  Recommended (**owner**): play steps 4 to 7 once when the state arrives, then hold lift 0 with no more redraws. Do not replay it on
-  theme, set or scroll changes. A lift missing from a robot's `needs_you` looks the same as `"0"`.
-- Rest and failed never move.
-- Reduce motion: busy holds tilt 0, needs you holds lift 0.
+- **Busy:** only the beam moves. It starts at `beam_from` (logical px in the 32 px box) and runs to the box's right edge in four equal
+  bands of `tint` with `beam.opacity`. At distance `d` it reaches `1 + 0.5 d` px above and below its middle. The middle is tilted:
+  at the right edge it is off by `busy_tilt[step]` px, in proportion before that.
+- **Needs you:** when the state arrives, draw `hands` lower by `hands_drop` (10, 5, 2, 0 px), one step each, clipped to the box, then
+  hold with no more redraws. They come up from behind the shoulders. Do not replay it on theme, set or scroll changes. A row that
+  already needed you when the app started shows the last step at once.
+- Rest and failed never move. No state flashes.
+- **Reduce motion:** busy holds tilt 0, needs you holds drop 0.
 
 ## Cost
 
-A `bust64` frame is about 270 to 440 rectangles against 6 to 10 today, so do not paint rectangles each frame. Make each frame one
-small picture at device pixels, cache it by set, kind, pose, step, hue, theme and scale, and paint one image. Beam and hand frames
-are few: 13 tilts and 5 lifts. That this costs no more than today is expected, not measured. Measure it.
+Do not tint or shrink while painting. Make each picture once at device pixels, cache it by set, kind, state, step, hue, theme and
+scale, and paint one image per robot. A workstream needs at most 19: rest, failed, 4 of needs you and 13 beam tilts, 16 KB each at
+2x. Drop the cache when theme or scale changes. That this costs no more than today's rectangles is expected, not measured. Measure it.
 
 ## Ways the build can fail
 
@@ -90,16 +99,19 @@ Changing it live
 
 Drawing
 10. Classic differs from today by any pixel, size or step.
-11. Zoom, or a window moved between 1x and 2x screens: blurred or uneven cells, or the wrong grid.
-12. The beam or hands reach outside the 32 px box, over the title or the row edge.
-13. A theme with fewer than eight hues, or a hue close to the background: two rows alike, or lines that vanish.
-14. Chosen, hovered, 180 px wide, nested and collapsed rows: clipping, or a pose that disagrees with the chip. A collapsed parent
+11. Zoom, or a window moved between 1x and 2x screens: a picture made for the old scale is stretched and looks soft. Or the 128 px
+    picture is handed to the renderer to shrink, and the thin lines shimmer or vanish.
+12. Colour is averaged without premultiplying, which puts a dark or gray fringe round the robot on a chosen row or on white.
+13. The light picture is added to the wrong armour (dark with light), or is tinted twice.
+14. The beam or the rising hands reach outside the 32 px box, over the title or the row edge.
+15. A theme with fewer than eight hues, or a hue close to the background: two rows alike, or lines that vanish.
+16. Chosen, hovered, 180 px wide, nested and collapsed rows: clipping, or a pose that disagrees with the chip. A collapsed parent
     showing a hidden child's Needs you must take the same pose as its chip.
 
 Motion
-15. Reduce motion is on at start, or turned on midway: the robot stops on the still pose, not on whatever step it was at.
-16. Needs you arrives, clears and returns quickly, or was there at start: hands play at most once for each arrival.
-17. Waiting, failed or resting rows keep the window redrawing. Only busy rows may, five times a second for all of them together.
+17. Reduce motion is on at start, or turned on midway: the robot stops on the still pose, not on whatever step it was at.
+18. Needs you arrives, clears and returns quickly, or was there at start: hands play at most once for each arrival.
+19. Waiting, failed or resting rows keep the window redrawing. Only busy rows may, five times a second for all of them together.
 
 Server
-18. The setting must work with no server, an old server or a remote one. It adds no RPC and needs no server version bump.
+20. The setting must work with no server, an old server or a remote one. It adds no RPC and needs no server version bump.
