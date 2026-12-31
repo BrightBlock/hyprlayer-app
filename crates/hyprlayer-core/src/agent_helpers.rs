@@ -209,6 +209,19 @@ fn deny_agent_name(
     });
 }
 
+fn deny_helper_names(
+    agent: &AgentFile,
+    eff_name: &str,
+    input: &HelperResolveInput<'_>,
+    denied_names: &mut HashSet<String>,
+    out: &mut ResolvedHelpers,
+) {
+    deny_agent_name(eff_name, input, denied_names, out);
+    if agent.source == "plugin" && agent.modified && agent.name != eff_name {
+        deny_agent_name(&agent.name, input, denied_names, out);
+    }
+}
+
 pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers {
     let all_agents = list_claude_agents(Some(input.worktree), Some(input.home), input.store_root);
     let mut out = ResolvedHelpers::default();
@@ -245,9 +258,16 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
                 || overlay_has_restrictions(ov)
         };
         if must_deny(&stem_overlay) || alt_overlay.as_ref().is_some_and(must_deny) {
-            deny_agent_name(&stem_name, input, &mut denied_names, &mut out);
+            deny_helper_names(broken, &stem_name, input, &mut denied_names, &mut out);
             if let Some(ref alt) = peeked_name {
                 deny_agent_name(alt, input, &mut denied_names, &mut out);
+                if broken.source == "plugin"
+                    && broken.modified
+                    && let Some(raw) = peeked_raw.as_deref()
+                    && raw != alt.as_str()
+                {
+                    deny_agent_name(raw, input, &mut denied_names, &mut out);
+                }
             }
             out.warnings.push(format!(
                 "Denied unreadable or malformed restricted agent file {}: {}",
@@ -267,19 +287,19 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
     let old_claude = input
         .claude_version
         .is_some_and(|v| v < CLAUDE_HELPER_FIELDS_MIN);
-    let peer_modes: Vec<(String, Option<PermissionMode>)> = valid_agents
-        .iter()
-        .filter_map(|peer| {
-            let overlay = resolve_overlay(&input.library.overlays, peer, Some(input.project_root));
-            if (!peer.managed && overlay.is_draft()) || has_unimplemented_protections(&overlay) {
-                return None;
-            }
-            Some((
-                claude_agent_name(peer),
-                effective_permission_mode(peer, &overlay),
-            ))
-        })
-        .collect();
+    let mut peer_modes: Vec<(String, Option<PermissionMode>)> = Vec::new();
+    for peer in &valid_agents {
+        let overlay = resolve_overlay(&input.library.overlays, peer, Some(input.project_root));
+        if (!peer.managed && overlay.is_draft()) || has_unimplemented_protections(&overlay) {
+            continue;
+        }
+        let eff_mode = effective_permission_mode(peer, &overlay);
+        let peer_eff = claude_agent_name(peer);
+        peer_modes.push((peer_eff.clone(), eff_mode));
+        if peer.source == "plugin" && peer.modified && peer.name != peer_eff {
+            peer_modes.push((peer.name.clone(), eff_mode));
+        }
+    }
 
     for agent in &valid_agents {
         let eff_name = claude_agent_name(agent);
@@ -288,11 +308,11 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
         }
         let overlay = resolve_overlay(&input.library.overlays, agent, Some(input.project_root));
         if !agent.managed && overlay.is_draft() {
-            deny_agent_name(&eff_name, input, &mut denied_names, &mut out);
+            deny_helper_names(agent, &eff_name, input, &mut denied_names, &mut out);
             continue;
         }
         if has_unimplemented_protections(&overlay) {
-            deny_agent_name(&eff_name, input, &mut denied_names, &mut out);
+            deny_helper_names(agent, &eff_name, input, &mut denied_names, &mut out);
             out.warnings.push(format!(
                 "Blocked helper '{eff_name}': rules and protections are not enforced for helpers yet."
             ));
@@ -301,7 +321,7 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
 
         let Some(raw_text) = read_agent_file_safe(Path::new(&agent.path)) else {
             if overlay_has_restrictions(&overlay) {
-                deny_agent_name(&eff_name, input, &mut denied_names, &mut out);
+                deny_helper_names(agent, &eff_name, input, &mut denied_names, &mut out);
             }
             out.warnings.push(format!(
                 "Skipped unreadable agent file {} while resolving helpers.",
@@ -311,7 +331,7 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
         };
         let Ok(mut def) = parse_frontmatter_json(&raw_text) else {
             if overlay_has_restrictions(&overlay) {
-                deny_agent_name(&eff_name, input, &mut denied_names, &mut out);
+                deny_helper_names(agent, &eff_name, input, &mut denied_names, &mut out);
             }
             out.warnings.push(format!(
                 "Skipped agent file {} whose frontmatter could not be parsed.",
@@ -465,9 +485,15 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
                 if !peer_blocked
                     && delegate_matches(peer, &peer_name, &overlay.delegates, input.project_root)
                 {
-                    push_unique(&mut allowed, peer_name);
+                    push_unique(&mut allowed, peer_name.clone());
+                    if peer.source == "plugin" && peer.modified && peer.name != peer_name {
+                        push_unique(&mut allowed, peer.name.clone());
+                    }
                 } else {
-                    push_unique(&mut other_names, peer_name);
+                    push_unique(&mut other_names, peer_name.clone());
+                    if peer.source == "plugin" && peer.modified && peer.name != peer_name {
+                        push_unique(&mut other_names, peer.name.clone());
+                    }
                 }
             }
             for rule in agents::agent_deny_rules(&other_names) {
@@ -571,10 +597,25 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
         }
 
         out.entries.push(ResolvedHelper {
-            name: eff_name,
-            definition: def,
-            guard_policy,
+            name: eff_name.clone(),
+            definition: def.clone(),
+            guard_policy: guard_policy.clone(),
         });
+        if agent.source == "plugin"
+            && agent.modified
+            && agent.name != eff_name
+            && input.reserved_agent_name != Some(agent.name.as_str())
+        {
+            let bare_policy = guard_policy.map(|mut policy| {
+                policy.helper_name = agent.name.clone();
+                policy
+            });
+            out.entries.push(ResolvedHelper {
+                name: agent.name.clone(),
+                definition: def,
+                guard_policy: bare_policy,
+            });
+        }
     }
 
     out

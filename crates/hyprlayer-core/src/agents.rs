@@ -1078,48 +1078,30 @@ pub(crate) fn peek_frontmatter_name(path: &Path) -> Option<String> {
             break;
         }
         if let Some(rest) = line.trim_start().strip_prefix("name:") {
-            let val = rest.trim().trim_matches(|c| c == '"' || c == '\'').trim();
-            if !val.is_empty() {
-                return Some(val.to_string());
+            if let Ok(serde_yaml::Value::String(parsed)) =
+                serde_yaml::from_str::<serde_yaml::Value>(rest)
+            {
+                let val = parsed.trim();
+                if !val.is_empty() {
+                    return Some(val.to_string());
+                }
+            }
+            let raw = rest.trim();
+            let stripped = if raw.starts_with('"') || raw.starts_with('\'') {
+                raw.trim_matches(|c| c == '"' || c == '\'')
+            } else {
+                raw.split(" #").next().unwrap_or(raw)
+            }
+            .trim();
+            if !stripped.is_empty() {
+                return Some(stripped.to_string());
             }
         }
     }
     None
 }
 
-pub(crate) fn list_claude_agents(
-    worktree: Option<&Path>,
-    home: Option<&Path>,
-    store_root: Option<&Path>,
-) -> Vec<AgentFile> {
-    let mut local: Vec<AgentFile> = Vec::new();
-    for (dir, source) in roots(worktree, home) {
-        let mut found = Vec::new();
-        collect_with_store_root(&dir, source, None, store_root, &mut found);
-        for agent in found {
-            if !local.iter().any(|a| a.name == agent.name) {
-                local.push(agent);
-            }
-        }
-    }
-
-    let mut plugins = Vec::new();
-    collect_plugin_agents(&mut plugins, home, store_root);
-
-    let mut out = local;
-    let mut seen_plugins: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for mut shipped in plugins {
-        let id = claude_agent_name(&shipped);
-        if seen_plugins.insert(id) {
-            shipped.shipped_path = Some(shipped.path.clone());
-            out.push(shipped);
-        }
-    }
-    out.sort_by_key(|a| claude_agent_name(a).to_lowercase());
-    out
-}
-
-pub fn list_agents(
+fn collect_paired_agents(
     worktree: Option<&Path>,
     home: Option<&Path>,
     store_root: Option<&Path>,
@@ -1164,7 +1146,25 @@ pub fn list_agents(
         }
     }
     out.append(&mut owned);
+    out
+}
 
+pub(crate) fn list_claude_agents(
+    worktree: Option<&Path>,
+    home: Option<&Path>,
+    store_root: Option<&Path>,
+) -> Vec<AgentFile> {
+    let mut out = collect_paired_agents(worktree, home, store_root);
+    out.sort_by_key(|a| claude_agent_name(a).to_lowercase());
+    out
+}
+
+pub fn list_agents(
+    worktree: Option<&Path>,
+    home: Option<&Path>,
+    store_root: Option<&Path>,
+) -> Vec<AgentFile> {
+    let mut out = collect_paired_agents(worktree, home, store_root);
     out.sort_by_key(|a| a.name.to_lowercase());
     out
 }
