@@ -10,7 +10,7 @@
 | `cargo nextest run -p hyprlayer-e2e` | The E2E scenarios, one process each, in parallel; the only Rust tests the repo keeps |
 | `cargo build -p hyprlayer-desktop -p hyprlayer-server` | Build the GPUI desktop (`hyprlayer-native`) and server binaries |
 
-CI runs the compile gate on every PR: `Lint` runs `fmt`, `cargo xtask lint` and the attribution check, and `Clippy` runs
+CI runs the compile gate on every PR: `Lint` runs `fmt`, `cargo xtask lint` and the attribution and secret checks, and `Clippy` runs
 on Linux, macOS and Windows. Before pushing, run only `cargo fmt --all` and `cargo xtask lint`, which take seconds; the
 repo is public and CI can't see the names in `hosts.env`, so only the local lint catches those. Leave clippy to CI and
 fix what it reports. CI runs no E2E scenarios, and releases are built locally.
@@ -291,7 +291,8 @@ write one only when a name or a type cannot carry the reason.
 | Formatted code | `cargo fmt --all --check` (the compile gate) |
 | No warnings | clippy with `-D warnings` |
 | No unit or crate tests | `cargo xtask lint` (check-no-unit-tests) |
-| No private names, signing values or key files | `cargo xtask lint` (check-private) |
+| No private names, signing values, `thoughts/`, env or key files | `cargo xtask lint` (check-private) |
+| No `thoughts/` or secrets in any commit of a PR | `Lint` in CI (gitleaks) |
 | No comment without a `WHY:` / `SAFETY:` marker | `cargo xtask lint` (check-comments) |
 | `affected.toml` names real files and scenarios | `cargo xtask lint` (affected-map) |
 | Every E2E platform gate names its blocker, and no item gate leaves a platform without assertions | `cargo xtask lint` (platform-gates) |

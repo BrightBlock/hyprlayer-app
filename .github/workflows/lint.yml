@@ -50,6 +50,25 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+      # The repo is public, so a file added and then deleted within a PR has still leaked: check every commit.
+      - name: "No thoughts or secrets in any commit"
+        if: ${{ !cancelled() }}
+        env:
+          RANGE: ${{ github.event_name == 'push' && format('{0}..{1}', github.event.before, github.sha) || 'origin/main..HEAD' }}
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          git log --format= --name-only "$RANGE" > "$RUNNER_TEMP/files"
+          if grep -E '^"?thoughts(/|$)' "$RUNNER_TEMP/files"; then
+            echo "::error::thoughts/ belongs in the thoughts repo. Remove it from the branch's history, not just its last commit."
+            exit 1
+          fi
+          file="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL --max-time 60 --retry 3 --retry-all-errors -o "$RUNNER_TEMP/$file" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/$file"
+          echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$file" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" git --log-opts="$RANGE" --redact --verbose --no-banner .
       - name: "Install the pinned Rust toolchain"
         if: ${{ !cancelled() }}
         run: rustup toolchain install

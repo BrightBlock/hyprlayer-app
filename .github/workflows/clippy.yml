@@ -22,7 +22,7 @@ jobs:
       matrix:
         include:
           - { name: Linux, os: ubuntu-24.04 }
-          - { name: macOS, os: macos-15 }
+          - { name: macOS, os: macos-26 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,8 +80,17 @@ jobs:
         run: . scripts/zig.sh && hl_zig "$PWD"
       - name: "Install the pinned Rust toolchain"
         run: rustup toolchain install && rustup target add x86_64-pc-windows-msvc
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.XWIN_CACHE_DIR }}
+          key: xwin-${{ env.CARGO_XWIN_VERSION }}
       - name: "Download the Windows SDK"
-        run: cargo xwin cache xwin
+        run: |
+          for try in 1 2 3; do
+            timeout 180 cargo xwin cache xwin && exit 0
+            echo "::warning::Windows SDK download attempt $try failed"
+          done
+          exit 1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
