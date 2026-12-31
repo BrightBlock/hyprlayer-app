@@ -1,0 +1,65 @@
+{
+  "scenario": "gpui_quit_above_dialogs",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {},
+          "guard": "the shell connects with the add button painted",
+          "ok": true
+        }
+      ],
+      "step": "connect and open/close 45 dialogs so gpui-component's next_dialog_id climbs past 35"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "url": "https://example.com/half-typed"
+          },
+          "guard": "the 46th dialog is open with half-typed text",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "asked": true,
+            "cancelled": true,
+            "clickOk": true,
+            "coveredBy": null,
+            "url": "https://example.com/half-typed"
+          },
+          "guard": "the quit prompt sits above the 46th dialog, takes clicks on Cancel, and preserves the dialog and its text",
+          "ok": true
+        }
+      ],
+      "step": "open Add project, type a partial URL, and trigger Quit"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "escaped": true,
+            "reopened": true,
+            "url": "https://example.com/half-typed-more"
+          },
+          "guard": "Escape closes only the quit prompt and typing continues into the open dialog",
+          "ok": true
+        }
+      ],
+      "step": "Escape cancels a second quit prompt and restores keyboard focus to the open dialog"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "quits": 1,
+            "third": true
+          },
+          "guard": "Enter on the quit prompt triggers Quit",
+          "ok": true
+        }
+      ],
+      "step": "Enter confirms a third quit prompt"
+    }
+  ]
+}

@@ -107,6 +107,7 @@
 # Every window builds the hosts layer; its own scenarios drive it.
 "crates/hyprlayer-desktop/src/features/hosts/*" = ["@window", "gpui_hosts"]
 "crates/hyprlayer-desktop/src/features/system/*" = ["gpui_system", "gpui_agent_tab", "gpui_lead_ask", "gpui_lead_reviews", "gpui_merge_line"]
+"crates/hyprlayer-e2e/golden/gpui_quit_above_dialogs.json" = ["gpui_system"]
 "crates/hyprlayer-desktop/src/features/settings/ui.rs" = ["gpui_add_project", "gpui_ready_validate"]
 # the sidebar dot folds fleet.rs's server activity; the board's Lead card reads its pending line
 "crates/hyprlayer-desktop/src/features/dashboard/*" = ["gpui_dashboard", "gpui_discover", "gpui_sign_in_focus", "gpui_board_lead", "gpui_dialog_motion", "gpui_context_breakdown"]
@@ -268,6 +269,7 @@
 "crates/hyprlayer-server/src/client.rs" = ["lead_codex", "gpui_board_lead", "transcript_sync", "gpui_settings", "leads_across_projects"]
 "crates/hyprlayer-server/src/ctl.rs" = ["agent_control_read", "merge_line"]
 "crates/hyprlayer-server/src/hook.rs" = ["antigravity_acp", "lead_codex", "pty_hook_signals", "pty_status_bar", "pty_folder_trust", "gpui_board_lead", "worktree_links"]
+"crates/hyprlayer-e2e/golden/lead_guard_git_searches.json" = ["lead_codex"]
 "crates/hyprlayer-server/src/shell.rs" = ["antigravity_acp", "lead_codex"]
 "crates/hyprlayer-server/src/powershell.rs" = ["antigravity_acp", "lead_codex"]
 "crates/hyprlayer-server/src/rpc.rs" = ["setup_status", "tool_install", "lead_codex", "gpui_board_lead", "gpui_session_images", "gpui_project_surfaces", "gpui_context_breakdown", "lead_codex_sign_in", "gpui_lead_codex_sign_in", "gpui_cli_auto_update", "leads_across_projects", "merge_line"]
@@ -342,6 +344,7 @@
 "crates/hyprlayer-core/src/process/mod.rs" = ["git_child_path", "gpui_cli_auto_update", "sync_on_stop", "update_on_stop", "restart_window", "goal_check_processes", "merge_line"]
 "crates/hyprlayer-core/src/process/finish.rs" = ["gpui_cli_auto_update", "sync_on_stop", "update_on_stop", "restart_window"]
 "crates/hyprlayer-core/src/runtime/projects.rs" = ["notes_folder_missing", "gpui_cli_auto_update", "project_management", "onboarding_input", "sync_on_stop", "gpui_add_project", "gpui_onboarding", "gpui_project_surfaces", "gpui_thoughts_sync", "notes_junctions", "notes_links"]
+"crates/hyprlayer-e2e/golden/missing_cli_leaves_no_config.json" = ["project_management"]
 "crates/hyprlayer-e2e/src/bin/fake_cli_pm.rs" = ["gpui_cli_auto_update", "setup_status"]
 "crates/hyprlayer-e2e/tests/gpui_cli_auto_update.rs" = ["gpui_cli_auto_update"]
 "crates/hyprlayer-e2e/golden/gpui_cli_auto_update.json" = ["gpui_cli_auto_update"]
