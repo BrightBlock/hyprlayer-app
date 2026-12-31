@@ -12,13 +12,11 @@ permissions:
   contents: read
   pull-requests: read
 
-concurrency:
-  group: lint-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: true
-
 jobs:
   lint:
-    name: Lint
+    # GitHub retargets a stacked PR when the one below it merges. Its commits stay the same, so its Lint stands.
+    name: ${{ github.event.changes.base && 'Lint already ran' || 'Lint' }}
+    if: ${{ !github.event.changes.base }}
     runs-on: ubuntu-latest
     steps:
       - name: "No Claude attribution"
