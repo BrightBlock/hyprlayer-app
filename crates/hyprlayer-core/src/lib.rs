@@ -71,6 +71,7 @@ pub mod thoughts_repo;
 pub mod thoughts_sync;
 pub(crate) mod tls;
 pub mod tool_actions;
+pub mod watch;
 pub mod worktree;
 
 pub use error::{CoreError, Result};
@@ -104,4 +105,5 @@ pub use runtime::settings_service::SettingsService;
 pub use runtime::setup::SetupService;
 pub use runtime::skills::SkillService;
 pub use runtime::terminals::TerminalService;
+pub use runtime::watch::WatchService;
 pub use runtime::workstreams::WorkstreamService;

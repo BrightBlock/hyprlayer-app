@@ -36,6 +36,7 @@ pub mod skills;
 pub mod terminal_registry;
 pub mod terminals;
 mod tool_images;
+pub mod watch;
 pub mod workstreams;
 
 use std::collections::{HashMap, HashSet};
@@ -44,7 +45,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use tokio::sync::{Mutex as AsyncMutex, Notify, broadcast, watch};
+use tokio::sync::{Mutex as AsyncMutex, Notify, broadcast};
 
 use hyprlayer_models::runtime::ThoughtsIndexUpdateKind;
 use hyprlayer_models::{HostStats, RuntimeEvent};
@@ -161,7 +162,7 @@ pub struct HyprlayerRuntime {
     focus_changed: Arc<Notify>,
     events: broadcast::Sender<RuntimeEvent>,
     /// Set by the first client's environment overlay; the goal resumer waits on it.
-    overlay_arrived: watch::Sender<bool>,
+    overlay_arrived: tokio::sync::watch::Sender<bool>,
     config_cli: Arc<dyn ConfigCli>,
     provider_http: Arc<dyn ProviderHttp + Send + Sync>,
     lifecycle_runner: Option<Arc<dyn LifecycleRunner + Send + Sync>>,
@@ -440,7 +441,7 @@ impl HyprlayerRuntime {
                 index_stale: AtomicBool::new(false),
                 focus_changed: Arc::new(Notify::new()),
                 events,
-                overlay_arrived: watch::Sender::new(false),
+                overlay_arrived: tokio::sync::watch::Sender::new(false),
                 environment,
                 paths,
                 coordinator: ShutdownCoordinator::new(),

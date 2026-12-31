@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use hyprlayer_core::{HyprlayerRuntime, RuntimeEvent};
 use hyprlayer_models::{Asking, ClientRef, TerminalTheme, UiRequest};
-use tokio::sync::Notify;
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
 use crate::outbound::{Collapse, EventPush, EventScope, Outbound};
@@ -127,11 +127,24 @@ enum Audience {
 }
 
 /// The outbound queues of every connected client, keyed by connection id.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Clients {
     inner: Arc<Mutex<HashMap<u64, Conn>>>,
     unattended: Arc<Notify>,
+    attended: watch::Sender<bool>,
     told: Arc<Mutex<VecDeque<(String, UiRequest)>>>,
+}
+
+impl Default for Clients {
+    fn default() -> Self {
+        let (attended, _) = watch::channel(false);
+        Self {
+            inner: Arc::default(),
+            unattended: Arc::new(Notify::new()),
+            attended,
+            told: Arc::default(),
+        }
+    }
 }
 
 const TOLD: usize = 32;
@@ -208,6 +221,8 @@ impl Clients {
             client,
             capabilities: capabilities.into_iter().collect(),
         });
+        self.attended
+            .send_if_modified(|attended| !std::mem::replace(attended, true));
         outbound.watching.iter().cloned().collect()
     }
 
@@ -403,9 +418,15 @@ impl Clients {
         no_announced(&self.lock())
     }
 
+    pub fn subscribe_attended(&self) -> watch::Receiver<bool> {
+        self.attended.subscribe()
+    }
+
     fn note_departure(&self, clients: &HashMap<u64, Conn>, was_announced: bool) {
         if was_announced && no_announced(clients) {
             self.unattended.notify_one();
+            self.attended
+                .send_if_modified(|attended| std::mem::replace(attended, false));
         }
     }
 

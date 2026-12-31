@@ -95,6 +95,7 @@ pub(crate) fn access(request: &Request) -> Access {
         | Request::GetLeadThread { .. }
         | Request::ClearLeadThread { .. } => Access::Excluded("the review list is the user's"),
         Request::HostStats {} => Access::Excluded("host load is the user's view"),
+        Request::SetWatchOpen { .. } => Access::Excluded("watch is not open to agents"),
         Request::LeadWriteScope {} | Request::LeadMemory { .. } => Access::Read(Scope::Caller),
         Request::CommitWorkstream { workstream_id, .. } => {
             Access::Full(Scope::Workstream(workstream_id.clone()))
