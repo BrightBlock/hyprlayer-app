@@ -54,6 +54,9 @@ pub fn hand_back(
         entry.queued.splice(0..0, returned);
     }
     let changed = back.contains(&true);
+    if changed && entry.view.streaming {
+        entry.hold = Hold::HandedBack;
+    }
     if !changed || !entry.stopped {
         return (changed, Vec::new());
     }
@@ -130,17 +133,29 @@ pub(super) fn confirm(entry: &mut SessionEntry, lost: impl Fn(&QueuedMessage) ->
 }
 
 pub fn reask(entry: &mut SessionEntry, id: &str, ctx: &Ctx) -> Vec<Effect> {
-    if entry.view.taken_back.contains(id) {
-        return settle_taken_back(entry);
-    }
-    if !ctx.asks_again || entry.stopped || entry.view.declined.contains(id) {
-        return hand_back(entry, &HandBack::Declined(id.to_string()), true).1;
-    }
-    confirm(entry, |m| m.is(id));
-    match entry.link {
-        Link::Attached => settle_unconfirmed(entry, ctx),
-        _ => Vec::new(),
-    }
+    let mut effects = if entry.view.taken_back.contains(id) {
+        let mut effects = settle_taken_back(entry);
+        effects.extend(flush_unless_ended(entry, ctx));
+        effects
+    } else if !ctx.asks_again || entry.stopped || entry.view.declined.contains(id) {
+        let (_, mut effects) = hand_back(entry, &HandBack::Declined(id.to_string()), true);
+        effects.extend(flush_unless_ended(entry, ctx));
+        effects
+    } else {
+        confirm(entry, |m| m.is(id));
+        match entry.link {
+            Link::Attached => settle_unconfirmed(entry, ctx),
+            _ => Vec::new(),
+        }
+    };
+    effects.extend(hand_over(entry, ctx));
+    effects
+}
+
+fn awaits_hand_back(entry: &SessionEntry) -> bool {
+    (entry.queued.iter().chain(&entry.unechoed))
+        .filter_map(|m| m.client_message_id.as_ref())
+        .any(|id| entry.send_receipts.get(id) == Some(&true))
 }
 
 pub(super) fn drop_removed<'a>(
@@ -279,9 +294,6 @@ pub fn settle_folded(entry: &mut SessionEntry, attaching: bool, ctx: &Ctx) -> Ve
     let (returned, back) = hand_back(entry, &which, true);
     effects.extend(back);
     if returned {
-        if entry.view.streaming {
-            entry.hold = Hold::HandedBack;
-        }
         effects.extend(flush_unless_ended(entry, ctx));
     }
     effects
@@ -320,15 +332,23 @@ pub fn can_cut_to_send(entry: &SessionEntry) -> bool {
     entry.harness != Some(Harness::Antigravity)
 }
 
-// WHY: agy is only known to run a `/` command that opens a turn.
+// WHY: agy is only known to run a `/` command that opens a turn. Codex declines its own during
+// one, while a message sent after it would join that turn.
 fn opens_its_own_turn(entry: &SessionEntry, message: &QueuedMessage) -> bool {
-    entry.harness == Some(Harness::Antigravity) && message.text.trim_start().starts_with('/')
+    match entry.harness {
+        Some(Harness::Antigravity) => message.text.trim_start().starts_with('/'),
+        Some(Harness::Codex) => {
+            message.prompt_name.is_none()
+                && slash::protocol(Harness::Codex, &message.text).is_some()
+        }
+        _ => false,
+    }
 }
 
 // WHY: a harness can decline a message after the turn it missed, so later ones wait for its answer.
 // Only a server with `send_repeats` can be asked again for one that never came.
 fn awaits_answer(entry: &SessionEntry, ctx: &Ctx) -> bool {
-    ctx.asks_again && entry.queued.iter().any(QueuedMessage::delivered)
+    awaits_hand_back(entry) || ctx.asks_again && entry.queued.iter().any(QueuedMessage::delivered)
 }
 
 fn runs_agy_builtin(entry: &SessionEntry) -> bool {
@@ -485,6 +505,7 @@ fn send_into_turn(entry: &mut SessionEntry, at: usize, now: bool, ctx: &Ctx) -> 
 pub fn hand_over(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
     let takes = entry.link == Link::Attached
         && entry.hold == Hold::None
+        && !awaits_hand_back(entry)
         && is_working(&entry.view)
         && steers_into(entry);
     let due =
@@ -519,6 +540,15 @@ pub fn send_waiting_now(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
             .then_some(Effect::SendWaitingNow)
             .into_iter()
             .collect();
+    }
+    if awaits_hand_back(entry) {
+        return Vec::new();
+    }
+    if next_into_turn(entry).is_none() {
+        return match ctx.send_now && can_cut_to_send(entry) {
+            true => hand_over_first(entry, true, ctx),
+            false => Vec::new(),
+        };
     }
     let mut effects = Vec::new();
     let mut now = ctx.send_now;
@@ -831,7 +861,10 @@ pub(super) fn resolve(entry: &mut SessionEntry, until: Until, ctx: &Ctx) -> Vec<
             Later::HandOver { now } => {
                 let at = first_waiting(entry).unwrap_or(entry.queued.len());
                 entry.queued.insert(at, d.message);
-                send_into_turn(entry, at, now, ctx)
+                match awaits_hand_back(entry) {
+                    true => Vec::new(),
+                    false => send_into_turn(entry, at, now, ctx),
+                }
             }
         });
     }

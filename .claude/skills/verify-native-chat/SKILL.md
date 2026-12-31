@@ -260,7 +260,8 @@ names, so each rule is checked per provider.
   reply say that a rewind or a Stop took a message back, `-unlogged` leaves a Stop's withdrawal out of the log,
   `-twostep` stores a rewind's boundary some time after its cut, and `-mark` clears the rows of a force-stopped
   session some time after its mark. `-overtaken` is the code itself, with events that can reach the desktop
-  before the reply to a send, as they can in the app; `GoesOn` and `InTypedOrder` fail there (findings 54 and 55).
+  before the reply to a send, as they can in the app. `-passed` lets a later message go while a declined one
+  waits for that reply, and `-unflushed` has the reply send nothing on (findings 54 and 55).
 - `old_harness.rs` covers a Restart while the harness it replaces is slow to die or ignores
   its first signal: `kill_and_await_exit`, the registry's one entry per session and its
   removal by the old harness's relay, and the op lock. `-gone` launches after the wait
@@ -523,7 +524,7 @@ States of each config:
 | `StopMark` | 2,933,576, `-agent` 3,004,882, `-command` 3,022,401, `-notice` 2,995,858 |
 | `HeldReads` | 67,858, `-echo` 51,420, `-lasttry` 79,668, `-sweep` 61,172, `-refuse` 60,223, `-store` 85,593, `-cut` 69,598, `-wait` 70,120, `-stopped` 70,107, `-latestop` 118,327 |
 | `CutReply` | 1,261,129 |
-| `KeptSends` | 13,563, `-overtaken` 56,258, `-ahead` 24,500, `-ask` 6,594, `-cutonly` 14,219, `-early` 151,893, `-forgets` 680,982, `-gate` 22,051, `-held` 164,807, `-late` 24,339, `-mark` 17,237, `-newid` 483,665, `-removed` 64,603, `-reply` 39,254, `-row` 269,955, `-spent` 46,703, `-stop` 17,497, `-twostep` 80,332, `-unlogged` 39,646, `-unshown` 43,962, `-unstored` 231,613 |
+| `KeptSends` | 13,563, `-overtaken` 27,676, `-passed` 55,556, `-unflushed` 27,844, `-ahead` 24,500, `-ask` 6,594, `-cutonly` 14,219, `-early` 151,893, `-forgets` 680,982, `-gate` 22,051, `-held` 164,807, `-late` 24,339, `-mark` 17,237, `-newid` 483,665, `-removed` 64,603, `-reply` 39,254, `-row` 269,955, `-spent` 46,703, `-stop` 17,497, `-twostep` 80,332, `-unlogged` 39,646, `-unshown` 43,962, `-unstored` 231,613 |
 | `OldHarness` | 260, `-gone` 878, `-lock` 1,384, `-own` 1,358, `-who` 456 |
 | `RewindOwed` | 242,215, `-again` 242,610, `-early` 432,367, `-echo` 340,812, `-first` 239,097, `-gap` 288,733, `-half` 254,676, `-main` 210,225, `-revert` 269,282, `-uncut` 377,494, `-undo` 344,037 |
 
@@ -794,7 +795,7 @@ which changes nothing, so it is no step.
 - `Rewind`: with nothing waiting, a claude that refuses is relaunched on the conversation it had, and the desktop
   says so. What a leftover read unshown came later than the cut, so it is cut too. The boundary carries on what
   an earlier boundary it cuts said was declined or taken back.
-- `events_pass_replies` (`-overtaken`): in the other configs every reply comes first, so there the desktop never
+- `events_pass_replies` (`-overtaken`, `-passed`, `-unflushed`): in the other configs every reply comes first, so there the desktop never
   needs its second ask, and forgetting it breaks no rule. In `-overtaken` it breaks `NothingStuck`.
 - `StopKind::LinkLost`: the desktop never hears what was taken back, so it does not interrupt the turn.
 
@@ -811,7 +812,7 @@ which changes nothing, so it is no step.
 
 ## Known findings (the baseline in `expected.txt`)
 
-Three are open: 50, by design, and 54 and 55. The rest are fixed.
+One is open: 50, by design. The rest are fixed.
 
 Findings 1 to 5 and 17 are claude's (`SessionTurns`) and the shared models'; 6 to
 11, 19 and 33 are codex's; 21 to 30 and 36 are OpenCode 2's; 51 and 52 are the PTY agents'; 53 is antigravity's; 54 and 55 are the desktop's (`KeptSends`). Each path was walked step by step against the
@@ -1462,19 +1463,24 @@ When one of these is fixed in the code, change the model to match, run
     its first prompt (`held::resend`). Other sends wait for the op lock, and `keep_for_relaunch`, which doesn't, sends
     only to a Lead, which is never antigravity. `relaunch` now puts it in the stop log at once.
 
-54. **Open (found by the model, read in the code): `KeptSends-overtaken.GoesOn`: a message declined before its send is answered waits for no reason.**
-    The server answers each request in a task of its own (hyprlayer-server/src/lib.rs:1043) and streams events
-    from another (streams.rs:1290), so an event can reach the desktop before the reply to a send. The desktop
-    then keeps what the event says about that message until the reply (`defer_hand_back`). The turn
-    ends and the message is declined; the flush that follows finds it still unanswered and sends nothing
-    (`awaits_answer`, store/dispatch.rs). The reply then puts it back in the queue (`reask`,
-    store/delivery.rs:137) and flushes nothing. The message sits in the queue of an idle chat until another
-    event, a reconnect or a new send. In the model, a reply that also flushes passes. Model only.
+54. **Fixed (found by the model, reproduced by `gpui_mid_turn`): `KeptSends-unflushed.GoesOn`: a message declined before its send is answered waited for no reason.**
+    The server answers each request in a task of its own (hyprlayer-server/src/lib.rs) and streams events
+    from another (streams.rs), so an event can reach the desktop before the reply to a send. The desktop
+    keeps what the event says about that message until the reply (`defer_hand_back`). The turn
+    ended and the message was declined; the flush that followed found it still unanswered and sent nothing
+    (`awaits_answer`). The reply then put it back in the queue (`reask`, store/delivery.rs) and flushed
+    nothing. The message sat in the queue of an idle chat until another event, a reconnect or a new send.
+    Now `reask` flushes once it has settled the message, back in the queue or in the composer, unless the
+    chat crashed or was ended.
 
-55. **Open (found by the model, read in the code): `KeptSends-overtaken.InTypedOrder`: a later message goes ahead of one handed back before its reply.**
-    The same early event, from a rewind on another device while the turn runs on. `hand_back` returned nothing yet,
-    so `Hold::HandedBack` is not set (store/dispatch.rs:200). The next message goes into the turn, and
-    the first follows it. In the model, a kept decline that also holds the queue passes. Model only.
+55. **Fixed (found by the model, reproduced by `gpui_mid_turn`): `KeptSends-passed.InTypedOrder`: a later message went ahead of one handed back before its reply.**
+    The same early event, from a rewind on another device while the turn runs on, or from codex, which declines
+    `/init`, `/compact` and `/review` during a turn. `hand_back` returned nothing yet, so `Hold::HandedBack` was
+    not set, and the next message went into the turn. Now nothing is sent while a handed-back message waits for its
+    reply (`awaits_hand_back`, read from `send_receipts`), by a send now either, and `hand_back` itself sets the
+    hold, whenever the message comes back. Codex's commands also crossed with no race: sent on together after an
+    approval, `/init` was declined and the note behind it joined the turn. The desktop now keeps such a command,
+    and all behind it, until the turn ends (`opens_its_own_turn`), unless you send it now. No model has that part.
 
 ## The GPUI client's desktop side
 
@@ -1598,13 +1604,13 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 
 | Model action | Code |
 |---|---|
-| `Send` | `hand_over` → `send_into_turn` in a turn, else `flush_queued_message` → `deliver_message`, which waits while `awaits_answer`; store/delivery.rs. Each mints an id (`Id.attempt`) |
+| `Send` | `hand_over` → `send_into_turn` in a turn, else `flush_queued_message` → `deliver_message`, which waits while `awaits_answer`. All wait while `awaits_hand_back`; store/delivery.rs. Each mints an id (`Id.attempt`) |
 | `Serve` | `SessionService::send`: `took_in` or `held::is_known` (`Db::knows_message`: held, shown or declined) ignores one it has, `reserve_turn` refuses a stale `base_rev`, `held::hold` writes the row before the driver has the message |
 | `LosesTrack` | `took_in` forgets: the actor retired, or an older server's cap on lapsed reservations |
 | `ClaudeReads` | claude's `started` frame → `Inbox::frame` → `spawn_relay`. The wire uuid is the message's id (`Inbox::wire_id`) |
 | `Stores` | the actor's `handle_event` stores the echo, then `held::read` (behind `settle_arrivals`) finds it in the log and releases the row. Where the echo is itself the read (`echo_is_read`), both are one transaction (`SessionRowMutation.reads`) |
 | `TurnEnds` | the turn's result; a decline is a `cancelled` `CommandLifecycle`, which releases the reservation and the row |
-| `DeskReads` | `dispatch`, `hand_back`, `send_failed`, and `reask` on a reply that `send_receipts` says to look at again |
+| `DeskReads` | `dispatch`, `hand_back`, `send_failed`, and `reask` on a reply that `send_receipts` says to look at again, which then flushes |
 | `Reload`, `Reconnects` | `settle_folded` (`settle_taken_back`, `settle_delivered`, `drop_removed`, `HandBack::Logged`), `confirm`, then `settle_unconfirmed`, from `attached` and `pull_finished` |
 | `EventPassesReply` | an event about a message arrives before the reply to its send: `defer_hand_back` keeps it in `send_receipts` |
 | `Type` | you type a message |
@@ -2117,7 +2123,7 @@ attachment together).
   claude crashing during a wake.
 - `KeptSends`: two messages. Dropped links, crashes, rewinds, Stops and turns have no limit, but for two dropped links in
   `-newid`, `-row`, `-held` and `-unstored` and two rewinds in `-early`, which would pile up sends without end. At most
-  two rewinds wait unheard by the desktop (`MAX_UNHEARD_REWINDS`). An event passes a reply only in `-overtaken`.
+  two rewinds wait unheard by the desktop (`MAX_UNHEARD_REWINDS`). An event passes a reply only in `-overtaken`, `-passed` and `-unflushed`.
   Left out: a send into a running turn that crosses the harness declining an earlier one as
   that turn ends. The server cannot tell it was meant for the turn that ended, so it opens
   the next one, ahead of the declined message. The same goes for a send that crosses a rewind which hands an earlier message back: `Rewind` asks for
