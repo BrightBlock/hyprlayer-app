@@ -21,16 +21,18 @@ use hyprlayer_models::Session;
 use hyprlayer_ui::track::AnchorRect;
 use serde_json::{Value, json};
 
+use crate::appearance::CritterChoice;
 use crate::connection::{Connection, Status as Link};
 use crate::features::board::Column;
 use crate::features::projects::settings::ProjectSettings;
 use crate::io::Io;
 use crate::navigation::{Drawer, NavEvent, Navigation, Route};
 use crate::query::Query;
+use hyprlayer_ui::critter;
 use practice::PracticeBoard;
 use release_notes::{Release, ReleaseNotesStore};
 use selection::{owes_first_run, path_steps, starts_owed_first_run};
-use steps::{Anchor, Need, Reveal, Signal, Step, TourPath};
+use steps::{Anchor, Need, RINGS_FEATURE, RINGS_STEP_ID, Reveal, Signal, Step, TourPath};
 use store::{ActiveTour, Status, TourStore};
 
 pub use crate::config::APP_VERSION;
@@ -206,19 +208,19 @@ impl Tour {
         let practice = cx.new(|_| PracticeBoard::new());
         let subscriptions = vec![
             cx.observe(&connection, |this, _, cx| {
-                if this.active_step() {
+                if this.active_step(cx) {
                     cx.notify();
                 }
             }),
             cx.observe(&bootstrap, |this, _, cx| {
                 this.launch(cx);
                 this.start_owed_first_run(cx);
-                if this.active_step() {
+                if this.active_step(cx) {
                     cx.notify();
                 }
             }),
             cx.observe(&practice, |this, _, cx| {
-                if this.active_step() {
+                if this.active_step(cx) {
                     cx.notify();
                 }
             }),
@@ -256,7 +258,8 @@ impl Tour {
     }
 
     fn sync_nav_observe(&mut self, cx: &mut Context<Self>) {
-        match (self.active_step(), self.nav_observe.is_some()) {
+        let watch = self.active_step(cx) || self.rings_callout_pending();
+        match (watch, self.nav_observe.is_some()) {
             (true, false) => {
                 let nav = self.nav.clone();
                 let lead_dock = self.lead_dock.clone();
@@ -268,6 +271,69 @@ impl Tour {
                 self.lead_observe = None;
             }
             _ => {}
+        }
+    }
+
+    fn rings_callout_pending(&self) -> bool {
+        !self.store.is_seen(RINGS_FEATURE)
+    }
+
+    fn rings_callout_ready(&self, cx: &App) -> bool {
+        if self.suspended
+            || !self.decided
+            || self.store.active().is_some()
+            || self.notes.open.is_some()
+            || !self.rings_callout_pending()
+        {
+            return false;
+        }
+        let nav = self.nav.read(cx);
+        if nav.appearance.critters != CritterChoice::MatchTheme
+            || nav.critter_set() != critter::Set::Ring
+        {
+            return false;
+        }
+        let sidebar_visible = nav.sidebar_width().is_some() || nav.drawer == Some(Drawer::Project);
+        let Some(path) = nav.route.project_path().filter(|_| sidebar_visible) else {
+            return false;
+        };
+        let own = nav.lead_for(path, cx).and_then(|l| l.workstream_id);
+        nav.project_workstreams(path, cx)
+            .into_iter()
+            .any(|w| Some(&w.item.id) != own.as_ref() && !nav.archiving.contains(&w.item.id))
+    }
+
+    fn active_or_callout(&self, cx: &App) -> Option<ActiveTour> {
+        if self.suspended {
+            return None;
+        }
+        if let Some(active) = self.store.active() {
+            return Some(active);
+        }
+        if self.rings_callout_ready(cx)
+            && let Some(step) = steps::by_id(RINGS_STEP_ID)
+        {
+            return Some(ActiveTour {
+                path: TourPath::WhatsNew,
+                steps: vec![step],
+                index: 0,
+                step,
+            });
+        }
+        None
+    }
+
+    pub fn dismiss_rings_callout(&mut self, cx: &mut Context<Self>) {
+        self.store.mark_feature_seen(RINGS_FEATURE);
+        self.sync_nav_observe(cx);
+        cx.notify();
+    }
+
+    pub fn mark_critter_choice_picked(&mut self, cx: &mut Context<Self>) {
+        if !self.store.is_seen(RINGS_FEATURE) {
+            self.store.mark_feature_seen(RINGS_FEATURE);
+            self.sync_nav_observe(cx);
+            cx.notify();
         }
     }
 
@@ -295,11 +361,15 @@ impl Tour {
         }
         self.decided = true;
         let stored = self.store.stored_at_launch;
+        if self.nav.read(cx).appearance.critters != CritterChoice::MatchTheme {
+            self.store.mark_feature_seen(RINGS_FEATURE);
+        }
         if owes_first_run(stored, !bootstrap.projects.is_empty()) {
             self.store.owe_first_run(true);
         }
         self.notes.decide(self.release.notes.as_ref(), stored);
         self.start_owed_first_run(cx);
+        self.sync_nav_observe(cx);
         cx.notify();
     }
 
@@ -324,8 +394,8 @@ impl Tour {
         }
     }
 
-    pub fn active_step(&self) -> bool {
-        !self.suspended && self.store.active().is_some()
+    pub fn active_step(&self, cx: &App) -> bool {
+        self.active_or_callout(cx).is_some()
     }
 
     pub fn intro_step(&self) -> bool {
@@ -440,6 +510,10 @@ impl Tour {
     }
 
     pub fn pause(&mut self, cx: &mut Context<Self>) {
+        if self.store.active().is_none() && self.rings_callout_ready(cx) {
+            self.dismiss_rings_callout(cx);
+            return;
+        }
         self.update_store(cx, |s| s.pause());
     }
 
@@ -454,12 +528,12 @@ impl Tour {
     }
 
     fn update_store(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut TourStore)) {
-        let was_active = self.active_step();
+        let was_active = self.active_step(cx);
         let was_practice = self.practice_board().is_some();
         let was_step = self.store.active().map(|t| t.step.id);
         f(&mut self.store);
         self.resume_open = false;
-        let is_active = self.active_step();
+        let is_active = self.active_step(cx);
         let is_practice = self.practice_board().is_some();
         let is_step = self.store.active().map(|t| t.step.id);
         if !is_practice {
@@ -674,7 +748,9 @@ impl Tour {
 
     fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Frame> {
         self.close_settings_if_needed(window, cx);
-        let tour = self.store.active().filter(|_| !self.suspended);
+        let tour = self
+            .active_or_callout(cx)
+            .filter(|t| t.path != TourPath::WhatsNew || !window.has_active_dialog(cx));
         let was_active = self.was_active;
         self.was_active = tour.is_some();
         let in_practice = tour
@@ -992,7 +1068,7 @@ impl Tour {
         let summary = |t: &ActiveTour| json!({ "path": t.path, "step": t.step.id, "index": t.index, "total": t.steps.len() });
         let s = &self.store.state;
         let practice_merged = self.practice.read(cx).is_merged();
-        let active = self.store.active().filter(|_| !self.suspended).map(|t| {
+        let active = self.active_or_callout(cx).map(|t| {
             let run = self.run.as_ref().filter(|r| r.key == (t.path, t.step.id));
             let nav = self.nav.read(cx);
             let project = tour_project(nav, &self.store, cx);
@@ -1157,6 +1233,7 @@ fn tracker_id(
                 false => format!("projects:{p}"),
             }
         }),
+        Anchor::SidebarRing => Some("sidebar.ring".into()),
         Anchor::LeadDock => Some("lead-dock".into()),
         Anchor::LeadDockInput => Some("lead-dock-input".into()),
         Anchor::LeadPanelQueue => Some("lead-panel".into()),

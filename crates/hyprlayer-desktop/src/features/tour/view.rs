@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use super::place::{MARGIN, Placement, is_visible, place_coach, ring_bounds};
 use super::release_notes::SHOWN_NOTES;
-use super::steps::{self, Need, Side, Step, TourPath, TryIt};
+use super::steps::{self, Need, Side, Step, StepAction, TourPath, TryIt};
 use super::{Frame, Search, Tour, Unmet, focus_shell_or_practice, step_body};
 use crate::keymap::{ZoomIn, ZoomOut, ZoomReset};
 use crate::navigation::AddProjectMode as AddMode;
@@ -632,7 +632,14 @@ impl Tour {
             .inset_0()
         };
         let last = tour.index + 1 == tour.steps.len();
-        let next_label = if last { "Finish" } else { "Next" };
+        let whats_new = tour.path == TourPath::WhatsNew;
+        let next_label = if whats_new {
+            "Got it"
+        } else if last {
+            "Finish"
+        } else {
+            "Next"
+        };
         let total = tour.steps.len();
         let compact = width < 240.0;
         let seg_w = if compact {
@@ -653,7 +660,7 @@ impl Tour {
                     std::cmp::Ordering::Greater => t.edge,
                 })
         });
-        let header_title = if compact {
+        let header_title = if whats_new || compact {
             tour.path.label().to_uppercase()
         } else {
             label(tour.path, tour.index, total)
@@ -680,7 +687,7 @@ impl Tour {
                             .text_color(t.ink_dim)
                             .child(header_title),
                     )
-                    .when(!compact, |el| {
+                    .when(!compact && !whats_new, |el| {
                         el.child(div().flex().gap(zpx(3.0)).children(segments.clone()))
                     })
                     .child(div().flex_1())
@@ -690,7 +697,7 @@ impl Tour {
                             .on_click(cx.listener(|this, _, _, cx| this.pause(cx))),
                     )),
             )
-            .when(compact, |el| {
+            .when(compact && !whats_new, |el| {
                 el.child(
                     div()
                         .flex()
@@ -771,15 +778,34 @@ impl Tour {
                 .mx(zpx(if intro { 20.0 } else { 16.0 }))
         });
         let path = tour.path;
-        let skip_tour = tracked(
-            "tour-skip-tour",
-            text_button("tour-skip-tour", 28.0, t)
-                .when(compact, |el| el.ml(zpx(-8.0)))
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.update_store(cx, |s| s.end(Some(path)))),
-                )
-                .child("Skip tour"),
-        );
+        let skip_tour = (!whats_new).then(|| {
+            tracked(
+                "tour-skip-tour",
+                text_button("tour-skip-tour", 28.0, t)
+                    .when(compact, |el| el.ml(zpx(-8.0)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.update_store(cx, |s| s.end(Some(path)))
+                    }))
+                    .child("Skip tour"),
+            )
+        });
+        let step_action = step.action.map(|action| {
+            let nav = self.nav.clone();
+            tracked(
+                "tour-action",
+                sm_button("tour-action", false, true, Ground::Panel, t, cx)
+                    .on_click(cx.listener(move |this, _, _, cx| match action {
+                        StepAction::OpenCrittersSettings => {
+                            this.dismiss_rings_callout(cx);
+                            let nav = nav.clone();
+                            cx.defer(move |cx| {
+                                nav.update(cx, |n, cx| n.open_settings_at_critters(cx));
+                            });
+                        }
+                    }))
+                    .child(action.label()),
+            )
+        });
         let back = (tour.index > 0).then(|| {
             tracked(
                 "tour-back",
@@ -801,7 +827,13 @@ impl Tour {
             "tour-next",
             sm_button("tour-next", true, can_advance, Ground::Panel, t, cx)
                 .when(can_advance, |el| {
-                    el.on_click(cx.listener(|this, _, _, cx| this.update_store(cx, |s| s.next())))
+                    el.on_click(cx.listener(move |this, _, _, cx| {
+                        if whats_new {
+                            this.dismiss_rings_callout(cx);
+                        } else {
+                            this.update_store(cx, |s| s.next());
+                        }
+                    }))
                 })
                 .child(next_label),
         );
@@ -820,7 +852,8 @@ impl Tour {
                         .items_center()
                         .justify_between()
                         .gap(zpx(6.0))
-                        .child(skip_tour)
+                        .children(skip_tour)
+                        .children(step_action)
                         .children(back),
                 )
                 .child(
@@ -840,8 +873,9 @@ impl Tour {
                 .pt(zpx(14.0))
                 .pr(zpx(12.0))
                 .pb(zpx(12.0))
-                .pl(zpx(8.0))
-                .child(skip_tour)
+                .pl(zpx(if whats_new { 16.0 } else { 8.0 }))
+                .children(skip_tour)
+                .children(step_action)
                 .child(div().flex_1())
                 .children(back)
                 .children(skip_step)

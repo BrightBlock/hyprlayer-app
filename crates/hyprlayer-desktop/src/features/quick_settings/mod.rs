@@ -714,7 +714,8 @@ impl QuickSettings {
                     crate::features::tour::steps::TourPath::FirstRun => {
                         ("quick-settings:tour:lead-engineer", Key::Lead)
                     }
-                    crate::features::tour::steps::TourPath::MergeQueue => {
+                    crate::features::tour::steps::TourPath::MergeQueue
+                    | crate::features::tour::steps::TourPath::WhatsNew => {
                         ("quick-settings:tour:merge-queue", Key::PullRequest)
                     }
                 };

@@ -896,6 +896,29 @@
       "guards": [
         {
           "evidence": {
+            "classicPicked": true,
+            "darkClassic": true,
+            "omarchyClassic": true,
+            "reopenRingOk": true,
+            "ringOlderOk": true,
+            "ringPicked": true,
+            "ringSaved": true,
+            "scifiPicked": true,
+            "unknownCritterOk": true,
+            "voltDarkRing": true,
+            "voltDefaultRing": true,
+            "voltLightRing": true
+          },
+          "guard": "Match theme picks Ring in Volt (dark and light) and Classic in other themes and Omarchy; explicit choices work, Ring persists, and unknown values fall back cleanly",
+          "ok": true
+        }
+      ],
+      "step": "Critters: Match theme picks Ring in Volt and Classic elsewhere, explicit Ring persists, and files stay forward and backward compatible"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "freshAllVolt": true,
             "freshBad": [],
             "freshFrame1Ok": true,

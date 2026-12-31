@@ -2,9 +2,10 @@
 
 use std::path::Path;
 
+use hyprlayer_client::client_identity::LEGACY_CLIENT_ID;
 use serde::{Deserialize, Serialize};
 
-use super::steps::{self, Step, TourPath};
+use super::steps::{self, RINGS_FEATURE, Step, TourPath};
 use crate::io::Io;
 use crate::persist::{self, Writer};
 
@@ -94,6 +95,10 @@ impl TourStore {
         if state.merge_queue.status == Status::Active {
             state.merge_queue.status = Status::Paused;
         }
+        let upgraded = stored_at_launch || config_dir.join(LEGACY_CLIENT_ID).exists();
+        if !upgraded && !state.seen.iter().any(|f| f == RINGS_FEATURE) {
+            state.seen.push(RINGS_FEATURE.to_string());
+        }
         let store = Self {
             state,
             stored_at_launch,
@@ -110,14 +115,14 @@ impl TourStore {
     pub fn progress(&self, path: TourPath) -> &Progress {
         match path {
             TourPath::FirstRun => &self.state.first_run,
-            TourPath::MergeQueue => &self.state.merge_queue,
+            TourPath::MergeQueue | TourPath::WhatsNew => &self.state.merge_queue,
         }
     }
 
     fn progress_mut(&mut self, path: TourPath) -> &mut Progress {
         match path {
             TourPath::FirstRun => &mut self.state.first_run,
-            TourPath::MergeQueue => &mut self.state.merge_queue,
+            TourPath::MergeQueue | TourPath::WhatsNew => &mut self.state.merge_queue,
         }
     }
 
@@ -188,6 +193,17 @@ impl TourStore {
                 .chain(present),
         );
         self.save();
+    }
+
+    pub fn is_seen(&self, feature: &str) -> bool {
+        self.state.seen.iter().any(|f| f == feature)
+    }
+
+    pub fn mark_feature_seen(&mut self, feature: &'static str) {
+        if !self.is_seen(feature) {
+            self.state.seen.push(feature.to_string());
+            self.save();
+        }
     }
 
     fn mark_seen(&mut self, features: impl IntoIterator<Item = &'static str>) {
