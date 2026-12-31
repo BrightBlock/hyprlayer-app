@@ -726,9 +726,47 @@ fn gpui_chat_agent() {
     });
     assert!(workshop_open, "EDIT AGENTS opens Workshop");
 
+    let proxy = shell.quit().expect("proxy for older server check");
+    proxy.hide_features(&["chat_agent"]);
+    let mut old_shell = Shell::open_again(&io, &sandbox, Some(proxy));
+    let (old_conn, _) = old_shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == "connected" && painted(d, &project_row)
+    });
+    assert!(old_conn, "older server connected");
+    assert!(old_shell.click(&project_row));
+    let (old_ws, _) = old_shell.wait(SETTLE, |d| painted(d, &ws_wt_row));
+    assert!(old_ws, "older server workstream listed");
+    assert!(old_shell.click(&ws_wt_row));
+    let (old_comp, _) = old_shell.wait(SETTLE, |d| painted(d, "composer:input"));
+    assert!(old_comp, "older server composer painted");
+    old_shell.chord("tab.new");
+    old_shell.next_frames(8);
+    let old_no_default = chip_names(&old_shell.dump()).is_empty();
+    assert!(old_no_default, "older server never prefills default agent");
+    assert!(old_shell.click("composer:attach"));
+    let (old_attach, d_old_attach) =
+        old_shell.wait(SETTLE, |d| painted(d, "composer:attach:files"));
+    assert!(old_attach, "older server + menu opened");
+    let old_no_add_agent = !painted(&d_old_attach, "composer:attach:agent");
+    assert!(old_no_add_agent, "older server hides Add agent in + menu");
+    old_shell.key("escape");
+    old_shell.type_text("@");
+    let (old_at, d_old_at) = old_shell.wait(SETTLE, |d| {
+        menu_rows(d).iter().any(|r| r.contains("README.md"))
+    });
+    assert!(old_at, "older server @ menu lists files");
+    let old_no_agents_in_at = !painted(&d_old_at, "composer:menu:edit-agents")
+        && !menu_rows(&d_old_at).iter().any(|r| r == "@plan-reviewer");
+    assert!(
+        old_no_agents_in_at,
+        "older server lists no agents in @ menu: {:?}",
+        menu_rows(&d_old_at)
+    );
+    old_shell.quit();
+
     j.step("chat agent");
     j.guard(
-        "chat agent picker, inline tokens, draft persistence, blocks, running bar/transcript, default agent, and helper mentions work end-to-end",
+        "chat agent picker, inline tokens, draft persistence, blocks, running bar/transcript, default agent, helper mentions, and older server gate work end-to-end",
         agents_above_files
             && picked
             && replaced
@@ -751,7 +789,10 @@ fn gpui_chat_agent() {
             && missing_toast
             && default_filled
             && default_stayed_dismissed
-            && workshop_open,
+            && workshop_open
+            && old_no_default
+            && old_no_add_agent
+            && old_no_agents_in_at,
         json!({
             "agents_above_files": agents_above_files,
             "picked": picked,
@@ -776,9 +817,9 @@ fn gpui_chat_agent() {
             "default_filled": default_filled,
             "default_stayed_dismissed": default_stayed_dismissed,
             "workshop_open": workshop_open,
+            "old_server_gated": old_no_default && old_no_add_agent && old_no_agents_in_at,
         }),
     );
-    shell.quit();
     drop(server);
     j.finish();
 }
