@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use hyprlayer_models::{
     GoalBrief, GoalPauseReason, GoalStatus, GoalStep, LeadQueueState, MergeEntry, MergeEntryState,
     MergeLine, MergeLineState, NoticeAbout, PtyAgent, PtyAgentState, Session, SessionState,
-    WATCH_FORMAT, WatchNeed, WatchNeedKind, WatchProject, WatchQueue, WatchQueueFront,
-    WatchQueueState, WatchRun, WatchSnapshot,
+    WATCH_FORMAT, WatchHeadline, WatchNeed, WatchNeedKind, WatchProject, WatchQueue,
+    WatchQueueFront, WatchQueueState, WatchRun, WatchSnapshot,
 };
 use serde::Serialize;
 
@@ -225,6 +225,15 @@ fn cmp_opt_f64(a: Option<f64>, b: Option<f64>) -> Ordering {
     }
 }
 
+fn cmp_opt_f64_desc(a: Option<f64>, b: Option<f64>) -> Ordering {
+    match (a, b) {
+        (Some(x), Some(y)) => y.total_cmp(&x),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
 fn session_need_or_run(
     item: &WatchSessionInput,
     sitting_lead: Option<&str>,
@@ -377,14 +386,20 @@ fn pty_need_or_run(
     }
 }
 
-fn merge_line_summary(lines: &[MergeLine]) -> (Vec<WatchNeed>, u32, bool) {
+fn merge_line_summary(lines: &[MergeLine]) -> (Vec<WatchNeed>, u32, bool, Option<String>) {
     let mut needs = Vec::new();
     let mut merging = 0u32;
     let mut active = false;
+    let mut stopped_label: Option<String> = None;
 
     for line in lines {
         if matches!(line.state, MergeLineState::CheckingTarget { .. }) {
             active = true;
+        }
+        if let MergeLineState::Stopped { stop, .. } = &line.state
+            && stopped_label.is_none()
+        {
+            stopped_label = Some(stop.label(&line.target));
         }
         let target = NoticeAbout::MergeQueue {
             project_path: line.project_path.clone(),
@@ -478,30 +493,69 @@ fn merge_line_summary(lines: &[MergeLine]) -> (Vec<WatchNeed>, u32, bool) {
         }
     }
 
-    (needs, merging, active)
+    (needs, merging, active, stopped_label)
 }
 
-fn build_queue(items: &[WatchQueueItem], merging: u32) -> WatchQueue {
+fn build_queue(
+    items: &[WatchQueueItem],
+    merging: u32,
+    stopped_label: Option<String>,
+) -> WatchQueue {
     let planned = items
         .iter()
         .filter(|i| i.state == LeadQueueState::Queued)
         .count() as u32;
-    let front = items
-        .iter()
-        .find(|i| i.state == LeadQueueState::Running)
-        .or_else(|| items.iter().find(|i| i.state == LeadQueueState::Queued))
-        .map(|i| WatchQueueFront {
-            title: i.title.clone(),
-            state: match i.state {
-                LeadQueueState::Running => WatchQueueState::Running,
-                LeadQueueState::Queued => WatchQueueState::Queued,
-                LeadQueueState::Done => WatchQueueState::Unknown,
-            },
-        });
+    let stopped = stopped_label.is_some();
+    let front = match stopped_label {
+        Some(title) => Some(WatchQueueFront {
+            title,
+            state: WatchQueueState::Stopped,
+        }),
+        None => items
+            .iter()
+            .find(|i| i.state == LeadQueueState::Running)
+            .or_else(|| items.iter().find(|i| i.state == LeadQueueState::Queued))
+            .map(|i| WatchQueueFront {
+                title: i.title.clone(),
+                state: match i.state {
+                    LeadQueueState::Running => WatchQueueState::Running,
+                    LeadQueueState::Queued => WatchQueueState::Queued,
+                    LeadQueueState::Done => WatchQueueState::Unknown,
+                },
+            }),
+    };
     WatchQueue {
         planned,
         merging,
+        stopped,
         front,
+    }
+}
+
+fn project_bucket(project: &WatchProject) -> u8 {
+    if !project.needs.is_empty() {
+        0
+    } else if !project.running.is_empty() {
+        1
+    } else {
+        2
+    }
+}
+
+fn project_headline(needs: &[WatchNeed], running: &[WatchRun]) -> Option<WatchHeadline> {
+    if let Some(need) = needs.first() {
+        Some(WatchHeadline::Need {
+            need_kind: need.kind,
+            title: need.title.clone(),
+            since: need.since,
+        })
+    } else {
+        running.first().map(|run| WatchHeadline::Running {
+            title: run.title.clone(),
+            stage: run.stage,
+            lead: run.lead,
+            since: run.since,
+        })
     }
 }
 
@@ -536,12 +590,14 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
             .push((pty, ws));
     }
 
-    let mut projects = Vec::new();
+    let total_projects = input.projects.len() as u32;
+    let mut projects: Vec<(usize, WatchProject)> = Vec::new();
     let mut next_expiry_ms: Option<f64> = None;
 
-    for project in &input.projects {
+    for (index, project) in input.projects.iter().enumerate() {
         let path = project.path.as_str();
-        let (mut needs, merging, has_active_merge) = merge_line_summary(&project.merge_lines);
+        let (mut needs, merging, has_active_merge, stopped_label) =
+            merge_line_summary(&project.merge_lines);
         let mut running = Vec::new();
 
         if let Some(items) = sessions_by_project.get(path) {
@@ -568,7 +624,8 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
         }
 
         let last_active_at = max_time(project.last_active_at, pty_last_active.get(path).copied());
-        let pinned = !needs.is_empty() || !running.is_empty() || has_active_merge;
+        let pinned =
+            !needs.is_empty() || !running.is_empty() || has_active_merge || stopped_label.is_some();
         let recent = last_active_at.is_some_and(|at| input.server_now - at < ACTIVE_WINDOW_MS);
         if !pinned && !recent {
             continue;
@@ -579,9 +636,8 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
         }
 
         needs.sort_by(|a, b| {
-            a.kind
-                .cmp(&b.kind)
-                .then_with(|| cmp_opt_f64(a.since, b.since))
+            cmp_opt_f64(a.since, b.since)
+                .then_with(|| a.kind.cmp(&b.kind))
                 .then_with(|| a.id.cmp(&b.id))
         });
         running.sort_by(|a, b| {
@@ -591,15 +647,35 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
                 .then_with(|| a.id.cmp(&b.id))
         });
 
-        projects.push(WatchProject {
-            path: project.path.clone(),
-            name: project.name.clone(),
-            last_active_at,
-            needs,
-            running,
-            queue: build_queue(&project.queue, merging),
-        });
+        let headline = project_headline(&needs, &running);
+        projects.push((
+            index,
+            WatchProject {
+                path: project.path.clone(),
+                name: project.name.clone(),
+                last_active_at,
+                headline,
+                needs,
+                running,
+                queue: build_queue(&project.queue, merging, stopped_label),
+            },
+        ));
     }
+
+    projects.sort_by(|(ia, a), (ib, b)| {
+        let ba = project_bucket(a);
+        let bb = project_bucket(b);
+        ba.cmp(&bb)
+            .then_with(|| match ba {
+                0 => cmp_opt_f64(
+                    a.needs.first().and_then(|n| n.since),
+                    b.needs.first().and_then(|n| n.since),
+                ),
+                2 => cmp_opt_f64_desc(a.last_active_at, b.last_active_at),
+                _ => Ordering::Equal,
+            })
+            .then_with(|| ia.cmp(ib))
+    });
 
     WatchBuild {
         snapshot: WatchSnapshot {
@@ -609,7 +685,8 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
             started_at: input.started_at,
             attended: input.attended,
             notify: input.notify,
-            projects,
+            total_projects,
+            projects: projects.into_iter().map(|(_, p)| p).collect(),
         },
         next_expiry_ms,
     }
