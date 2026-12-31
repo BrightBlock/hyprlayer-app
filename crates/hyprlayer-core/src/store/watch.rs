@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use hyprlayer_models::workstream::{ObservedPr, PrState};
 use hyprlayer_models::{
     GoalStatus, GoalStep, Harness, LeadQueueState, PermissionMode, Session, SessionEvent,
     SessionOrigin, SessionState, Stage,
@@ -10,7 +11,9 @@ use super::Db;
 use super::session_event_codec::decode_raw_event;
 use crate::error::Result;
 use crate::pipeline;
-use crate::watch::{WatchAskKind, WatchOpenAsk, WatchQueueItem, WatchWorkstreamMeta};
+use crate::watch::{
+    WatchAskKind, WatchOpenAsk, WatchQueueItem, WatchRecentWorkstream, WatchWorkstreamMeta,
+};
 
 pub(crate) struct WatchProjectRow {
     pub path: String,
@@ -24,6 +27,7 @@ pub(crate) struct WatchStoreData {
     pub queues: HashMap<String, Vec<WatchQueueItem>>,
     pub last_active_at: HashMap<String, f64>,
     pub active_sessions: Vec<(Session, WatchWorkstreamMeta, Option<WatchOpenAsk>)>,
+    pub recent_workstreams: Vec<WatchRecentWorkstream>,
     pub merge_line_projects: Vec<String>,
 }
 
@@ -301,6 +305,53 @@ impl Db {
                 }
             }
 
+            let recent_workstreams: Vec<WatchRecentWorkstream> = {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT w.id, w.project_path, w.title, w.pr_number,
+                            w.observed_pr_number, w.observed_pr_state, w.updated_at,
+                            s.id, s.title, s.state, s.ended_at,
+                            (SELECT e.created_at FROM session_events e
+                              WHERE e.session_id = s.id
+                              ORDER BY e.seq DESC LIMIT 1) AS sess_last_at,
+                            EXISTS(SELECT 1 FROM session_events e
+                                    WHERE e.session_id = s.id AND e.kind = 'turnDone') AS has_turn_done
+                       FROM workstreams w
+                       LEFT JOIN sessions s ON s.id = (
+                            SELECT s2.id FROM sessions s2
+                             WHERE s2.workstream_id = w.id
+                               AND s2.archived_at IS NULL
+                               AND s2.origin != 'lead'
+                             ORDER BY COALESCE(s2.ended_at, s2.started_at) DESC, s2.rowid DESC
+                             LIMIT 1
+                       )
+                      WHERE w.status = 'active' AND w.lead = 0",
+                )?;
+                let rows = stmt.query_map([], |row| {
+                    let obs_num: Option<u32> = row.get(4)?;
+                    let obs_state: Option<String> = row.get(5)?;
+                    let observed_pr = match (obs_num, obs_state.as_deref().and_then(PrState::parse)) {
+                        (Some(number), Some(state)) => Some(ObservedPr { number, state }),
+                        _ => None,
+                    };
+                    let sess_state_raw: Option<String> = row.get(9)?;
+                    Ok(WatchRecentWorkstream {
+                        workstream_id: row.get(0)?,
+                        project_path: row.get(1)?,
+                        title: row.get(2)?,
+                        pr_number: row.get(3)?,
+                        observed_pr,
+                        updated_at: row.get(6)?,
+                        latest_session_id: row.get(7)?,
+                        latest_session_title: row.get(8)?,
+                        latest_session_state: sess_state_raw.as_deref().map(SessionState::parse),
+                        latest_session_ended_at: row.get(10)?,
+                        latest_session_event_at: row.get(11)?,
+                        has_turn_done: row.get::<_, i64>(12)? != 0,
+                    })
+                })?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+
             let merge_line_projects: Vec<String> = {
                 let mut stmt = conn.prepare_cached(
                     "SELECT DISTINCT project_path FROM merge_lines ORDER BY project_path",
@@ -316,6 +367,7 @@ impl Db {
                 queues,
                 last_active_at,
                 active_sessions,
+                recent_workstreams,
                 merge_line_projects,
             })
         })

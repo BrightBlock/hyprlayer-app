@@ -1,12 +1,13 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
+use hyprlayer_models::workstream::{ObservedPr, PrState};
 use hyprlayer_models::{
     GoalBrief, GoalPauseReason, GoalStatus, GoalStep, HostStats, LeadQueueState, MergeEntry,
     MergeEntryState, MergeLine, MergeLineState, NoticeAbout, PtyAgent, PtyAgentState, Session,
-    SessionState, Stage, WATCH_FORMAT, WatchHeadline, WatchNeed, WatchNeedKind, WatchProject,
-    WatchQueue, WatchQueueFront, WatchQueueState, WatchRollup, WatchRun, WatchServer,
-    WatchServerState, WatchSnapshot, WatchStatsDisplay,
+    SessionState, Stage, WATCH_FORMAT, WatchFeedItem, WatchHeadline, WatchNeed, WatchNeedKind,
+    WatchProject, WatchQueue, WatchQueueFront, WatchQueueState, WatchReady, WatchRollup, WatchRun,
+    WatchServer, WatchServerState, WatchSnapshot, WatchStatsDisplay,
 };
 use serde::Serialize;
 
@@ -187,6 +188,22 @@ pub struct WatchPtyInput {
 }
 
 #[derive(Debug, Clone)]
+pub struct WatchRecentWorkstream {
+    pub workstream_id: String,
+    pub project_path: String,
+    pub title: String,
+    pub pr_number: Option<u32>,
+    pub observed_pr: Option<ObservedPr>,
+    pub updated_at: f64,
+    pub latest_session_id: Option<String>,
+    pub latest_session_title: Option<String>,
+    pub latest_session_state: Option<SessionState>,
+    pub latest_session_ended_at: Option<f64>,
+    pub latest_session_event_at: Option<f64>,
+    pub has_turn_done: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct WatchInput {
     pub server_id: Option<String>,
     pub server_version: String,
@@ -198,6 +215,7 @@ pub struct WatchInput {
     pub workstreams: HashMap<String, WatchWorkstreamMeta>,
     pub sessions: Vec<WatchSessionInput>,
     pub pty_agents: Vec<WatchPtyInput>,
+    pub recent_workstreams: Vec<WatchRecentWorkstream>,
 }
 
 #[derive(Debug, Clone)]
@@ -226,7 +244,33 @@ pub fn need_kind_label(kind: WatchNeedKind) -> &'static str {
         WatchNeedKind::MergeStopped => "Merge queue stopped",
         WatchNeedKind::MergeFailed => "Checks failed",
         WatchNeedKind::MergeConflict => "Merge conflict",
+        WatchNeedKind::SessionFailed => "Failed",
         WatchNeedKind::Unknown => "Needs attention",
+    }
+}
+
+pub fn stage_present_label(stage: Option<Stage>, lead: bool) -> &'static str {
+    if lead {
+        return "Lead";
+    }
+    match stage {
+        Some(Stage::Research) => "Research",
+        Some(Stage::Plan) => "Planning",
+        Some(Stage::Implement) => "Implementing",
+        Some(Stage::Validate) => "Validating",
+        Some(Stage::Commit) => "Committing",
+        Some(Stage::Ship) => "Shipping",
+        Some(Stage::Revise) => "Revising",
+        Some(Stage::General) | None => "Working",
+    }
+}
+
+fn format_sub_tail(server_tag: &str, detail: &str) -> String {
+    match (server_tag.trim(), detail.trim()) {
+        ("", "") => String::new(),
+        ("", d) => format!("· {d}"),
+        (s, "") => s.to_string(),
+        (s, d) => format!("{s} · {d}"),
     }
 }
 
@@ -828,6 +872,14 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
             .push((pty, ws));
     }
 
+    let mut recent_by_project: HashMap<&str, Vec<&WatchRecentWorkstream>> = HashMap::new();
+    for ws in &input.recent_workstreams {
+        recent_by_project
+            .entry(ws.project_path.as_str())
+            .or_default()
+            .push(ws);
+    }
+
     let total_projects = input.projects.len() as u32;
     let mut projects: Vec<(usize, WatchProject)> = Vec::new();
     let mut next_expiry_ms: Option<f64> = None;
@@ -837,6 +889,7 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
         let (mut needs, merging, has_active_merge, stopped_label) =
             merge_line_summary(&project.merge_lines);
         let mut running = Vec::new();
+        let mut ready = Vec::new();
 
         if let Some(items) = sessions_by_project.get(path) {
             for item in items {
@@ -861,9 +914,108 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
             }
         }
 
+        let mut busy_workstreams: HashSet<String> = HashSet::new();
+        for need in &needs {
+            if let Some(ws_id) = need.workstream_id.as_deref() {
+                busy_workstreams.insert(ws_id.to_string());
+            }
+        }
+        for run in &running {
+            if let Some(ws_id) = run.workstream_id.as_deref() {
+                busy_workstreams.insert(ws_id.to_string());
+            }
+        }
+
+        if let Some(items) = recent_by_project.get(path) {
+            for ws in items {
+                if busy_workstreams.contains(ws.workstream_id.as_str()) {
+                    continue;
+                }
+                let sess_at = max_time(ws.latest_session_event_at, ws.latest_session_ended_at);
+                let title = non_empty(ws.latest_session_title.as_deref())
+                    .unwrap_or(&ws.title)
+                    .to_string();
+                let open_pr = ws
+                    .observed_pr
+                    .filter(|p| p.state == PrState::Open)
+                    .map(|p| p.number)
+                    .or_else(|| {
+                        if ws.observed_pr.is_none() {
+                            ws.pr_number
+                        } else {
+                            None
+                        }
+                    });
+                if let Some(sid) = ws.latest_session_id.as_deref()
+                    && matches!(
+                        ws.latest_session_state,
+                        Some(SessionState::Crashed | SessionState::SpawnFailed)
+                    )
+                    && let Some(at) = sess_at
+                    && input.server_now - at < ACTIVE_WINDOW_MS
+                {
+                    let expires_at = at + ACTIVE_WINDOW_MS;
+                    next_expiry_ms =
+                        Some(next_expiry_ms.map_or(expires_at, |cur| cur.min(expires_at)));
+                    needs.push(WatchNeed {
+                        id: format!("failed:session:{sid}:{}", at as i64),
+                        kind: WatchNeedKind::SessionFailed,
+                        label: need_kind_label(WatchNeedKind::SessionFailed).to_string(),
+                        title,
+                        since: Some(at),
+                        workstream_id: Some(ws.workstream_id.clone()),
+                        target: NoticeAbout::Session {
+                            session_id: sid.to_string(),
+                        },
+                    });
+                } else if let Some(pr) = open_pr {
+                    ready.push(WatchReady {
+                        id: format!("ready:pr:{}:{pr}", ws.workstream_id),
+                        title: ws.title.clone(),
+                        label: format!("PR #{pr} open"),
+                        pr_number: Some(pr),
+                        since: max_time(sess_at, Some(ws.updated_at)),
+                        workstream_id: Some(ws.workstream_id.clone()),
+                        target: ws.latest_session_id.as_ref().map(|session_id| {
+                            NoticeAbout::Session {
+                                session_id: session_id.clone(),
+                            }
+                        }),
+                    });
+                } else if let Some(sid) = ws.latest_session_id.as_deref()
+                    && matches!(
+                        ws.latest_session_state,
+                        Some(SessionState::Completed | SessionState::Idle)
+                    )
+                    && (ws.has_turn_done
+                        || ws.latest_session_state == Some(SessionState::Completed))
+                    && let Some(at) = sess_at
+                    && input.server_now - at < ACTIVE_WINDOW_MS
+                {
+                    let expires_at = at + ACTIVE_WINDOW_MS;
+                    next_expiry_ms =
+                        Some(next_expiry_ms.map_or(expires_at, |cur| cur.min(expires_at)));
+                    ready.push(WatchReady {
+                        id: format!("ready:session:{sid}"),
+                        title,
+                        label: "Finished".to_string(),
+                        pr_number: None,
+                        since: Some(at),
+                        workstream_id: Some(ws.workstream_id.clone()),
+                        target: Some(NoticeAbout::Session {
+                            session_id: sid.to_string(),
+                        }),
+                    });
+                }
+            }
+        }
+
         let last_active_at = max_time(project.last_active_at, pty_last_active.get(path).copied());
-        let pinned =
-            !needs.is_empty() || !running.is_empty() || has_active_merge || stopped_label.is_some();
+        let pinned = !needs.is_empty()
+            || !running.is_empty()
+            || !ready.is_empty()
+            || has_active_merge
+            || stopped_label.is_some();
         let recent = last_active_at.is_some_and(|at| input.server_now - at < ACTIVE_WINDOW_MS);
         if !pinned && !recent {
             continue;
@@ -884,6 +1036,7 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
                 .then_with(|| cmp_opt_f64(a.since, b.since))
                 .then_with(|| a.id.cmp(&b.id))
         });
+        ready.sort_by(|a, b| cmp_opt_f64_desc(a.since, b.since).then_with(|| a.id.cmp(&b.id)));
 
         let headline = project_headline(&needs, &running);
         let mut proj = WatchProject {
@@ -905,6 +1058,7 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
             headline,
             needs,
             running,
+            ready,
             queue: build_queue(&project.queue, merging, stopped_label),
         };
         fill_project_display(&mut proj);
@@ -927,6 +1081,7 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
     });
 
     let projects: Vec<WatchProject> = projects.into_iter().map(|(_, p)| p).collect();
+    let (needs, running, ready) = build_feed_sections(&projects);
     let rollup = compute_rollup(&projects, &[], total_projects);
 
     WatchBuild {
@@ -941,10 +1096,93 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
             total_projects,
             rollup,
             servers: Vec::new(),
+            needs,
+            running,
+            ready,
             projects,
         },
         next_expiry_ms,
     }
+}
+
+fn build_feed_sections(
+    projects: &[WatchProject],
+) -> (Vec<WatchFeedItem>, Vec<WatchFeedItem>, Vec<WatchFeedItem>) {
+    let mut needs = Vec::new();
+    let mut running = Vec::new();
+    let mut ready = Vec::new();
+
+    for proj in projects {
+        for need in &proj.needs {
+            let detail = if need.label.is_empty() {
+                need_kind_label(need.kind).to_string()
+            } else {
+                need.label.clone()
+            };
+            let sub_tail = format_sub_tail(&proj.server_tag, &detail);
+            needs.push(WatchFeedItem {
+                id: need.id.clone(),
+                title: need.title.clone(),
+                project_name: proj.name.clone(),
+                server_tag: proj.server_tag.clone(),
+                detail,
+                sub_tail,
+                kind: Some(need.kind),
+                since: need.since,
+                server_id: proj.server_id.clone(),
+                workstream_id: need.workstream_id.clone(),
+                target: Some(need.target.clone()),
+            });
+        }
+        for run in &proj.running {
+            let detail = stage_present_label(run.stage, run.lead).to_string();
+            let sub_tail = format_sub_tail(&proj.server_tag, &detail);
+            running.push(WatchFeedItem {
+                id: run.id.clone(),
+                title: run.title.clone(),
+                project_name: proj.name.clone(),
+                server_tag: proj.server_tag.clone(),
+                detail,
+                sub_tail,
+                kind: None,
+                since: run.since,
+                server_id: proj.server_id.clone(),
+                workstream_id: run.workstream_id.clone(),
+                target: Some(run.target.clone()),
+            });
+        }
+        for item in &proj.ready {
+            let detail = if item.label.is_empty() {
+                "Finished".to_string()
+            } else {
+                item.label.clone()
+            };
+            let sub_tail = format_sub_tail(&proj.server_tag, &detail);
+            ready.push(WatchFeedItem {
+                id: item.id.clone(),
+                title: item.title.clone(),
+                project_name: proj.name.clone(),
+                server_tag: proj.server_tag.clone(),
+                detail,
+                sub_tail,
+                kind: None,
+                since: item.since,
+                server_id: proj.server_id.clone(),
+                workstream_id: item.workstream_id.clone(),
+                target: item.target.clone(),
+            });
+        }
+    }
+
+    needs.sort_by(|a, b| {
+        cmp_opt_f64(a.since, b.since)
+            .then_with(|| a.kind.cmp(&b.kind))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    running.sort_by(|a, b| cmp_opt_f64(a.since, b.since).then_with(|| a.id.cmp(&b.id)));
+    ready.sort_by(|a, b| cmp_opt_f64_desc(a.since, b.since).then_with(|| a.id.cmp(&b.id)));
+
+    (needs, running, ready)
 }
 
 pub fn compute_rollup(
@@ -957,6 +1195,10 @@ pub fn compute_rollup(
     let collapsed_projects = projects.len().min(cap) as u32;
     let needs: u32 = projects.iter().map(|p| p.needs.len() as u32).sum();
     let running: u32 = projects.iter().map(|p| p.running.len() as u32).sum();
+    let ready: u32 = projects.iter().map(|p| p.ready.len() as u32).sum();
+    let collapsed_needs = needs.min(5);
+    let collapsed_running = running.min(3);
+    let collapsed_ready = ready.min(2);
     let planned: u32 = projects.iter().map(|p| p.queue.planned).sum();
     let merging: u32 = projects.iter().map(|p| p.queue.merging).sum();
     let queue_stopped = projects.iter().any(|p| p.queue.stopped);
@@ -991,13 +1233,39 @@ pub fn compute_rollup(
         }
         if running > 0 {
             parts.push(format!("{running} running"));
-        } else if needs > 0 {
-            parts.push("Nothing running".to_string());
-        } else {
-            parts.push("Nothing running or waiting".to_string());
         }
-        parts.join(" · ")
+        if ready > 0 {
+            parts.push(format!("{ready} ready"));
+        }
+        if parts.is_empty() {
+            "Nothing running or waiting".to_string()
+        } else {
+            parts.join(" · ")
+        }
     };
+
+    let needs_collapsed_note = if needs > collapsed_needs {
+        format!("All {needs}")
+    } else {
+        needs.to_string()
+    };
+    let needs_hidden_note = if needs == 1 {
+        "1 needs you".to_string()
+    } else {
+        format!("{needs} need you")
+    };
+    let running_collapsed_note = if running > collapsed_running {
+        format!("All {running}")
+    } else {
+        running.to_string()
+    };
+    let running_hidden_note = format!("{running} running");
+    let ready_collapsed_note = if ready > collapsed_ready {
+        format!("All {ready}")
+    } else {
+        ready.to_string()
+    };
+    let ready_hidden_note = format!("{ready} ready");
 
     let empty_projects_note = if many_servers && !any_server_connected {
         "None connected".to_string()
@@ -1053,13 +1321,23 @@ pub fn compute_rollup(
 
     WatchRollup {
         collapsed_projects,
+        collapsed_needs,
+        collapsed_running,
+        collapsed_ready,
         needs,
         running,
+        ready,
         planned,
         merging,
         queue_stopped,
         any_server_connected,
         hero_meta,
+        needs_collapsed_note,
+        needs_hidden_note,
+        running_collapsed_note,
+        running_hidden_note,
+        ready_collapsed_note,
+        ready_hidden_note,
         projects_collapsed_note,
         projects_hidden_note,
         queue_summary,
@@ -1101,6 +1379,12 @@ fn normalize_project(
             run.id = format!("{}:{}", source.id, run.id);
         }
     }
+    for item in &mut project.ready {
+        item.since = shift_time(item.since, offset);
+        if !source.local {
+            item.id = format!("{}:{}", source.id, item.id);
+        }
+    }
     project.needs.sort_by(|a, b| {
         cmp_opt_f64(a.since, b.since)
             .then_with(|| a.kind.cmp(&b.kind))
@@ -1112,6 +1396,9 @@ fn normalize_project(
             .then_with(|| cmp_opt_f64(a.since, b.since))
             .then_with(|| a.id.cmp(&b.id))
     });
+    project
+        .ready
+        .sort_by(|a, b| cmp_opt_f64_desc(a.since, b.since).then_with(|| a.id.cmp(&b.id)));
     if project.headline.is_none() {
         project.headline = project_headline(&project.needs, &project.running);
     }
@@ -1241,6 +1528,7 @@ pub fn merge_snapshots(sources: &[WatchSourceInput], now_ms: f64) -> WatchSnapsh
         })
         .collect();
 
+    let (needs, running, ready) = build_feed_sections(&projects);
     let rollup = compute_rollup(&projects, &servers, total_projects);
 
     WatchSnapshot {
@@ -1254,6 +1542,9 @@ pub fn merge_snapshots(sources: &[WatchSourceInput], now_ms: f64) -> WatchSnapsh
         total_projects,
         rollup,
         servers,
+        needs,
+        running,
+        ready,
         projects,
     }
 }

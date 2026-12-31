@@ -95,9 +95,17 @@ pub struct WatchRollup {
     #[serde(default)]
     pub collapsed_projects: u32,
     #[serde(default)]
+    pub collapsed_needs: u32,
+    #[serde(default)]
+    pub collapsed_running: u32,
+    #[serde(default)]
+    pub collapsed_ready: u32,
+    #[serde(default)]
     pub needs: u32,
     #[serde(default)]
     pub running: u32,
+    #[serde(default)]
+    pub ready: u32,
     #[serde(default)]
     pub planned: u32,
     #[serde(default)]
@@ -108,6 +116,18 @@ pub struct WatchRollup {
     pub any_server_connected: bool,
     #[serde(default)]
     pub hero_meta: String,
+    #[serde(default)]
+    pub needs_collapsed_note: String,
+    #[serde(default)]
+    pub needs_hidden_note: String,
+    #[serde(default)]
+    pub running_collapsed_note: String,
+    #[serde(default)]
+    pub running_hidden_note: String,
+    #[serde(default)]
+    pub ready_collapsed_note: String,
+    #[serde(default)]
+    pub ready_hidden_note: String,
     #[serde(default)]
     pub projects_collapsed_note: String,
     #[serde(default)]
@@ -142,6 +162,7 @@ pub enum WatchNeedKind {
     MergeStopped,
     MergeFailed,
     MergeConflict,
+    SessionFailed,
     // WHY: a newer server may emit a need kind this reader does not know yet.
     #[serde(other)]
     Unknown,
@@ -203,6 +224,12 @@ pub struct WatchSnapshot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub servers: Vec<WatchServer>,
     #[serde(default)]
+    pub needs: Vec<WatchFeedItem>,
+    #[serde(default)]
+    pub running: Vec<WatchFeedItem>,
+    #[serde(default)]
+    pub ready: Vec<WatchFeedItem>,
+    #[serde(default)]
     pub projects: Vec<WatchProject>,
 }
 
@@ -217,8 +244,52 @@ impl WatchSnapshot {
             && self.total_projects == other.total_projects
             && self.rollup == other.rollup
             && self.servers == other.servers
+            && self.needs == other.needs
+            && self.running == other.running
+            && self.ready == other.ready
             && self.projects == other.projects
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchFeedItem {
+    pub id: String,
+    pub title: String,
+    pub project_name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub server_tag: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub sub_tail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<WatchNeedKind>,
+    #[serde(default)]
+    pub since: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
+    #[serde(default)]
+    pub workstream_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<NoticeAbout>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchReady {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_number: Option<u32>,
+    #[serde(default)]
+    pub since: Option<f64>,
+    #[serde(default)]
+    pub workstream_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<NoticeAbout>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -258,6 +329,8 @@ pub struct WatchProject {
     pub needs: Vec<WatchNeed>,
     #[serde(default)]
     pub running: Vec<WatchRun>,
+    #[serde(default)]
+    pub ready: Vec<WatchReady>,
     #[serde(default)]
     pub queue: WatchQueue,
 }

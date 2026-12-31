@@ -1381,6 +1381,9 @@ esac
                 total_projects: 1,
                 rollup: Default::default(),
                 servers: Vec::new(),
+                needs: Vec::new(),
+                running: Vec::new(),
+                ready: Vec::new(),
                 projects: vec![WatchProject {
                     server_id: None,
                     server_name: None,
@@ -1410,6 +1413,7 @@ esac
                         },
                     }],
                     running: Vec::new(),
+                    ready: Vec::new(),
                     queue: WatchQueue::default(),
                 }],
             }),

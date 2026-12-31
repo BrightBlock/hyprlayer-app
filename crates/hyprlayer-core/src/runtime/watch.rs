@@ -115,6 +115,7 @@ impl WatchService<'_> {
             workstreams: store.workstreams,
             sessions,
             pty_agents,
+            recent_workstreams: store.recent_workstreams,
         }))
     }
 }
