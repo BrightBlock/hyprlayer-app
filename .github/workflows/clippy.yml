@@ -1,0 +1,111 @@
+name: "Clippy"
+
+# A stack of PRs gets one run, on its top PR, whose branch contains the rest. That run reports the required
+# `Clippy` check on every PR below it. On main it runs only to refresh the build cache, and once a day.
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/actions/clippy/**
+      - .github/workflows/clippy.yml
+  schedule:
+    - cron: "17 9 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clippy-${{ github.event.pull_request.number || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    name: Plan clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: write
+    outputs:
+      run: ${{ steps.plan.outputs.run || 'true' }}
+      covered: ${{ steps.plan.outputs.covered || 'false' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - id: plan
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/clippy-stack.sh plan
+
+  clippy:
+    name: Clippy (${{ matrix.name }})
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-24.04 }
+          - { name: Windows, os: windows-2025 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/clippy
+
+  # Apart from the others because GitHub is sometimes short of Mac runners, and Clippy must not wait for one.
+  macos:
+    name: Clippy (macOS)
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/clippy
+
+  # The required check. A PR covered by a higher one must not report it here: the higher PR's run does.
+  report:
+    name: ${{ needs.plan.outputs.covered == 'true' && 'Clippy runs on the top PR' || 'Clippy' }}
+    needs: [plan, clippy]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN: ${{ needs.plan.result }}
+          CLIPPY: ${{ needs.clippy.result }}
+          RUN: ${{ needs.plan.outputs.run }}
+          COVERED: ${{ needs.plan.outputs.covered }}
+        run: |
+          case "$PLAN $CLIPPY $RUN" in
+            "success success true" | "success skipped false") result=success ;;
+            *cancelled*) echo "Cancelled, so nothing is reported."; exit 1 ;;
+            *) result=failure ;;
+          esac
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$COVERED" != true ]; then
+            bash .github/scripts/clippy-stack.sh report "$result"
+          fi
+          [ "$result" = success ]
