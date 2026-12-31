@@ -95,8 +95,8 @@ impl Render for Composer {
                         .py(zpx(6.))
                         .cursor_pointer()
                         .map(|el| match i == active {
-                            true => el.bg(t.accent.opacity(0.15)),
-                            false => el.hover(move |s| s.bg(t.edge.opacity(0.5))),
+                            true => el.bg(t.panel_2),
+                            false => el.hover(move |s| s.bg(t.panel_2)),
                         })
                         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                             if *hovered && this.menu.active != i {

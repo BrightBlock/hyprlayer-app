@@ -275,7 +275,7 @@ impl PromptPalette {
             .gap(zpx(8.0))
             .typed(Type::Body)
             .text_color(t.ink)
-            .when(active, |el| el.bg(t.edge.opacity(0.6)))
+            .when(active, |el| el.bg(t.edge.opacity(0.5)))
             .when(reason.is_some(), |el| el.opacity(0.5))
             .when_some(reason, |el, reason| {
                 el.tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))

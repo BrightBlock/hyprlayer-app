@@ -503,7 +503,7 @@ impl DocDetail {
                             .py(zpx(6.0))
                             .typed(Type::Body)
                             .text_color(t.ink)
-                            .when(on, |el| el.bg(t.edge.opacity(0.6)))
+                            .when(on, |el| el.bg(t.edge.opacity(0.5)))
                             .when(!on, |el| el.hover(move |s| s.bg(t.edge.opacity(0.5))))
                             .when(pending, |el| el.opacity(0.6))
                             .cursor_pointer()
