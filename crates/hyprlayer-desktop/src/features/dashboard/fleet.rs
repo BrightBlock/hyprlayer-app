@@ -7,14 +7,14 @@ use std::sync::LazyLock;
 
 use hyprlayer_client::session::transcript::{ItemKind, SessionView, TranscriptItem, is_terminal};
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_models::{
-    GoalBrief, GoalPauseReason, GoalStatus, GoalStep, PtyAgent, PtyAgentState, Session,
-    SessionState,
-};
+use hyprlayer_models::{GoalBrief, GoalStatus, GoalStep, PtyAgent, SessionState};
 use hyprlayer_server::rpc::WorkstreamView;
 use regex::Regex;
-use serde::Serialize;
 use serde_json::Value;
+
+pub use hyprlayer_core::watch::{
+    Activity, goal_activity, pty_activity, registry_activity, stale_lead,
+};
 
 use crate::features::dashboard::model::capitalized;
 use crate::features::goals::display::{pause_label, step_label};
@@ -22,43 +22,6 @@ use crate::features::session::store::{self, SessionEntry};
 use crate::features::session::subagents::{Ask, state_ask};
 use crate::features::session::tools::{self, Naming, Titles};
 use crate::status_controls::ContextUse;
-
-/// `WorkstreamActivity` less idle, which is `None`. The order is `RANK`, so `max` is the most urgent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Activity {
-    Review,
-    Background,
-    Error,
-    Working,
-    NeedsYou,
-}
-
-impl Activity {
-    pub fn running(self) -> bool {
-        matches!(self, Self::Working | Self::Background)
-    }
-
-    pub fn priority(self) -> u8 {
-        match self {
-            Self::Review => 1,
-            Self::Background => 2,
-            Self::Working => 3,
-            Self::Error => 4,
-            Self::NeedsYou => 5,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Review => "review",
-            Self::Background => "background",
-            Self::Error => "error",
-            Self::Working => "working",
-            Self::NeedsYou => "needs-you",
-        }
-    }
-}
 
 /// The open session that speaks for a workstream (`selectFleetKeys`).
 #[derive(Clone, Debug, PartialEq)]
@@ -96,21 +59,6 @@ pub struct Fleet<'a> {
     pub live: Vec<FleetItem<'a>>,
     pub idle: Vec<&'a WorkstreamView>,
     pub counts: Counts,
-}
-
-/// `goalActivity`: consulted before a session's own rules; `None` defers to them.
-fn goal_activity(brief: Option<&GoalBrief>) -> Option<Activity> {
-    let brief = brief?;
-    match brief.status {
-        GoalStatus::Running if brief.step == Some(GoalStep::Waiting) => Some(Activity::NeedsYou),
-        GoalStatus::Running => Some(Activity::Working),
-        GoalStatus::Paused => brief
-            .pause_reason
-            .filter(|r| *r != GoalPauseReason::User)
-            .map(|_| Activity::NeedsYou),
-        GoalStatus::Met => Some(Activity::Review),
-        _ => None,
-    }
 }
 
 /// `classifyEntry`. The entry keeps no goal brief, so the registry row's is passed in.
@@ -253,42 +201,18 @@ pub fn pick<'a>(
         .collect()
 }
 
-/// The goal's brief first, as `classify` reads it for open sessions.
-pub fn registry_activity(session: &Session) -> Option<Activity> {
-    goal_activity(session.goal.as_ref()).or(match session.state {
-        SessionState::AwaitingPermission | SessionState::AwaitingQuestion => {
-            Some(Activity::NeedsYou)
-        }
-        SessionState::Starting => Some(Activity::Working),
-        // An unopened session's turn: the registry is all that sees it.
-        _ if session.working => Some(Activity::Working),
-        _ => None,
-    })
-}
-
-pub fn stale_lead(sitting: Option<&str>, is_lead: bool, id: &str) -> bool {
-    is_lead && sitting.is_some_and(|seat| seat != id)
-}
-
-/// `useServerActivity`: the most urgent of the registry's and the hooked PTY agents' activity in `workstream`.
 pub fn server_activity(
     rows: &[ActiveSession],
     pty: &[PtyAgent],
     workstream: &str,
     sitting_lead: Option<&str>,
 ) -> Option<Activity> {
-    let registry = (rows.iter())
-        .filter(|a| {
-            a.session.workstream_id == workstream
-                && !stale_lead(sitting_lead, a.session.lead, &a.session.id)
-        })
-        .filter_map(|a| registry_activity(&a.session))
-        .max();
-    let pty = (pty.iter())
-        .filter(|a| a.hooked && a.workstream_id == workstream)
-        .filter_map(|a| pty_activity(a.state))
-        .max();
-    registry.max(pty)
+    hyprlayer_core::watch::server_activity(
+        rows.iter().map(|a| &a.session),
+        pty,
+        workstream,
+        sitting_lead,
+    )
 }
 
 struct Registered<'a> {
@@ -319,17 +243,6 @@ fn registry_fold(rows: &[ActiveSession]) -> HashMap<&str, Registered<'_>> {
             }
             out
         })
-}
-
-/// `PTY_TO_ACTIVITY[toAgentState(state, false)]`: an unstarted idle agent is idle, never done.
-pub fn pty_activity(state: PtyAgentState) -> Option<Activity> {
-    match state {
-        PtyAgentState::Working => Some(Activity::Working),
-        PtyAgentState::AwaitingPermission | PtyAgentState::AwaitingQuestion => {
-            Some(Activity::NeedsYou)
-        }
-        PtyAgentState::Idle | PtyAgentState::Starting | PtyAgentState::Exited => None,
-    }
 }
 
 /// `serverPtyFold`: a background tab never binds, so the server's list is the only source.

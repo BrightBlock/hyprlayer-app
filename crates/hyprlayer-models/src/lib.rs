@@ -20,6 +20,7 @@ pub mod session;
 pub mod skill;
 pub mod swap;
 pub mod terminal;
+pub mod watch;
 pub mod workstream;
 
 pub use agent::{Harness, PermissionMode, Stage};
@@ -69,6 +70,10 @@ pub use skill::{SkillScope, SkillSourceKind, SkillTarget};
 pub use swap::idle_for_swap;
 pub use terminal::{
     PtyFirstPrompt, PtyLaunchSession, PtyLaunched, Rgb, TerminalEvent, TerminalTheme,
+};
+pub use watch::{
+    WATCH_FORMAT, WatchDown, WatchLine, WatchNeed, WatchNeedKind, WatchProject, WatchQueue,
+    WatchQueueFront, WatchQueueState, WatchRun, WatchSnapshot,
 };
 pub use workstream::{
     ArchiveReport, ChildWorkstream, MergeMethod, Workstream, WorkstreamDoc, WorkstreamStatus,

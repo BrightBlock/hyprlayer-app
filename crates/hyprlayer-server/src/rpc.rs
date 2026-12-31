@@ -378,6 +378,7 @@ hyprlayer_proto::commands! {
     AllowLeadThread: allow_lead_thread(thread_id: String, allowed: bool) -> LeadThreadBrief;
     ClearLeadThread: clear_lead_thread(thread_id: String, up_to_seq: i64) -> ();
     HostStats: host_stats() -> HostStats;
+    SetWatchOpen: set_watch_open(stream_id: u64, open: bool) -> ();
 
     ImportAttachment: import_attachment(workstream_id: String, src_path: String) -> String;
     // Attachment bytes are base64: a JSON number array costs 3.6x on the wire.

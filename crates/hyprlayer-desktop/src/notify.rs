@@ -36,6 +36,7 @@ impl From<hyprlayer_models::NoticeAbout> for About {
             NoticeAbout::Terminal { terminal_id } => Self::Terminal { terminal_id },
             NoticeAbout::Review { message_id } => Self::Review { message_id },
             NoticeAbout::MergeQueue { project_path } => Self::MergeQueue { project_path },
+            NoticeAbout::Unknown => Self::Workstream,
         }
     }
 }
