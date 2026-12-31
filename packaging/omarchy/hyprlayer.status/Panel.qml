@@ -45,8 +45,8 @@ Panel {
   readonly property var backoffMs: [1000, 2000, 4000, 8000, 15000, 30000]
   readonly property var kinds: ({
     question:      { glyph: "󰘥", label: "Question" },
-    permission:    { glyph: "󰌾", label: "Permission" },
-    goalWaiting:   { glyph: "󰘥", label: "Goal waiting" },
+    permission:    { glyph: "󰌾", label: "Needs approval" },
+    goalWaiting:   { glyph: "󰘥", label: "Goal needs input" },
     goalPaused:    { glyph: "󰏥", label: "Goal paused" },
     mergeOk:       { glyph: "󰘬", label: "Merge needs your OK" },
     mergeStopped:  { glyph: "󰏥", label: "Merge queue stopped" },
@@ -111,6 +111,7 @@ Panel {
 
   function queueFrontText(front) {
     if (!front || !front.title) return ""
+    if (front.state === "stopped") return "Stopped: " + front.title
     if (front.state === "running") return "Running: " + front.title
     if (front.state === "queued") return "Next: " + front.title
     return front.title
@@ -258,60 +259,40 @@ Panel {
   }
 
   // ---- snapshot projection ------------------------------------------------
-  readonly property var projects: lastSnapshot && Array.isArray(lastSnapshot.projects) ? lastSnapshot.projects : []
-
-  readonly property var ranked: {
-    var list = projects.map(function(p, i) {
-      var needs = Array.isArray(p.needs) ? p.needs.slice() : []
-      needs.sort(function(a, b) {
-        var ta = typeof a.since === "number" ? a.since : Number.MAX_SAFE_INTEGER
-        var tb = typeof b.since === "number" ? b.since : Number.MAX_SAFE_INTEGER
-        return ta - tb
-      })
-      var running = Array.isArray(p.running) ? p.running : []
-      var oldestNeed = needs.length && typeof needs[0].since === "number" ? needs[0].since : Number.MAX_SAFE_INTEGER
-      var lastActive = typeof p.lastActiveAt === "number" ? p.lastActiveAt : 0
+  readonly property var projects: {
+    if (!lastSnapshot || !Array.isArray(lastSnapshot.projects)) return []
+    return lastSnapshot.projects.map(function(p) {
       return {
         path: p.path || "",
         name: p.name || p.path || "",
-        needs: needs,
-        running: running,
-        queue: p.queue || { planned: 0, merging: 0, front: null },
-        lastActiveAt: p.lastActiveAt,
-        oldestNeed: oldestNeed,
-        lastActive: lastActive,
-        index: i
+        headline: p.headline || null,
+        needs: Array.isArray(p.needs) ? p.needs : [],
+        running: Array.isArray(p.running) ? p.running : [],
+        queue: p.queue || { planned: 0, merging: 0, stopped: false, front: null },
+        lastActiveAt: p.lastActiveAt
       }
     })
-    function bucket(p) {
-      if (p.needs.length > 0) return 0
-      if (p.running.length > 0) return 1
-      return 2
-    }
-    list.sort(function(a, b) {
-      var ba = bucket(a), bb = bucket(b)
-      if (ba !== bb) return ba - bb
-      if (ba === 0) return a.oldestNeed - b.oldestNeed || a.index - b.index
-      if (ba === 2) return b.lastActive - a.lastActive || a.index - b.index
-      return a.index - b.index
-    })
-    return list
   }
 
-  readonly property int totalNeeds: ranked.reduce(function(acc, p) { return acc + p.needs.length }, 0)
-  readonly property int totalRunning: ranked.reduce(function(acc, p) { return acc + p.running.length }, 0)
-  readonly property var queuedProjects: ranked.filter(function(p) {
-    return p.queue && ((p.queue.planned || 0) > 0 || (p.queue.merging || 0) > 0)
+  readonly property int totalProjects: lastSnapshot && typeof lastSnapshot.totalProjects === "number"
+    ? lastSnapshot.totalProjects
+    : projects.length
+  readonly property bool fresh: link === "live" && lastSnapshot !== null && totalProjects === 0 && projects.length === 0
+  readonly property int totalNeeds: projects.reduce(function(acc, p) { return acc + p.needs.length }, 0)
+  readonly property int totalRunning: projects.reduce(function(acc, p) { return acc + p.running.length }, 0)
+  readonly property var queuedProjects: projects.filter(function(p) {
+    return p.queue && ((p.queue.planned || 0) > 0 || (p.queue.merging || 0) > 0 || !!p.queue.stopped)
   })
+  readonly property bool anyQueueStopped: queuedProjects.some(function(p) { return !!p.queue.stopped })
 
-  readonly property bool hasSnapshot: lastSnapshot !== null && (link === "live" || link === "lost")
+  readonly property bool hasSnapshot: lastSnapshot !== null && !fresh && (link === "live" || link === "lost")
   readonly property bool working: link === "live" && totalRunning > 0
   readonly property bool asking: link === "live" && totalNeeds > 0
   readonly property real iconDim: link !== "live" ? 0.4 : (working || asking) ? 1 : 0.5
 
   readonly property string effectiveSection: {
     if (section !== "") return section
-    if (ranked.length === 0 && !userCollapsedServer) return "server"
+    if (projects.length === 0 && !userCollapsedServer) return "server"
     return ""
   }
 
@@ -323,6 +304,7 @@ Panel {
   }
 
   readonly property string actionLabel: {
+    if (fresh) return "Add a project"
     if (link === "off") return "Start Hyprlayer"
     if (link === "old" || link === "refused" || link === "down") return "Open Hyprlayer"
     return ""
@@ -338,6 +320,7 @@ Panel {
       var seenSec = Math.max(0, (nowMs - lastSnapshotAtMs) / 1000)
       return "Reconnecting · seen " + ageSeconds(seenSec) + " ago"
     }
+    if (fresh) return "No projects yet"
     var parts = []
     if (totalNeeds > 0) parts.push(totalNeeds === 1 ? "1 needs you" : totalNeeds + " need you")
     if (totalRunning > 0) parts.push(totalRunning + " running")
@@ -369,7 +352,27 @@ Panel {
     return version
   }
 
+  function projectGlyph(p) {
+    if (p.headline && p.headline.kind === "need") return kindInfo(p.headline.needKind).glyph
+    if (p.headline && p.headline.kind === "running") return "󰧞"
+    if (p.needs.length > 0) return kindInfo(p.needs[0].kind).glyph
+    if (p.running.length > 0) return "󰧞"
+    return " "
+  }
+
+  function projectIsNeed(p) {
+    if (p.headline) return p.headline.kind === "need"
+    return p.needs.length > 0
+  }
+
   function projectSub(p) {
+    if (p.headline) {
+      if (p.headline.kind === "need") {
+        return kindInfo(p.headline.needKind).label + " · " + (p.headline.title || "")
+      }
+      if (p.headline.kind === "running") return p.headline.title || ""
+      return p.headline.title || ""
+    }
     if (p.needs.length > 0) {
       return kindInfo(p.needs[0].kind).label + " · " + p.needs[0].title
     }
@@ -378,10 +381,11 @@ Panel {
   }
 
   function projectTrail(p) {
-    if (p.needs.length > 0) {
+    if (projectIsNeed(p)) {
       var parts = []
       if (p.running.length > 0) parts.push(p.running.length + " running")
-      var wait = ageMs(p.needs[0].since)
+      var since = p.headline && p.headline.kind === "need" ? p.headline.since : (p.needs.length > 0 ? p.needs[0].since : null)
+      var wait = ageMs(since)
       if (wait) parts.push(wait)
       return parts.join(" · ")
     }
@@ -399,23 +403,23 @@ Panel {
       out.push(row)
     }
 
-    var asks = ranked.filter(function(p) { return p.needs.length > 0 }).length
+    var asks = projects.filter(function(p) { return p.needs.length > 0 }).length
     var cap = Math.max(6, Math.min(8, asks))
     var whole = effectiveSection === "projects"
-    var chosen = ranked.some(function(p) { return p.path === effectiveSection && (p.needs.length + p.running.length) > 1 })
-    var n = whole || ranked.length <= cap ? ranked.length : cap
-    if (effectiveSection === "queue" || (effectiveSection === "server" && ranked.length > 0)) {
+    var chosen = projects.some(function(p) { return p.path === effectiveSection && (p.needs.length + p.running.length) > 1 })
+    var n = whole || projects.length <= cap ? projects.length : cap
+    if (effectiveSection === "queue" || (effectiveSection === "server" && projects.length > 0)) {
       n = 0
     }
-    var projectsFolds = ranked.length > 0 && (whole || n < ranked.length)
-    var projectsNote = !ranked.length
+    var projectsFolds = projects.length > 0 && (whole || n < projects.length)
+    var projectsNote = !projects.length
       ? "None in 48 hours"
       : whole
-        ? String(ranked.length)
+        ? String(projects.length)
         : n === 0
-          ? (totalNeeds > 0 ? (totalNeeds === 1 ? "1 needs you" : totalNeeds + " need you") : String(ranked.length))
-          : n < ranked.length
-            ? "All " + ranked.length
+          ? (totalNeeds > 0 ? (totalNeeds === 1 ? "1 needs you" : totalNeeds + " need you") : String(projects.length))
+          : n < projects.length
+            ? "All " + projects.length
             : ""
 
     add({
@@ -424,11 +428,11 @@ Panel {
       label: "Projects",
       open: whole,
       folds: projectsFolds,
-      hot: n === 0,
+      hot: n === 0 && totalNeeds > 0,
       note: projectsNote
     })
 
-    ranked.slice(0, n).forEach(function(p) {
+    projects.slice(0, n).forEach(function(p) {
       var open = p.path === effectiveSection
       add({ t: "project", e: p, open: open, bare: chosen })
       if (open) {
@@ -444,14 +448,16 @@ Panel {
         totals.merging += p.queue.merging || 0
       })
       var queueOpen = effectiveSection === "queue"
+      var qNote = queueText(totals)
+      if (anyQueueStopped && !qNote) qNote = "Stopped"
       add({
         t: "head",
         key: "queue",
         label: "Queue",
         open: queueOpen,
         folds: true,
-        hot: false,
-        note: queueText(totals)
+        hot: anyQueueStopped && !queueOpen,
+        note: qNote
       })
       if (queueOpen) {
         queuedProjects.forEach(function(p) { add({ t: "queue", e: p }) })
@@ -767,7 +773,7 @@ Panel {
         anchors.verticalCenter: parent.verticalCenter
         text: fold.row.note
         elide: Text.ElideNone
-        color: fold.row.hot && root.totalNeeds > 0 && root.effectiveSection !== "" && !fold.row.open
+        color: fold.row.hot && !fold.row.open
           ? root.urgent
           : root.dim
       }
@@ -1039,14 +1045,14 @@ Panel {
                     Column {
                       id: pr
                       readonly property var p: cell.modelData.e
-                      readonly property bool asks: p.needs.length > 0
+                      readonly property bool asks: root.projectIsNeed(p)
                       readonly property int items: p.needs.length + p.running.length
                       bottomPadding: Style.space(3)
                       Entry {
                         stop: cell.modelData.stop
                         strong: pr.asks
                         title: pr.p.name
-                        glyph: pr.asks ? root.kindInfo(pr.p.needs[0].kind).glyph : pr.p.running.length > 0 ? "󰧞" : " "
+                        glyph: root.projectGlyph(pr.p)
                         glyphColor: pr.asks ? root.urgent : root.dim
                         sub: cell.modelData.bare ? "" : root.projectSub(pr.p)
                         subLines: 2
@@ -1084,12 +1090,14 @@ Panel {
                     id: queueRow
                     Column {
                       readonly property var p: cell.modelData.e
+                      readonly property bool stopped: !!(p.queue && (p.queue.stopped || (p.queue.front && p.queue.front.state === "stopped")))
                       bottomPadding: Style.space(3)
                       Entry {
                         stop: cell.modelData.stop
                         title: parent.p.name
                         sub: root.queueFrontText(parent.p.queue.front)
                         subLines: 2
+                        subColor: parent.stopped ? root.urgent : root.dim
                         trail: root.queueText(parent.p.queue)
                         onActivated: root.activateRow(cell.modelData)
                       }
