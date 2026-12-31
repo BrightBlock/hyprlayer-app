@@ -774,8 +774,8 @@ Panel {
 
   component RowLoader: Loader {
     id: cell
-    property var modelData
-    property int rowIndex: 0
+    required property var modelData
+    required property int index
     property var listRef: []
     property var scrollHost: null
     property var scrollContent: null
@@ -813,7 +813,7 @@ Panel {
       id: foldRow
       Fold {
         row: cell.modelData
-        roomy: cell.rowIndex > 0 && cell.listRef[cell.rowIndex - 1] && cell.listRef[cell.rowIndex - 1].t !== "head" && cell.listRef[cell.rowIndex - 1].t !== "server"
+        roomy: cell.index > 0 && cell.listRef[cell.index - 1] && cell.listRef[cell.index - 1].t !== "head" && cell.listRef[cell.index - 1].t !== "server"
         onActivated: root.activateRow(cell.modelData)
       }
     }
@@ -1006,16 +1006,7 @@ Panel {
         clip: true
         interactive: contentHeight > height
         boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: ScrollBar {
-          policy: summaryFlick.contentHeight > summaryFlick.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
-          width: Style.space(4)
-          contentItem: Rectangle {
-            implicitWidth: Style.space(4)
-            radius: Style.space(2)
-            color: root.dim
-            opacity: 0.55
-          }
-        }
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOff }
 
         Column {
           id: summaryCol
@@ -1024,9 +1015,6 @@ Panel {
           Repeater {
             model: root.effectiveSection === "" ? root.layoutSlices.top : []
             RowLoader {
-              required property var modelData
-              required property int index
-              rowIndex: index
               listRef: root.layoutSlices.top
               scrollHost: summaryFlick
               scrollContent: summaryCol
@@ -1053,9 +1041,6 @@ Panel {
           Repeater {
             model: root.effectiveSection !== "" ? root.layoutSlices.top : []
             RowLoader {
-              required property var modelData
-              required property int index
-              rowIndex: index
               listRef: root.layoutSlices.top
             }
           }
@@ -1069,9 +1054,6 @@ Panel {
           Repeater {
             model: root.effectiveSection !== "" ? root.layoutSlices.bottom : []
             RowLoader {
-              required property var modelData
-              required property int index
-              rowIndex: index
               listRef: root.layoutSlices.bottom
             }
           }
@@ -1090,16 +1072,7 @@ Panel {
           clip: true
           interactive: contentHeight > height
           boundsBehavior: Flickable.StopAtBounds
-          ScrollBar.vertical: ScrollBar {
-            policy: midFlick.contentHeight > midFlick.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
-            width: Style.space(4)
-            contentItem: Rectangle {
-              implicitWidth: Style.space(4)
-              radius: Style.space(2)
-              color: root.dim
-              opacity: 0.55
-            }
-          }
+          ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOff }
 
           Column {
             id: midCol
@@ -1108,15 +1081,24 @@ Panel {
             Repeater {
               model: root.effectiveSection !== "" ? root.layoutSlices.mid : []
               RowLoader {
-                required property var modelData
-                required property int index
-                rowIndex: index
                 listRef: root.layoutSlices.mid
                 scrollHost: midFlick
                 scrollContent: midCol
               }
             }
           }
+        }
+
+        Rectangle {
+          visible: midFlick.contentHeight > midFlick.height
+          anchors.right: midFlick.right
+          anchors.rightMargin: Style.space(2)
+          y: midFlick.y + Math.max(Style.space(2), midFlick.visibleArea.yPosition * midFlick.height)
+          width: Style.space(3)
+          height: Math.max(Style.space(24), Math.min(midFlick.height - Style.space(4), midFlick.visibleArea.heightRatio * midFlick.height))
+          radius: width / 2
+          color: root.dim
+          opacity: 0.55
         }
       }
     }

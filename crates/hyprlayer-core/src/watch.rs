@@ -1295,9 +1295,20 @@ pub fn compute_rollup(
     let needs: u32 = projects.iter().map(|p| p.needs.len() as u32).sum();
     let running: u32 = projects.iter().map(|p| p.running.len() as u32).sum();
     let ready: u32 = projects.iter().map(|p| p.ready.len() as u32).sum();
-    let collapsed_needs = needs.min(5);
-    let collapsed_running = running.min(3);
-    let collapsed_ready = ready.min(2);
+    let mut budget = 7u32;
+    let collapsed_needs = if running > 0 || ready > 0 {
+        needs.min(3)
+    } else {
+        needs.min(5)
+    };
+    budget = budget.saturating_sub(collapsed_needs);
+    let collapsed_running = if ready > 0 {
+        running.min(budget.saturating_sub(ready.min(2)).min(3))
+    } else {
+        running.min(budget.min(4))
+    };
+    budget = budget.saturating_sub(collapsed_running);
+    let collapsed_ready = ready.min(budget.min(2));
     let planned: u32 = projects.iter().map(|p| p.queue.planned).sum();
     let merging: u32 = projects.iter().map(|p| p.queue.merging).sum();
     let queue_stopped = projects.iter().any(|p| p.queue.stopped);
