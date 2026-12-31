@@ -57,12 +57,6 @@ pub fn send(
     imp::send(identifier, title, body, target)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Click {
-    Exact(Target),
-    Returned { workstream_id: String },
-}
-
 impl Target {
     // WHY: macOS hands back only this id, maybe to a later run or an older app, which reads what follows `:ws:`.
     pub fn to_id(&self, nanos: u128) -> String {
@@ -82,13 +76,13 @@ impl Target {
     }
 }
 
-static CLICKS: std::sync::LazyLock<tokio::sync::broadcast::Sender<Click>> =
+static CLICKS: std::sync::LazyLock<tokio::sync::broadcast::Sender<Target>> =
     std::sync::LazyLock::new(|| tokio::sync::broadcast::channel(16).0);
 
 // WHY: the click that starts the app arrives before its window listens.
-static EARLY: std::sync::Mutex<Option<Click>> = std::sync::Mutex::new(None);
+static EARLY: std::sync::Mutex<Option<Target>> = std::sync::Mutex::new(None);
 
-pub fn clicks() -> tokio::sync::broadcast::Receiver<Click> {
+pub fn clicks() -> tokio::sync::broadcast::Receiver<Target> {
     let clicks = CLICKS.subscribe();
     if let Some(early) = EARLY.lock().ok().and_then(|mut early| early.take()) {
         let _ = CLICKS.send(early);
@@ -96,8 +90,9 @@ pub fn clicks() -> tokio::sync::broadcast::Receiver<Click> {
     clicks
 }
 
-fn deliver(click: Click) {
-    if let Err(unheard) = CLICKS.send(click)
+pub fn click(target: Target) {
+    if !target.workstream_id.is_empty()
+        && let Err(unheard) = CLICKS.send(target)
         && let Ok(mut early) = EARLY.lock()
     {
         *early = Some(unheard.0);
@@ -107,38 +102,6 @@ fn deliver(click: Click) {
 pub fn listen() {
     #[cfg(target_os = "macos")]
     imp::listen();
-}
-
-// WHY: Windows can lose a toast's click, so focus soon after a post opens its workstream.
-#[cfg(windows)]
-const ROUTE_WINDOW: std::time::Duration = std::time::Duration::from_secs(15);
-
-#[cfg(windows)]
-static INTENT: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None);
-
-pub fn window_focused() {
-    #[cfg(windows)]
-    if let Some((workstream_id, at)) = INTENT.lock().ok().and_then(|mut intent| intent.take())
-        && at.elapsed() <= ROUTE_WINDOW
-    {
-        returned(workstream_id);
-    }
-}
-
-pub fn returned(workstream_id: impl Into<String>) {
-    deliver(Click::Returned {
-        workstream_id: workstream_id.into(),
-    });
-}
-
-pub fn click(target: Target) {
-    #[cfg(windows)]
-    if let Ok(mut intent) = INTENT.lock() {
-        *intent = None;
-    }
-    if !target.workstream_id.is_empty() {
-        deliver(Click::Exact(target));
-    }
 }
 
 pub fn click_workstream(workstream_id: impl Into<String>) {
@@ -316,7 +279,7 @@ mod imp {
         core::HSTRING,
     };
 
-    use super::{About, Refused, Target};
+    use super::{Refused, Target};
 
     const KEPT: usize = 64;
 
@@ -324,9 +287,8 @@ mod imp {
     static POSTED: Mutex<VecDeque<ToastNotification>> = Mutex::new(VecDeque::new());
 
     fn follow(toast: &ToastNotification, target: Target) {
-        let clicked = target.clone();
         let handler = TypedEventHandler::new(move |_, _| {
-            super::click(clicked.clone());
+            super::click(target.clone());
             Ok(())
         });
         if let Err(e) = toast.Activated(&handler) {
@@ -335,10 +297,6 @@ mod imp {
         if let Ok(mut posted) = POSTED.lock() {
             posted.truncate(KEPT - 1);
             posted.push_front(toast.clone());
-        }
-        let routed = !matches!(target.about, About::MergeQueue { .. });
-        if let (true, Ok(mut intent)) = (routed, super::INTENT.lock()) {
-            *intent = Some((target.workstream_id, std::time::Instant::now()));
         }
     }
 

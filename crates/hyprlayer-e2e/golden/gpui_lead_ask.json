@@ -450,17 +450,9 @@
       "guards": [
         {
           "evidence": {
-            "opened": true,
-            "unchanged": true
-          },
-          "guard": "the focus alone opens the workstream, and a second one moves neither the tab nor the route",
-          "ok": true
-        },
-        {
-          "evidence": {
             "opened": true
           },
-          "guard": "a click on a notification posted by an older version opens its workstream",
+          "guard": "its id names no agent, so the workstream opens",
           "ok": true
         },
         {
@@ -472,7 +464,7 @@
           "ok": true
         }
       ],
-      "step": "coming back to the window opens the notification's workstream and changes nothing already there"
+      "step": "a click on a notification an older version posted opens its workstream"
     },
     {
       "guards": [

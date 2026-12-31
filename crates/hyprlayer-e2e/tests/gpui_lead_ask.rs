@@ -1287,26 +1287,13 @@ fn gpui_lead_ask() {
     shell.click("lead-dock-minimize");
     shell.wait(SETTLE, |d| phase(d) == "closed");
 
-    j.step("coming back to the window opens the notification's workstream and changes nothing already there");
-    shell.nav(|n, _, cx| n.go(Route::Home, cx));
-    notify::returned(ws.clone());
-    let (came, d) = shell.wait(SETTLE, |d| d["shell"]["route"]["workstream"] == json!(ws));
-    let before = (d["session"]["id"].clone(), d["shell"]["tabs"].clone());
-    notify::returned(ws.clone());
-    shell.wait(Duration::from_secs(1), |_| false);
-    let d = shell.dump();
-    let same = (d["session"]["id"].clone(), d["shell"]["tabs"].clone()) == before;
-    j.guard(
-        "the focus alone opens the workstream, and a second one moves neither the tab nor the route",
-        came && same,
-        json!({ "opened": came, "unchanged": same }),
-    );
+    j.step("a click on a notification an older version posted opens its workstream");
     shell.nav(|n, _, cx| n.go(Route::Home, cx));
     let old = Target::from_id(&format!("hyprlayer:17:ws:{ws}")).expect("main's notification id");
     notify::click(old);
     let (opened, _) = shell.wait(SETTLE, |d| d["shell"]["route"]["workstream"] == json!(ws));
     j.guard(
-        "a click on a notification posted by an older version opens its workstream",
+        "its id names no agent, so the workstream opens",
         opened,
         json!({ "opened": opened }),
     );

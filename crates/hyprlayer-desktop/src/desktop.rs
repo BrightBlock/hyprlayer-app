@@ -325,7 +325,6 @@ impl Desktop {
                 let active = window.is_window_active();
                 crate::notifications::set_window_active(active, cx);
                 if active {
-                    crate::notify::window_focused();
                     crate::idle::wake_caret(cx);
                 }
                 this.connection.update(cx, |c, cx| {

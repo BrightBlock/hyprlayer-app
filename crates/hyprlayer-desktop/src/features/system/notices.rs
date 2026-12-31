@@ -466,12 +466,6 @@ impl Navigation {
             })
     }
 
-    pub(crate) fn open_returned(&mut self, ws: &str, cx: &mut Context<Self>) {
-        if self.route.item() != Some(ws) && !self.shows_lead(ws, cx) {
-            self.open_workstream(ws, cx);
-        }
-    }
-
     pub(crate) fn open_early_target(&mut self, cx: &mut Context<Self>) {
         if let Some(target) = self.early_target.take() {
             self.open_target(target, cx);

@@ -71,7 +71,6 @@ use crate::features::system::notices::untell_all;
 use crate::features::terminal::{AgentState, Detected, Lifecycle, RestartAsked, TerminalView};
 use crate::io::Io;
 use crate::keymap::*;
-use crate::notify::Click;
 use crate::query::{Query, fetch};
 use crate::state::{ClientState, HostState, Toggles};
 use crate::tabs::kinds::{self, Change, Redraft, TabPlace};
@@ -822,18 +821,15 @@ impl Navigation {
         let mut clicks = crate::notify::clicks();
         cx.spawn_in(window, async move |this, cx| {
             loop {
-                let click = match clicks.recv().await {
-                    Ok(click) => click,
+                let target = match clicks.recv().await {
+                    Ok(target) => target,
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => return,
                 };
-                let opened = this.update_in(cx, |this, window, cx| match click {
-                    Click::Exact(target) => {
-                        cx.activate(true);
-                        window.activate_window();
-                        this.open_target(target, cx);
-                    }
-                    Click::Returned { workstream_id } => this.open_returned(&workstream_id, cx),
+                let opened = this.update_in(cx, |this, window, cx| {
+                    cx.activate(true);
+                    window.activate_window();
+                    this.open_target(target, cx);
                 });
                 if opened.is_err() {
                     return;
