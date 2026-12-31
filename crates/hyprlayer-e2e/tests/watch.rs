@@ -872,7 +872,7 @@ async fn watch() {
         });
 
     client2
-        .respond_permission(s_demo_old.id.clone(), "req-1".into(), true, None)
+        .respond_permission(s_demo_old.id.clone(), "req-same".into(), true, None)
         .await
         .expect("allow demo old");
     let mut demo_q_answers = BTreeMap::new();
@@ -907,7 +907,7 @@ async fn watch() {
         .await;
 
     client2
-        .respond_permission(s_beta.id.clone(), "req-1".into(), true, None)
+        .respond_permission(s_beta.id.clone(), "req-same".into(), true, None)
         .await
         .expect("allow beta");
     while let Some(ev) = tokio::time::timeout(IO, ev_beta.recv())
