@@ -23,6 +23,7 @@ use gpui_component::{Sizable as _, WindowExt as _};
 use hyprlayer_client::error::AppError;
 use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_ui::button::Variant;
+use hyprlayer_ui::critter;
 use hyprlayer_ui::dialog::{Size as DialogSize, confirm_footer as footer, sized};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -1628,6 +1629,42 @@ impl SessionTab {
         }
     }
 
+    fn empty_chat_critter(&self, cx: &App) -> Option<AnyElement> {
+        if self.in_panel() {
+            return None;
+        }
+        let nav = self.shared.navigation.upgrade()?;
+        let nav = nav.read(cx);
+        if nav.critter_set() != critter::Set::SciFi
+            || nav.is_lead_workstream(&self.place.workstream, cx)
+        {
+            return None;
+        }
+        let ws = self
+            .shared
+            .workstreams
+            .read(cx)
+            .last()?
+            .iter()
+            .find(|w| w.item.id == self.place.workstream)?;
+        let t = tokens(cx);
+        let slot = nav
+            .state
+            .critter_slots
+            .get(&ws.item.id)
+            .copied()
+            .map_or_else(|| critter::seed(&ws.item.id), usize::from);
+        let role = crate::features::projects::row::role_of(ws.item.stage);
+        let hue = t.critters.pick(slot);
+        Some(
+            tracked(
+                "empty-chat-critter",
+                div().relative().child(critter::full(role, hue, &t)),
+            )
+            .into_any_element(),
+        )
+    }
+
     pub fn dump(&self, cx: &App) -> Value {
         let mut dump = match (&self.view, &self.model) {
             (Some(view), _) => view.read(cx).dump(cx),
@@ -1652,18 +1689,29 @@ impl Render for SessionTab {
             .is_some_and(|e| store::is_busy(&e.view));
         let body = match (&self.view, &self.pending) {
             (Some(view), _) => view.clone().into_any_element(),
-            (None, Some(composer)) => super::view::droppable(
-                div()
-                    .relative()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .child(div().flex_1().min_h_0())
-                    .child(composer.clone()),
-                composer.clone(),
-                cx,
-            )
-            .into_any_element(),
+            (None, Some(composer)) => {
+                let empty_critter = self.empty_chat_critter(cx);
+                super::view::droppable(
+                    div()
+                        .relative()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .children(empty_critter),
+                        )
+                        .child(composer.clone()),
+                    composer.clone(),
+                    cx,
+                )
+                .into_any_element()
+            }
             (None, None) => self.fallback.clone().into_any_element(),
         };
         let replaced = self.replaced && !self.leads();

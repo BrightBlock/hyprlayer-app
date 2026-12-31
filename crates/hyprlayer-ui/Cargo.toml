@@ -40,8 +40,8 @@ gpui-component = { version = "=0.13.0", features = [
 gpui-base = "=0.13.0"
 gpui-kit-assets = "=0.13.0"
 ghostty-vt.workspace = true
-# Resampling `picture`'s raster sources; gpui-pre already builds it.
-image = { version = "0.25", default-features = false }
+# Resampling `picture`'s raster sources and decoding embedded critters; gpui-pre already builds it.
+image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json.workspace = true
 similar = { version = "2", default-features = false }
 # `hint` redraws glyphs on the pixel grid; gpui-pre rasterizes with the same usvg.

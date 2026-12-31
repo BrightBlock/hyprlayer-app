@@ -4,6 +4,7 @@
 use gpui::Pixels;
 use hyprlayer_core::omarchy::OmarchyTheme;
 use hyprlayer_models::TerminalTheme;
+use hyprlayer_ui::critter;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::scale::BASE_REM;
 use hyprlayer_ui::theme::{Mode, Named, Tokens};
@@ -113,6 +114,46 @@ fn is_auto(tone: &VoltTone) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CritterChoice {
+    #[default]
+    MatchTheme,
+    Classic,
+    SciFi,
+}
+
+impl CritterChoice {
+    pub const ALL: [Self; 3] = [Self::MatchTheme, Self::Classic, Self::SciFi];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::MatchTheme => "match-theme",
+            Self::Classic => "classic",
+            Self::SciFi => "sci-fi",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MatchTheme => "Match theme",
+            Self::Classic => "Classic",
+            Self::SciFi => "Sci-fi",
+        }
+    }
+}
+
+fn is_match_theme(choice: &CritterChoice) -> bool {
+    *choice == CritterChoice::MatchTheme
+}
+
+pub fn critter_set(choice: CritterChoice, _resolved_theme: &str) -> critter::Set {
+    match choice {
+        CritterChoice::MatchTheme | CritterChoice::Classic => critter::Set::Classic,
+        CritterChoice::SciFi => critter::Set::SciFi,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TextSize {
     Small,
@@ -213,6 +254,7 @@ pub const TERMINAL_FONT_DEFAULT: u8 = 12;
 pub struct Appearance {
     pub theme: ThemeMode,
     pub volt_tone: VoltTone,
+    pub critters: CritterChoice,
     pub explicit: bool,
     pub zoom: u8,
     pub text_size: TextSize,
@@ -244,6 +286,12 @@ struct StoredAppearance {
         deserialize_with = "or_default"
     )]
     volt_tone: VoltTone,
+    #[serde(
+        default,
+        skip_serializing_if = "is_match_theme",
+        deserialize_with = "or_default"
+    )]
+    critters: CritterChoice,
     explicit: bool,
     zoom: u8,
     #[serde(deserialize_with = "or_default")]
@@ -261,6 +309,7 @@ impl Default for StoredAppearance {
             theme: ThemeMode::Volt,
             theme_v2: None,
             volt_tone: VoltTone::Auto,
+            critters: CritterChoice::MatchTheme,
             explicit: false,
             zoom: 0,
             text_size: TextSize::Default,
@@ -284,6 +333,7 @@ impl Serialize for Appearance {
             theme,
             theme_v2,
             volt_tone: self.volt_tone,
+            critters: self.critters,
             explicit: self.explicit,
             zoom: self.zoom,
             text_size: self.text_size,
@@ -306,6 +356,7 @@ impl<'de> Deserialize<'de> for Appearance {
         Ok(Self {
             theme,
             volt_tone: stored.volt_tone,
+            critters: stored.critters,
             explicit: stored.explicit,
             zoom: stored.zoom,
             text_size: stored.text_size,
@@ -360,6 +411,7 @@ impl Default for Appearance {
         Self {
             theme: ThemeMode::Volt,
             volt_tone: VoltTone::Auto,
+            critters: CritterChoice::MatchTheme,
             explicit: false,
             zoom: 0,
             text_size: TextSize::Default,
@@ -446,23 +498,29 @@ pub struct Look {
     pub terminal: TerminalTheme,
     /// The palette in use: a mode id, or `omarchy`.
     pub resolved: &'static str,
+    pub critters: critter::Set,
 }
 
 /// `resolveTheme` plus `applyThemeClass`: `system`, and `omarchy` with no palette, follow the OS.
 pub fn look(
     theme: ThemeMode,
     volt_tone: VoltTone,
+    critters: CritterChoice,
     os: Mode,
     palette: Option<&OmarchyTheme>,
 ) -> Look {
-    let v4 = |mode: Mode| Look {
-        mode,
-        tokens: Tokens::for_mode(mode),
-        terminal: terminal_theme::for_mode(mode),
-        resolved: match mode {
+    let v4 = |mode: Mode| {
+        let resolved = match mode {
             Mode::Dark => "dark",
             Mode::Light => "light",
-        },
+        };
+        Look {
+            mode,
+            tokens: Tokens::for_mode(mode),
+            terminal: terminal_theme::for_mode(mode),
+            resolved,
+            critters: critter_set(critters, resolved),
+        }
     };
     let named = |named: Named, resolved| {
         let tokens = Tokens::derived(&named.palette(), false);
@@ -471,6 +529,7 @@ pub fn look(
             terminal: terminal_theme::for_named(&tokens),
             tokens,
             resolved,
+            critters: critter_set(critters, resolved),
         }
     };
     match theme {
@@ -482,6 +541,7 @@ pub fn look(
                 terminal: terminal_theme::for_volt(&tokens),
                 tokens,
                 resolved: "volt",
+                critters: critter_set(critters, "volt"),
             }
         }
         ThemeMode::System => v4(os),
@@ -493,6 +553,7 @@ pub fn look(
                 tokens: omarchy::tokens(t),
                 terminal: omarchy::terminal(t),
                 resolved: "omarchy",
+                critters: critter_set(critters, "omarchy"),
             },
             None => v4(os),
         },

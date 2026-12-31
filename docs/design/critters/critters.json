@@ -1,0 +1,15 @@
+{
+  "robots": ["implementer", "validator", "reviewer", "explorer"],
+  "states": ["rest", "busy", "needs_you", "failed"],
+  "box_px": 32,
+  "picture_px": 128,
+  "full_px": {"drawn": 112, "picture": 336},
+  "crop_in_cell": {"implementer": {"x": 183, "y": 22, "size": 146}, "validator": {"x": 183, "y": 36, "size": 146}, "reviewer": {"x": 183, "y": 36, "size": 146}, "explorer": {"x": 183, "y": 36, "size": 146}},
+  "beam_from": {"implementer": [22.14, 13.81], "validator": [23.23, 10.96], "reviewer": [21.92, 10.96], "explorer": [23.23, 11.18]},
+  "beam": {"opacity": [0.88, 0.62, 0.38, 0.18], "half_height_at_eye": 1, "half_height_grows": 0.5},
+  "busy_tilt": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.5, -1.0, -1.5, -2.0, -2.5, -3.0, -3.0, -3.0, -3.0, -3.0, -3.0, -2.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 2.5, 2.0, 1.5, 1.0, 0.5, 0.0, 0.0, 0.0, 0.0],
+  "tint": {"dark": {"saturation": 1.55, "value": "1"}, "light": {"saturation": 1.45, "value": "0.95 of the hue's own"}},
+  "volt": {"dark": ["#7ab6c5", "#93acd4", "#b4a1cc", "#cb9ab1", "#d09d8f", "#bea87c", "#8eb795", "#a5acb2"], "light": ["#388090", "#5a75a1", "#7f6998", "#96627b", "#9b6456", "#89713e", "#53815d", "#6f757b"]},
+  "alert_red": {"source": "theme.bad", "volt": {"dark": "#d88382", "light": "#9a4545"}},
+  "busy_eyes": {"glance_steps": [26, 27, 28, 29, 30], "blink_step": 41, "glance_beam_shift_px": -1.32, "blink_beam_dim": 0.25}
+}

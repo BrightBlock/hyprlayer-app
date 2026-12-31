@@ -8,6 +8,7 @@ use gpui::{
     StyledText, WeakEntity, Window, div,
 };
 use hyprlayer_core::omarchy::OmarchyTheme;
+use hyprlayer_ui::critter::{self, Role};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Ground, Mode, Named, Tokens, rgb_hex, tokens};
 use hyprlayer_ui::track::tracked;
@@ -17,8 +18,8 @@ use serde_json::{Value, json};
 use super::ui::{self, pick};
 use super::{Ctx, Tab};
 use crate::appearance::{
-    Appearance, MonoFont, SansFont, TERMINAL_FONT_DEFAULT, TERMINAL_FONT_MAX, TERMINAL_FONT_MIN,
-    TextSize, ThemeMode, VoltTone,
+    Appearance, CritterChoice, MonoFont, SansFont, TERMINAL_FONT_DEFAULT, TERMINAL_FONT_MAX,
+    TERMINAL_FONT_MIN, TextSize, ThemeMode, VoltTone,
 };
 use crate::navigation::Navigation;
 
@@ -38,10 +39,15 @@ impl AppearanceTab {
         }
     }
 
-    fn state(&self, cx: &App) -> Option<(Appearance, Mode, Option<OmarchyTheme>)> {
+    fn state(&self, cx: &App) -> Option<(Appearance, Mode, Option<OmarchyTheme>, critter::Set)> {
         let nav = self.nav.upgrade()?;
         let nav = nav.read(cx);
-        Some((nav.appearance.clone(), nav.os, nav.omarchy.clone()))
+        Some((
+            nav.appearance.clone(),
+            nav.os,
+            nav.omarchy.clone(),
+            nav.critter_set(),
+        ))
     }
 }
 
@@ -74,7 +80,7 @@ fn swatch(
 impl Render for AppearanceTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
-        let Some((a, os, omarchy)) = self.state(cx) else {
+        let Some((a, os, omarchy, critter_set)) = self.state(cx) else {
             return div();
         };
         let show_omarchy = omarchy.is_some() || a.theme == ThemeMode::Omarchy;
@@ -164,6 +170,59 @@ impl Render for AppearanceTab {
             Ground::Panel,
             cx,
         );
+
+        let nav = self.nav.clone();
+        let critter_choices: Vec<(&str, &str)> = CritterChoice::ALL
+            .iter()
+            .map(|c| (c.id(), c.label()))
+            .collect();
+        let critter_picker = ui::segmented(
+            "settings:critters",
+            &critter_choices,
+            a.critters.id(),
+            pick(move |v, _, cx| {
+                if let Some(choice) = CritterChoice::ALL.into_iter().find(|c| c.id() == v) {
+                    set(&nav, |a| a.critters = choice, cx);
+                }
+            }),
+            Ground::Panel,
+            cx,
+        );
+        let preview_robots = [
+            (Role::Implementer, 0),
+            (Role::Validator, 2),
+            (Role::Reviewer, 5),
+            (Role::Explorer, 6),
+        ]
+        .into_iter()
+        .map(|(role, slot)| {
+            div()
+                .flex_none()
+                .size(zpx(critter::SCIFI_SIZE))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(critter::preview(
+                    critter_set,
+                    role,
+                    t.critters.pick(slot),
+                    &t,
+                ))
+        });
+        let critters_control = div()
+            .flex()
+            .items_center()
+            .gap(zpx(20.0))
+            .child(tracked(
+                "settings:critters-preview",
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(zpx(6.0))
+                    .children(preview_robots),
+            ))
+            .child(critter_picker);
 
         let nav = self.nav.clone();
         let zoom = ui::stepper(
@@ -295,7 +354,14 @@ impl Render for AppearanceTab {
                                 .border_color(t.edge_2)
                                 .child(ui::row("Appearance", None, volt_tone, cx)),
                         )
-                    }),
+                    })
+                    .child(
+                        div()
+                            .when(a.theme != ThemeMode::Volt, |el| el.mt(zpx(12.0)))
+                            .border_t_1()
+                            .border_color(t.edge_2)
+                            .child(ui::row("Critters", None, critters_control, cx)),
+                    ),
             )
             .child(
                 ui::card(cx)
@@ -349,12 +415,14 @@ fn text_size_id(size: TextSize) -> &'static str {
 
 impl Tab for AppearanceTab {
     fn dump(&self, cx: &App) -> Value {
-        let Some((a, os, omarchy)) = self.state(cx) else {
+        let Some((a, os, omarchy, critter_set)) = self.state(cx) else {
             return Value::Null;
         };
         json!({
             "theme": a.theme.id(),
             "voltTone": a.volt_tone.id(),
+            "critters": a.critters.id(),
+            "crittersSet": critter_set.id(),
             "themes": ThemeMode::ALL
                 .into_iter()
                 .filter(|m| omarchy.is_some() || a.theme == ThemeMode::Omarchy || *m != ThemeMode::Omarchy)
