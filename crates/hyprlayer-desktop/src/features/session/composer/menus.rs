@@ -99,7 +99,7 @@ fn mode_row(
                 .child(stage_label(mode))
                 .child(
                     div()
-                        .typed(Type::Meta)
+                        .typed(Type::UiSm)
                         .text_color(t.ink_dim)
                         .child(mode_purpose(mode)),
                 ),
@@ -179,7 +179,7 @@ fn menu_rows(
                         .pb(zpx(4.))
                         .border_t_1()
                         .border_color(t.edge)
-                        .typed(Type::Meta)
+                        .typed(Type::UiSm)
                         .text_color(t.ink_dim)
                         .child(LOCKED_NOTE),
                 )

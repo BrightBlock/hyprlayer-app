@@ -17,6 +17,7 @@ use hyprlayer_core::repo_settings::ScriptSettings;
 use hyprlayer_models::{RunPhase, ScriptKind, ScriptRuntime, ScriptStatus};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size, icon};
+use hyprlayer_ui::list_frame::tab_box;
 use hyprlayer_ui::reveal::reveal_offset;
 use hyprlayer_ui::scale::{BASE_REM, zpx};
 use hyprlayer_ui::splitter::{self, Axis, Extent};
@@ -949,24 +950,9 @@ impl DockView {
                 .h(zpx(30.0))
                 .flex()
                 .items_center()
-                .rounded(zpx(8.0))
-                .border_1()
-                .typed(Type::Ui)
                 .whitespace_nowrap()
-                .when(closable, |el| el.pr(zpx(6.0)))
-                .map(|el| {
-                    if active {
-                        el.border_color(t.edge)
-                            .bg(fill)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.ink)
-                    } else {
-                        el.border_color(gpui::transparent_black())
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(t.ink_dim)
-                            .hover(move |s| s.text_color(t.ink))
-                    }
-                })
+                .when(closable, |el| el.pr(zpx(7.0)))
+                .map(|el| tab_box(el, active, fill, t))
                 .child(
                     div()
                         .id(SharedString::from(format!("{id}:select")))
@@ -974,8 +960,8 @@ impl DockView {
                         .flex()
                         .items_center()
                         .gap(zpx(6.0))
-                        .pl(zpx(12.0))
-                        .pr(zpx(if closable { 4.0 } else { 12.0 }))
+                        .pl(zpx(13.0))
+                        .pr(zpx(if closable { 4.0 } else { 13.0 }))
                         .cursor_pointer()
                         .on_click(
                             cx.listener(move |this, _, window, cx| this.select(tab, window, cx)),
@@ -1175,7 +1161,7 @@ impl DockView {
                     .child("Open")
                     .child(
                         div()
-                            .font_family(fonts::MONO)
+                            .font_family(fonts::mono().family)
                             .text_color(t.brand)
                             .child(format!(":{port}")),
                     ),

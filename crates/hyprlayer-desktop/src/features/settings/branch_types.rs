@@ -475,7 +475,7 @@ impl BranchTypes {
             let body = Type::Body.spec();
             let field = ui::input(input, window, cx)
                 .disabled(self.disabled)
-                .when(mono, |el| el.font_family(fonts::MONO))
+                .when(mono, |el| el.font_family(fonts::mono().family))
                 .when(invalid, |el| el.border_color(t.bad.opacity(0.6)));
             <Input as gpui::Styled>::h(field, zpx(body.size * body.line_height + 10.0))
         };

@@ -48,6 +48,25 @@ pub fn button(
     frame(id, variant, ground, cx).child(label.into())
 }
 
+pub fn filter(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+    ground: Ground,
+    cx: &App,
+) -> ButtonFrame {
+    if !on {
+        return button(id, label, Variant::Subtle, ground, cx);
+    }
+    let t = tokens(cx);
+    straight(id)
+        .border_1()
+        .border_color(t.edge)
+        .bg(t.accent_soft)
+        .text_color(t.accent)
+        .child(label.into())
+}
+
 /// `button` with a leading icon, as `<Button><Icon size="sm" />label</Button>`.
 pub fn with_icon(
     id: impl Into<ElementId>,
@@ -97,6 +116,22 @@ pub fn cta_straight(id: impl Into<ElementId>, enabled: bool, cx: &App) -> Button
         .font_weight(FontWeight::SEMIBOLD)
 }
 
+fn straight(id: impl Into<ElementId>) -> ButtonFrame {
+    ButtonFrame::square(id)
+        .relative()
+        .h(zpx(28.0))
+        .px(zpx(12.0))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(zpx(6.0))
+        .rounded(zpx(3.0))
+        .typed(Type::Ui)
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+}
+
 fn frame(id: impl Into<ElementId>, variant: Variant, ground: Ground, cx: &App) -> ButtonFrame {
     let t = tokens(cx);
     let fill = t.fill(ground);
@@ -127,19 +162,7 @@ fn frame(id: impl Into<ElementId>, variant: Variant, ground: Ground, cx: &App) -
             .typed(Type::Ui)
             .font_weight(FontWeight::SEMIBOLD);
     }
-    let base = ButtonFrame::square(id)
-        .relative()
-        .h(zpx(28.0))
-        .px(zpx(12.0))
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .gap(zpx(6.0))
-        .rounded(zpx(3.0))
-        .typed(Type::Ui)
-        .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer();
+    let base = straight(id);
     match variant {
         Variant::Subtle => base
             .border_1()

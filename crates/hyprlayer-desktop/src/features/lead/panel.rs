@@ -132,7 +132,7 @@ fn empty(text: &'static str, t: Tokens) -> impl IntoElement {
     div()
         .px(zpx(12.0))
         .pb(zpx(12.0))
-        .typed(Type::Meta)
+        .typed(Type::UiSm)
         .text_color(t.ink_4)
         .child(text)
 }
@@ -296,7 +296,7 @@ impl LeadDockView {
                             )
                             .child(
                                 div()
-                                    .typed(Type::Meta)
+                                    .typed(Type::UiSm)
                                     .text_color(t.ink_dim)
                                     .line_clamp(2)
                                     .child(plain(&item.summary)),

@@ -1005,7 +1005,7 @@ impl LeadDockView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .typed(Type::Meta)
+                    .typed(Type::UiSm)
                     .text_color(t.ink_dim)
                     .child(line),
             )

@@ -584,6 +584,7 @@ pub fn bar(activity: &Activity, now: f64, cx: &App) -> impl IntoElement {
                         .relative()
                         .mt(zpx(4.))
                         .pl(zpx(20.))
+                        .typed(Type::UiSm)
                         .child(recap_line(recap, t.ink)),
                 ))
             }),

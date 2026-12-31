@@ -639,7 +639,7 @@ impl DiffView {
             div()
                 .pl(zpx(indent))
                 .typed(Type::Meta)
-                .font_family(fonts::SANS)
+                .font_family(fonts::sans().family)
                 .children(
                     blocks
                         .into_iter()
