@@ -719,7 +719,7 @@ impl ChangesPanel {
                     div().typed(Type::Body).text_color(t.ink_dim).child(
                         StyledText::new(text)
                             .with_highlights([(name.clone(), ink)])
-                            .with_font_family_overrides([(name, fonts::MONO.into())]),
+                            .with_font_family_overrides([(name, fonts::mono().family.into())]),
                     ),
                 )
                 .children(error.map(|e| {

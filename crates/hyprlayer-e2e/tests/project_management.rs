@@ -399,6 +399,148 @@ async fn project_management() {
     j.finish();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn missing_cli_leaves_no_config() {
+    use hyprlayer_core::process::binaries::BinaryKind;
+    use hyprlayer_core::repos::Scaffold;
+    use hyprlayer_core::runtime::projects::CreateProjectRequest;
+
+    let mut sandbox = Sandbox::new();
+    let config = sandbox.cli_config();
+    std::fs::remove_dir_all(config.parent().expect("CLI config dir"))
+        .expect("start with no CLI config");
+    let absent = sandbox.root.join("absent-hyprlayer");
+    sandbox.leave_out(&["hyprlayer"]);
+    let existing = sandbox.fixture_repo("existing", &[("README.md", "# existing\n")]);
+    let plain = sandbox.home.join("plain");
+    std::fs::create_dir_all(&plain).expect("create plain folder");
+    std::fs::write(plain.join("README.md"), "# plain\n").expect("write readme");
+    let upstream = sandbox.fixture_repo("upstream", &[("README.md", "# upstream\n")]);
+    let clones = sandbox.home.join("clones");
+    let made = sandbox.home.join("made");
+
+    let mut j = Journey::new("missing_cli_leaves_no_config", &sandbox);
+    let server = Server::start(&sandbox).await;
+    let client = server.client();
+    client
+        .set_binary_override(BinaryKind::Hyprlayer, Some(absent.display().to_string()))
+        .await
+        .expect("pin hyprlayer to absent path");
+
+    j.step("import, clone and create fail with binary_missing and leave no config or repo on disk");
+    let started_clean = !config.exists();
+
+    let import_git = j
+        .call(
+            &client,
+            Request::ImportProject {
+                path: sandbox.as_given(&existing).display().to_string(),
+                branch: None,
+                directory_name: None,
+                thoughts_dir: None,
+                profile: None,
+                bootstrap_user: Some("alice".into()),
+            },
+        )
+        .await;
+    let after_import_git = !config.exists();
+
+    let import_plain = j
+        .call(
+            &client,
+            Request::ImportProject {
+                path: sandbox.as_given(&plain).display().to_string(),
+                branch: None,
+                directory_name: None,
+                thoughts_dir: None,
+                profile: None,
+                bootstrap_user: Some("alice".into()),
+            },
+        )
+        .await;
+    let after_import_plain = !config.exists() && !plain.join(".git").exists();
+
+    let cloned = j
+        .call(
+            &client,
+            Request::CloneProject {
+                url: sandbox.as_given(&upstream).display().to_string(),
+                location: Some(sandbox.as_given(&clones).display().to_string()),
+                name: Some("cloned".into()),
+                thoughts_dir: None,
+                profile: None,
+                bootstrap_user: Some("alice".into()),
+            },
+        )
+        .await;
+    let after_clone = !config.exists() && !clones.join("cloned").exists();
+
+    let created = j
+        .call(
+            &client,
+            Request::CreateProject {
+                req: CreateProjectRequest {
+                    op_id: "missing-cli-create".into(),
+                    name: "fresh".into(),
+                    location: Some(sandbox.as_given(&made).display().to_string()),
+                    branch: None,
+                    scaffold: Scaffold {
+                        readme: true,
+                        gitignore: None,
+                    },
+                    github: None,
+                    thoughts_dir: None,
+                    profile: None,
+                    bootstrap_user: Some("alice".into()),
+                },
+            },
+        )
+        .await;
+    let after_create = !config.exists() && !made.join("fresh").exists();
+
+    let missing_cli = |res: &Result<Value, hyprlayer_proto::WireError>| {
+        res.as_ref()
+            .err()
+            .is_some_and(|e| e.code == "binary_missing" && e.message.contains("hyprlayer"))
+    };
+    let summary = |res: &Result<Value, hyprlayer_proto::WireError>| match res {
+        Ok(_) => json!({ "ok": true }),
+        Err(e) => json!({ "code": e.code, "message": e.message }),
+    };
+
+    j.guard(
+        "every add path reports binary_missing for hyprlayer without writing config.json or mutating disk",
+        started_clean
+            && missing_cli(&import_git)
+            && after_import_git
+            && missing_cli(&import_plain)
+            && after_import_plain
+            && missing_cli(&cloned)
+            && after_clone
+            && missing_cli(&created)
+            && after_create,
+        json!({
+            "startedClean": started_clean,
+            "importGit": summary(&import_git),
+            "afterImportGitClean": after_import_git,
+            "importPlain": summary(&import_plain),
+            "afterImportPlainClean": after_import_plain,
+            "clone": summary(&cloned),
+            "afterCloneClean": after_clone,
+            "create": summary(&created),
+            "afterCreateClean": after_create,
+        }),
+    );
+
+    let stopped = server.shutdown(&client).await;
+    j.guard(
+        "shutdown stops the server cleanly",
+        stopped.status.success() && !stopped.still_listening,
+        json!({ "exit": stopped.status.code() }),
+    );
+    j.finish();
+}
+
 fn project_paths(bootstrap: &Value) -> Vec<String> {
     bootstrap
         .pointer("/projects")

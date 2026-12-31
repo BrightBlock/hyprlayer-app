@@ -990,7 +990,9 @@ impl Render for Desktop {
             let over_dialog = self.tour.read(cx).over_dialog();
             let el = self.tour.clone();
             if over_dialog {
-                gpui::deferred(el).with_priority(100).into_any_element()
+                gpui::deferred(el)
+                    .with_priority(hyprlayer_ui::popover::TOUR_DIALOG_LAYER)
+                    .into_any_element()
             } else {
                 el.into_any_element()
             }

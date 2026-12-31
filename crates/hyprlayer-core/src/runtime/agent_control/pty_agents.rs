@@ -1187,8 +1187,17 @@ impl PtyAgents {
             };
         let keep_asking = remote
             .as_ref()
-            .is_some_and(|r| r.has_open_approval(entry.ask, None));
+            .is_some_and(|r| r.has_open_approval(entry.ask, None))
+            || another_deferred_shows(entry, signal);
         fold(entry, signal, auto_review_ask, keep_asking);
+        if asking(before.state)
+            && asking(entry.agent.state)
+            && !raises_ask(signal, auto_review_ask)
+            && let Some(arm) = &mut entry.settle
+            && arm.signals + 1 == entry.signals
+        {
+            arm.signals = entry.signals;
+        }
         if signal.event == "SessionStart"
             && entry.agent.provider_session_id != before.provider_session_id
         {
@@ -1206,14 +1215,6 @@ impl PtyAgents {
                 entry.deferred_watch = true;
                 spawn_deferred_watch = entry.codex_screen.clone();
             }
-        } else if signal.event == "PostToolUse"
-            && let Some(key) = signal
-                .tool_name
-                .clone()
-                .map(|name| (name, signal.tool_target.clone()))
-            && let Some(at) = entry.deferred_asks.iter().position(|a| *a == key)
-        {
-            entry.deferred_asks.remove(at);
         }
         if !mid_turn(entry.agent.state) {
             entry.deferred_asks.clear();
@@ -1528,12 +1529,6 @@ impl PtyAgents {
                 .last()
                 .filter(|(name, _)| !name.is_empty())
                 .cloned();
-            let keys: Vec<ToolKey> = entry
-                .deferred_asks
-                .drain(..)
-                .filter(|(name, _)| !name.is_empty())
-                .collect();
-            entry.asks.extend(keys);
             entry.agent.state = PtyAgentState::AwaitingPermission;
             entry.agent.activity = tool.as_ref().map(called);
             entry.agent.last_reply_stale = entry.agent.last_reply.is_some();
@@ -1696,6 +1691,7 @@ impl PtyAgents {
                 Err(_) if !stale && boxed => {
                     entry.agent.state = PtyAgentState::Idle;
                     entry.asks.clear();
+                    entry.deferred_asks.clear();
                     self.emit(entry);
                 }
                 // WHY: a loaded agent can repaint later than SETTLE_QUIET after an Esc, and no hook follows.
@@ -2099,10 +2095,44 @@ fn settles(state: PtyAgentState, mirrored: bool) -> bool {
     }
 }
 
+// WHY: codex draws a dialog only once its hook returns, so the composer after one isn't an answer.
+fn raises_ask(signal: &AgentSignal, auto_review_ask: bool) -> bool {
+    match signal.event.as_str() {
+        "PermissionRequest" => !auto_review_ask,
+        "PreToolUse" => signal.tool_name.as_deref() == Some("AskUserQuestion"),
+        _ => false,
+    }
+}
+
+fn tool_key(signal: &AgentSignal) -> Option<ToolKey> {
+    signal
+        .tool_name
+        .clone()
+        .map(|name| (name, signal.tool_target.clone()))
+}
+
+fn another_deferred_shows(entry: &Entry, signal: &AgentSignal) -> bool {
+    let ends_one = tool_key(signal).is_some_and(|key| entry.deferred_asks.contains(&key));
+    entry.deferred_asks.len() > usize::from(ends_one)
+        && entry
+            .codex_screen
+            .as_ref()
+            .and_then(|screen| screen.rows())
+            .is_some_and(|rows| codex_dialog(&rows))
+}
+
+fn end_ask(asks: &mut Vec<ToolKey>, key: &ToolKey) -> bool {
+    asks.iter()
+        .position(|ask| ask == key)
+        .map(|at| asks.remove(at))
+        .is_some()
+}
+
 fn fold(entry: &mut Entry, signal: &AgentSignal, auto_review_ask: bool, keep_asking: bool) {
     let Entry {
         agent,
         asks,
+        deferred_asks,
         session_id_captured,
         pending_tasks,
         dead_task_ids,
@@ -2110,12 +2140,9 @@ fn fold(entry: &mut Entry, signal: &AgentSignal, auto_review_ask: bool, keep_ask
         ..
     } = entry;
     let was_asking = asking(agent.state);
-    let tool = || {
-        signal
-            .tool_name
-            .clone()
-            .map(|name| (name, signal.tool_target.clone()))
-    };
+    let tool = || tool_key(signal);
+    let ended_ask = signal.event == "PostToolUse"
+        && tool().is_some_and(|key| end_ask(asks, &key) || end_ask(deferred_asks, &key));
     let tool_activity = || {
         let target = signal.tool_target.clone().or(signal.question.clone());
         (signal.tool_name.clone()).map(|name| called(&(name, target)))
@@ -2179,12 +2206,9 @@ fn fold(entry: &mut Entry, signal: &AgentSignal, auto_review_ask: bool, keep_ask
         // A parallel or subagent tool's hooks don't answer the ask on screen; its own result does.
         "PreToolUse" if was_asking => {}
         "PostToolUse" if was_asking => {
-            if let Some(at) = tool().and_then(|key| asks.iter().position(|a| *a == key)) {
-                asks.remove(at);
-                if asks.is_empty() && !keep_asking {
-                    agent.state = PtyAgentState::Working;
-                    agent.activity = tool_activity();
-                }
+            if ended_ask && asks.is_empty() && !keep_asking {
+                agent.state = PtyAgentState::Working;
+                agent.activity = tool_activity();
             }
         }
         "PreToolUse" | "PostToolUse" => {

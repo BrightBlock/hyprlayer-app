@@ -20,7 +20,7 @@ use hyprlayer_core::runtime::projects::{DirBrowseEntry, DirListing};
 use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::dialog::{Size, sized};
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
-use hyprlayer_ui::rows::{Tier, row};
+use hyprlayer_ui::rows::{self, Tier, row};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -451,7 +451,7 @@ impl Render for Picker {
                             .px(zpx(8.0))
                             .typed(Type::Meta)
                             .text_color(t.ink)
-                            .when(selected, |el| el.bg(t.accent_soft))
+                            .when(selected, |el| rows::chosen(el, &t))
                             .on_click(move |_, window, cx| {
                                 let _ = this.update(cx, |p, cx| p.set(path.clone(), window, cx));
                             })

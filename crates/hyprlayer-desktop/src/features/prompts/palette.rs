@@ -257,7 +257,7 @@ impl PromptPalette {
         };
         let (glyph, tint) = match &row.pick {
             Pick::Builtin(BuiltinId::Commit) => (Key::Commit, t.accent),
-            Pick::Builtin(BuiltinId::Ship) => (Key::PullRequest, t.accent),
+            Pick::Builtin(BuiltinId::Ship) => (Key::Ship, t.accent),
             Pick::Custom(_) => (Key::Prompt, t.accent),
             Pick::Manage => (Key::Edit, t.ink_dim),
         };

@@ -964,7 +964,7 @@ impl Render for HostsLayer {
                 }))
                 .children(layers),
         )
-        .with_priority(30)
+        .with_priority(hyprlayer_ui::popover::HOSTS_LAYER)
         .into_any_element()
     }
 }

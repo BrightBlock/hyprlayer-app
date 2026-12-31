@@ -83,8 +83,6 @@ pub mod toast;
 
 pub use toast::{Toast, Tone};
 
-/// Above the hosts layer's 30, so a blocking overlay never covers a toast.
-const TOAST_LAYER: usize = 40;
 /// Search, Archive and the prompt palette: over `popover::PAGE_LAYER`'s panels, under the
 /// dialogs they open, which start at 10.
 const OVERLAY_LAYER: usize = 8;
@@ -3159,7 +3157,7 @@ impl Render for Navigation {
             )
             .children(
                 self.render_toast(cx)
-                    .map(|toast| deferred(toast).with_priority(TOAST_LAYER)),
+                    .map(|toast| deferred(toast).with_priority(hyprlayer_ui::popover::TOAST_LAYER)),
             )
             .child(self.system.clone())
             .when_some(overlay, |el, overlay| {

@@ -433,7 +433,7 @@ impl SessionTab {
             .border_b_1()
             .border_color(t.edge)
             .bg(t.panel_2)
-            .typed(Type::Meta)
+            .typed(Type::UiSm)
             .text_color(t.ink_dim)
             .child("A newer Lead replaced this one. Messages you send here go to it.")
             .child(tracked("lead-replaced:open", open))

@@ -5,7 +5,7 @@ pub use hyprlayer_ui::button::Btn;
 pub use hyprlayer_ui::card::empty_state;
 pub use hyprlayer_ui::field::text_input;
 pub use hyprlayer_ui::list_frame::{
-    ListCard as Card, NAV_WIDTH, bordered_row, detail_width, frame, list_card_row, list_header,
+    ListCard as Card, NAV_WIDTH, detail_width, frame, list_card_row, list_header, list_row,
     nav_filter_row, nav_group_label, strip_tab,
 };
 pub use hyprlayer_ui::note::callout;

@@ -412,7 +412,7 @@ impl Render for DiffTab {
                     .typed(Type::UiSm)
                     .font_weight(FontWeight::MEDIUM)
                     .when(matches!(k.at, At::Commit(_)), |el| {
-                        el.font_family(fonts::MONO)
+                        el.font_family(fonts::mono().family)
                     })
                     .text_color(t.ink_dim)
                     .child(k.badge().to_string())

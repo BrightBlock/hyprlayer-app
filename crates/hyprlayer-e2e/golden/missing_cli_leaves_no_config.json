@@ -1,0 +1,44 @@
+{
+  "scenario": "missing_cli_leaves_no_config",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "afterCloneClean": true,
+            "afterCreateClean": true,
+            "afterImportGitClean": true,
+            "afterImportPlainClean": true,
+            "clone": {
+              "code": "binary_missing",
+              "message": "required binary `hyprlayer` was not found"
+            },
+            "create": {
+              "code": "binary_missing",
+              "message": "required binary `hyprlayer` was not found"
+            },
+            "importGit": {
+              "code": "binary_missing",
+              "message": "required binary `hyprlayer` was not found"
+            },
+            "importPlain": {
+              "code": "binary_missing",
+              "message": "required binary `hyprlayer` was not found"
+            },
+            "startedClean": true
+          },
+          "guard": "every add path reports binary_missing for hyprlayer without writing config.json or mutating disk",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "exit": 0
+          },
+          "guard": "shutdown stops the server cleanly",
+          "ok": true
+        }
+      ],
+      "step": "import, clone and create fail with binary_missing and leave no config or repo on disk"
+    }
+  ]
+}

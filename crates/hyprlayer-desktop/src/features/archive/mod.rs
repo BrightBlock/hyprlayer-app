@@ -18,7 +18,7 @@ use gpui_component::WindowExt as _;
 use gpui_component::dialog::DialogId;
 use hyprlayer_core::runtime::workstreams::ArchivedPr;
 use hyprlayer_server::rpc::ArchivedWorkstreamView;
-use hyprlayer_ui::button::{Variant, bare, button};
+use hyprlayer_ui::button::{Variant, bare, button, filter};
 use hyprlayer_ui::dialog::{Size, sized};
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon, spinner};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
@@ -914,24 +914,14 @@ impl Render for ArchivePanel {
                         )
                         .child(tracked(
                             "archive-merged",
-                            button(
-                                "archive-merged",
-                                "Merged",
-                                if merged_only {
-                                    Variant::Accent
-                                } else {
-                                    Variant::Subtle
-                                },
-                                Ground::Panel,
-                                cx,
-                            )
-                            .typed(Type::UiSm)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.merged_only = !this.merged_only;
-                                this.active = 0;
-                                this.filter_changed(cx);
-                            })),
+                            filter("archive-merged", "Merged", merged_only, Ground::Panel, cx)
+                                .typed(Type::UiSm)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.merged_only = !this.merged_only;
+                                    this.active = 0;
+                                    this.filter_changed(cx);
+                                })),
                         )),
                 )
                 .children(error.map(|e| {

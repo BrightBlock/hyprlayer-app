@@ -322,7 +322,7 @@ impl Submit {
                                     .text_color(t.ink)
                                     .child(label),
                             )
-                            .child(div().typed(Type::Meta).text_color(t.ink_dim).child(detail)),
+                            .child(div().typed(Type::UiSm).text_color(t.ink_dim).child(detail)),
                     ),
             )
         });

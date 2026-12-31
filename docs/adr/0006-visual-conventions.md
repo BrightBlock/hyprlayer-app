@@ -127,6 +127,11 @@ workstream row and the Agents view's selected agent row both land on
 deliberate value change to bring the two in line. The sidebar row has since
 left both for its own hue and ring (see "Sidebar workstream rows").
 
+**Chosen rows (2026-12-31).** A row that says "you are here" in a menu, list or settings page is
+`hyprlayer_ui::rows::chosen`: the 3px `accent` spine on the left edge, the `accent_soft` fill and `ink`
+text. The project sidebar's rows keep their own style (see "Sidebar workstream rows"), and the row the
+arrow keys are on is a cursor, not a choice.
+
 **A third, deliberately uncollapsed hover value survives: `hover:bg-edge/60`,
 for the "inline tier" of small (`h-6`/`h-7`/`h-8`) icon-only controls that sit
 *inside* another surface whose own resting background is `bg-panel-2`.**
@@ -525,9 +530,10 @@ avatars' `font-bold`, and the terminal's user-zoomable size.
 
 The GPUI client implements the twelve tokens one to one in `hyprlayer-ui`'s `Type`, with the
 same embedded faces (ADR-0013, Consequences), except `Display` and `H1`, which use the website's title
-face: Michroma at 46px on a 60px line, and at 28px on a 36px line for Home's greeting. Michroma has one
-weight, so never bold it. A title that holds a name goes through `type_scale::title`, which sets the
-whole line in the Interface font when Michroma lacks one of its letters. The Hyprlayer name
+face: Michroma at 46px on a 60px line, and at 28px on a 36px line for Home's greeting. Settings' page
+names use it too, at `H3`'s size; titles from the user's content (a skill, plan, agent or document) keep
+`H3`'s own face. Michroma has one weight, so never bold it. Set these titles with `type_scale::title`,
+which uses the Interface font for the whole line when Michroma lacks one of its letters. The Hyprlayer name
 beside the logo mark is set in `fonts::WORDMARK`. The Interface and Code font picks change neither.
 
 ### v4 dark (2026-09-25)
@@ -706,8 +712,8 @@ other animated property still repaints on the main thread each frame.
 - **Panes.** A fixed 220px nav (`WORKSHOP_NAV_WIDTH`), a list column (330px default, 260–480,
   persisted as `workshopListWidth`) resized through `PaneSeparator`, then the detail pane. The
   chrome lives in `src/components/workshop.tsx`; each section container renders `WorkshopFrame`.
-- **Rows.** Nav section rows, nav filter rows and list rows keep the bordered Prompts-anatomy
-  idiom (`border-accent/30 bg-accent/10` selected, `border-transparent hover:bg-edge/40` idle).
+- **Rows.** Nav section rows, nav filter rows and list rows are `list_frame::list_row`: the chosen one
+  is `rows::chosen` (see "Chosen rows" under "Hover and selection"), an idle one hovers `edge/40`.
   `ListCardRow` (name + badges / description / meta) is a multi-line row outside the `rowClass`
   tiers, like the ones listed under "Row tiers".
 - **Tabs.** The agent editor's sections are a horizontal `TabStrip` (`ui.tsx`), shared with the

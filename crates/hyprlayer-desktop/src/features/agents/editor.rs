@@ -386,7 +386,7 @@ impl AgentLibrary {
                         .child("This agent ships with the ")
                         .child(
                             div()
-                                .font_family(hyprlayer_ui::fonts::MONO)
+                                .font_family(hyprlayer_ui::fonts::mono().family)
                                 .child(agent.plugin.clone().unwrap_or_default()),
                         )
                         .child(" plugin. Edits are saved as a copy in your own library and take precedence over the shipped file. ")
@@ -579,7 +579,7 @@ impl AgentLibrary {
                 .child("Off moves the file into ")
                 .child(
                     div()
-                        .font_family(hyprlayer_ui::fonts::MONO)
+                        .font_family(hyprlayer_ui::fonts::mono().family)
                         .child(name.clone()),
                 )
                 .child(", scoping it to that repo.")
@@ -717,7 +717,7 @@ impl AgentLibrary {
                 .child("No CLAUDE.md, ")
                 .child(
                     div()
-                        .font_family(hyprlayer_ui::fonts::MONO)
+                        .font_family(hyprlayer_ui::fonts::mono().family)
                         .child(".claude/rules"),
                 )
                 .child(" or ADRs found in this project.")
@@ -947,13 +947,13 @@ impl AgentLibrary {
                 .child("No MCP servers in ")
                 .child(
                     div()
-                        .font_family(hyprlayer_ui::fonts::MONO)
+                        .font_family(hyprlayer_ui::fonts::mono().family)
                         .child("~/.claude.json"),
                 )
                 .child(" or this project's ")
                 .child(
                     div()
-                        .font_family(hyprlayer_ui::fonts::MONO)
+                        .font_family(hyprlayer_ui::fonts::mono().family)
                         .child(".mcp.json"),
                 )
                 .child(".")
@@ -1052,13 +1052,13 @@ impl AgentLibrary {
                 .child("No skills found in ")
                 .child(
                     div()
-                        .font_family(hyprlayer_ui::fonts::MONO)
+                        .font_family(hyprlayer_ui::fonts::mono().family)
                         .child(".claude/skills"),
                 )
                 .child(" or ")
                 .child(
                     div()
-                        .font_family(hyprlayer_ui::fonts::MONO)
+                        .font_family(hyprlayer_ui::fonts::mono().family)
                         .child("~/.claude/skills"),
                 )
                 .child(".")
@@ -1119,7 +1119,7 @@ impl AgentLibrary {
                                 .child(div().child(s.source.clone()))
                                 .child(
                                     div()
-                                        .font_family(hyprlayer_ui::fonts::MONO)
+                                        .font_family(hyprlayer_ui::fonts::mono().family)
                                         .child(format!("~{}k tokens", skill_tokens_k(s.chars))),
                                 ),
                         )
@@ -1264,7 +1264,11 @@ impl AgentLibrary {
                 div()
                     .flex()
                     .child("Agents this one may spawn with the ")
-                    .child(div().font_family(hyprlayer_ui::fonts::MONO).child("Task"))
+                    .child(
+                        div()
+                            .font_family(hyprlayer_ui::fonts::mono().family)
+                            .child("Task"),
+                    )
                     .child(" tool.")
                     .into_any_element(),
             ),
