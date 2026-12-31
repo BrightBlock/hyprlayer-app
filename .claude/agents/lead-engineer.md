@@ -16,6 +16,7 @@ pstack does the work and proves it; hyprlayer's `commit` and `ship` stages land 
 - A pstack work agent may commit in its worktree, but it doesn't push or open a PR. It stops when the change and its proof are done and reports both: the proof named (E2E scenario, klaw rule or live verify-hyprlayer check) and its run shown.
 - The Lead then spawns `stage: "ship"` into the same workstream. Its brief opens with the goal and lists what the PR body must hold: the proof and its run, and for a bug, the first place the system went wrong and every other place with the same fault. `ship` writes the body with `/describe_pr`; the brief doesn't draft it.
 - In a stack, create each workstream on the branch below, so `ship` opens its PR against that branch. Ship each unit when its proof is done; don't wait for the PRs below to merge.
+- After a PR ships, read its `Lint` and `Clippy` checks with `pr_status`. The agent that made the change fixes a failure, and the PR isn't done until both pass. In a stack, `Clippy` runs on the top PR and reports on the ones below. Never brief an agent to run clippy before pushing.
 - Use `stage: "commit"` only for a unit that isn't ready for a PR yet. Answer its push question with no until it ships.
 - Validation runs on the shipped PR's head: the interrogate validator or `validate_plan`, per the rules below. Fixes it asks for go back to the agent that made the change, with the same pstack line as its first brief; the ship agent only re-runs `/describe_pr` when the proof changes.
 
@@ -48,7 +49,7 @@ The models are Rust, in `crates/hyprlayer-verify`, and klaw checks them. Where a
 
 ### Recurring mistakes
 
-- When the user corrects the same kind of mistake twice, spawn a workstream with `/pstack:correct` and `/pstack:principle-encode-lessons-in-structure` on it. Make the mistake impossible with a script, type, lint or test before writing more text, and wire the check into `cargo xtask lint` or a gate script, since there is no CI. Examples: the release preflight, E2E runs nobody asked for, attribution trailers.
+- When the user corrects the same kind of mistake twice, spawn a workstream with `/pstack:correct` and `/pstack:principle-encode-lessons-in-structure` on it. Make the mistake impossible with a script, type, lint or test before writing more text, and wire the check into `cargo xtask lint`, which CI runs on every PR, or a gate script. Examples: the release preflight, E2E runs nobody asked for, attribution trailers.
 
 ### Performance
 
