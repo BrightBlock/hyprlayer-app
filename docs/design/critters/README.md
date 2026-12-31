@@ -1,22 +1,39 @@
-# Sci-fi critters
+# Critter styles (Classic, Sci-fi, Ring)
 
-A second set of sidebar robots, built into `hyprlayer-ui` (`crates/hyprlayer-ui/src/critter.rs`) and
-`hyprlayer-desktop`, with a `Critters` setting to choose between them and the classic set.
+Three sidebar styles live in `hyprlayer-ui` (`crates/hyprlayer-ui/src/critter.rs`) and
+`hyprlayer-desktop`, chosen under Settings > Appearance > `Critters`: Classic (24 px pixel
+sprites), Sci-fi (32 px raster robots), and Ring (32 px procedurally drawn cached rings).
 
-`critters.json` holds the numbers and `crates/hyprlayer-ui/assets/critters/{dark,light}/` holds the
-embedded pictures. `render.py OUT.png [dark|light] [size]` draws every robot, state and colour as
-the app does (needs Pillow), so builds can be compared against it. `render.py check` verifies the
-embedded assets.
+`critters.json` holds the Sci-fi numbers and `crates/hyprlayer-ui/assets/critters/{dark,light}/`
+holds the embedded Sci-fi pictures. Ring uses no image files. `render.py OUT.png [dark|light]
+[size]` draws every Sci-fi robot, state and colour as the app does (needs Pillow), so builds can be
+compared against it. `render.py check` verifies the embedded Sci-fi assets.
 
 ## The setting
 
 - Settings > Appearance, inside the Theme card, as the last row (under Volt's Auto/Light/Dark row when that shows). Label
   `Critters`, no subtext. `ui::row` with a top border, 12 px margin above it when the Volt row is hidden.
-- `ui::segmented` with `Match theme` (default), `Classic`, `Sci-fi`. Left of it, 20 px gap, the four resting robots of the set in use:
-  32 px boxes, 6 px apart, colour slots 0, 2, 5, 6, in the order implementer, validator, reviewer, explorer.
-- Match theme uses Classic in every theme, Volt, Omarchy and System included; Sci-fi is chosen explicitly.
-- One lookup, `(choice, resolved theme) -> set`, is the only place that decides. A third set is one more value there. Build only two.
-- Classic is today's `critter.rs` drawing at 24 px, pixel for pixel.
+- `ui::segmented` with `Match theme` (default), `Classic`, `Sci-fi`, `Ring`. Left of it, 20 px gap, four resting previews of the
+  active set: 32 px boxes, 6 px apart (colour slots 0, 2, 5, 6 in implementer, validator, reviewer, explorer order for Classic and
+  Sci-fi; stage colours Implement, Validate, Plan, Ship for Ring).
+- `Match theme` picks `Ring` in Volt (dark and light), and `Classic` in every other theme and Omarchy. `Sci-fi` is explicit choice only.
+- One lookup, `(choice, resolved theme) -> set`, is the only place that decides.
+- Classic is the original `critter.rs` drawing at 24 px, pixel for pixel.
+
+## Ring style
+
+- Drawn analytically into exact device-pixel cached `RenderImage`s (no embedded image files) inside the same 32 px box
+  (`6 px` left padding, `6 px` gap, title at `44 px`, vertically centred with no shoulder offset). Outer ring radius `9.5 px`
+  (`2 px` stroke, `21 px` diameter), centre dot radius `3.5 px` (`7 px` diameter), leaving `5.5 px` per side for soft glow.
+- Colours represent the workstream's stage (`Tokens::stages` via `format::stage_color`), run through a light/dark saturation
+  calibration so rings stay crisp on both dark surfaces and white:
+  - **Resting and finished:** steady ring and centre dot in the stage colour.
+  - **Working / background:** dim base ring, centre dot, and a soft-ended lit arc circling once per 9 s on the shared 45-step clock
+    (still under reduced motion).
+  - **Needs you:** full ring and centre dot in the active theme's `bad` token with a soft glow, still (no pulse). Collapsed parents
+    with a child that needs you show the same red glowing ring. The `NEEDS YOU` badge stays amber.
+  - **Failed:** empty muted gray ring (`Tokens::ink_4`), no dot, no glow.
+- Empty workstream chats show nothing extra with Ring (the 112 px full figure is Sci-fi only).
 
 ## Files
 

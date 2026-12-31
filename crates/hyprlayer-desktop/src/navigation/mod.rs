@@ -1266,6 +1266,15 @@ impl Navigation {
         self.go(Route::Settings, cx);
     }
 
+    pub fn open_settings_at_critters(&mut self, cx: &mut Context<Self>) {
+        let page = self.settings_page(cx);
+        page.update(cx, |p, cx| {
+            p.show(Section::Appearance, None, cx);
+            p.reveal_critters(cx);
+        });
+        self.go(Route::Settings, cx);
+    }
+
     pub(crate) fn zoom(&mut self, step: Option<bool>, cx: &mut Context<Self>) {
         self.set_appearance(|a| a.zoom = step.map_or(0, |up| a.zoom_step(up)), cx);
     }
@@ -2568,7 +2577,7 @@ impl Navigation {
         self.tour
             .as_ref()
             .and_then(WeakEntity::upgrade)
-            .is_some_and(|t| t.read(cx).active_step())
+            .is_some_and(|t| t.read(cx).active_step(cx))
     }
 
     fn tour_intro_open(&self, cx: &App) -> bool {
