@@ -257,6 +257,8 @@
               "Line one.\nLine two.",
               true
             ],
+            "noNameFilledOnly": true,
+            "noNameNoopUntouched": true,
             "promptOnly": [
               [
                 "af-alias-model.md",
@@ -290,7 +292,7 @@
               ]
             ]
           },
-          "guard": "prompt-only saves keep frontmatter byte-for-byte, anchored model edit is refused untouched, and indented and loose block-scalar files round-trip",
+          "guard": "prompt-only saves keep frontmatter byte-for-byte, missing name is filled only on edit, anchored model edit is refused untouched, and indented and loose block-scalar files round-trip",
           "ok": true
         }
       ],

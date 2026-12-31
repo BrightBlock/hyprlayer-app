@@ -735,6 +735,60 @@ fn error_agent(path: &Path, source: &str, detail: String, text: Option<&str>) ->
     }
 }
 
+struct ParsedFrontmatter {
+    map: Option<serde_yaml::Mapping>,
+    body_offset: usize,
+    was_strict_yaml: bool,
+}
+
+fn parse_frontmatter_map(text: &str) -> std::result::Result<ParsedFrontmatter, String> {
+    match extract_block(text) {
+        Some((block, body_offset)) => match serde_yaml::from_str::<serde_yaml::Value>(block) {
+            Ok(serde_yaml::Value::Mapping(map)) => Ok(ParsedFrontmatter {
+                map: Some(map),
+                body_offset,
+                was_strict_yaml: true,
+            }),
+            Ok(serde_yaml::Value::Null) => Ok(ParsedFrontmatter {
+                map: None,
+                body_offset,
+                was_strict_yaml: true,
+            }),
+            Ok(_) => Err("Frontmatter must be a YAML mapping.".into()),
+            Err(e) => match loose_recover_mapping(block) {
+                Some(map) => Ok(ParsedFrontmatter {
+                    map: Some(map),
+                    body_offset,
+                    was_strict_yaml: false,
+                }),
+                None => {
+                    let msg = e.to_string();
+                    let clean = msg.trim_end_matches('.');
+                    Err(format!("Frontmatter could not be parsed as YAML: {clean}."))
+                }
+            },
+        },
+        None => {
+            if unclosed_frontmatter(text) {
+                return Err("Frontmatter is missing its closing ---.".into());
+            }
+            Ok(ParsedFrontmatter {
+                map: None,
+                body_offset: bom_len(text),
+                was_strict_yaml: false,
+            })
+        }
+    }
+}
+
+fn yaml_text_missing(map: &serde_yaml::Mapping, key: &str) -> bool {
+    match yaml_get(map, key) {
+        None | Some(serde_yaml::Value::Null) => true,
+        Some(serde_yaml::Value::String(s)) => s.trim().is_empty(),
+        Some(_) => false,
+    }
+}
+
 pub fn parse_agent(path: &Path, source: &str, text: &str) -> AgentFile {
     let stem = path
         .file_stem()
@@ -742,43 +796,11 @@ pub fn parse_agent(path: &Path, source: &str, text: &str) -> AgentFile {
         .unwrap_or_default()
         .to_string();
     let fingerprint = Some(sha256_hex(text.as_bytes()));
-    let (map, body_offset) = match extract_block(text) {
-        Some((block, offset)) => match serde_yaml::from_str::<serde_yaml::Value>(block) {
-            Ok(serde_yaml::Value::Mapping(map)) => (Some(map), offset),
-            Ok(serde_yaml::Value::Null) => (None, offset),
-            Ok(_) => {
-                return error_agent(
-                    path,
-                    source,
-                    "Frontmatter must be a YAML mapping.".into(),
-                    Some(text),
-                );
-            }
-            Err(e) => match loose_recover_mapping(block) {
-                Some(map) => (Some(map), offset),
-                None => {
-                    let msg = e.to_string();
-                    let clean = msg.trim_end_matches('.');
-                    return error_agent(
-                        path,
-                        source,
-                        format!("Frontmatter could not be parsed as YAML: {clean}."),
-                        Some(text),
-                    );
-                }
-            },
-        },
-        None => {
-            if unclosed_frontmatter(text) {
-                return error_agent(
-                    path,
-                    source,
-                    "Frontmatter is missing its closing ---.".into(),
-                    Some(text),
-                );
-            }
-            (None, bom_len(text))
-        }
+    let ParsedFrontmatter {
+        map, body_offset, ..
+    } = match parse_frontmatter_map(text) {
+        Ok(parsed) => parsed,
+        Err(detail) => return error_agent(path, source, detail, Some(text)),
     };
 
     let empty = serde_yaml::Mapping::new();
@@ -992,6 +1014,11 @@ pub fn list_agents(
 }
 
 pub fn render_agent(original: &str, agent: &AgentFile) -> Result<String> {
+    let parsed_fm =
+        parse_frontmatter_map(original).map_err(|detail| CoreError::AgentFileMalformed {
+            path: PathBuf::from(&agent.path),
+            detail,
+        })?;
     let current = parse_agent(Path::new(&agent.path), &agent.source, original);
     if let Some(detail) = current.parse_error {
         return Err(CoreError::AgentFileMalformed {
@@ -999,17 +1026,15 @@ pub fn render_agent(original: &str, agent: &AgentFile) -> Result<String> {
             detail,
         });
     }
-    let was_strict_yaml = extract_block(original)
-        .is_some_and(|(block, _)| serde_yaml::from_str::<serde_yaml::Value>(block).is_ok());
+    let empty_map = serde_yaml::Mapping::new();
+    let fm_map = parsed_fm.map.as_ref().unwrap_or(&empty_map);
+    let was_strict_yaml = parsed_fm.was_strict_yaml;
     let mut patch = FmPatch::default();
     for (key, was, now) in [
         (KEY_NAME, &current.name, &agent.name),
         (KEY_DESCRIPTION, &current.description, &agent.description),
     ] {
-        let now_trimmed = now.trim();
-        let has_warning = current.field_warnings.contains_key(key);
-        let synthesize_new = original.is_empty() && !has_warning && !now_trimmed.is_empty();
-        if was.trim() != now_trimmed || synthesize_new {
+        if was.trim() != now.trim() {
             patch.set.push((key.into(), FmValue::Str(now.clone())));
         }
     }
@@ -1091,6 +1116,29 @@ pub fn render_agent(original: &str, agent: &AgentFile) -> Result<String> {
         }
     }
 
+    let prompt_changed = agent.prompt.replace("\r\n", "\n") != current.prompt.replace("\r\n", "\n");
+    let has_edit =
+        original.is_empty() || prompt_changed || !patch.set.is_empty() || !patch.remove.is_empty();
+    if has_edit {
+        // WHY: Claude Code skips agent files whose frontmatter lacks name or description, so saved edits fill missing ones in.
+        let mut synth = Vec::new();
+        for (key, now) in [
+            (KEY_NAME, &agent.name),
+            (KEY_DESCRIPTION, &agent.description),
+        ] {
+            if !now.trim().is_empty()
+                && !current.field_warnings.contains_key(key)
+                && yaml_text_missing(fm_map, key)
+                && !patch.set.iter().any(|(k, _)| k == key)
+            {
+                synth.push((key.into(), FmValue::Str(now.clone())));
+            }
+        }
+        if !synth.is_empty() {
+            patch.set.splice(0..0, synth);
+        }
+    }
+
     let patched = if patch.set.is_empty() && patch.remove.is_empty() {
         original.to_string()
     } else {
@@ -1110,7 +1158,7 @@ pub fn render_agent(original: &str, agent: &AgentFile) -> Result<String> {
         }
         out
     };
-    if agent.prompt.replace("\r\n", "\n") == current.prompt.replace("\r\n", "\n") {
+    if !prompt_changed {
         return Ok(patched);
     }
 
@@ -1135,7 +1183,7 @@ pub fn render_agent(original: &str, agent: &AgentFile) -> Result<String> {
 pub fn save_agent(agent: &AgentFile, store_root: Option<&Path>) -> Result<AgentFile> {
     let path = PathBuf::from(&agent.path);
     reject_managed_link(&path, store_root)?;
-    let original = match std::fs::metadata(&path) {
+    let (original, existed) = match std::fs::metadata(&path) {
         Ok(meta) => {
             if meta.len() > MAX_AGENT_BYTES {
                 return Err(CoreError::AgentFileTooLarge {
@@ -1152,13 +1200,13 @@ pub fn save_agent(agent: &AgentFile, store_root: Option<&Path>) -> Result<AgentF
             {
                 return Err(CoreError::AgentFileConflict { path });
             }
-            text
+            (text, true)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if agent.fingerprint.is_some() {
                 return Err(CoreError::AgentFileConflict { path });
             }
-            String::new()
+            (String::new(), false)
         }
         Err(e) => return Err(e.into()),
     };
@@ -1169,10 +1217,12 @@ pub fn save_agent(agent: &AgentFile, store_root: Option<&Path>) -> Result<AgentF
             max_bytes: MAX_AGENT_BYTES,
         });
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+    if !existed || contents != original {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, contents.as_bytes())?;
     }
-    std::fs::write(&path, contents.as_bytes())?;
     let mut saved = parse_agent(&path, &agent.source, &contents);
     saved.plugin = agent.plugin.clone();
     saved.shipped_path = agent.shipped_path.clone();

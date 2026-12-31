@@ -404,6 +404,10 @@ async fn agent_files() {
     let indented_orig = "---\n  name: af-indented\n  description: Indented top-level keys.\n  model: sonnet\n---\nPrompt.\n";
     std::fs::write(&indented_path, indented_orig).expect("write af-indented.md");
 
+    let no_name_path = user_agents_dir.join("af-no-name.md");
+    let no_name_orig = "---\n# keep comment\ndescription: Missing name key.\nmodel: sonnet-4-6\n---\nOld prompt.\n";
+    std::fs::write(&no_name_path, no_name_orig).expect("write af-no-name.md");
+
     let listed_all: Vec<AgentFile> = serde_json::from_value(
         j.call(&client, Request::ListAgentFiles { project_path: None })
             .await
@@ -486,25 +490,61 @@ async fn agent_files() {
         && indented_after.contains("  description: Updated description.\n")
         && indented_after.contains("  model: sonnet\n");
 
+    let mut no_name_agent = listed_all
+        .iter()
+        .find(|a| a.path == no_name_path.to_string_lossy())
+        .expect("find af-no-name")
+        .clone();
+    let _ = j
+        .call(
+            &client,
+            Request::SaveAgentFile {
+                agent: no_name_agent.clone(),
+            },
+        )
+        .await
+        .expect("no-op save af-no-name");
+    let no_name_noop_untouched = std::fs::read_to_string(&no_name_path)
+        .expect("read af-no-name after no-op")
+        == no_name_orig;
+    no_name_agent.prompt = "Updated prompt only.".into();
+    let _ = j
+        .call(
+            &client,
+            Request::SaveAgentFile {
+                agent: no_name_agent,
+            },
+        )
+        .await
+        .expect("prompt-only save af-no-name");
+    let no_name_after =
+        std::fs::read_to_string(&no_name_path).expect("read af-no-name after prompt edit");
+    let no_name_filled_only = no_name_after
+        == "---\n# keep comment\ndescription: Missing name key.\nmodel: sonnet-4-6\nname: af-no-name\n---\nUpdated prompt only.\n";
+
     j.guard(
-        "prompt-only saves keep frontmatter byte-for-byte, anchored model edit is refused untouched, and indented and loose block-scalar files round-trip",
+        "prompt-only saves keep frontmatter byte-for-byte, missing name is filled only on edit, anchored model edit is refused untouched, and indented and loose block-scalar files round-trip",
         prompt_only_results
             .iter()
             .all(|(_, head_eq, tail_ok)| *head_eq && *tail_ok)
             && loose_block_desc == Some(("Line one.\nLine two.".into(), true))
             && anchored_refused
             && anchored_untouched
-            && indented_ok,
+            && indented_ok
+            && no_name_noop_untouched
+            && no_name_filled_only,
         json!({
             "promptOnly": prompt_only_results,
             "looseBlockDesc": loose_block_desc,
             "anchoredRefused": anchored_refused,
             "anchoredUntouched": anchored_untouched,
             "indentedOk": indented_ok,
+            "noNameNoopUntouched": no_name_noop_untouched,
+            "noNameFilledOnly": no_name_filled_only,
         }),
     );
 
-    for p in prompt_paths.iter().chain(std::iter::once(&indented_path)) {
+    for p in prompt_paths.iter().chain([&indented_path, &no_name_path]) {
         let _ = std::fs::remove_file(p);
     }
 
