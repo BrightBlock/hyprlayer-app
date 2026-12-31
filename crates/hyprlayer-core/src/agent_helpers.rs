@@ -36,15 +36,26 @@ const PROMPT_VAR_TOKENS: [&str; 5] = [
     "{{last_commit}}",
 ];
 
+fn default_parent_mode() -> PermissionMode {
+    PermissionMode::Default
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HelperGuardPolicy {
     pub helper_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionMode>,
+    #[serde(default = "default_parent_mode")]
     pub parent_mode: PermissionMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_delegates: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_skills: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safe_delegates: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deny_all: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,6 +169,19 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
     let old_claude = input
         .claude_version
         .is_some_and(|v| v < CLAUDE_HELPER_FIELDS_MIN);
+    let peer_modes: Vec<(String, Option<PermissionMode>)> = valid_agents
+        .iter()
+        .filter_map(|peer| {
+            let overlay = resolve_overlay(&input.library.overlays, peer, Some(input.project_root));
+            if (!peer.managed && overlay.is_draft()) || has_unimplemented_protections(&overlay) {
+                return None;
+            }
+            Some((
+                claude_agent_name(peer),
+                effective_permission_mode(peer, &overlay),
+            ))
+        })
+        .collect();
 
     let mut denied_names: HashSet<String> = HashSet::new();
     let mut deny_helper = |agent: &AgentFile, eff_name: &str, out: &mut ResolvedHelpers| {
@@ -316,7 +340,7 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
         }
 
         let mut disallowed = agent.disallowed_tools.clone();
-        if overlay.restrict_skills == Some(true) {
+        let allowed_skills = if overlay.restrict_skills == Some(true) {
             needs_override = true;
             if agent.skills.is_empty() {
                 push_unique(&mut disallowed, "Skill".into());
@@ -335,7 +359,10 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
                     }
                 }
             }
-        }
+            Some(agent.skills.clone())
+        } else {
+            None
+        };
 
         let allowed_delegates = if !overlay.delegates.is_empty() {
             needs_override = true;
@@ -372,27 +399,20 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
             def.remove("disallowedTools");
         }
 
+        // WHY: Setting `permissionMode` in `--agents` can loosen a stricter live parent (e.g.
+        // acceptEdits over a live default/dontAsk parent) and masks the parent's live mode in
+        // PreToolUse payloads. Omit it so Claude inherits the parent's live mode, and enforce any
+        // helper mode below Bypass through helper-guard against PreToolUse `permission_mode`.
         let eff_mode = effective_permission_mode(agent, &overlay);
-        let stricter_mode =
-            eff_mode.filter(|m| permission_mode_rank(*m) < permission_mode_rank(input.parent_mode));
-        match stricter_mode {
-            Some(mode) => {
-                needs_override = true;
-                def.insert("permissionMode".into(), Value::String(mode.as_str().into()));
-            }
-            None => {
-                let raw_mode = raw_has_permission_mode
-                    .as_deref()
-                    .map(str::trim)
-                    .and_then(PermissionMode::try_parse);
-                if let Some(raw) = raw_mode
-                    && raw != input.parent_mode
-                {
-                    needs_override = true;
-                }
-                def.remove("permissionMode");
-            }
+        let guarded_mode = eff_mode.filter(|m| *m != PermissionMode::BypassPermissions);
+        if guarded_mode.is_some()
+            || raw_has_permission_mode
+                .as_deref()
+                .is_some_and(|raw| !raw.trim().is_empty())
+        {
+            needs_override = true;
         }
+        def.remove("permissionMode");
 
         let has_prompt_vars = PROMPT_VAR_TOKENS.iter().any(|t| agent.prompt.contains(t));
         let mut prompt = if has_prompt_vars {
@@ -414,22 +434,27 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
             continue;
         }
 
-        let needs_mode_hook = matches!(
-            stricter_mode,
-            Some(
-                PermissionMode::Plan
-                    | PermissionMode::DontAsk
-                    | PermissionMode::Default
-                    | PermissionMode::AcceptEdits
-            )
-        );
+        let safe_delegates = guarded_mode.map(|mode| {
+            let max_rank = permission_mode_rank(mode);
+            let mut safe = Vec::new();
+            for (peer_name, peer_mode) in &peer_modes {
+                if peer_mode.is_some_and(|pm| permission_mode_rank(pm) <= max_rank) {
+                    push_unique(&mut safe, peer_name.clone());
+                }
+            }
+            safe
+        });
         let guard_policy =
-            (needs_mode_hook || allowed_delegates.is_some()).then(|| HelperGuardPolicy {
-                helper_name: eff_name.clone(),
-                permission_mode: needs_mode_hook.then_some(stricter_mode).flatten(),
-                parent_mode: input.parent_mode,
-                allowed_delegates,
-            });
+            (guarded_mode.is_some() || allowed_delegates.is_some() || allowed_skills.is_some())
+                .then(|| HelperGuardPolicy {
+                    helper_name: eff_name.clone(),
+                    permission_mode: guarded_mode,
+                    parent_mode: input.parent_mode,
+                    allowed_delegates,
+                    allowed_skills,
+                    safe_delegates,
+                    deny_all: false,
+                });
 
         let uses_extended_fields = guard_policy.is_some()
             || def.contains_key("effort")
@@ -716,29 +741,35 @@ pub fn helper_guard_hook_entry(
     })
 }
 
-fn helper_guard_matcher(policy: &HelperGuardPolicy) -> &'static str {
-    let mode_matcher = match policy.permission_mode {
-        None => None,
-        Some(PermissionMode::Plan | PermissionMode::DontAsk) => {
-            Some("Bash|PowerShell|Edit|Write|NotebookEdit|mcp__.*")
+fn helper_guard_matcher(policy: &HelperGuardPolicy) -> String {
+    if policy.deny_all {
+        return ".*".into();
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    if policy.allowed_delegates.is_some() || policy.permission_mode.is_some() {
+        parts.push("Agent|Task");
+    }
+    if policy.allowed_skills.is_some() {
+        parts.push("Skill");
+    }
+    match policy.permission_mode {
+        Some(
+            PermissionMode::Plan
+            | PermissionMode::DontAsk
+            | PermissionMode::Default
+            | PermissionMode::Auto,
+        ) => {
+            parts.push("Bash|PowerShell|Edit|Write|NotebookEdit|mcp__.*");
         }
-        Some(PermissionMode::Default) => {
-            if policy.parent_mode == PermissionMode::AcceptEdits {
-                Some("Edit|Write|NotebookEdit")
-            } else {
-                Some("Bash|PowerShell|Edit|Write|NotebookEdit|mcp__.*")
-            }
+        Some(PermissionMode::AcceptEdits) => {
+            parts.push("Bash|PowerShell|mcp__.*");
         }
-        Some(PermissionMode::AcceptEdits) => Some("Bash|PowerShell|mcp__.*"),
-        Some(PermissionMode::Auto | PermissionMode::BypassPermissions) => None,
-    };
-    match (policy.allowed_delegates.is_some(), mode_matcher) {
-        (true, None) => "Agent|Task",
-        (false, Some(m)) => m,
-        (true, Some("Edit|Write|NotebookEdit")) => "Agent|Task|Edit|Write|NotebookEdit",
-        (true, Some("Bash|PowerShell|mcp__.*")) => "Agent|Task|Bash|PowerShell|mcp__.*",
-        (true, Some(_)) => "Agent|Task|Bash|PowerShell|Edit|Write|NotebookEdit|mcp__.*",
-        (false, None) => "Agent|Task",
+        None | Some(PermissionMode::BypassPermissions) => {}
+    }
+    if parts.is_empty() {
+        "Agent|Task".into()
+    } else {
+        parts.join("|")
     }
 }
 
@@ -797,6 +828,48 @@ pub fn evaluate_helper_guard(
     tool_name: &str,
     tool_input: Option<&Value>,
 ) -> HelperGuardVerdict {
+    evaluate_helper_guard_with_mode(policy, tool_name, tool_input, None)
+}
+
+pub fn evaluate_helper_guard_with_mode(
+    policy: &HelperGuardPolicy,
+    tool_name: &str,
+    tool_input: Option<&Value>,
+    live_mode: Option<PermissionMode>,
+) -> HelperGuardVerdict {
+    if policy.deny_all {
+        return HelperGuardVerdict::Deny(format!(
+            "Helper '{}' is blocked by Hyprlayer and cannot run {}.",
+            policy.helper_name, tool_name
+        ));
+    }
+
+    if tool_name == "Skill"
+        && let Some(allowed) = &policy.allowed_skills
+    {
+        let raw_skill = tool_input
+            .and_then(|input| input.get("skill").or_else(|| input.get("name")))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        let norm_skill = raw_skill.trim_start_matches('/');
+        if norm_skill.is_empty()
+            || !allowed
+                .iter()
+                .any(|name| name == raw_skill || name.trim_start_matches('/') == norm_skill)
+        {
+            return HelperGuardVerdict::Deny(format!(
+                "Helper '{}' is not allowed to invoke skill '{}'.",
+                policy.helper_name,
+                if raw_skill.is_empty() {
+                    "(unnamed)"
+                } else {
+                    raw_skill
+                }
+            ));
+        }
+    }
+
     if matches!(tool_name, "Agent" | "Task")
         && let Some(allowed) = &policy.allowed_delegates
     {
@@ -821,6 +894,36 @@ pub fn evaluate_helper_guard(
     let Some(helper_mode) = policy.permission_mode else {
         return HelperGuardVerdict::Allow;
     };
+    let effective_live = live_mode.unwrap_or(PermissionMode::BypassPermissions);
+    if permission_mode_rank(effective_live) <= permission_mode_rank(helper_mode) {
+        return HelperGuardVerdict::Allow;
+    }
+
+    if matches!(tool_name, "Agent" | "Task") {
+        let target = tool_input
+            .and_then(|input| input.get("subagent_type"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        let safe = policy
+            .safe_delegates
+            .as_deref()
+            .is_some_and(|list| !target.is_empty() && list.iter().any(|name| name == target));
+        if !safe {
+            return HelperGuardVerdict::Deny(format!(
+                "Helper '{}' runs in {} mode and cannot delegate to '{}'.",
+                policy.helper_name,
+                helper_mode.as_str(),
+                if target.is_empty() {
+                    "(unnamed)"
+                } else {
+                    target
+                }
+            ));
+        }
+        return HelperGuardVerdict::Allow;
+    }
+
     let is_edit = matches!(tool_name, "Write" | "Edit" | "NotebookEdit");
     let is_shell = matches!(tool_name, "Bash" | "PowerShell");
     let is_mutating_mcp = tool_name.starts_with("mcp__") && !is_read_only_hyprlayer_mcp(tool_name);
@@ -838,24 +941,21 @@ pub fn evaluate_helper_guard(
                 policy.helper_name, tool_name
             ))
         }
-        PermissionMode::Default => {
-            let needs_ask = if policy.parent_mode == PermissionMode::AcceptEdits {
-                is_edit
-            } else {
-                is_edit || is_shell || is_mutating_mcp
-            };
-            if needs_ask {
-                HelperGuardVerdict::Ask(format!(
-                    "Helper '{}' runs in Ask each time mode and requires approval for {}.",
-                    policy.helper_name, tool_name
-                ))
-            } else {
-                HelperGuardVerdict::Allow
-            }
+        PermissionMode::Default if is_edit || is_shell || is_mutating_mcp => {
+            HelperGuardVerdict::Ask(format!(
+                "Helper '{}' runs in Ask each time mode and requires approval for {}.",
+                policy.helper_name, tool_name
+            ))
         }
         PermissionMode::AcceptEdits if is_shell || is_mutating_mcp => {
             HelperGuardVerdict::Ask(format!(
                 "Helper '{}' runs in Accept edits mode and requires approval for {}.",
+                policy.helper_name, tool_name
+            ))
+        }
+        PermissionMode::Auto if is_edit || is_shell || is_mutating_mcp => {
+            HelperGuardVerdict::Ask(format!(
+                "Helper '{}' runs in Auto mode and requires approval for {} under Bypass.",
                 policy.helper_name, tool_name
             ))
         }
