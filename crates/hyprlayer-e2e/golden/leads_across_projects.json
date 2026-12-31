@@ -450,6 +450,24 @@
       "guards": [
         {
           "evidence": {
+            "bothHeld": true,
+            "onlyUnreadWaits": true,
+            "readOnce": true,
+            "readReleased": true,
+            "readState": "delivered",
+            "rested": true,
+            "stillOnlyUnread": true
+          },
+          "guard": "the message claude already read settles delivered once with no review, while an unread one still waits",
+          "ok": true
+        }
+      ],
+      "step": "the user lowers the Leads' mode, and the server crashes after one Claude Lead read its message"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "accept": "invalid_arguments: that handover is still on its way to you",
             "handed": true
           },

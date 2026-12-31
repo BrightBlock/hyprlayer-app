@@ -2053,21 +2053,47 @@ pub(crate) fn messages_read(
     cwd: &Path,
     ids: &[String],
 ) -> HashSet<String> {
-    let history = transcript_path(session_id, Some(claude_config_dir), Some(cwd))
-        .and_then(|file| std::fs::read(file).ok())
-        .unwrap_or_default();
-    String::from_utf8_lossy(&history)
-        .lines()
-        .filter(|line| ids.iter().any(|id| line.contains(id.as_str())))
-        .filter_map(|line| {
-            let row: Value = serde_json::from_str(line).ok()?;
-            let id = match row.get("type")?.as_str()? {
-                "user" => row.get("uuid"),
-                "attachment" => row.pointer("/attachment/source_uuid"),
-                _ => None,
-            };
-            id?.as_str().map(str::to_string)
-        })
-        .filter(|id| ids.contains(id))
-        .collect()
+    use std::io::BufRead as _;
+    let wanted: HashSet<&str> = ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !id.is_empty())
+        .collect();
+    if wanted.is_empty() {
+        return HashSet::new();
+    }
+    let Some(file) = transcript_path(session_id, Some(claude_config_dir), Some(cwd))
+        .and_then(|path| std::fs::File::open(path).ok())
+    else {
+        return HashSet::new();
+    };
+    let mut reader = std::io::BufReader::new(file);
+    let mut buf = Vec::new();
+    let mut found = HashSet::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let line = String::from_utf8_lossy(&buf);
+        if !wanted.iter().any(|id| line.contains(id)) {
+            continue;
+        }
+        let Ok(row) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let id = match row.get("type").and_then(Value::as_str) {
+            Some("user") => row.get("uuid"),
+            Some("attachment") => row.pointer("/attachment/source_uuid"),
+            _ => None,
+        };
+        if let Some(id) = id.and_then(Value::as_str).filter(|id| wanted.contains(id)) {
+            found.insert(id.to_string());
+            if found.len() == wanted.len() {
+                break;
+            }
+        }
+    }
+    found
 }
