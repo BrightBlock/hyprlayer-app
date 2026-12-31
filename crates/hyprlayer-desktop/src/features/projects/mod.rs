@@ -563,6 +563,10 @@ impl Sidebar {
                     .as_ref()
                     .map(|sync| cx.observe(sync, |_, _, cx| cx.notify()));
             }
+            if props.critter_set != critter::Set::SciFi {
+                self.needs_you.clear();
+                self.needs_you_seeded = false;
+            }
             self.leave_filtered_project(props.route.project_path());
             self.props = props;
             cx.notify();
@@ -570,6 +574,11 @@ impl Sidebar {
     }
 
     fn sync_needs_you(&mut self, cx: &App) {
+        if self.props.critter_set != critter::Set::SciFi {
+            self.needs_you.clear();
+            self.needs_you_seeded = false;
+            return;
+        }
         if !matches!(
             self.services.connection.read(cx).status(),
             Status::Connected { .. }
@@ -596,15 +605,40 @@ impl Sidebar {
             })
             .map(|w| w.item.id.as_str())
             .collect();
+        let needy_ancestors: HashSet<&str> =
+            if self.props.collapsed_parents.is_empty() || own_needs_you.is_empty() {
+                HashSet::new()
+            } else {
+                let parent_of: HashMap<&str, &str> = all
+                    .iter()
+                    .filter_map(|w| {
+                        w.item
+                            .parent_workstream_id
+                            .as_deref()
+                            .map(|p| (w.item.id.as_str(), p))
+                    })
+                    .collect();
+                let mut ancestors = HashSet::new();
+                for &id in &own_needs_you {
+                    let mut seen = HashSet::new();
+                    seen.insert(id);
+                    let mut at = parent_of.get(id).copied();
+                    while let Some(parent) = at {
+                        if !seen.insert(parent) {
+                            break;
+                        }
+                        ancestors.insert(parent);
+                        at = parent_of.get(parent).copied();
+                    }
+                }
+                ancestors
+            };
         let live: HashSet<&str> = all.iter().map(|w| w.item.id.as_str()).collect();
         self.needs_you.retain(|id, _| live.contains(id.as_str()));
         for w in all {
             let id = &w.item.id;
-            let collapsed = self.props.collapsed_parents.contains(id);
-            let hidden_needy = collapsed
-                && all.iter().any(|d| {
-                    own_needs_you.contains(d.item.id.as_str()) && descends_from(d, id, all)
-                });
+            let hidden_needy =
+                self.props.collapsed_parents.contains(id) && needy_ancestors.contains(id.as_str());
             let active = !self.props.archiving.contains(id)
                 && (own_needs_you.contains(id.as_str()) || hidden_needy);
             let track = self.needs_you.entry(id.clone()).or_default();
@@ -807,6 +841,8 @@ impl Sidebar {
         docked: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // WHY: runs once per panel draw for both docked `Sidebar` and undocked `SidebarDrawer`
+        // without reading `Navigation` while `Sidebar::sync` holds a mutable lease.
         self.sync_needs_you(cx);
         let t = tokens(cx);
         let projects = self.projects(cx).map(<[_]>::to_vec);
@@ -1225,7 +1261,6 @@ impl Sidebar {
         needy: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.sync_needs_you(cx);
         let t = tokens(cx);
         let id = w.item.id.clone();
         let key = format!("workstreams:{id}");
@@ -1961,8 +1996,6 @@ impl Sidebar {
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
-        // WHY: sync here rather than in `Sidebar::sync`, where `Navigation` is mutably leased.
-        self.sync_needs_you(cx);
         let rail = self.render_rail(window, cx);
         let panel = self
             .props
