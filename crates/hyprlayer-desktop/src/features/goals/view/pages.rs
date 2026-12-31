@@ -9,7 +9,7 @@ use gpui_component::tooltip::Tooltip;
 use hyprlayer_models::{GoalCheck, GoalSource, Harness};
 use hyprlayer_ui::button::{Variant, button};
 use hyprlayer_ui::icon::{Key, Size, icon};
-use hyprlayer_ui::rows::{Tier, row};
+use hyprlayer_ui::rows::{self, Tier, row};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{compact as segmented, compact_segment as segment};
 use hyprlayer_ui::theme::{Ground, tokens};
@@ -372,7 +372,7 @@ impl GoalView {
                 .gap(zpx(8.0))
                 .px(zpx(8.0))
                 .typed(Type::Ui)
-                .when(selected, |el| el.bg(t.accent.opacity(0.15)))
+                .when(selected, |el| rows::chosen(el, &t))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.page = Some(page.clone());
                     cx.notify();

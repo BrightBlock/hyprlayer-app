@@ -84,12 +84,12 @@ impl Transcript {
             .rounded(zpx(4.))
             .bg(bg)
             .p(zpx(8.))
-            .font_family(fonts::MONO)
+            .font_family(fonts::mono().family)
             .text_color(ink)
             .child(
                 markdown::view(state, cx)
                     .typed(Type::Meta)
-                    .font_family(fonts::MONO),
+                    .font_family(fonts::mono().family),
             )
             .into_any_element()
     }
@@ -174,7 +174,7 @@ impl Transcript {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .font_family(fonts::MONO)
+                                .font_family(fonts::mono().family)
                                 .text_color(t.ink_dim)
                                 .child(d),
                         )
@@ -716,7 +716,7 @@ impl Transcript {
                     el.child(
                         div()
                             .flex_none()
-                            .font_family(fonts::MONO)
+                            .font_family(fonts::mono().family)
                             .typed(Type::Meta)
                             .text_color(t.ink_dim)
                             .child(elapsed(ms)),

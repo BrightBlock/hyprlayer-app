@@ -43,7 +43,7 @@ pub fn chord_pill(c: Option<&str>, cx: &App) -> Div {
             .px(zpx(if mac() { 11.3 } else { 10.0 }))
             .py(zpx(6.0))
             .typed(Type::Body)
-            .font_family(hyprlayer_ui::fonts::MONO)
+            .font_family(hyprlayer_ui::fonts::mono().family)
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(t.ink)
             .child(chord::format(c, mac())),
@@ -67,7 +67,7 @@ pub fn code_chip(text: impl Into<SharedString>, tint: Hsla) -> Div {
         .px(zpx(6.0))
         .py(zpx(2.0))
         .typed(Type::UiSm)
-        .font_family(hyprlayer_ui::fonts::MONO)
+        .font_family(hyprlayer_ui::fonts::mono().family)
         .text_color(tint)
         .child(text.into())
 }

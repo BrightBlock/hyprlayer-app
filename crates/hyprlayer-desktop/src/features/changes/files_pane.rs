@@ -241,7 +241,7 @@ fn memory_dir(dir: String) -> AnyElement {
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis_middle()
-            .font_family(fonts::MONO)
+            .font_family(fonts::mono().family)
             .tooltip(tip(dir.clone()))
             .child(dir),
     )

@@ -15,6 +15,7 @@ use hyprlayer_models::{MergeApproval, MergeEntryState, MergePlace};
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::button::icon_button;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
+use hyprlayer_ui::list_frame::strip_tab;
 use hyprlayer_ui::note::dismissible;
 use hyprlayer_ui::popover::{menu_item, popover, trigger};
 use hyprlayer_ui::scale::zpx;
@@ -180,25 +181,27 @@ impl ChangesPanel {
         let base = short_branch(&view.item.base_branch).to_string();
         let changed = self.changed(cx);
         let fetching = self.calls.fetch.running();
-        let ship =
-            self.ship_gate(cx)
-                .filter(|g| g.ready || g.blocked.is_some())
-                .map(|gate| {
-                    let off = !gate.open();
-                    if self.lookup(cx).is_none() {
-                        return div().flex_1().h(zpx(36.0)).into_any_element();
-                    }
-                    tracked(
-                        "changes-ship",
-                        git_button("changes-ship", Key::PullRequest, "Ship", true, off, &t, cx)
-                            .when(!off, |b| {
-                                b.on_click(
-                                    cx.listener(|this, _, window, cx| this.ship_check(window, cx)),
-                                )
-                            }),
-                    )
-                    .into_any_element()
-                });
+        let ship = self
+            .ship_gate(cx)
+            .filter(|g| g.ready || g.blocked.is_some())
+            .map(|gate| {
+                let off = !gate.open();
+                if self.lookup(cx).is_none() {
+                    return div().flex_1().h(zpx(36.0)).into_any_element();
+                }
+                tracked(
+                    "changes-ship",
+                    git_button("changes-ship", Key::Ship, "Ship", true, off, &t, cx).when(
+                        !off,
+                        |b| {
+                            b.on_click(
+                                cx.listener(|this, _, window, cx| this.ship_check(window, cx)),
+                            )
+                        },
+                    ),
+                )
+                .into_any_element()
+            });
         let commit = (changed > 0).then(|| {
             let busy = committing(&self.workstream, cx).is_some();
             tracked(
@@ -1065,24 +1068,8 @@ impl ChangesPanel {
         };
         let tabs = panes.iter().map(|&pane| {
             let id = format!("changes-pane:{}", pane.name());
-            let on = self.pane == pane;
-            tracked(
-                id.clone(),
-                div()
-                    .id(SharedString::from(id))
-                    .relative()
-                    .px(zpx(8.0))
-                    .py(zpx(4.0))
-                    .rounded(zpx(6.0))
-                    .typed(Type::Ui)
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .text_color(if on { t.ink } else { t.ink_dim })
-                    .when(on, |el| el.bg(t.panel_2))
-                    .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
-                    .on_click(cx.listener(move |this, _, _, cx| this.show(pane, cx)))
-                    .child(pane.label()),
-            )
+            strip_tab(id, pane.label(), self.pane == pane, cx)
+                .on_click(cx.listener(move |this, _, _, cx| this.show(pane, cx)))
         });
         let dim = |n: String| hyprlayer_ui::badge::badge(n, hyprlayer_ui::badge::Tone::Dim, cx);
         let count = match self.pane {

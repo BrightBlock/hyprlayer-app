@@ -710,7 +710,7 @@ fn composer(
             })
             .children(gone.map(|what| {
                 div()
-                    .typed(Type::Meta)
+                    .typed(Type::UiSm)
                     .text_color(t.ink_dim)
                     .truncate()
                     .child(format!("{what} is no longer in the review"))

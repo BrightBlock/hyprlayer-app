@@ -10,7 +10,7 @@ use gpui_component::WindowExt as _;
 use gpui_component::dialog::Cancel;
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_ui::dialog::{Size, sized, title};
-use hyprlayer_ui::fonts::MONO;
+use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::input::Input;
 use hyprlayer_ui::scale::zpx;
@@ -53,7 +53,7 @@ impl CreateWorkstream {
                         .text_color(t.ink_dim)
                         .child(rich(&[
                             (format!("Discard {count} in ").as_str(), None, t.ink_dim),
-                            (folder.as_str(), Some(MONO), t.ink),
+                            (folder.as_str(), Some(fonts::mono().family), t.ink),
                             ("? Modified files go back to the last commit; untracked files are left alone. This cannot be undone.", None, t.ink_dim),
                         ])),
                 )
@@ -353,8 +353,8 @@ impl CreateWorkstream {
                     .text_color(t.ink_dim)
                     .child(rich(&[
                         ("Preview: ", None, t.ink_dim),
-                        (head.as_str(), Some(MONO), t.ink),
-                        (tail, Some(MONO), t.ink.opacity(0.6)),
+                        (head.as_str(), Some(fonts::mono().family), t.ink),
+                        (tail, Some(fonts::mono().family), t.ink.opacity(0.6)),
                     ])),
             ));
         hyprlayer_ui::card::labeled("Type of work", control, cx)
@@ -481,7 +481,7 @@ impl CreateWorkstream {
                             div()
                                 .mt(zpx(2.0))
                                 .typed(Type::Ui)
-                                .font_family(MONO)
+                                .font_family(fonts::mono().family)
                                 .text_color(t.ink_dim)
                                 .whitespace_nowrap()
                                 .overflow_hidden()
@@ -597,7 +597,7 @@ impl CreateWorkstream {
                                 .child(
                                     div().mt(zpx(8.0)).line_height(prose(Type::Body)).child(rich(&[
                                         ("Switching it to ", None, t.ink_dim),
-                                        (target.as_str(), Some(MONO), t.ink),
+                                        (target.as_str(), Some(fonts::mono().family), t.ink),
                                         (" would carry that work across, so nothing was created.", None, t.ink_dim),
                                     ])),
                                 ),

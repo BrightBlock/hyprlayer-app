@@ -19,7 +19,7 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::runtime::workstreams::{BranchRename, BranchRenameBlock};
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::dialog::{Size, sized, title};
-use hyprlayer_ui::fonts::MONO;
+use hyprlayer_ui::fonts;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
@@ -271,7 +271,7 @@ impl RenameWorkstream {
             },
             TextRun {
                 len: offered.branch.len(),
-                font: gpui::font(MONO),
+                font: gpui::font(fonts::mono().family),
                 color: t.ink,
                 background_color: None,
                 underline: None,

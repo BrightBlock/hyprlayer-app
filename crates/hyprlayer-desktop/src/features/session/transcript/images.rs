@@ -608,7 +608,13 @@ impl Transcript {
                                     .child(file_name(&path)),
                             ),
                     )
-                    .child(div().min_w_0().truncate().child(failure.label()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .typed(Type::UiSm)
+                            .child(failure.label()),
+                    )
             }
             None => {
                 let dims = self.images.dims.get(picture).copied();
@@ -807,7 +813,7 @@ impl Transcript {
                 .flex()
                 .items_center()
                 .justify_center()
-                .typed(Type::Meta)
+                .typed(Type::UiSm)
                 .text_color(t.ink_dim)
                 .child("Loading image…")
                 .children(self.view_probe(picture, Tier::Preview, None, cx))
@@ -849,10 +855,15 @@ impl Transcript {
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .font_family(hyprlayer_ui::fonts::MONO)
+                    .font_family(hyprlayer_ui::fonts::mono().family)
                     .child(picture.path.to_string()),
             )
-            .child(div().flex_shrink_0().child(failure.label()));
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .typed(Type::UiSm)
+                    .child(failure.label()),
+            );
         tracked(id.to_string(), chip).into_any_element()
     }
 
@@ -1125,7 +1136,7 @@ impl Transcript {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .typed(Type::Meta)
+                    .typed(Type::UiSm)
                     .text_color(t.ink_dim)
                     .child(
                         failure

@@ -169,7 +169,7 @@ pub(super) fn mono(before: &str, part: &str, after: &str) -> StyledText {
     // An override reaches only a run inside its range, so the span gets runs of its own.
     StyledText::new(text)
         .with_highlights([(at.clone(), HighlightStyle::default())])
-        .with_font_family_overrides([(at, fonts::MONO.into())])
+        .with_font_family_overrides([(at, fonts::mono().family.into())])
 }
 
 /// `GitPanel`'s Commit and Ship buttons.

@@ -412,7 +412,7 @@ fn failure_body(
         .when_some(still_on, |el, v| {
             el.child(", still on ").child(
                 div()
-                    .font_family(hyprlayer_ui::fonts::MONO)
+                    .font_family(hyprlayer_ui::fonts::mono().family)
                     .child(v.to_string()),
             )
         })
