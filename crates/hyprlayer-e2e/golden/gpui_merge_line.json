@@ -265,7 +265,15 @@
             "checking": true,
             "chkDragIgnored": true,
             "chkOnlyTakeOut": true,
-            "mergeFilter": true,
+            "mergeFilter": {
+              "barShown": true,
+              "clicked": true,
+              "menuKept": true,
+              "menuOpened": true,
+              "otherHidden": true,
+              "picked": true,
+              "queuedListed": true
+            },
             "merges": [
               "#412 --squash main",
               "#415 --squash main"

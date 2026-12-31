@@ -2243,9 +2243,11 @@ fn gpui_merge_line() {
     let chk_drag_ignored = shell.dump()["shell"]["board"]["mergeLine"]["dragging"].is_null();
     release_drag(&mut shell, c2_pt);
 
-    shell.click("projects-filter");
+    let filter_clicked = shell.click("projects-filter");
     let (has_merge_filter, _) = shell.wait(SETTLE, |d| painted(d, "menu:filter:merge"));
-    shell.click("menu:filter:merge");
+    shell.nav(|n, _, cx| n.board.update(cx, |_, cx| cx.notify()));
+    let menu_kept = painted(&shell.dump(), "menu:filter:merge");
+    let merge_picked = shell.click("menu:filter:merge");
     let (bar_shown, d_filt) = shell.wait(SETTLE, |d| painted(d, "projects-filter-bar"));
     let kept_in_line = painted(&d_filt, &format!("workstreams:{}", ws[0].id));
     let hid_non_member = !painted(&d_filt, &format!("workstreams:{}", ws[6].id));
@@ -2353,7 +2355,10 @@ fn gpui_merge_line() {
         live_checking_badges
             && chk_only_take_out
             && chk_drag_ignored
+            && filter_clicked
             && has_merge_filter
+            && menu_kept
+            && merge_picked
             && bar_shown
             && kept_in_line
             && hid_non_member
@@ -2367,7 +2372,15 @@ fn gpui_merge_line() {
             "checking": live_checking,
             "chkOnlyTakeOut": chk_only_take_out,
             "chkDragIgnored": chk_drag_ignored,
-            "mergeFilter": has_merge_filter && bar_shown && kept_in_line && hid_non_member,
+            "mergeFilter": {
+                "clicked": filter_clicked,
+                "menuOpened": has_merge_filter,
+                "menuKept": menu_kept,
+                "picked": merge_picked,
+                "barShown": bar_shown,
+                "queuedListed": kept_in_line,
+                "otherHidden": hid_non_member,
+            },
             "needsOk": live_needs_ok && one_button && sidebar_asks_merge,
             "merging": live_merging,
             "merges": fake_gh::merges(&gh.state),
