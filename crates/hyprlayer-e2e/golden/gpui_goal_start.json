@@ -196,6 +196,19 @@
       "guards": [
         {
           "evidence": {
+            "condition": "Count to three! Then stop",
+            "text": "Count to three! Then stop"
+          },
+          "guard": "every key lands after the message's text, and Cancel gives it all back once",
+          "ok": true
+        }
+      ],
+      "step": "the goal form takes the keyboard as it opens, and keeps what is typed before it has loaded"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "afterEscape": "Count to four",
             "afterSwitch": "Count to four",
             "text": "Count to four"
@@ -229,6 +242,37 @@
           },
           "guard": "every goal stopped and every session ended",
           "ok": true
+        }
+      ],
+      "step": "the goals stop and the sessions end"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "named": [
+              [
+                [
+                  "Opus 5.5"
+                ],
+                1
+              ],
+              [
+                [
+                  "Opus 5.5"
+                ],
+                1
+              ],
+              [
+                [
+                  "Opus 5.5"
+                ],
+                1
+              ]
+            ]
+          },
+          "guard": "the first name shown is the right one and nothing beside it moves, on each of three starts",
+          "ok": true
         },
         {
           "evidence": {
@@ -238,7 +282,7 @@
           "ok": true
         }
       ],
-      "step": "the goals stop and the sessions end"
+      "step": "after a start the status bar never names a model Claude Code did not"
     }
   ]
 }

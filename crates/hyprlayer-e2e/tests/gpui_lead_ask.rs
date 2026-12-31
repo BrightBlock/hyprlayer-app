@@ -1266,7 +1266,8 @@ fn gpui_lead_ask() {
     shell.click("composer:input");
     shell.type_text("Count to three");
     shell.click("composer:goal");
-    let (form, _) = shell.wait(SETTLE, |d| painted(d, "goal-cancel"));
+    let (form, _) = shell.wait(SETTLE, |d| painted(d, "goal-condition"));
+    shell.type_text("!");
     shell.click("goal-cancel");
     let (back, d) = shell.wait(SETTLE, |d| {
         phase(d) == "open"
@@ -1276,8 +1277,8 @@ fn gpui_lead_ask() {
     let kept = drafted(&d);
     shell.clear_field();
     j.guard(
-        "Cancel shows the Lead's chat again and keeps the text",
-        form && back && kept == "Count to three",
+        "what is typed next lands in the form, and Cancel shows the Lead's chat again with all of it",
+        form && back && kept == "Count to three!",
         json!({ "form": form, "back": back, "text": kept }),
     );
     shell.nav(move |n, _, cx| n.open_tab(&lead_ws, TabSpec::keyed(DOC, "notes.md", "Notes"), cx));

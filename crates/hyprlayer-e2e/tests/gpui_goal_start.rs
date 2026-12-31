@@ -2,6 +2,7 @@
 //! sheet's submit, against `goal_stub`'s claude. Needs `--features gpui`.
 
 use std::path::Path;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 use hyprlayer_core::models::goal::{GoalSource, GoalStatus, GoalStep};
@@ -16,6 +17,7 @@ use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 
 const SETTLE: Duration = Duration::from_secs(30);
+const MODELS: &str = r#"[{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)","supportedEffortLevels":["medium","high"]}]"#;
 const START: Duration = Duration::from_secs(60);
 
 fn tabs(dump: &Value) -> Vec<&Value> {
@@ -715,6 +717,25 @@ fn gpui_goal_start() {
         json!({ "cancelled": cancelled, "text": kept.0, "files": kept.1, "typedOn": typed }),
     );
 
+    j.step("the goal form takes the keyboard as it opens, and keeps what is typed before it has loaded");
+    let condition = |d: &Value| view(d, "goal")["fields"]["condition"].clone();
+    shell.link().stalled.store(true, Relaxed);
+    let pressed = shell.click("composer:goal");
+    let (loading, _) = shell.wait(SETTLE, |d| view(d, "goal")["ready"] == false);
+    shell.type_text(" Then");
+    shell.link().stalled.store(false, Relaxed);
+    shell.wait(SETTLE, |d| view(d, "goal")["ready"] == true);
+    shell.type_text(" stop");
+    let (kept, d) = shell.wait(SETTLE, |d| condition(d) == "Count to three! Then stop");
+    let typed = condition(&d);
+    shell.click("goal-cancel");
+    let (handed, d) = shell.wait(SETTLE, |d| draft(d) == "Count to three! Then stop");
+    j.guard(
+        "every key lands after the message's text, and Cancel gives it all back once",
+        pressed && loading && kept && handed,
+        json!({ "condition": typed, "text": draft(&d) }),
+    );
+
     j.step("text typed in the goal form goes to the message box when its tab closes");
     let opened = goal_form(&mut shell);
     shell.click("goal-condition");
@@ -795,6 +816,52 @@ fn gpui_goal_start() {
         "every goal stopped and every session ended",
         failures.is_empty(),
         json!({ "failures": failures }),
+    );
+
+    j.step("after a start the status bar never names a model Claude Code did not");
+    let fresh = (io.handle()).block_on(create_workstream(&mut j, &client, &project, "Fresh chat"));
+    let fresh = text(&fresh, "/item/id");
+    j.alias(&fresh, "$WS_FRESH");
+    control(&sandbox, "models", MODELS);
+    control(&sandbox, "slow-boot", "500");
+    let mut named = Vec::new();
+    for _ in 0..3 {
+        shell = shell.reopen(&io, &sandbox);
+        let row = format!("workstreams:{fresh}");
+        shell.wait(SETTLE, |d| painted(d, &project_row));
+        if !painted(&shell.dump(), &row) {
+            shell.click(&project_row);
+        }
+        shell.wait(SETTLE, |d| painted(d, &row));
+        shell.click(&row);
+        let mut seen: Vec<String> = Vec::new();
+        let mut places = std::collections::BTreeSet::new();
+        for _ in 0..500 {
+            let d = shell.dump();
+            let name = match painted(&d, "status:model") {
+                true => text(&d, "/shell/controls/model/label"),
+                false => String::new(),
+            };
+            if !name.is_empty() && seen.last() != Some(&name) {
+                seen.push(name);
+            }
+            if let Some(at) = shell.bounds_of("status:permission") {
+                places.insert(f32::from(at.left()).round() as i32);
+            }
+            if seen.last().is_some_and(|name| name == "Opus 5.5") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            shell.advance_clock(Duration::from_millis(10));
+        }
+        named.push((seen, places.len()));
+    }
+    clear(&sandbox, "models");
+    clear(&sandbox, "slow-boot");
+    j.guard(
+        "the first name shown is the right one and nothing beside it moves, on each of three starts",
+        (named.iter()).all(|(seen, places)| seen == &["Opus 5.5"] && *places == 1),
+        json!({ "named": named }),
     );
 
     shell.quit();

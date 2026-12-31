@@ -1,8 +1,8 @@
 //! Form fields, input editors and submit mutations for `GoalView`.
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _,
-    Styled as _, Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, IntoElement,
+    ParentElement as _, Styled as _, Window, div,
 };
 use hyprlayer_core::runtime::goals::{GoalPatch, GoalTarget, StartGoalRequest};
 use hyprlayer_models::{GoalCheck, Harness, Stage};
@@ -398,6 +398,22 @@ impl GoalView {
             Editor::Area(state) => Textarea::new(state).typed(token).into_any_element(),
         };
         track::tracked(field.id(), div().relative().w_full().child(el)).into_any_element()
+    }
+
+    pub(super) fn condition_focus(&self, cx: &App) -> Option<FocusHandle> {
+        match self.editors.get(&Field::Condition) {
+            Some((Editor::Area(state), _)) => Some(state.read(cx).focus_handle(cx)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn caret_to_end(&self, cx: &mut App) {
+        if let Some((Editor::Area(state), _)) = self.editors.get(&Field::Condition) {
+            state.update(cx, |state, cx| {
+                let end = state.value().len();
+                state.set_selected_range(end..end, cx);
+            });
+        }
     }
 
     pub(super) fn focus(&self, field: &Field, window: &mut Window, cx: &mut App) {

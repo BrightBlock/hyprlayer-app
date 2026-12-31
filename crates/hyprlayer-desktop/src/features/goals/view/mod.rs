@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{
-    AnyView, App, AppContext as _, Context, Entity, FontWeight, HighlightStyle,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    AnyView, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, HighlightStyle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window, div,
 };
 use hyprlayer_client::client::RpcClient;
@@ -45,6 +45,18 @@ impl TabKind for GoalKind {
         let (services, place) = (self.0.clone(), place.clone());
         cx.new(|cx| GoalView::new(services, place, window, cx))
             .into()
+    }
+
+    fn focus(&self, view: &AnyView, window: &mut Window, cx: &mut App) -> bool {
+        let Some(focus) = (view.clone().downcast::<GoalView>().ok())
+            .and_then(|view| view.update(cx, |v, cx| v.keyboard(cx)))
+        else {
+            return false;
+        };
+        window.focus(&focus, cx);
+        // WHY: a route change gives the shell the keyboard after this frame.
+        window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        true
     }
 
     fn dump(&self, view: &AnyView, cx: &App) -> Value {
@@ -98,6 +110,8 @@ pub struct GoalView {
     busy: bool,
     settled: bool,
     error: Option<UiError>,
+    loading: FocusHandle,
+    early: String,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -153,6 +167,8 @@ impl GoalView {
             busy: false,
             settled: false,
             error: None,
+            loading: cx.focus_handle(),
+            early: String::new(),
             _subscriptions: subscriptions,
         };
         this.settle(window, cx);
@@ -252,8 +268,46 @@ impl GoalView {
             ));
         }
         self.follow_plan(window, cx);
+        let opens = self.form.is_some() && self.editors.is_empty();
+        if let (true, Some(form)) = (opens && self.on_goal_page(), self.form.as_mut()) {
+            form.condition.push_str(&std::mem::take(&mut self.early));
+        }
         self.sync_editors(window, cx);
+        if opens {
+            self.caret_to_end(cx);
+            if self.loading.is_focused(window) {
+                match self.keyboard(cx) {
+                    Some(focus) => window.focus(&focus, cx),
+                    None => window.blur(cx),
+                }
+            }
+        }
         cx.notify();
+    }
+
+    fn keyboard(&self, cx: &App) -> Option<FocusHandle> {
+        if self.form.is_none() {
+            return Some(self.loading.clone());
+        }
+        self.on_goal_page().then(|| self.condition_focus(cx))?
+    }
+
+    fn on_goal_page(&self) -> bool {
+        let phases = self.phases();
+        self.current_page(&phases, &self.manual(&phases)) == Page::Goal
+    }
+
+    fn typed_early(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let held = e.keystroke.modifiers;
+        if self.form.is_some() || held.control || held.platform {
+            return;
+        }
+        match (e.keystroke.key.as_str(), &e.keystroke.key_char) {
+            ("backspace", _) => _ = self.early.pop(),
+            ("enter" | "tab" | "escape", _) | (_, None) => return,
+            (_, Some(typed)) => self.early.push_str(typed),
+        }
+        cx.stop_propagation();
     }
 
     /// A goal from a plan reads it for phase names, finished phases and manual criteria.
@@ -576,6 +630,8 @@ impl Render for GoalView {
             };
             return div()
                 .size_full()
+                .track_focus(&self.loading)
+                .on_key_down(cx.listener(Self::typed_early))
                 .flex()
                 .flex_col()
                 .bg(t.surface)

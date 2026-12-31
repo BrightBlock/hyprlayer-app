@@ -438,9 +438,9 @@
           "evidence": {
             "back": true,
             "form": true,
-            "text": "Count to three"
+            "text": "Count to three!"
           },
-          "guard": "Cancel shows the Lead's chat again and keeps the text",
+          "guard": "what is typed next lands in the form, and Cancel shows the Lead's chat again with all of it",
           "ok": true
         }
       ],
