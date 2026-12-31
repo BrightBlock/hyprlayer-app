@@ -391,6 +391,24 @@ pub fn model_option(key: &str, catalog: &[ModelOption]) -> ModelOption {
         })
 }
 
+pub fn shown_model_name(model: &ModelOption, listed: bool) -> String {
+    let name = |id: &Option<String>| id.as_deref().and_then(model_display_name);
+    let versioned = || name(&model.flag).filter(|name| name.contains(' '));
+    let family = || {
+        model
+            .label
+            .split(' ')
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    };
+    name(&model.resolved_model)
+        .or_else(|| model.efforts.is_some().then(|| model.label.clone()))
+        .or_else(versioned)
+        .or_else(|| listed.then(family))
+        .unwrap_or_default()
+}
+
 /// `resumeModelFlag`: what claude's `--model` takes for a pick.
 pub fn resume_flag(model: &ModelOption) -> String {
     model

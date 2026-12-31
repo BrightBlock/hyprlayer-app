@@ -602,6 +602,16 @@ pub struct SessionControls {
     _subscriptions: Vec<Subscription>,
 }
 
+fn model_text(model: &Choice) -> (String, bool) {
+    if !model.label.is_empty() {
+        return (model.label.clone(), true);
+    }
+    // WHY: an unread name holds the width of `Opus 5.6`, so nothing beside it moves as it lands.
+    let key = model.active.rsplit(':').next().unwrap_or_default();
+    let family = key.split('-').next().unwrap_or_default();
+    (format!("{family} 0.0"), false)
+}
+
 impl SessionControls {
     pub(crate) fn new(
         nav: WeakEntity<Navigation>,
@@ -790,6 +800,10 @@ impl SessionControls {
         let sources = Sources {
             settings: settings.as_ref(),
             claude: &claude,
+            claude_answered: (self.controls.claude.as_ref()).is_some_and(|q| {
+                let probe = q.read(cx);
+                probe.last().is_some() || probe.error().is_some()
+            }),
             codex,
             antigravity,
             opencode,
@@ -936,10 +950,14 @@ impl SessionControls {
             width += perm_w + gap;
         }
         if let Some(model) = c.model.as_ref() {
-            let natural = 12.0
-                + super::measure_text(&model.label, Type::Meta, Some(FontWeight::MEDIUM), window)
-                + 6.0
-                + 12.0;
+            let natural =
+                12.0 + super::measure_text(
+                    &model_text(model).0,
+                    Type::Meta,
+                    Some(FontWeight::MEDIUM),
+                    window,
+                ) + 6.0
+                    + 12.0;
             let model_w = if self.props.compact {
                 natural.min(128.0)
             } else {
@@ -1504,6 +1522,11 @@ impl SessionControls {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
+        let (text, named) = model_text(model);
+        let tooltip = match named {
+            true => format!("Model: {text}"),
+            false => "Model".into(),
+        };
         let trigger = tracked(
             "status:model",
             bar_button("status:model", c.interactive, t.panel_2)
@@ -1514,9 +1537,13 @@ impl SessionControls {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.ink)
                 .when(self.controls.open != Some(Menu::Model), |el| {
-                    el.tooltip(tip(format!("Model: {}", model.label)))
+                    el.tooltip(tip(tooltip))
                 })
-                .child(div().min_w_0().truncate().child(model.label.clone()))
+                .child(
+                    (div().min_w_0().truncate())
+                        .when(!named, |el| el.invisible())
+                        .child(text),
+                )
                 .child(
                     div()
                         .flex_none()

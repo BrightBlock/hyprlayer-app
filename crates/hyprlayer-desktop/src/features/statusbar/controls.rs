@@ -17,8 +17,8 @@ use hyprlayer_ui::brand::Brand;
 
 use crate::catalog::{
     ModelOption, ULTRACODE, antigravity_efforts, claude_model_key, codex_efforts, effective_effort,
-    efforts_for, model_display_name, model_option, resolve_antigravity_effort,
-    resolve_codex_effort, resume_flag, supports_ultracode, visible_models,
+    efforts_for, model_option, resolve_antigravity_effort, resolve_codex_effort, resume_flag,
+    shown_model_name, supports_ultracode, visible_models,
 };
 use crate::features::goals::{Launch, PERMISSIONS, permission_label, stage_permission};
 use crate::features::session::store::{SessionEntry, is_busy};
@@ -50,6 +50,7 @@ pub struct Facts<'a> {
 pub struct Sources<'a> {
     pub settings: Option<&'a AppSettings>,
     pub claude: &'a [ModelOption],
+    pub claude_answered: bool,
     pub codex: &'a [CodexModel],
     pub antigravity: &'a [AntigravityModel],
     pub opencode: &'a [CatalogProvider],
@@ -458,9 +459,7 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
         },
         // The live catalog labels its default model "Default"; name the model it resolves to.
         Harness::Claude => Choice {
-            label: (model.resolved_model.as_deref())
-                .and_then(model_display_name)
-                .unwrap_or_else(|| model.label.clone()),
+            label: shown_model_name(&model, sources.claude_answered),
             active: format!("claude:{}", model.key),
         },
     };
