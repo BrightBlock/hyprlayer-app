@@ -36,7 +36,7 @@ use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _};
+use hyprlayer_ui::type_scale::{self, Type, Typed as _};
 use serde_json::{Value, json};
 
 use crate::connection::Connection;
@@ -526,6 +526,6 @@ fn heading(
         .flex()
         .flex_col()
         .gap(zpx(4.0))
-        .child(div().typed(Type::H3).text_color(t.ink).child(title))
+        .child(type_scale::title(Type::H3, title.into(), cx).text_color(t.ink))
         .children(description.map(|d| ui::card_desc(d, cx)))
 }

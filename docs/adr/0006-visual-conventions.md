@@ -524,9 +524,10 @@ avatars' `font-bold`, and the terminal's user-zoomable size.
 
 The GPUI client implements the twelve tokens one to one in `hyprlayer-ui`'s `Type`, with the
 same embedded faces (ADR-0013, Consequences), except `Display` and `H1`, which use the website's title
-face: Michroma at 46px on a 60px line, and at 28px on a 36px line for Home's greeting. Michroma has one
-weight, so never bold it. A title that holds a name goes through `type_scale::title`, which sets the
-whole line in the Interface font when Michroma lacks one of its letters. The Hyprlayer name
+face: Michroma at 46px on a 60px line, and at 28px on a 36px line for Home's greeting. Settings' page
+names use it too, at `H3`'s size; titles from the user's content (a skill, plan, agent or document) keep
+`H3`'s own face. Michroma has one weight, so never bold it. Set these titles with `type_scale::title`,
+which uses the Interface font for the whole line when Michroma lacks one of its letters. The Hyprlayer name
 beside the logo mark is set in `fonts::WORDMARK`. The Interface and Code font picks change neither.
 
 ### v4 dark (2026-09-25)
