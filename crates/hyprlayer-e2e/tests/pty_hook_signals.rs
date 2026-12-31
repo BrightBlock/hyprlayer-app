@@ -1240,11 +1240,8 @@ async fn changes_until(
     terminal: &str,
     stop: impl Fn(&Change) -> bool,
 ) -> Vec<Change> {
-    events_until(rx, IO, |e| change_of(e, terminal).is_some_and(|c| stop(&c)))
-        .await
-        .iter()
-        .filter_map(|e| change_of(e, terminal))
-        .collect()
+    let events = events_until(rx, IO, |e| change_of(e, terminal).is_some_and(|c| stop(&c))).await;
+    changes_in(&events, terminal)
 }
 
 /// Every `PtyAgentChanged` for `terminal` over `within`.
@@ -1253,8 +1250,22 @@ async fn changes_within(
     terminal: &str,
     within: Duration,
 ) -> Vec<Change> {
-    events_until(rx, within, |_| false)
-        .await
+    changes_in(&events_until(rx, within, |_| false).await, terminal)
+}
+
+// WHY: a codex on its app-server can say idle again while it launches: its composer, its settings and its
+// SessionStart each change what it reports.
+#[cfg(unix)]
+async fn first_turn(rx: &mut Receiver<RuntimeEvent>, terminal: &str) -> Vec<RuntimeEvent> {
+    let idle = |e: &RuntimeEvent| change_of(e, terminal).map(|c| c.state == PtyAgentState::Idle);
+    let mut events = events_until(rx, IO, |e| idle(e) == Some(false)).await;
+    events.retain(|e| idle(e) != Some(true));
+    events.extend(events_until(rx, IO, |e| idle(e) == Some(true)).await);
+    events
+}
+
+fn changes_in(events: &[RuntimeEvent], terminal: &str) -> Vec<Change> {
+    events
         .iter()
         .filter_map(|e| change_of(e, terminal))
         .collect()
@@ -1918,7 +1929,7 @@ async fn codex_remote_auto_review_asks() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     type_line(&c, &rterm, "auto-settle").await;
-    let seen = changes_until(&mut rx, &rterm, |c| c.state == PtyAgentState::Idle).await;
+    let seen = changes_in(&first_turn(&mut rx, &rterm).await, &rterm);
     let remote_auto = states(&seen);
     let remote_auto_reply = seen.last().and_then(|c| c.last_reply.clone());
     j.guard(
@@ -2080,10 +2091,7 @@ async fn codex_remote_auto_review_asks() {
     }
     while rx.try_recv().is_ok() {}
     type_line(&c, &child, "auto-settle").await;
-    let auto_events = events_until(&mut rx, IO, |e| {
-        change_of(e, &child).is_some_and(|ch| ch.state == PtyAgentState::Idle)
-    })
-    .await;
+    let auto_events = first_turn(&mut rx, &child).await;
     let auto_notified = auto_events.iter().any(|e| {
         matches!(
             e,
@@ -2092,12 +2100,7 @@ async fn codex_remote_auto_review_asks() {
             } if terminal_id.as_deref() == Some(child.as_str())
         )
     });
-    let auto_states: Vec<String> = states(
-        &auto_events
-            .iter()
-            .filter_map(|e| change_of(e, &child))
-            .collect::<Vec<_>>(),
-    );
+    let auto_states = states(&changes_in(&auto_events, &child));
     let spawner_stdin = launch_log(&sandbox, &spawner_term).join("stdin.log");
     tokio::time::sleep(Duration::from_millis(400)).await;
     let auto_asked_spawner = lines(&spawner_stdin)
