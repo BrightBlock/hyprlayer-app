@@ -450,8 +450,8 @@ fn build_agents_arg(
     disallowed_tools: &mut Vec<String>,
 ) -> Result<Option<std::ffi::OsString>> {
     use crate::agent_helpers::{
-        attach_guard_hook, helper_guard_hook_entry, inline_agents_limit, is_windows_batch_command,
-        pack_inline_agents,
+        attach_guard_hook, deny_rules_for_dropped, helper_guard_hook_entry, inline_agents_limit,
+        is_windows_batch_command, pack_inline_agents_with_context,
     };
 
     if config.agent.is_none() && config.helper_agents.is_empty() {
@@ -474,7 +474,8 @@ fn build_agents_arg(
         base.insert(agent.name.to_string(), def);
     }
 
-    let mut prepared: Vec<(String, Value)> = Vec::new();
+    let log_ctx = format!("session {}", config.session_id);
+    let mut prepared: Vec<(String, Value, Option<usize>)> = Vec::new();
     for (idx, helper) in config.helper_agents.iter().enumerate() {
         if reserved == Some(helper.name.as_str()) {
             continue;
@@ -482,23 +483,45 @@ fn build_agents_arg(
         let mut def = helper.definition.clone();
         if let Some(policy) = &helper.guard_policy {
             let Some(ctl) = config.helper_ctl.as_deref() else {
-                disallowed_tools.extend(crate::agents::agent_deny_rules(std::slice::from_ref(
-                    &helper.name,
-                )));
+                disallowed_tools.extend(deny_rules_for_dropped(
+                    std::slice::from_ref(&helper.name),
+                    &log_ctx,
+                ));
                 continue;
             };
             let policy_json = serde_json::to_string(policy).unwrap_or_default();
-            let policy_path = launch_file(dir, &format!("helper-guard-{idx}.json"), &policy_json)?;
+            let policy_path = match launch_file(
+                dir,
+                &format!("helper-guard-{idx}.json"),
+                &policy_json,
+            ) {
+                Ok(path) => path,
+                Err(e) => {
+                    tracing::warn!(
+                        "{log_ctx}: denied helper '{}' because its guard policy could not be written: {e}",
+                        helper.name
+                    );
+                    disallowed_tools.extend(deny_rules_for_dropped(
+                        std::slice::from_ref(&helper.name),
+                        &log_ctx,
+                    ));
+                    continue;
+                }
+            };
             let hook_entry = helper_guard_hook_entry(ctl, &policy_path, policy);
             attach_guard_hook(&mut def, hook_entry);
         }
-        prepared.push((helper.name.clone(), Value::Object(def)));
+        prepared.push((
+            helper.name.clone(),
+            Value::Object(def),
+            helper.context_start(),
+        ));
     }
 
     match config.claude_version.filter(|v| *v < AGENTS_FILE_MIN) {
         None => {
             let mut map = serde_json::Map::new();
-            for (name, val) in prepared {
+            for (name, val, _) in prepared {
                 map.insert(name, val);
             }
             for (name, val) in base {
@@ -522,29 +545,27 @@ fn build_agents_arg(
             }
             if cfg!(windows) && is_windows_batch_command(&config.claude_bin) && !prepared.is_empty()
             {
-                let dropped: Vec<String> = prepared.into_iter().map(|(name, _)| name).collect();
+                let dropped: Vec<String> = prepared.into_iter().map(|(name, _, _)| name).collect();
                 tracing::warn!(
-                    "session {}: denied {} helper(s) because a Windows batch claude shim cannot carry inline --agents JSON safely: {}",
-                    config.session_id,
+                    "{log_ctx}: denied {} helper(s) because a Windows batch claude shim cannot carry inline --agents JSON safely: {}",
                     dropped.len(),
                     dropped.join(", ")
                 );
-                disallowed_tools.extend(crate::agents::agent_deny_rules(&dropped));
+                disallowed_tools.extend(deny_rules_for_dropped(&dropped, &log_ctx));
                 if base.is_empty() {
                     return Ok(None);
                 }
                 return Ok(Some(base_json.into()));
             }
             let (packed, overflowed) =
-                pack_inline_agents(&base, &prepared, inline_agents_limit(), str::len);
+                pack_inline_agents_with_context(&base, &prepared, inline_agents_limit(), str::len);
             if !overflowed.is_empty() {
                 tracing::warn!(
-                    "session {}: denied {} helper(s) that exceeded inline --agents limit: {}",
-                    config.session_id,
+                    "{log_ctx}: denied {} helper(s) that exceeded inline --agents limit: {}",
                     overflowed.len(),
                     overflowed.join(", ")
                 );
-                disallowed_tools.extend(crate::agents::agent_deny_rules(&overflowed));
+                disallowed_tools.extend(deny_rules_for_dropped(&overflowed, &log_ctx));
             }
             if packed.is_empty() {
                 Ok(None)

@@ -28,7 +28,6 @@ const MAX_CONTEXT_FILE_BYTES: usize = 64 * 1024;
 const MAX_CONTEXT_TOTAL_BYTES: usize = 128 * 1024;
 const MAX_CONTEXT_DIR_FILES: usize = 50;
 const HELPER_GUARD_TIMEOUT_SECS: u32 = 5;
-const CONTEXT_DELIMITER: &str = "\n\n---\n<!-- context: ";
 
 const PROMPT_VAR_TOKENS: [&str; 5] = [
     "{{branch}}",
@@ -72,6 +71,32 @@ pub struct ResolvedHelper {
     pub name: String,
     pub definition: Map<String, Value>,
     pub guard_policy: Option<HelperGuardPolicy>,
+    context_start: Option<usize>,
+}
+
+impl ResolvedHelper {
+    pub fn context_start(&self) -> Option<usize> {
+        self.context_start
+    }
+}
+
+pub(crate) fn deny_rules_for_dropped(names: &[String], context: &str) -> Vec<String> {
+    let mut rules = Vec::new();
+    let mut blocked_all_agents = false;
+    for name in names {
+        if !name.contains(['(', ')', ',']) {
+            push_unique(&mut rules, format!("Agent({name})"));
+        } else {
+            tracing::warn!(
+                "{context}: denying plain Agent tool because blocked helper '{name}' cannot be expressed in Agent(...) and its stub could not be carried"
+            );
+            blocked_all_agents = true;
+        }
+    }
+    if blocked_all_agents {
+        push_unique(&mut rules, "Agent".into());
+    }
+    rules
 }
 
 #[derive(Debug, Clone, Default)]
@@ -178,6 +203,13 @@ fn deny_agent_name(
         out.disallowed_tools.push(format!("Agent({trimmed})"));
         return;
     }
+    let Some(_) = input.ctl else {
+        push_unique(&mut out.disallowed_tools, "Agent".into());
+        out.warnings.push(format!(
+            "Denied plain Agent tool because blocked helper '{trimmed}' cannot be expressed in Agent(...) and the guard hook binary is unavailable."
+        ));
+        return;
+    };
     let mut stub = Map::new();
     stub.insert(
         "description".into(),
@@ -188,24 +220,19 @@ fn deny_agent_name(
         "prompt".into(),
         Value::String("This agent is disabled by Hyprlayer.".into()),
     );
-    let guard_policy = input.ctl.map(|_| HelperGuardPolicy {
-        helper_name: trimmed.to_string(),
-        permission_mode: None,
-        parent_mode: input.parent_mode,
-        allowed_delegates: None,
-        allowed_skills: None,
-        safe_delegates: None,
-        deny_all: true,
-    });
-    if guard_policy.is_none() {
-        out.warnings.push(format!(
-            "Blocked helper '{trimmed}' with empty tools only because the guard hook binary is unavailable."
-        ));
-    }
     out.entries.push(ResolvedHelper {
         name: trimmed.to_string(),
         definition: stub,
-        guard_policy,
+        guard_policy: Some(HelperGuardPolicy {
+            helper_name: trimmed.to_string(),
+            permission_mode: None,
+            parent_mode: input.parent_mode,
+            allowed_delegates: None,
+            allowed_skills: None,
+            safe_delegates: None,
+            deny_all: true,
+        }),
+        context_start: None,
     });
 }
 
@@ -373,6 +400,7 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
         }
 
         let mut needs_override = agent.source == "plugin" && agent.modified;
+        let mut has_workshop_setting = agent.source == "plugin" && agent.modified;
 
         let canonical_model = agent
             .model
@@ -384,6 +412,7 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
             Some(model) => {
                 if raw_has_model.as_deref() != Some(model.as_str()) {
                     needs_override = true;
+                    has_workshop_setting = true;
                 }
                 def.insert("model".into(), Value::String(model));
             }
@@ -394,6 +423,7 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
                     .is_some_and(|raw| !raw.is_empty() && raw != "inherit")
                 {
                     needs_override = true;
+                    has_workshop_setting = true;
                 }
                 def.remove("model");
             }
@@ -410,6 +440,7 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
             Some(effort) => {
                 if raw_has_effort.as_deref() != Some(effort.as_str()) {
                     needs_override = true;
+                    has_workshop_setting = true;
                 }
                 def.insert("effort".into(), Value::String(effort));
             }
@@ -447,6 +478,7 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
         let mut disallowed = agent.disallowed_tools.clone();
         let allowed_skills = if overlay.restrict_skills == Some(true) {
             needs_override = true;
+            has_workshop_setting = true;
             if agent.skills.is_empty() {
                 push_unique(&mut disallowed, "Skill".into());
             } else {
@@ -471,6 +503,7 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
 
         let allowed_delegates = if !overlay.delegates.is_empty() {
             needs_override = true;
+            has_workshop_setting = true;
             let mut allowed = Vec::new();
             let mut other_names = Vec::new();
             for peer in &valid_agents {
@@ -516,6 +549,9 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
         // helper mode below Bypass through helper-guard against PreToolUse `permission_mode`.
         let eff_mode = effective_permission_mode(agent, &overlay);
         let guarded_mode = eff_mode.filter(|m| *m != PermissionMode::BypassPermissions);
+        if overlay.permission_mode.is_some() {
+            has_workshop_setting = true;
+        }
         if guarded_mode.is_some()
             || raw_has_permission_mode
                 .as_deref()
@@ -528,17 +564,25 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
         let has_prompt_vars = PROMPT_VAR_TOKENS.iter().any(|t| agent.prompt.contains(t));
         let mut prompt = if has_prompt_vars {
             needs_override = true;
+            has_workshop_setting = true;
             expand_helper_prompt(&agent.prompt, input.prompt_vars)
         } else {
             agent.prompt.clone()
         };
-        if !overlay.context.is_empty() {
+        let context_start = if !overlay.context.is_empty() {
             let appendix = load_context_appendix(input.worktree, &overlay.context);
             if !appendix.is_empty() {
                 needs_override = true;
+                has_workshop_setting = true;
+                let start = prompt.len();
                 prompt.push_str(&appendix);
+                Some(start)
+            } else {
+                None
             }
-        }
+        } else {
+            None
+        };
         def.insert("prompt".into(), Value::String(prompt));
 
         if !needs_override {
@@ -578,7 +622,10 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
             || def.contains_key("maxTurns");
 
         if old_claude && uses_extended_fields {
-            deny_agent_name(&eff_name, input, &mut denied_names, &mut out);
+            if !has_workshop_setting {
+                continue;
+            }
+            deny_helper_names(agent, &eff_name, input, &mut denied_names, &mut out);
             out.warnings.push(format!(
                 "Blocked helper '{eff_name}': installed Claude version is older than {}.{}.{} and would ignore helper settings.",
                 CLAUDE_HELPER_FIELDS_MIN[0],
@@ -589,7 +636,10 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
         }
 
         if guard_policy.is_some() && input.ctl.is_none() {
-            deny_agent_name(&eff_name, input, &mut denied_names, &mut out);
+            if !has_workshop_setting {
+                continue;
+            }
+            deny_helper_names(agent, &eff_name, input, &mut denied_names, &mut out);
             out.warnings.push(format!(
                 "Blocked helper '{eff_name}': helper guard hook binary is unavailable."
             ));
@@ -600,6 +650,7 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
             name: eff_name.clone(),
             definition: def.clone(),
             guard_policy: guard_policy.clone(),
+            context_start,
         });
         if agent.source == "plugin"
             && agent.modified
@@ -614,6 +665,7 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
                 name: agent.name.clone(),
                 definition: def,
                 guard_policy: bare_policy,
+                context_start,
             });
         }
     }
@@ -926,12 +978,25 @@ pub fn pack_inline_agents(
     max_bytes: usize,
     encoded_len: impl Fn(&str) -> usize,
 ) -> (Map<String, Value>, Vec<String>) {
+    let entries: Vec<(String, Value, Option<usize>)> = helpers
+        .iter()
+        .map(|(name, val)| (name.clone(), val.clone(), None))
+        .collect();
+    pack_inline_agents_with_context(base, &entries, max_bytes, encoded_len)
+}
+
+pub(crate) fn pack_inline_agents_with_context(
+    base: &Map<String, Value>,
+    helpers: &[(String, Value, Option<usize>)],
+    max_bytes: usize,
+    encoded_len: impl Fn(&str) -> usize,
+) -> (Map<String, Value>, Vec<String>) {
     let mut map = base.clone();
-    let mut indexed: Vec<(usize, bool, &str, &Value, usize)> = helpers
+    let mut indexed: Vec<(usize, bool, &str, &Value, Option<usize>, usize)> = helpers
         .iter()
         .enumerate()
-        .map(|(idx, (name, val))| {
-            let base_approx = prompt_without_context_size(name, val);
+        .map(|(idx, (name, val, ctx_start))| {
+            let base_approx = prompt_without_context_size(name, val, *ctx_start);
             let is_deny_stub = val
                 .as_object()
                 .and_then(|o| o.get("tools"))
@@ -942,18 +1007,25 @@ pub fn pack_inline_agents(
                     .and_then(|o| o.get("description"))
                     .and_then(Value::as_str)
                     == Some("Blocked by Hyprlayer.");
-            (idx, !is_deny_stub, name.as_str(), val, base_approx)
+            (
+                idx,
+                !is_deny_stub,
+                name.as_str(),
+                val,
+                *ctx_start,
+                base_approx,
+            )
         })
         .collect();
-    indexed.sort_by_key(|&(_, not_deny, name, _, approx)| (not_deny, approx, name));
+    indexed.sort_by_key(|&(_, not_deny, name, _, _, approx)| (not_deny, approx, name));
 
     let mut overflowed = Vec::new();
-    let mut deferred_context: Vec<(&str, &Value)> = Vec::new();
+    let mut deferred_context: Vec<(&str, &Value, usize)> = Vec::new();
 
-    for (_, _, name, val, _) in &indexed {
-        if has_appended_context(val) {
-            if insert_base_without_context(&mut map, name, val, max_bytes, &encoded_len) {
-                deferred_context.push((name, val));
+    for (_, _, name, val, ctx_start, _) in &indexed {
+        if let Some(pos) = valid_context_start(val, *ctx_start) {
+            if insert_base_without_context(&mut map, name, val, pos, max_bytes, &encoded_len) {
+                deferred_context.push((name, val, pos));
             } else {
                 map.remove(*name);
                 overflowed.push((*name).to_string());
@@ -969,7 +1041,7 @@ pub fn pack_inline_agents(
     }
 
     let total_deferred = deferred_context.len();
-    for (pos, (name, val)) in deferred_context.into_iter().enumerate() {
+    for (pos, (name, val, ctx_pos)) in deferred_context.into_iter().enumerate() {
         let cur_len = encoded_len(&Value::Object(map.clone()).to_string());
         let remaining = max_bytes.saturating_sub(cur_len);
         let slots_left = (total_deferred - pos).max(1);
@@ -981,38 +1053,39 @@ pub fn pack_inline_agents(
         if full_len <= entry_budget {
             continue;
         }
-        let _ = shrink_context_to_fit(&mut map, name, val, entry_budget, &encoded_len);
+        let _ = shrink_context_to_fit(&mut map, name, val, ctx_pos, entry_budget, &encoded_len);
     }
 
     (map, overflowed)
 }
 
-fn has_appended_context(val: &Value) -> bool {
-    val.as_object()
+fn valid_context_start(val: &Value, ctx_start: Option<usize>) -> Option<usize> {
+    let start = ctx_start?;
+    let prompt = val
+        .as_object()
         .and_then(|o| o.get("prompt"))
-        .and_then(Value::as_str)
-        .is_some_and(|p| p.contains(CONTEXT_DELIMITER))
+        .and_then(Value::as_str)?;
+    (start < prompt.len() && prompt.is_char_boundary(start)).then_some(start)
 }
 
-fn prompt_without_context_size(name: &str, val: &Value) -> usize {
+fn prompt_without_context_size(name: &str, val: &Value, ctx_start: Option<usize>) -> usize {
     let raw = name.len() + val.to_string().len() + 4;
-    let Some(prompt) = val
+    let Some(ctx_pos) = valid_context_start(val, ctx_start) else {
+        return raw;
+    };
+    let prompt_len = val
         .as_object()
         .and_then(|o| o.get("prompt"))
         .and_then(Value::as_str)
-    else {
-        return raw;
-    };
-    let Some(ctx_pos) = prompt.find(CONTEXT_DELIMITER) else {
-        return raw;
-    };
-    raw.saturating_sub(prompt.len().saturating_sub(ctx_pos))
+        .map_or(0, str::len);
+    raw.saturating_sub(prompt_len.saturating_sub(ctx_pos))
 }
 
 fn insert_base_without_context(
     map: &mut Map<String, Value>,
     name: &str,
     val: &Value,
+    ctx_pos: usize,
     max_bytes: usize,
     encoded_len: &impl Fn(&str) -> usize,
 ) -> bool {
@@ -1020,9 +1093,6 @@ fn insert_base_without_context(
         return false;
     };
     let Some(prompt) = obj.get("prompt").and_then(Value::as_str) else {
-        return false;
-    };
-    let Some(ctx_pos) = prompt.find(CONTEXT_DELIMITER) else {
         return false;
     };
     let base_prompt = &prompt[..ctx_pos];
@@ -1046,6 +1116,7 @@ fn shrink_context_to_fit(
     map: &mut Map<String, Value>,
     name: &str,
     val: &Value,
+    ctx_pos: usize,
     max_bytes: usize,
     encoded_len: &impl Fn(&str) -> usize,
 ) -> bool {
@@ -1053,9 +1124,6 @@ fn shrink_context_to_fit(
         return false;
     };
     let Some(prompt) = obj.get("prompt").and_then(Value::as_str) else {
-        return false;
-    };
-    let Some(ctx_pos) = prompt.find(CONTEXT_DELIMITER) else {
         return false;
     };
     let base_prompt = &prompt[..ctx_pos];

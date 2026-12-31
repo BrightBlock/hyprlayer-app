@@ -1078,8 +1078,9 @@ impl TerminalService<'_> {
         can_carry_inline_json: bool,
     ) -> (Vec<String>, bool) {
         use crate::agent_helpers::{
-            HelperResolveInput, attach_guard_hook, helper_guard_hook_entry, inline_agents_limit,
-            needed_git_vars, pack_inline_agents, resolve_claude_helpers,
+            HelperResolveInput, attach_guard_hook, deny_rules_for_dropped, helper_guard_hook_entry,
+            inline_agents_limit, needed_git_vars, pack_inline_agents_with_context,
+            resolve_claude_helpers,
         };
 
         let settings = self.runtime.settings.get().await;
@@ -1214,28 +1215,51 @@ impl TerminalService<'_> {
         }
         disallowed.extend(resolved.disallowed_tools);
 
-        let user_agents_present = has_agents_arg(argv);
-        let mut user_agents = if user_agents_present
-            && (!resolved.entries.is_empty() || !blocked_helper_names.is_empty())
-        {
-            take_user_agents_arg(argv).unwrap_or_default()
+        let log_ctx = format!("terminal {terminal_id}");
+        let mut args = Vec::new();
+        let mut emitted_agents = false;
+        let user_agents_arg = if has_agents_arg(argv) {
+            let need_merge = !resolved.entries.is_empty() || !blocked_helper_names.is_empty();
+            take_user_agents_arg(argv, Path::new(&ws.worktree_path), need_merge)
         } else {
-            serde_json::Map::new()
+            UserAgentsArg::Absent
+        };
+        let mut user_agents = match user_agents_arg {
+            UserAgentsArg::Absent => serde_json::Map::new(),
+            UserAgentsArg::Parsed(map) => map,
+            UserAgentsArg::Unreadable => {
+                let dropped: Vec<String> = resolved.entries.into_iter().map(|h| h.name).collect();
+                if !dropped.is_empty() {
+                    tracing::warn!(
+                        "{log_ctx}: denied {} helper(s) because the user's --agents argument could not be read: {}",
+                        dropped.len(),
+                        dropped.join(", ")
+                    );
+                    disallowed.extend(deny_rules_for_dropped(&dropped, &log_ctx));
+                }
+                if !allowed.is_empty() {
+                    args.push("--allowedTools".to_string());
+                    args.push(allowed.join(","));
+                }
+                if !disallowed.is_empty() {
+                    args.push("--disallowedTools".to_string());
+                    args.push(disallowed.join(","));
+                }
+                return (args, false);
+            }
         };
         user_agents.retain(|name, _| !blocked_helper_names.contains(name));
 
-        let mut args = Vec::new();
-        let mut emitted_agents = false;
         if !resolved.entries.is_empty() || !user_agents.is_empty() {
             if !can_carry_inline_json {
                 let dropped: Vec<String> = resolved.entries.into_iter().map(|h| h.name).collect();
                 if !dropped.is_empty() {
                     tracing::warn!(
-                        "terminal {terminal_id}: denied {} helper(s) because the Windows command launcher cannot carry inline --agents JSON safely: {}",
+                        "{log_ctx}: denied {} helper(s) because the Windows command launcher cannot carry inline --agents JSON safely: {}",
                         dropped.len(),
                         dropped.join(", ")
                     );
-                    disallowed.extend(crate::agents::agent_deny_rules(&dropped));
+                    disallowed.extend(deny_rules_for_dropped(&dropped, &log_ctx));
                 }
                 if !user_agents.is_empty() {
                     args.push("--agents".to_string());
@@ -1248,11 +1272,16 @@ impl TerminalService<'_> {
                     if !is_deny_stub && user_agents.contains_key(&helper.name) {
                         continue;
                     }
+                    let ctx_start = helper.context_start();
                     let mut def = helper.definition;
-                    if let Some(policy) = helper.guard_policy {
+                    if let Some(mut policy) = helper.guard_policy {
+                        if let Some(safe) = policy.safe_delegates.as_mut() {
+                            safe.retain(|name| !user_agents.contains_key(name));
+                        }
                         let Some(ctl_path) = ctl.as_deref() else {
-                            disallowed.extend(crate::agents::agent_deny_rules(
+                            disallowed.extend(deny_rules_for_dropped(
                                 std::slice::from_ref(&helper.name),
+                                &log_ctx,
                             ));
                             continue;
                         };
@@ -1269,34 +1298,39 @@ impl TerminalService<'_> {
                             }
                             Err(e) => {
                                 tracing::warn!(
-                                    "terminal {terminal_id}: denied helper '{}' because its guard policy could not be written: {e}",
+                                    "{log_ctx}: denied helper '{}' because its guard policy could not be written: {e}",
                                     helper.name
                                 );
-                                disallowed.extend(crate::agents::agent_deny_rules(
+                                disallowed.extend(deny_rules_for_dropped(
                                     std::slice::from_ref(&helper.name),
+                                    &log_ctx,
                                 ));
                                 continue;
                             }
                         }
                     }
-                    prepared.push((helper.name, serde_json::Value::Object(def)));
+                    prepared.push((helper.name, serde_json::Value::Object(def), ctx_start));
                 }
 
-                let (packed, overflowed) =
-                    pack_inline_agents(&user_agents, &prepared, inline_agents_limit(), |json| {
+                let (packed, overflowed) = pack_inline_agents_with_context(
+                    &user_agents,
+                    &prepared,
+                    inline_agents_limit(),
+                    |json| {
                         if cfg!(windows) {
                             json.len()
                         } else {
                             sh_quote(json).len()
                         }
-                    });
+                    },
+                );
                 if !overflowed.is_empty() {
                     tracing::warn!(
-                        "terminal {terminal_id}: denied {} helper(s) that exceeded inline --agents limit: {}",
+                        "{log_ctx}: denied {} helper(s) that exceeded inline --agents limit: {}",
                         overflowed.len(),
                         overflowed.join(", ")
                     );
-                    disallowed.extend(crate::agents::agent_deny_rules(&overflowed));
+                    disallowed.extend(deny_rules_for_dropped(&overflowed, &log_ctx));
                 }
                 if !packed.is_empty() {
                     args.push("--agents".to_string());
@@ -1868,6 +1902,12 @@ pub(crate) fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+enum UserAgentsArg {
+    Absent,
+    Parsed(serde_json::Map<String, serde_json::Value>),
+    Unreadable,
+}
+
 fn has_agents_arg(argv: &[String]) -> bool {
     argv.iter()
         .any(|a| a == "--agents" || a.starts_with("--agents="))
@@ -1875,37 +1915,64 @@ fn has_agents_arg(argv: &[String]) -> bool {
 
 fn take_user_agents_arg(
     argv: &mut Vec<String>,
-) -> Option<serde_json::Map<String, serde_json::Value>> {
+    cwd: &Path,
+    strip_if_parsed: bool,
+) -> UserAgentsArg {
     let mut last_raw: Option<String> = None;
+    let mut dangling = false;
     let mut kept = Vec::with_capacity(argv.len());
     let mut i = 0;
     while i < argv.len() {
-        if argv[i] == "--agents" && i + 1 < argv.len() {
-            last_raw = Some(argv[i + 1].clone());
-            i += 2;
+        if argv[i] == "--agents" {
+            if i + 1 < argv.len() {
+                last_raw = Some(argv[i + 1].clone());
+                dangling = false;
+                i += 2;
+            } else {
+                dangling = true;
+                i += 1;
+            }
         } else if let Some(val) = argv[i].strip_prefix("--agents=") {
             last_raw = Some(val.to_string());
+            dangling = false;
             i += 1;
         } else {
             kept.push(argv[i].clone());
             i += 1;
         }
     }
-    let raw = last_raw?;
+    if dangling {
+        return UserAgentsArg::Unreadable;
+    }
+    let Some(raw) = last_raw else {
+        return UserAgentsArg::Absent;
+    };
     let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return UserAgentsArg::Unreadable;
+    }
     let parsed = if trimmed.starts_with('{') {
         serde_json::from_str::<serde_json::Value>(trimmed).ok()
     } else {
         let p = Path::new(trimmed);
-        std::fs::metadata(p)
+        let resolved = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            cwd.join(p)
+        };
+        std::fs::metadata(&resolved)
             .ok()
             .filter(|m| m.is_file())
-            .and_then(|_| std::fs::read_to_string(p).ok())
+            .and_then(|_| std::fs::read_to_string(&resolved).ok())
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
     };
-    let obj = parsed.and_then(|v| v.as_object().cloned())?;
-    *argv = kept;
-    Some(obj)
+    let Some(obj) = parsed.and_then(|v| v.as_object().cloned()) else {
+        return UserAgentsArg::Unreadable;
+    };
+    if strip_if_parsed {
+        *argv = kept;
+    }
+    UserAgentsArg::Parsed(obj)
 }
 
 // WHY: Windows PowerShell 5.1 strips double quotes on native commands and cmd.exe mangles `%`/`^`/`&`,
