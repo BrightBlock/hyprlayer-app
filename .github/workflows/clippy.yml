@@ -63,11 +63,12 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/clippy
 
-  # Apart from the others because GitHub is sometimes short of Mac runners, and Clippy must not wait for one.
+  # Not on PRs: GitHub is often short of Mac runners and fails a job that waits 15 minutes for one.
+  # The merge queue's check runs clippy on a Mac before a PR lands.
   macos:
     name: Clippy (macOS)
     needs: plan
-    if: needs.plan.outputs.run == 'true'
+    if: github.event_name != 'pull_request'
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -77,8 +78,9 @@ jobs:
       - uses: ./.github/actions/clippy
 
   # The required check. A PR covered by a higher one must not report it here: the higher PR's run does.
+  # Nor may a cancelled run, since the run that replaced it reports on the same commit.
   report:
-    name: ${{ needs.plan.outputs.covered == 'true' && 'Clippy runs on the top PR' || 'Clippy' }}
+    name: ${{ contains(needs.*.result, 'cancelled') && 'Clippy was replaced by a newer run' || needs.plan.outputs.covered == 'true' && 'Clippy runs on the top PR' || 'Clippy' }}
     needs: [plan, clippy]
     if: always()
     runs-on: ubuntu-24.04
@@ -102,7 +104,7 @@ jobs:
         run: |
           case "$PLAN $CLIPPY $RUN" in
             "success success true" | "success skipped false") result=success ;;
-            *cancelled*) echo "Cancelled, so nothing is reported."; exit 1 ;;
+            *cancelled*) echo "Cancelled, so nothing is reported."; exit 0 ;;
             *) result=failure ;;
           esac
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$COVERED" != true ]; then
