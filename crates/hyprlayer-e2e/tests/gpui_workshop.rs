@@ -1007,9 +1007,10 @@ fn verify_truthful_agent_editor(
     let ro_path = user_agents_dir.join("pr1-readonly.md");
     let ro_bytes = b"---\nname: pr1-readonly\ndescription: Read-only agent.\n---\nPrompt.\n";
     std::fs::write(&ro_path, ro_bytes).expect("write pr1-readonly.md");
-    let mut ro_perms = std::fs::metadata(&ro_path)
+    let original_perms = std::fs::metadata(&ro_path)
         .expect("readonly metadata")
         .permissions();
+    let mut ro_perms = original_perms.clone();
     ro_perms.set_readonly(true);
     std::fs::set_permissions(&ro_path, ro_perms).expect("set readonly");
 
@@ -1989,11 +1990,7 @@ fn verify_truthful_agent_editor(
         }),
     );
 
-    let mut rw_perms = std::fs::metadata(&ro_path)
-        .expect("readonly metadata")
-        .permissions();
-    rw_perms.set_readonly(false);
-    let _ = std::fs::set_permissions(&ro_path, rw_perms);
+    let _ = std::fs::set_permissions(&ro_path, original_perms);
     for p in [
         &rich_path,
         &custom_model_path,
