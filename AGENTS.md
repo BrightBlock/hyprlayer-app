@@ -11,7 +11,7 @@
 | `cargo build -p hyprlayer-desktop -p hyprlayer-server` | Build the GPUI desktop (`hyprlayer-native`) and server binaries |
 
 CI runs the compile gate on every PR: `Lint` runs `fmt`, `cargo xtask lint` and the attribution and secret checks, and `Clippy` runs
-on Linux, macOS and Windows. Before pushing, run only `cargo fmt --all` and `cargo xtask lint`, which take seconds; the
+on Linux and Windows. The merge queue's check covers macOS, and CI runs it once a day on `main`. Before pushing, run only `cargo fmt --all` and `cargo xtask lint`, which take seconds; the
 repo is public and CI can't see the names in `hosts.env`, so only the local lint catches those. Leave clippy to CI and
 fix what it reports. Clippy runs once per stack, on its top PR, and reports on the PRs below: push a stack's branches
 together, and keep each one merged into those above it. CI runs no E2E scenarios, and releases are built locally.
