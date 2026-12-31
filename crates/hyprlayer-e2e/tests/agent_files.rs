@@ -390,7 +390,7 @@ async fn agent_files() {
         ),
         (
             "af-loose-block.md",
-            "---\nname: af-loose-block\nnote: a: b\ndescription: |\n  Line one.\n  Line two.\n---\nOld prompt.\n"
+            "---\nname: af-loose-block\nnote: a: b\ndescription: >\n  Line one.\n  Continued.\n\n  Line two.\n\n\n  Line three.\n---\nOld prompt.\n"
                 .into(),
         ),
     ];
@@ -527,7 +527,7 @@ async fn agent_files() {
         prompt_only_results
             .iter()
             .all(|(_, head_eq, tail_ok)| *head_eq && *tail_ok)
-            && loose_block_desc == Some(("Line one.\nLine two.".into(), true))
+            && loose_block_desc == Some(("Line one. Continued.\nLine two.\n\nLine three.".into(), true))
             && anchored_refused
             && anchored_untouched
             && indented_ok

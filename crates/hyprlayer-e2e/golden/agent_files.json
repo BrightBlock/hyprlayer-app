@@ -254,7 +254,7 @@
             "anchoredUntouched": true,
             "indentedOk": true,
             "looseBlockDesc": [
-              "Line one.\nLine two.",
+              "Line one. Continued.\nLine two.\n\nLine three.",
               true
             ],
             "noNameFilledOnly": true,

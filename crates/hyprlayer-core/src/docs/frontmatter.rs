@@ -116,6 +116,14 @@ enum BlockStyle {
     Folded,
 }
 
+struct ActiveBlock {
+    entry: usize,
+    style: BlockStyle,
+    indent: Option<usize>,
+    lines: Vec<String>,
+    pending_blanks: usize,
+}
+
 fn parse_block_scalar_header(rest: &str) -> Option<(BlockStyle, Option<usize>)> {
     let mut chars = rest.chars();
     let style = match chars.next()? {
@@ -146,15 +154,15 @@ fn finish_block_scalar(style: BlockStyle, lines: &[String]) -> String {
         BlockStyle::Folded => {
             let mut out = String::new();
             let mut prev_blank = false;
-            for (i, line) in lines.iter().enumerate() {
+            for line in lines {
                 if line.is_empty() {
                     if !out.is_empty() {
                         out.push('\n');
                     }
                     prev_blank = true;
                 } else {
-                    if i > 0 && !out.is_empty() {
-                        out.push(if prev_blank { '\n' } else { ' ' });
+                    if !prev_blank && !out.is_empty() {
+                        out.push(' ');
                     }
                     out.push_str(line);
                     prev_blank = false;
@@ -169,26 +177,24 @@ fn loose_recover_entries(block: &str, warnings: &mut Vec<String>) -> serde_yaml:
     let base_indent = block_base_indent(block);
     let mut entries: Vec<(String, serde_yaml::Value)> = Vec::new();
     let mut current: Option<usize> = None;
-    let mut active_block: Option<(usize, BlockStyle, Option<usize>, Vec<String>, usize)> = None;
+    let mut active_block: Option<ActiveBlock> = None;
 
-    let flush_block =
-        |entries: &mut Vec<(String, serde_yaml::Value)>,
-         active: &mut Option<(usize, BlockStyle, Option<usize>, Vec<String>, usize)>| {
-            if let Some((idx, style, _, lines, _)) = active.take() {
-                entries[idx].1 = serde_yaml::Value::String(finish_block_scalar(style, &lines));
-            }
-        };
+    let flush_block = |entries: &mut [(String, serde_yaml::Value)],
+                       active: &mut Option<ActiveBlock>| {
+        if let Some(block) = active.take() {
+            entries[block.entry].1 =
+                serde_yaml::Value::String(finish_block_scalar(block.style, &block.lines));
+        }
+    };
 
     for raw in block.lines() {
         let full = raw.trim_end_matches('\r');
         let line = full.strip_prefix(base_indent).unwrap_or(full);
         let trimmed = line.trim();
 
-        if let Some((_, _, ref mut block_indent, ref mut lines, ref mut pending_blanks)) =
-            active_block
-        {
+        if let Some(block) = active_block.as_mut() {
             if trimmed.is_empty() {
-                *pending_blanks += 1;
+                block.pending_blanks += 1;
                 continue;
             }
             let leading = line
@@ -196,13 +202,13 @@ fn loose_recover_entries(block: &str, warnings: &mut Vec<String>) -> serde_yaml:
                 .take_while(|b| *b == b' ' || *b == b'\t')
                 .count();
             if leading > 0 {
-                let strip = *block_indent.get_or_insert(leading);
-                for _ in 0..*pending_blanks {
-                    lines.push(String::new());
+                let strip = *block.indent.get_or_insert(leading);
+                for _ in 0..block.pending_blanks {
+                    block.lines.push(String::new());
                 }
-                *pending_blanks = 0;
+                block.pending_blanks = 0;
                 let cut = strip.min(leading);
-                lines.push(line[cut..].to_string());
+                block.lines.push(line[cut..].to_string());
                 continue;
             }
             flush_block(&mut entries, &mut active_block);
@@ -256,7 +262,13 @@ fn loose_recover_entries(block: &str, warnings: &mut Vec<String>) -> serde_yaml:
                 };
                 current = Some(idx);
                 if let Some((style, indent)) = block_header {
-                    active_block = Some((idx, style, indent, Vec::new(), 0));
+                    active_block = Some(ActiveBlock {
+                        entry: idx,
+                        style,
+                        indent,
+                        lines: Vec::new(),
+                        pending_blanks: 0,
+                    });
                 }
             }
             _ => {

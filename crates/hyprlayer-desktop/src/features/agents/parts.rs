@@ -291,11 +291,9 @@ impl FolderCombo {
                 cx.emit(ComboEvent::Change(value));
                 cx.notify();
             }
-            InputEvent::Focus => {
-                if !this.disabled {
-                    this.open = true;
-                    cx.notify();
-                }
+            InputEvent::Focus if !this.disabled => {
+                this.open = true;
+                cx.notify();
             }
             _ => {}
         });
