@@ -5,7 +5,7 @@ import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
-import "Store.js" as Store
+import "." as Local
 
 Panel {
   id: root
@@ -15,7 +15,7 @@ Panel {
   readonly property string binary: String(setting("binary", "hyprlayer-desktop") || "hyprlayer-desktop")
   readonly property string appCommand: String(setting("appCommand", "hyprlayer-desktop") || "hyprlayer-desktop")
 
-  property var feed: null
+  readonly property var feed: Local.FeedService
   property int panelId: 0
 
   visible: !!(feed && feed.binaryAvailable)
@@ -172,20 +172,17 @@ Panel {
   }
 
   Component.onCompleted: {
-    var handle = Store.acquire(Qt.resolvedUrl("FeedService.qml"), root.binary)
-    panelId = handle.id
-    feed = handle.service
-    if (feed && opened) {
-      feed.setPanelOpen(panelId, true)
+    panelId = Local.FeedService.attach(root.binary)
+    if (opened) {
+      Local.FeedService.setPanelOpen(panelId, true)
     }
   }
 
   Component.onDestruction: {
     if (panelId > 0) {
-      Store.release(panelId)
+      Local.FeedService.detach(panelId)
       panelId = 0
     }
-    feed = null
   }
 
   // ---- snapshot projection ------------------------------------------------

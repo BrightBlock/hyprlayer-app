@@ -1,3 +1,5 @@
+pragma Singleton
+
 import QtQuick
 import Quickshell
 import Quickshell.Io
@@ -20,10 +22,34 @@ Item {
 
   property int openPanels: 0
   property var openPanelMap: ({})
+  property int attachedPanels: 0
+  property int nextPanelId: 1
   property bool destroying: false
   property int restartAttempt: 0
 
   readonly property var backoffMs: [1000, 2000, 4000, 8000, 15000, 30000]
+
+  function attach(binaryPath) {
+    var id = nextPanelId++
+    attachedPanels += 1
+    if (binaryPath && binary !== binaryPath) {
+      binary = binaryPath
+    } else if (!binaryChecked && !probeProc.running) {
+      probeBinary()
+    } else if (binaryAvailable && !watchProc.running) {
+      startWatcher()
+    }
+    return id
+  }
+
+  function detach(panelId) {
+    setPanelOpen(panelId, false)
+    attachedPanels = Math.max(0, attachedPanels - 1)
+    if (attachedPanels === 0) {
+      stopWatcher()
+      missingRetryTimer.stop()
+    }
+  }
 
   function setPanelOpen(panelId, isOpen) {
     var key = String(panelId)
@@ -50,7 +76,7 @@ Item {
   }
 
   function probeBinary() {
-    if (destroying) return
+    if (destroying || attachedPanels === 0) return
     if (!binary || !binary.trim().length) {
       binaryAvailable = false
       binaryChecked = true
@@ -62,7 +88,7 @@ Item {
   }
 
   function startWatcher() {
-    if (destroying || !binaryAvailable || watchProc.running) return
+    if (destroying || attachedPanels === 0 || !binaryAvailable || watchProc.running) return
     restartTimer.stop()
     watchProc.running = true
   }
@@ -155,7 +181,9 @@ Item {
     link = "loading"
     downReason = ""
     restartAttempt = 0
-    probeBinary()
+    if (attachedPanels > 0) {
+      probeBinary()
+    }
   }
 
   Process {
@@ -240,7 +268,9 @@ Item {
     onTriggered: root.nowMs = Date.now()
   }
 
-  Component.onCompleted: probeBinary()
+  Component.onCompleted: {
+    if (attachedPanels > 0) probeBinary()
+  }
 
   Component.onDestruction: {
     destroying = true
