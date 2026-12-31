@@ -890,7 +890,7 @@ pub fn pack_inline_agents(
         .iter()
         .enumerate()
         .map(|(idx, (name, val))| {
-            let approx = name.len() + val.to_string().len() + 4;
+            let base_approx = prompt_without_context_size(name, val);
             let is_deny_stub = val
                 .as_object()
                 .and_then(|o| o.get("tools"))
@@ -901,24 +901,104 @@ pub fn pack_inline_agents(
                     .and_then(|o| o.get("description"))
                     .and_then(Value::as_str)
                     == Some("Blocked by Hyprlayer.");
-            (idx, !is_deny_stub, name.as_str(), val, approx)
+            (idx, !is_deny_stub, name.as_str(), val, base_approx)
         })
         .collect();
     indexed.sort_by_key(|&(_, not_deny, name, _, approx)| (not_deny, approx, name));
 
     let mut overflowed = Vec::new();
-    for (_, _, name, val, _) in indexed {
-        map.insert(name.to_string(), val.clone());
-        let json_text = Value::Object(map.clone()).to_string();
-        if encoded_len(&json_text) <= max_bytes {
+    let mut deferred_context: Vec<(&str, &Value)> = Vec::new();
+
+    for (_, _, name, val, _) in &indexed {
+        if has_appended_context(val) {
+            if insert_base_without_context(&mut map, name, val, max_bytes, &encoded_len) {
+                deferred_context.push((name, val));
+            } else {
+                map.remove(*name);
+                overflowed.push((*name).to_string());
+            }
             continue;
         }
-        if !shrink_context_to_fit(&mut map, name, val, max_bytes, &encoded_len) {
-            map.remove(name);
-            overflowed.push(name.to_string());
+        map.insert((*name).to_string(), (*val).clone());
+        let json_text = Value::Object(map.clone()).to_string();
+        if encoded_len(&json_text) > max_bytes {
+            map.remove(*name);
+            overflowed.push((*name).to_string());
         }
     }
+
+    let total_deferred = deferred_context.len();
+    for (pos, (name, val)) in deferred_context.into_iter().enumerate() {
+        let cur_len = encoded_len(&Value::Object(map.clone()).to_string());
+        let remaining = max_bytes.saturating_sub(cur_len);
+        let slots_left = (total_deferred - pos).max(1);
+        let entry_budget = cur_len
+            .saturating_add(remaining / slots_left)
+            .min(max_bytes);
+        map.insert(name.to_string(), val.clone());
+        let full_len = encoded_len(&Value::Object(map.clone()).to_string());
+        if full_len <= entry_budget {
+            continue;
+        }
+        let _ = shrink_context_to_fit(&mut map, name, val, entry_budget, &encoded_len);
+    }
+
     (map, overflowed)
+}
+
+fn has_appended_context(val: &Value) -> bool {
+    val.as_object()
+        .and_then(|o| o.get("prompt"))
+        .and_then(Value::as_str)
+        .is_some_and(|p| p.contains(CONTEXT_DELIMITER))
+}
+
+fn prompt_without_context_size(name: &str, val: &Value) -> usize {
+    let raw = name.len() + val.to_string().len() + 4;
+    let Some(prompt) = val
+        .as_object()
+        .and_then(|o| o.get("prompt"))
+        .and_then(Value::as_str)
+    else {
+        return raw;
+    };
+    let Some(ctx_pos) = prompt.find(CONTEXT_DELIMITER) else {
+        return raw;
+    };
+    raw.saturating_sub(prompt.len().saturating_sub(ctx_pos))
+}
+
+fn insert_base_without_context(
+    map: &mut Map<String, Value>,
+    name: &str,
+    val: &Value,
+    max_bytes: usize,
+    encoded_len: &impl Fn(&str) -> usize,
+) -> bool {
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    let Some(prompt) = obj.get("prompt").and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(ctx_pos) = prompt.find(CONTEXT_DELIMITER) else {
+        return false;
+    };
+    let base_prompt = &prompt[..ctx_pos];
+    let marker = "\n... (truncated)";
+    let mut with_marker = obj.clone();
+    with_marker.insert(
+        "prompt".into(),
+        Value::String(format!("{base_prompt}{marker}")),
+    );
+    map.insert(name.to_string(), Value::Object(with_marker));
+    if encoded_len(&Value::Object(map.clone()).to_string()) <= max_bytes {
+        return true;
+    }
+    let mut plain = obj.clone();
+    plain.insert("prompt".into(), Value::String(base_prompt.to_string()));
+    map.insert(name.to_string(), Value::Object(plain));
+    encoded_len(&Value::Object(map.clone()).to_string()) <= max_bytes
 }
 
 fn shrink_context_to_fit(
