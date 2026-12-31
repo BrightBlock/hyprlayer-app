@@ -105,4 +105,5 @@ pub use runtime::settings_service::SettingsService;
 pub use runtime::setup::SetupService;
 pub use runtime::skills::SkillService;
 pub use runtime::terminals::TerminalService;
+pub use runtime::watch::WatchService;
 pub use runtime::workstreams::WorkstreamService;

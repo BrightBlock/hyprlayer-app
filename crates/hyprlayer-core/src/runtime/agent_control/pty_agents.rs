@@ -106,6 +106,7 @@ struct Entry {
     turn_id: Option<String>,
     /// Bumps each time it starts asking, so a queued ask notice can tell its ask was answered.
     ask: u64,
+    last_turn_at: Option<f64>,
     /// The last reply whole; `agent.last_reply` holds it cut to `LAST_REPLY_BYTES`.
     reply: Option<String>,
     /// The tools whose asks are open, so only one of their own `PostToolUse`s ends an ask.
@@ -523,6 +524,7 @@ impl PtyAgents {
         });
         {
             let mut entries = lock(&self.entries);
+            let last_turn_at = agent.turn_started_at;
             let entry = entries.entry(terminal_id.clone()).or_insert(Entry {
                 agent,
                 session,
@@ -530,6 +532,7 @@ impl PtyAgents {
                 turn: 0,
                 turn_id: None,
                 ask: 0,
+                last_turn_at,
                 reply: None,
                 asks: Vec::new(),
                 approvals_reviewer: None,
@@ -621,6 +624,18 @@ impl PtyAgents {
                     agent.last_reply_stale = true;
                 }
                 agent
+            })
+            .collect()
+    }
+
+    pub(crate) fn watch_entries(&self) -> Vec<crate::watch::WatchPtyInput> {
+        lock(&self.entries)
+            .values()
+            .filter(|e| e.agent.hooked)
+            .map(|e| crate::watch::WatchPtyInput {
+                agent: e.agent.clone(),
+                ask_seq: e.ask,
+                last_turn_at: e.last_turn_at,
             })
             .collect()
     }
@@ -1745,7 +1760,16 @@ impl PtyAgents {
     }
 
     fn emit(&self, entry: &mut Entry) {
-        if !mid_turn(entry.agent.state) {
+        if mid_turn(entry.agent.state) {
+            entry.last_turn_at = entry
+                .agent
+                .turn_started_at
+                .or(entry.last_turn_at)
+                .or_else(|| Some(now_ms()));
+        } else {
+            if entry.agent.turn_started_at.is_some() {
+                entry.last_turn_at = Some(now_ms());
+            }
             entry.agent.turn_started_at = None;
         }
         permission_holds::settle(
