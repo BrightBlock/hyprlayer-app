@@ -1,0 +1,40 @@
+name: "No Claude attribution"
+
+# GitHub counts a co-author on main as a contributor. The pull_request run is the merge gate;
+# the push run catches a trailer typed into the merge box, which no check sees beforehand.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  no-claude-attribution:
+    name: NoClaudeAttribution
+    runs-on: ubuntu-latest
+    steps:
+      - name: "Look for Claude attribution"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [ -n "$PR" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.title, .body // ""' > text
+            gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" \
+              --jq '.[] | .commit | .message, "commit-ident: \(.author.email)", "commit-ident: \(.committer.email)"' >> text
+          else
+            jq -r '.commits[] | .message, "commit-ident: \(.author.email)", "commit-ident: \(.committer.email)"' \
+              "$GITHUB_EVENT_PATH" > text
+          fi
+          if grep -iE \
+            -e '^[[:space:]]*co-authored-by:.*(claude|anthropic)' \
+            -e 'generated (with|by) \[?claude' \
+            -e '^[[:space:]]*claude-session:' \
+            -e '^commit-ident: .*@anthropic\.com$' text; then
+            echo "::error::Remove the Claude attribution above from the PR title, description or commits."
+            exit 1
+          fi

@@ -212,8 +212,9 @@ A stack whose triggered klaw check passed at its tip, with the implementer's che
 validator: the passing run is the validation. A small PR with no klaw trigger (a UI fix, a one-liner, a test
 or docs cleanup) may merge once the Lead has read the diff and checked its logic. A larger change no klaw
 check covers, or any PR the owner asks to have validated, needs a validator's `verdict: promote` for its
-head. Once validated, no further approval is needed. `main` needs a PR and the `CLAAssistant` check
-but no approving review, so squash with plain `gh pr merge`, pinned to the validated head:
+head. Once validated, no further approval is needed. `main` needs a PR and the `CLAAssistant`
+and `NoClaudeAttribution` checks but no approving review, so squash with plain `gh pr merge`,
+pinned to the validated head:
 
 ```sh
 n=<PR number> sha=<validated head SHA> below=<validated head of the PR below, or origin/main>
