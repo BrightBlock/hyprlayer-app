@@ -148,6 +148,7 @@
             "clearedMerge": true,
             "idleStop": true,
             "sameMergeNeedId": true,
+            "sameServerId": true,
             "sawNotRunning": true,
             "serverExited": true
           },
@@ -171,6 +172,29 @@
         }
       ],
       "step": "shared ordering, headline, total_projects, and stopped merge queue"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "allReady": true,
+            "badArgsEmpty": true,
+            "damagedUntouched": true,
+            "gotLocalStats": true,
+            "gotRemoteStats": true,
+            "mergeChecksOk": true,
+            "noServerStarted": true,
+            "remoteCleared": true,
+            "remoteDropped": true,
+            "removedSkew": true,
+            "signinTries": 1,
+            "tenHostsOk": true
+          },
+          "guard": "multi-server merge covers states, dedup, clock skew, stats, live edits, and 10-host rollup",
+          "ok": true
+        }
+      ],
+      "step": "multi-server merge over ssh handles states, dedup, clock skew, stats, and hosts.json"
     },
     {
       "guards": [

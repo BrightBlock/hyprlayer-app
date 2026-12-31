@@ -73,7 +73,8 @@ pub use terminal::{
 };
 pub use watch::{
     WATCH_FORMAT, WatchDown, WatchHeadline, WatchLine, WatchNeed, WatchNeedKind, WatchProject,
-    WatchQueue, WatchQueueFront, WatchQueueState, WatchRun, WatchSnapshot,
+    WatchQueue, WatchQueueFront, WatchQueueState, WatchRollup, WatchRun, WatchServer,
+    WatchServerState, WatchSnapshot,
 };
 pub use workstream::{
     ArchiveReport, ChildWorkstream, MergeMethod, Workstream, WorkstreamDoc, WorkstreamStatus,

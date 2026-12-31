@@ -26,6 +26,25 @@ fn main() {
     if let Some(code) = hyprlayer_client::ssh::askpass_helper() {
         std::process::exit(code);
     }
+    if let Some(result) = Launch::parse_watch(std::env::args().skip(1)) {
+        let launch = result.unwrap_or_else(|e| {
+            eprintln!("{e}\n{USAGE}");
+            std::process::exit(2);
+        });
+        let identifier = launch.identifier();
+        let Some(paths) = launch.paths() else {
+            eprintln!("cannot resolve this platform's app dirs for {identifier}");
+            std::process::exit(1);
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap_or_else(|e| {
+                eprintln!("cannot start watch runtime: {e}");
+                std::process::exit(1);
+            });
+        std::process::exit(rt.block_on(hyprlayer_client::watch::run(&paths)));
+    }
     let launch = Launch::parse(std::env::args().skip(1)).unwrap_or_else(|e| {
         eprintln!("{e}\n{USAGE}");
         std::process::exit(2);

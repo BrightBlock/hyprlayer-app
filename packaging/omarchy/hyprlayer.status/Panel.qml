@@ -5,16 +5,22 @@ import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "Store.js" as Store
 
 Panel {
   id: root
   ipcTarget: "hyprlayer.status"
   manageIpc: false
-  implicitWidth: vertical ? barSize : button.implicitWidth
-  implicitHeight: button.implicitHeight
 
-  readonly property string binary: String(setting("binary", "hyprlayer-server") || "hyprlayer-server")
+  readonly property string binary: String(setting("binary", "hyprlayer-desktop") || "hyprlayer-desktop")
   readonly property string appCommand: String(setting("appCommand", "hyprlayer-desktop") || "hyprlayer-desktop")
+
+  property var feed: null
+  property int panelId: 0
+
+  visible: !!(feed && feed.binaryAvailable)
+  implicitWidth: visible ? (vertical ? barSize : button.implicitWidth) : 0
+  implicitHeight: visible ? button.implicitHeight : 0
 
   readonly property bool vertical: bar ? bar.vertical : false
   readonly property int barSize: bar ? bar.barSize : Style.bar.sizeHorizontal
@@ -28,21 +34,17 @@ Panel {
   readonly property color track: Style.selectedFillFor(foreground, Commons.Color.accent)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
-  property string link: "loading"
-  property string downReason: ""
-  property var lastSnapshot: null
-  property var hostStats: null
-  property real clockOffsetMs: 0
-  property real lastSnapshotAtMs: 0
-  property real nowMs: Date.now()
+  readonly property string link: feed ? feed.link : "loading"
+  readonly property var lastSnapshot: feed ? feed.lastSnapshot : null
+  readonly property var statsByServer: feed ? feed.statsByServer : ({})
+  readonly property real clockOffsetMs: feed ? feed.clockOffsetMs : 0
+  readonly property real lastSnapshotAtMs: feed ? feed.lastSnapshotAtMs : 0
+  readonly property real nowMs: feed ? feed.nowMs : Date.now()
 
   property string section: ""
   property bool userCollapsedServer: false
   property int cursor: -1
-  property bool destroying: false
-  property int restartAttempt: 0
 
-  readonly property var backoffMs: [1000, 2000, 4000, 8000, 15000, 30000]
   readonly property var kinds: ({
     question:      { glyph: "󰘥", label: "Question" },
     permission:    { glyph: "󰌾", label: "Needs approval" },
@@ -63,6 +65,20 @@ Panel {
     var s = stage.trim()
     if (!s.length) return ""
     return s.charAt(0).toUpperCase() + s.slice(1)
+  }
+
+  function serverStateLabel(state) {
+    if (state === "offline") return "Offline"
+    if (state === "signIn") return "Sign in"
+    if (state === "updateNeeded") return "Update needed"
+    if (state === "notRunning") return "Not running"
+    if (state === "refused") return "Access refused"
+    if (state === "connecting") return "Connecting"
+    return ""
+  }
+
+  function serverStateActionable(state) {
+    return state === "signIn" || state === "updateNeeded" || state === "notRunning" || state === "refused"
   }
 
   function serverNowMs() {
@@ -101,6 +117,17 @@ Panel {
     return Math.max(a, Math.min(b, v))
   }
 
+  function projectKey(p) {
+    return (p.serverId || "local") + "\u0000" + (p.path || "")
+  }
+
+  function projectTitle(p) {
+    if (p.showServer && p.serverName) {
+      return p.name + " on " + p.serverName
+    }
+    return p.name
+  }
+
   function queueText(q) {
     if (!q) return ""
     var parts = []
@@ -117,152 +144,71 @@ Panel {
     return front.title
   }
 
-  function syncOpenState() {
-    if (!watchProc.running) return
-    watchProc.write(root.opened ? "open\n" : "closed\n")
-  }
-
-  function startWatcher() {
-    if (destroying || watchProc.running) return
-    restartTimer.stop()
-    watchProc.running = true
-  }
-
   function openApp() {
     if (!appCommand) return
     Quickshell.execDetached([appCommand])
     root.close()
   }
 
-  function handleLine(raw) {
-    var text = String(raw || "").trim()
-    if (!text.length) return
-    var msg
-    try {
-      msg = JSON.parse(text)
-    } catch (e) {
-      return
-    }
-    if (!msg || typeof msg !== "object") return
-
-    restartAttempt = 0
-    var receivedAt = Date.now()
-    nowMs = receivedAt
-
-    if (msg.kind === "snapshot") {
-      lastSnapshot = msg
-      lastSnapshotAtMs = receivedAt
-      if (typeof msg.serverNow === "number" && !isNaN(msg.serverNow)) {
-        clockOffsetMs = receivedAt - msg.serverNow
-      }
-      downReason = ""
-      link = "live"
-      if (section && section !== "projects" && section !== "queue" && section !== "server") {
-        var expandable = (msg.projects || []).some(function(p) {
-          var items = (Array.isArray(p.needs) ? p.needs.length : 0) + (Array.isArray(p.running) ? p.running.length : 0)
-          return p.path === section && items > 1
-        })
-        if (!expandable) section = ""
-      }
-      if (cursor >= stops) cursor = stops - 1
-      return
-    }
-
-    if (msg.kind === "stats") {
-      hostStats = msg
-      return
-    }
-
-    if (msg.kind === "down") {
-      var reason = String(msg.reason || "unknown")
-      downReason = reason
-      if (reason === "notRunning") {
-        link = lastSnapshot !== null ? "lost" : "off"
-      } else if (reason === "tooOld") {
-        link = "old"
-      } else if (reason === "refused") {
-        link = "refused"
-      } else {
-        link = "down"
-      }
-    }
-  }
-
-  Process {
-    id: watchProc
-    command: [root.binary, "watch", "--json"]
-    stdinEnabled: true
-    stdout: SplitParser {
-      onRead: function(line) { root.handleLine(line) }
-    }
-    onRunningChanged: {
-      if (running) {
-        stableTimer.restart()
-        root.syncOpenState()
-      } else {
-        stableTimer.stop()
-      }
-    }
-    onExited: function() {
-      stableTimer.stop()
-      if (root.destroying) return
-      root.nowMs = Date.now()
-      if (root.lastSnapshot !== null) {
-        root.link = "lost"
-      } else if (root.link === "loading") {
-        root.link = "off"
-      }
-      var idx = Math.min(root.restartAttempt, root.backoffMs.length - 1)
-      restartTimer.interval = root.backoffMs[idx]
-      root.restartAttempt += 1
-      restartTimer.restart()
-    }
-  }
-
-  Timer {
-    id: restartTimer
-    repeat: false
-    onTriggered: root.startWatcher()
-  }
-
-  Timer {
-    id: stableTimer
-    interval: 5000
-    repeat: false
-    onTriggered: root.restartAttempt = 0
-  }
-
-  Timer {
-    id: clockTimer
-    interval: 15000
-    repeat: true
-    running: root.opened
-    onTriggered: root.nowMs = Date.now()
-  }
-
   onOpenedChanged: {
-    nowMs = Date.now()
     if (opened) {
       cursor = -1
     }
-    syncOpenState()
+    if (feed && panelId > 0) {
+      feed.setPanelOpen(panelId, opened)
+    }
   }
 
-  Component.onCompleted: startWatcher()
+  onLastSnapshotChanged: {
+    if (!lastSnapshot) return
+    if (section && section !== "projects" && section !== "queue" && section !== "server") {
+      var expandable = (lastSnapshot.projects || []).some(function(p) {
+        var items = (Array.isArray(p.needs) ? p.needs.length : 0) + (Array.isArray(p.running) ? p.running.length : 0)
+        return root.projectKey(p) === section && items > 1
+      })
+      if (!expandable) section = ""
+    }
+    if (cursor >= stops) cursor = stops - 1
+  }
+
+  Component.onCompleted: {
+    var handle = Store.acquire(Qt.resolvedUrl("FeedService.qml"), root.binary)
+    panelId = handle.id
+    feed = handle.service
+    if (feed && opened) {
+      feed.setPanelOpen(panelId, true)
+    }
+  }
 
   Component.onDestruction: {
-    destroying = true
-    restartTimer.stop()
-    stableTimer.stop()
-    clockTimer.stop()
-    watchProc.running = false
+    if (panelId > 0) {
+      Store.release(panelId)
+      panelId = 0
+    }
+    feed = null
   }
 
   // ---- snapshot projection ------------------------------------------------
+  readonly property var servers: {
+    if (!lastSnapshot || !Array.isArray(lastSnapshot.servers)) return []
+    return lastSnapshot.servers
+  }
+  readonly property bool manyServers: servers.length > 1
+  readonly property var connectedServers: servers.filter(function(s) { return s.state === "connected" })
+  readonly property bool anyServerConnected: !manyServers ? (link === "live") : (connectedServers.length > 0)
+  readonly property var singleHostStats: {
+    if (statsByServer["local"]) return statsByServer["local"]
+    if (servers.length === 1 && statsByServer[servers[0].id]) return statsByServer[servers[0].id]
+    return null
+  }
+
   readonly property var projects: {
     if (!lastSnapshot || !Array.isArray(lastSnapshot.projects)) return []
     return lastSnapshot.projects.map(function(p) {
       return {
+        serverId: p.serverId || "local",
+        serverName: p.serverName || "",
+        showServer: !!p.showServer,
         path: p.path || "",
         name: p.name || p.path || "",
         headline: p.headline || null,
@@ -274,21 +220,31 @@ Panel {
     })
   }
 
+  readonly property var rollup: lastSnapshot && lastSnapshot.rollup ? lastSnapshot.rollup : null
   readonly property int totalProjects: lastSnapshot && typeof lastSnapshot.totalProjects === "number"
     ? lastSnapshot.totalProjects
     : projects.length
-  readonly property bool fresh: link === "live" && lastSnapshot !== null && totalProjects === 0 && projects.length === 0
-  readonly property int totalNeeds: projects.reduce(function(acc, p) { return acc + p.needs.length }, 0)
-  readonly property int totalRunning: projects.reduce(function(acc, p) { return acc + p.running.length }, 0)
+  readonly property bool fresh: !manyServers && link === "live" && lastSnapshot !== null && totalProjects === 0 && projects.length === 0
+  readonly property int totalNeeds: rollup && typeof rollup.needs === "number"
+    ? rollup.needs
+    : projects.reduce(function(acc, p) { return acc + p.needs.length }, 0)
+  readonly property int totalRunning: rollup && typeof rollup.running === "number"
+    ? rollup.running
+    : projects.reduce(function(acc, p) { return acc + p.running.length }, 0)
+  readonly property int collapsedProjects: rollup && typeof rollup.collapsedProjects === "number"
+    ? rollup.collapsedProjects
+    : Math.min(projects.length, Math.max(6, Math.min(8, projects.filter(function(p) { return p.needs.length > 0 }).length)))
   readonly property var queuedProjects: projects.filter(function(p) {
     return p.queue && ((p.queue.planned || 0) > 0 || (p.queue.merging || 0) > 0 || !!p.queue.stopped)
   })
-  readonly property bool anyQueueStopped: queuedProjects.some(function(p) { return !!p.queue.stopped })
+  readonly property bool anyQueueStopped: rollup && typeof rollup.queueStopped === "boolean"
+    ? rollup.queueStopped
+    : queuedProjects.some(function(p) { return !!p.queue.stopped })
 
   readonly property bool hasSnapshot: lastSnapshot !== null && !fresh && (link === "live" || link === "lost")
   readonly property bool working: link === "live" && totalRunning > 0
   readonly property bool asking: link === "live" && totalNeeds > 0
-  readonly property real iconDim: link !== "live" ? 0.4 : (working || asking) ? 1 : 0.5
+  readonly property real iconDim: !anyServerConnected ? 0.4 : (working || asking) ? 1 : 0.5
 
   readonly property string effectiveSection: {
     if (section !== "") return section
@@ -297,6 +253,7 @@ Panel {
   }
 
   readonly property string actionNote: {
+    if (manyServers) return ""
     if (link === "old") return "This panel needs a newer Hyprlayer server."
     if (link === "refused") return "The Hyprlayer server refused this connection."
     if (link === "down") return "Hyprlayer cannot be reached right now."
@@ -304,6 +261,7 @@ Panel {
   }
 
   readonly property string actionLabel: {
+    if (manyServers) return ""
     if (fresh) return "Add a project"
     if (link === "off") return "Start Hyprlayer"
     if (link === "old" || link === "refused" || link === "down") return "Open Hyprlayer"
@@ -312,13 +270,19 @@ Panel {
 
   readonly property string heroMeta: {
     if (link === "loading") return "Connecting"
-    if (link === "off") return "Not running"
-    if (link === "old") return "Update needed"
-    if (link === "refused") return "Access refused"
-    if (link === "down") return "Unavailable"
+    if (!manyServers) {
+      if (link === "off") return "Not running"
+      if (link === "old") return "Update needed"
+      if (link === "refused") return "Access refused"
+      if (link === "down") return "Unavailable"
+    }
     if (link === "lost") {
       var seenSec = Math.max(0, (nowMs - lastSnapshotAtMs) / 1000)
       return "Reconnecting · seen " + ageSeconds(seenSec) + " ago"
+    }
+    if (manyServers && connectedServers.length === 0) {
+      var allConnecting = servers.every(function(s) { return s.state === "connecting" })
+      return allConnecting ? "Connecting" : "No servers connected"
     }
     if (fresh) return "No projects yet"
     var parts = []
@@ -329,27 +293,54 @@ Panel {
   }
 
   function serverHeaderNote(open) {
+    if (manyServers) {
+      if (open) return String(servers.length)
+      var bad = servers.filter(function(s) { return s.state !== "connected" })
+      if (bad.length > 1) return bad.length + " of " + servers.length + " not connected"
+      if (bad.length === 1) return bad[0].name + ": " + serverStateLabel(bad[0].state).toLowerCase()
+      return servers.length + " connected"
+    }
     var version = lastSnapshot && lastSnapshot.serverVersion ? "v" + lastSnapshot.serverVersion : ""
     if (open) {
       var upParts = []
-      if (lastSnapshot && typeof lastSnapshot.startedAt === "number") {
+      if (lastSnapshot && typeof lastSnapshot.startedAt === "number" && lastSnapshot.startedAt > 0) {
         var upSec = Math.max(0, (serverNowMs() - lastSnapshot.startedAt) / 1000)
         upParts.push("Up " + ageSeconds(upSec))
       }
       if (version) upParts.push(version)
       return upParts.join(" · ")
     }
-    if (hostStats) {
+    if (singleHostStats) {
       var statParts = []
-      if (typeof hostStats.cpuPercent === "number" && !isNaN(hostStats.cpuPercent)) {
-        statParts.push("CPU " + Math.round(hostStats.cpuPercent) + "%")
+      if (typeof singleHostStats.cpuPercent === "number" && !isNaN(singleHostStats.cpuPercent)) {
+        statParts.push("CPU " + Math.round(singleHostStats.cpuPercent) + "%")
       }
-      if (typeof hostStats.memoryTotal === "number" && hostStats.memoryTotal > 0) {
-        statParts.push("Memory " + Math.round(100 * hostStats.memoryUsed / hostStats.memoryTotal) + "%")
+      if (typeof singleHostStats.memoryTotal === "number" && singleHostStats.memoryTotal > 0) {
+        statParts.push("Memory " + Math.round(100 * singleHostStats.memoryUsed / singleHostStats.memoryTotal) + "%")
       }
       if (statParts.length > 0) return statParts.join(" · ")
     }
     return version
+  }
+
+  function serverRowTrail(s) {
+    if (!s) return ""
+    if (s.state !== "connected") return serverStateLabel(s.state)
+    var st = statsByServer[s.id]
+    if (st) {
+      var parts = []
+      if (typeof st.cpuPercent === "number" && !isNaN(st.cpuPercent)) {
+        parts.push("CPU " + Math.round(st.cpuPercent) + "%")
+      }
+      if (typeof st.memoryTotal === "number" && st.memoryTotal > 0) {
+        parts.push("Memory " + Math.round(100 * st.memoryUsed / st.memoryTotal) + "%")
+      }
+      if (st.load && st.load.length > 0 && typeof st.load[0] === "number") {
+        parts.push("Load " + Commons.I18n.formatNumber(st.load[0], 1))
+      }
+      if (parts.length > 0) return parts.join(" · ")
+    }
+    return s.version ? "v" + s.version : "Connected"
   }
 
   function projectGlyph(p) {
@@ -403,17 +394,15 @@ Panel {
       out.push(row)
     }
 
-    var asks = projects.filter(function(p) { return p.needs.length > 0 }).length
-    var cap = Math.max(6, Math.min(8, asks))
     var whole = effectiveSection === "projects"
-    var chosen = projects.some(function(p) { return p.path === effectiveSection && (p.needs.length + p.running.length) > 1 })
-    var n = whole || projects.length <= cap ? projects.length : cap
+    var chosen = projects.some(function(p) { return root.projectKey(p) === effectiveSection && (p.needs.length + p.running.length) > 1 })
+    var n = whole ? projects.length : collapsedProjects
     if (effectiveSection === "queue" || (effectiveSection === "server" && projects.length > 0)) {
       n = 0
     }
     var projectsFolds = projects.length > 0 && (whole || n < projects.length)
     var projectsNote = !projects.length
-      ? "None in 48 hours"
+      ? (manyServers && connectedServers.length === 0 ? "None connected" : "None in 48 hours")
       : whole
         ? String(projects.length)
         : n === 0
@@ -433,8 +422,9 @@ Panel {
     })
 
     projects.slice(0, n).forEach(function(p) {
-      var open = p.path === effectiveSection
-      add({ t: "project", e: p, open: open, bare: chosen })
+      var key = root.projectKey(p)
+      var open = key === effectiveSection
+      add({ t: "project", e: p, key: key, open: open, bare: chosen })
       if (open) {
         p.needs.forEach(function(need) { add({ t: "agent", isNeed: true, e: need }) })
         p.running.forEach(function(run) { add({ t: "agent", isNeed: false, e: run }) })
@@ -442,11 +432,12 @@ Panel {
     })
 
     if (queuedProjects.length > 0) {
-      var totals = { planned: 0, merging: 0 }
-      queuedProjects.forEach(function(p) {
-        totals.planned += p.queue.planned || 0
-        totals.merging += p.queue.merging || 0
-      })
+      var totals = rollup
+        ? { planned: rollup.planned || 0, merging: rollup.merging || 0 }
+        : {
+            planned: queuedProjects.reduce(function(a, p) { return a + (p.queue.planned || 0) }, 0),
+            merging: queuedProjects.reduce(function(a, p) { return a + (p.queue.merging || 0) }, 0)
+          }
       var queueOpen = effectiveSection === "queue"
       var qNote = queueText(totals)
       if (anyQueueStopped && !qNote) qNote = "Stopped"
@@ -468,14 +459,18 @@ Panel {
     add({
       t: "head",
       key: "server",
-      label: "Server",
+      label: manyServers ? "Servers" : "Server",
       open: serverOpen,
       folds: true,
       hot: false,
       note: serverHeaderNote(serverOpen)
     })
     if (serverOpen) {
-      add({ t: "server" })
+      if (manyServers) {
+        servers.forEach(function(s) { add({ t: "host", e: s }) })
+      } else {
+        add({ t: "server" })
+      }
     }
 
     return out
@@ -517,14 +512,14 @@ Panel {
     if (row.t === "project") {
       var items = row.e.needs.length + row.e.running.length
       if (items > 1) {
-        section = row.open ? "" : row.e.path
+        section = row.open ? "" : row.key
         if (cursor >= stops) cursor = stops - 1
       } else {
         openApp()
       }
       return
     }
-    if (row.t === "agent" || row.t === "queue") {
+    if (row.t === "agent" || row.t === "queue" || row.t === "host") {
       openApp()
     }
   }
@@ -541,7 +536,7 @@ Panel {
       var cur = rowAtStop(cursor)
       if (cur && cur.t === "project" && (cur.e.needs.length + cur.e.running.length) > 1) {
         if (dx > 0 && !cur.open) {
-          section = cur.e.path
+          section = cur.key
           return
         }
         if (dx < 0 && cur.open) {
@@ -581,6 +576,7 @@ Panel {
   // ---- bar button ---------------------------------------------------------
   BarIconButton {
     id: button
+    visible: root.visible
     anchors.horizontalCenter: root.vertical ? parent.horizontalCenter : undefined
     width: root.vertical ? root.barSize : implicitWidth
     height: root.vertical ? implicitHeight : root.height
@@ -768,11 +764,14 @@ Panel {
       }
 
       Dim {
+        anchors.left: fh.right
+        anchors.leftMargin: Style.space(12)
         anchors.right: chev.left
         anchors.rightMargin: chev.visible ? Style.space(6) : 0
         anchors.verticalCenter: parent.verticalCenter
+        horizontalAlignment: Text.AlignRight
         text: fold.row.note
-        elide: Text.ElideNone
+        elide: Text.ElideRight
         color: fold.row.hot && !fold.row.open
           ? root.urgent
           : root.dim
@@ -806,27 +805,27 @@ Panel {
     spacing: Style.space(8)
 
     readonly property var meters: {
-      if (!root.hostStats) return []
+      if (!root.singleHostStats) return []
       var out = []
-      if (typeof root.hostStats.cpuPercent === "number" && !isNaN(root.hostStats.cpuPercent)) {
+      if (typeof root.singleHostStats.cpuPercent === "number" && !isNaN(root.singleHostStats.cpuPercent)) {
         out.push({
           l: "CPU",
-          v: root.hostStats.cpuPercent / 100,
-          t: Math.round(root.hostStats.cpuPercent) + "%"
+          v: root.singleHostStats.cpuPercent / 100,
+          t: Math.round(root.singleHostStats.cpuPercent) + "%"
         })
       }
-      if (typeof root.hostStats.memoryTotal === "number" && root.hostStats.memoryTotal > 0) {
+      if (typeof root.singleHostStats.memoryTotal === "number" && root.singleHostStats.memoryTotal > 0) {
         out.push({
           l: "Memory",
-          v: root.hostStats.memoryUsed / root.hostStats.memoryTotal,
-          t: root.formatGiB(root.hostStats.memoryUsed) + " / " + root.formatGiB(root.hostStats.memoryTotal) + " GB"
+          v: root.singleHostStats.memoryUsed / root.singleHostStats.memoryTotal,
+          t: root.formatGiB(root.singleHostStats.memoryUsed) + " / " + root.formatGiB(root.singleHostStats.memoryTotal) + " GB"
         })
       }
       return out
     }
 
     Dim {
-      visible: !root.hostStats
+      visible: !root.singleHostStats
       text: "Reading host stats…"
     }
 
@@ -862,7 +861,7 @@ Panel {
     }
 
     Item {
-      visible: !!(root.hostStats && root.hostStats.load && root.hostStats.load.length > 0)
+      visible: !!(root.singleHostStats && root.singleHostStats.load && root.singleHostStats.load.length > 0)
       width: parent.width
       implicitHeight: loadLabel.implicitHeight
       T {
@@ -873,7 +872,7 @@ Panel {
       T {
         anchors.right: parent.right
         text: visible
-          ? Commons.I18n.formatNumber(root.hostStats.load[0], 1) + " on " + root.hostStats.cpus + " cores"
+          ? Commons.I18n.formatNumber(root.singleHostStats.load[0], 1) + " on " + root.singleHostStats.cpus + " cores"
           : ""
         font.pixelSize: Style.font.bodySmall
       }
@@ -956,7 +955,7 @@ Panel {
               Mark {
                 size: Style.font.display
                 tint: root.foreground
-                dim: root.link === "live" ? 1 : 0.5
+                dim: root.anyServerConnected ? 1 : 0.5
               }
             }
             trailingControl: Component {
@@ -1003,11 +1002,13 @@ Panel {
                     ? foldRow
                     : modelData.t === "server"
                       ? serverRow
-                      : modelData.t === "project"
-                        ? projectRow
-                        : modelData.t === "agent"
-                          ? agentRow
-                          : queueRow
+                      : modelData.t === "host"
+                        ? hostRow
+                        : modelData.t === "project"
+                          ? projectRow
+                          : modelData.t === "agent"
+                            ? agentRow
+                            : queueRow
 
                   Connections {
                     target: root
@@ -1041,6 +1042,21 @@ Panel {
                   }
 
                   Component {
+                    id: hostRow
+                    Column {
+                      readonly property var s: cell.modelData.e
+                      bottomPadding: Style.space(3)
+                      Entry {
+                        stop: cell.modelData.stop
+                        title: parent.s.name
+                        trail: root.serverRowTrail(parent.s)
+                        trailColor: root.serverStateActionable(parent.s.state) ? root.foreground : root.dim
+                        onActivated: root.activateRow(cell.modelData)
+                      }
+                    }
+                  }
+
+                  Component {
                     id: projectRow
                     Column {
                       id: pr
@@ -1051,7 +1067,7 @@ Panel {
                       Entry {
                         stop: cell.modelData.stop
                         strong: pr.asks
-                        title: pr.p.name
+                        title: root.projectTitle(pr.p)
                         glyph: root.projectGlyph(pr.p)
                         glyphColor: pr.asks ? root.urgent : root.dim
                         sub: cell.modelData.bare ? "" : root.projectSub(pr.p)
@@ -1094,7 +1110,7 @@ Panel {
                       bottomPadding: Style.space(3)
                       Entry {
                         stop: cell.modelData.stop
-                        title: parent.p.name
+                        title: root.projectTitle(parent.p)
                         sub: root.queueFrontText(parent.p.queue.front)
                         subLines: 2
                         subColor: parent.stopped ? root.urgent : root.dim

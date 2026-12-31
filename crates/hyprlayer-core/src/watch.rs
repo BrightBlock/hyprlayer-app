@@ -1,11 +1,12 @@
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hyprlayer_models::{
     GoalBrief, GoalPauseReason, GoalStatus, GoalStep, LeadQueueState, MergeEntry, MergeEntryState,
     MergeLine, MergeLineState, NoticeAbout, PtyAgent, PtyAgentState, Session, SessionState,
     WATCH_FORMAT, WatchHeadline, WatchNeed, WatchNeedKind, WatchProject, WatchQueue,
-    WatchQueueFront, WatchQueueState, WatchRun, WatchSnapshot,
+    WatchQueueFront, WatchQueueState, WatchRollup, WatchRun, WatchServer, WatchServerState,
+    WatchSnapshot,
 };
 use serde::Serialize;
 
@@ -187,6 +188,7 @@ pub struct WatchPtyInput {
 
 #[derive(Debug, Clone)]
 pub struct WatchInput {
+    pub server_id: Option<String>,
     pub server_version: String,
     pub server_now: f64,
     pub started_at: f64,
@@ -196,6 +198,16 @@ pub struct WatchInput {
     pub workstreams: HashMap<String, WatchWorkstreamMeta>,
     pub sessions: Vec<WatchSessionInput>,
     pub pty_agents: Vec<WatchPtyInput>,
+}
+
+#[derive(Debug, Clone)]
+pub struct WatchSourceInput {
+    pub id: String,
+    pub name: String,
+    pub local: bool,
+    pub state: WatchServerState,
+    pub snapshot: Option<WatchSnapshot>,
+    pub received_at_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -651,6 +663,9 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
         projects.push((
             index,
             WatchProject {
+                server_id: None,
+                server_name: None,
+                show_server: false,
                 path: project.path.clone(),
                 name: project.name.clone(),
                 last_active_at,
@@ -677,17 +692,213 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
             .then_with(|| ia.cmp(ib))
     });
 
+    let projects: Vec<WatchProject> = projects.into_iter().map(|(_, p)| p).collect();
+    let rollup = compute_rollup(&projects);
+
     WatchBuild {
         snapshot: WatchSnapshot {
             format: WATCH_FORMAT,
+            server_id: input.server_id,
             server_version: input.server_version,
             server_now: input.server_now,
             started_at: input.started_at,
             attended: input.attended,
             notify: input.notify,
             total_projects,
-            projects: projects.into_iter().map(|(_, p)| p).collect(),
+            rollup,
+            servers: Vec::new(),
+            projects,
         },
         next_expiry_ms,
+    }
+}
+
+pub fn compute_rollup(projects: &[WatchProject]) -> WatchRollup {
+    let asks = projects.iter().filter(|p| !p.needs.is_empty()).count();
+    let cap = asks.clamp(6, 8);
+    WatchRollup {
+        collapsed_projects: projects.len().min(cap) as u32,
+        needs: projects.iter().map(|p| p.needs.len() as u32).sum(),
+        running: projects.iter().map(|p| p.running.len() as u32).sum(),
+        planned: projects.iter().map(|p| p.queue.planned).sum(),
+        merging: projects.iter().map(|p| p.queue.merging).sum(),
+        queue_stopped: projects.iter().any(|p| p.queue.stopped),
+    }
+}
+
+fn shift_time(ts: Option<f64>, offset: f64) -> Option<f64> {
+    ts.map(|t| t + offset)
+}
+
+fn normalize_project(
+    mut project: WatchProject,
+    source: &WatchSourceInput,
+    offset: f64,
+) -> WatchProject {
+    project.server_id = Some(source.id.clone());
+    project.server_name = Some(source.name.clone());
+    project.show_server = false;
+    project.last_active_at = shift_time(project.last_active_at, offset);
+    if let Some(headline) = project.headline.as_mut() {
+        match headline {
+            WatchHeadline::Need { since, .. } | WatchHeadline::Running { since, .. } => {
+                *since = shift_time(*since, offset);
+            }
+            WatchHeadline::Unknown => {}
+        }
+    }
+    for need in &mut project.needs {
+        need.since = shift_time(need.since, offset);
+        if !source.local {
+            need.id = format!("{}:{}", source.id, need.id);
+        }
+    }
+    for run in &mut project.running {
+        run.since = shift_time(run.since, offset);
+        if !source.local {
+            run.id = format!("{}:{}", source.id, run.id);
+        }
+    }
+    project.needs.sort_by(|a, b| {
+        cmp_opt_f64(a.since, b.since)
+            .then_with(|| a.kind.cmp(&b.kind))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    project.running.sort_by(|a, b| {
+        b.lead
+            .cmp(&a.lead)
+            .then_with(|| cmp_opt_f64(a.since, b.since))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    if project.headline.is_none() {
+        project.headline = project_headline(&project.needs, &project.running);
+    }
+    project
+}
+
+pub fn merge_snapshots(sources: &[WatchSourceInput], now_ms: f64) -> WatchSnapshot {
+    let mut seen_server_ids: HashSet<String> = HashSet::new();
+    let mut servers: Vec<WatchServer> = Vec::with_capacity(sources.len());
+    let mut projects: Vec<(usize, usize, bool, WatchProject)> = Vec::new();
+    let mut local_server_id: Option<String> = None;
+    let mut primary_version = String::new();
+    let mut primary_started_at = 0.0;
+    let mut connected_count = 0usize;
+    let mut all_connected_attended = true;
+    let mut any_connected_notify = false;
+    let mut total_projects = 0u32;
+
+    for (source_idx, source) in sources.iter().enumerate() {
+        let live_snap = if source.state == WatchServerState::Connected {
+            source.snapshot.as_ref()
+        } else {
+            None
+        };
+        if let Some(snap) = live_snap
+            && let Some(sid) = snap.server_id.as_deref()
+            && !seen_server_ids.insert(sid.to_string())
+        {
+            continue;
+        }
+        let offset = live_snap.map_or(0.0, |snap| {
+            source.received_at_ms.unwrap_or(now_ms) - snap.server_now
+        });
+        let started_at = live_snap.map(|snap| snap.started_at + offset);
+        let version = live_snap.map(|snap| snap.server_version.clone());
+        let attended = live_snap.is_some_and(|snap| snap.attended);
+        let notify = live_snap.is_some_and(|snap| snap.notify);
+        let proj_count = live_snap.map_or(0, |snap| snap.total_projects);
+
+        if let Some(snap) = live_snap {
+            connected_count += 1;
+            all_connected_attended &= snap.attended;
+            any_connected_notify |= snap.notify;
+            total_projects = total_projects.saturating_add(snap.total_projects);
+            if source.local {
+                local_server_id = snap.server_id.clone();
+                primary_version = snap.server_version.clone();
+                primary_started_at = snap.started_at + offset;
+            } else if primary_version.is_empty() {
+                primary_version = snap.server_version.clone();
+                primary_started_at = snap.started_at + offset;
+            }
+            for (proj_idx, proj) in snap.projects.iter().cloned().enumerate() {
+                projects.push((
+                    source_idx,
+                    proj_idx,
+                    source.local,
+                    normalize_project(proj, source, offset),
+                ));
+            }
+        }
+
+        servers.push(WatchServer {
+            id: source.id.clone(),
+            name: source.name.clone(),
+            local: source.local,
+            state: source.state,
+            version,
+            started_at,
+            attended,
+            notify,
+            total_projects: proj_count,
+        });
+    }
+
+    projects.sort_by(|(sa, pa, _, a), (sb, pb, _, b)| {
+        let ba = project_bucket(a);
+        let bb = project_bucket(b);
+        ba.cmp(&bb)
+            .then_with(|| match ba {
+                0 => cmp_opt_f64(
+                    a.needs.first().and_then(|n| n.since),
+                    b.needs.first().and_then(|n| n.since),
+                ),
+                2 => cmp_opt_f64_desc(a.last_active_at, b.last_active_at),
+                _ => Ordering::Equal,
+            })
+            .then_with(|| sa.cmp(sb))
+            .then_with(|| pa.cmp(pb))
+            .then_with(|| a.server_id.cmp(&b.server_id))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+
+    let many_servers = servers.len() > 1;
+    let mut name_counts: HashMap<String, usize> = HashMap::new();
+    if many_servers {
+        for (_, _, _, proj) in &projects {
+            *name_counts.entry(proj.name.to_lowercase()).or_insert(0) += 1;
+        }
+    }
+
+    let projects: Vec<WatchProject> = projects
+        .into_iter()
+        .map(|(_, _, is_local, mut proj)| {
+            if many_servers {
+                proj.show_server = !is_local
+                    || name_counts
+                        .get(&proj.name.to_lowercase())
+                        .copied()
+                        .unwrap_or(0)
+                        > 1;
+            }
+            proj
+        })
+        .collect();
+
+    let rollup = compute_rollup(&projects);
+
+    WatchSnapshot {
+        format: WATCH_FORMAT,
+        server_id: local_server_id,
+        server_version: primary_version,
+        server_now: now_ms,
+        started_at: primary_started_at,
+        attended: connected_count > 0 && all_connected_attended,
+        notify: any_connected_notify,
+        total_projects,
+        rollup,
+        servers,
+        projects,
     }
 }

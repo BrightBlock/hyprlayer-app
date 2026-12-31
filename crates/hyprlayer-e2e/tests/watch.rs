@@ -4,13 +4,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use hyprlayer_client::paths::AppPaths;
+use hyprlayer_client::ssh::SshSetup;
+use hyprlayer_client::watch::stream_all_with_ssh;
 use hyprlayer_core::models::merge_line::MergePlace;
 use hyprlayer_core::models::session::QuestionAnswers;
 use hyprlayer_core::models::{
-    NoticeAbout, WatchDown, WatchHeadline, WatchLine, WatchNeed, WatchNeedKind, WatchQueueState,
-    WatchSnapshot,
+    NoticeAbout, WatchDown, WatchHeadline, WatchLine, WatchNeed, WatchNeedKind, WatchProject,
+    WatchQueue, WatchQueueState, WatchServerState, WatchSnapshot,
 };
 use hyprlayer_core::repo_settings::ScriptSettings;
+use hyprlayer_core::watch::{WatchSourceInput, merge_snapshots};
 use hyprlayer_core::{Harness, SessionEvent, Stage, WorktreeMode};
 use hyprlayer_e2e::fake_gh::{self, FakePr, open_pr};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -311,11 +315,13 @@ async fn watch() {
     let client = server.client();
     let initial = watcher1.next_snapshot(IO, |_| true).await;
     let started_at_1 = initial.as_ref().map(|s| s.started_at).unwrap_or(0.0);
+    let server_id_1 = initial.as_ref().and_then(|s| s.server_id.clone());
     let quiet_lines = watcher1.count_quiet(QUIET).await;
     j.guard(
         "same watcher gets snapshot with attended false and stays quiet when idle",
         initial.as_ref().is_some_and(|s| {
             s.format == 1
+                && s.server_id.is_some()
                 && s.server_version == hyprlayer_server::VERSION
                 && !s.attended
                 && s.started_at > 0.0
@@ -738,6 +744,7 @@ async fn watch() {
             s.started_at != started_at_1 && find_need(s, WatchNeedKind::MergeFailed).is_some()
         })
         .await;
+    let server_id_2 = snap_fail_2.as_ref().and_then(|s| s.server_id.clone());
     let merge_id_2 = snap_fail_2
         .as_ref()
         .and_then(|s| find_need(s, WatchNeedKind::MergeFailed))
@@ -757,12 +764,15 @@ async fn watch() {
             && down_after_stop.is_some()
             && !merge_id_1.is_empty()
             && merge_id_1 == merge_id_2
+            && server_id_1.is_some()
+            && server_id_1 == server_id_2
             && cleared_merge.is_some(),
         json!({
             "idleStop": idle_stop,
             "serverExited": server_exited,
             "sawNotRunning": down_after_stop.is_some(),
             "sameMergeNeedId": !merge_id_1.is_empty() && merge_id_1 == merge_id_2,
+            "sameServerId": server_id_1.is_some() && server_id_1 == server_id_2,
             "clearedMerge": cleared_merge.is_some(),
         }),
     );
@@ -995,6 +1005,439 @@ async fn watch() {
             "demoNeedsOldestFirst": demo_needs_oldest_first,
             "betaFirstAfterClear": snap_beta_first.is_some(),
             "queueStoppedOk": queue_stopped_ok,
+        }),
+    );
+
+    j.step("multi-server merge over ssh handles states, dedup, clock skew, stats, and hosts.json");
+    let remote_sandbox = Sandbox::new();
+    remote_sandbox.stage_tool("claude", CLAUDE_STUB);
+    let remote_repo_demo = remote_sandbox.fixture_repo("demo", &[("README.md", "# remote demo\n")]);
+    let remote_repo_shoe = remote_sandbox.fixture_repo("shoebox", &[("README.md", "# shoebox\n")]);
+    let remote_server = Server::start(&remote_sandbox).await;
+    let remote_client = remote_server.client();
+    let remote_demo =
+        onboard_and_import(&mut j, &remote_client, &remote_sandbox, &remote_repo_demo).await;
+    let remote_demo_ws =
+        create_workstream(&mut j, &remote_client, &remote_demo, "Remote demo work").await;
+    j.alias(&text(&remote_demo_ws, "/item/id"), "$WS_REMOTE_DEMO");
+    let remote_shoe =
+        onboard_and_import(&mut j, &remote_client, &remote_sandbox, &remote_repo_shoe).await;
+    let remote_ws_view =
+        create_workstream(&mut j, &remote_client, &remote_shoe, "Remote ask").await;
+    let remote_ws = text(&remote_ws_view, "/item/id");
+    j.alias(&remote_ws, "$WS_REMOTE_WATCH");
+    let (s_remote, _, _, mut ev_remote) = remote_client
+        .start_stage_session_stream(
+            remote_ws.clone(),
+            Stage::Implement,
+            "ASK_PERMISSION remote ask".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start remote ask");
+    remote_client
+        .launch_and_converse(s_remote.id.clone())
+        .await
+        .expect("launch remote ask");
+
+    let no_server_sandbox = Sandbox::new();
+    let signin_count_path = sandbox.root.join("signin-count");
+    let bad_args_path = sandbox.root.join("ssh-bad-args");
+    let sh_path = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/");
+    let skew_now_ms = (hyprlayer_core::store::now_ms() + 7_200_000.0) as i64;
+    let skew_ask_ms = skew_now_ms - 1_800_000;
+    let skew_line = format!(
+        r#"{{"kind":"snapshot","format":1,"serverId":"skew-srv-1","serverVersion":"0.10.7","serverNow":{skew_now_ms},"startedAt":{skew_ask_ms},"attended":false,"notify":true,"totalProjects":1,"projects":[{{"path":"/srv/clockwork","name":"clockwork","lastActiveAt":{skew_ask_ms},"headline":{{"kind":"need","needKind":"question","title":"Skew ask","since":{skew_ask_ms}}},"needs":[{{"id":"q:skew:1","kind":"question","title":"Skew ask","since":{skew_ask_ms},"workstreamId":"ws-skew","target":{{"kind":"session","sessionId":"s-skew"}}}}],"running":[],"queue":{{"planned":0,"merging":0,"stopped":false,"front":null}}}}]}}"#
+    );
+    let ssh_script = format!(
+        r#"#!/bin/sh
+dest=""
+saw_alive=0
+saw_batch=0
+skip_next=0
+for a in "$@"; do
+  if [ "$skip_next" = 1 ]; then
+    case "$a" in
+      ServerAliveInterval=15) saw_alive=1 ;;
+      BatchMode=yes) saw_batch=1 ;;
+    esac
+    skip_next=0
+    continue
+  fi
+  case "$a" in
+    -G) exit 255 ;;
+    -o|-F|-p|-i|-l) skip_next=1 ;;
+    -*) ;;
+    *)
+      if [ -z "$dest" ]; then
+        dest="$a"
+      else
+        case "$a" in
+          *relay*) echo "relay-forbidden" >> '{bad_args}' ;;
+        esac
+      fi
+      ;;
+  esac
+done
+if [ "$saw_alive" != 1 ]; then echo "missing-alive" >> '{bad_args}'; fi
+if [ "$(uname -s 2>/dev/null || echo win)" != MINGW* ] && [ "$(uname -s 2>/dev/null || echo win)" != MSYS* ] && [ "$saw_batch" != 1 ]; then
+  case "$(uname -s 2>/dev/null)" in
+    Linux|Darwin) echo "missing-batch" >> '{bad_args}' ;;
+  esac
+fi
+case "$dest" in
+  host-live)
+    exec env -u HYPRLAYER_AGENT_TOKEN HYPRLAYER_APP_CONFIG_DIR='{remote_cfg}' HYPRLAYER_APP_DATA_DIR='{remote_data}' HYPRLAYER_APP_LOG_DIR='{remote_logs}' '{srv_bin}' watch --json
+    ;;
+  host-same)
+    exec env -u HYPRLAYER_AGENT_TOKEN HYPRLAYER_APP_CONFIG_DIR='{local_cfg}' HYPRLAYER_APP_DATA_DIR='{local_data}' HYPRLAYER_APP_LOG_DIR='{local_logs}' '{srv_bin}' watch --json
+    ;;
+  host-not-running)
+    exec env -u HYPRLAYER_AGENT_TOKEN HYPRLAYER_APP_CONFIG_DIR='{nosrv_cfg}' HYPRLAYER_APP_DATA_DIR='{nosrv_data}' HYPRLAYER_APP_LOG_DIR='{nosrv_logs}' '{srv_bin}' watch --json
+    ;;
+  host-signin)
+    echo 1 >> '{signin_count}'
+    echo 'Permission denied (publickey).' >&2
+    exit 255
+    ;;
+  host-old)
+    echo "unknown command 'watch'" >&2
+    exit 2
+    ;;
+  host-offline)
+    echo 'ssh: connect to host host-offline port 22: Connection refused' >&2
+    exit 255
+    ;;
+  host-skew)
+    printf '%s\n' '{skew_line}'
+    while IFS= read -r _; do :; done
+    exit 0
+    ;;
+  *)
+    echo 'ssh: connect to host unknown port 22: Connection refused' >&2
+    exit 255
+    ;;
+esac
+"#,
+        bad_args = sh_path(&bad_args_path),
+        remote_cfg = sh_path(&remote_sandbox.app_config),
+        remote_data = sh_path(&remote_sandbox.app_data),
+        remote_logs = sh_path(&remote_sandbox.logs),
+        local_cfg = sh_path(&sandbox.app_config),
+        local_data = sh_path(&sandbox.app_data),
+        local_logs = sh_path(&sandbox.logs),
+        nosrv_cfg = sh_path(&no_server_sandbox.app_config),
+        nosrv_data = sh_path(&no_server_sandbox.app_data),
+        nosrv_logs = sh_path(&no_server_sandbox.logs),
+        srv_bin = sh_path(&server_binary()),
+        signin_count = sh_path(&signin_count_path),
+        skew_line = skew_line,
+    );
+    let fake_ssh_bin = sandbox.write_script(&sandbox.root.join("watch-ssh"), &ssh_script);
+
+    let hosts_path = sandbox.app_config.join("hosts.json");
+    std::fs::write(
+        &hosts_path,
+        serde_json::to_string_pretty(&json!({
+            "hosts": [
+                { "destination": "host-live", "label": "loft" },
+                { "destination": "host-live", "label": "loft-dup" },
+                { "destination": "host-same", "label": "self-alias" },
+                { "destination": "host-signin", "label": "vault" },
+                { "destination": "host-old", "label": "barn" },
+                { "destination": "host-offline", "label": "attic" },
+                { "destination": "host-not-running", "label": "spare" },
+                { "destination": "host-skew", "label": "clocky" }
+            ]
+        }))
+        .expect("serialize hosts.json"),
+    )
+    .expect("write hosts.json");
+
+    let (open_tx, open_rx) = tokio::sync::watch::channel(false);
+    let (_retry_tx, retry_rx) = tokio::sync::watch::channel(0u64);
+    let (merged_tx, mut merged_rx) = mpsc::channel::<WatchLine>(128);
+    let merge_paths = AppPaths {
+        config: sandbox.app_config.clone(),
+        data: sandbox.app_data.clone(),
+        log: sandbox.logs.clone(),
+    };
+    let merge_ssh = SshSetup {
+        program: fake_ssh_bin,
+        askpass: None,
+        socket_dir: sandbox.root.join("watch-ssh-sock"),
+        control_dir: None,
+        prompt_timeout: Duration::from_secs(10),
+    };
+    let merge_task = tokio::spawn(stream_all_with_ssh(
+        merge_paths,
+        merge_ssh,
+        open_rx,
+        retry_rx,
+        merged_tx,
+    ));
+
+    let next_merged_snap = async |rx: &mut mpsc::Receiver<WatchLine>,
+                                  pred: fn(&WatchSnapshot) -> bool|
+           -> Option<WatchSnapshot> {
+        let deadline = tokio::time::Instant::now() + IO;
+        loop {
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if rem.is_zero() {
+                return None;
+            }
+            match tokio::time::timeout(rem, rx.recv()).await {
+                Ok(Some(WatchLine::Snapshot(snap))) if pred(&snap) => return Some(snap),
+                Ok(Some(_)) => continue,
+                _ => return None,
+            }
+        }
+    };
+
+    let all_ready = next_merged_snap(&mut merged_rx, |s| {
+        let has_state = |id: &str, st: WatchServerState| {
+            s.servers.iter().any(|srv| srv.id == id && srv.state == st)
+        };
+        has_state("local", WatchServerState::Connected)
+            && has_state("host-live", WatchServerState::Connected)
+            && has_state("host-signin", WatchServerState::SignIn)
+            && has_state("host-old", WatchServerState::UpdateNeeded)
+            && has_state("host-offline", WatchServerState::Offline)
+            && has_state("host-not-running", WatchServerState::NotRunning)
+            && has_state("host-skew", WatchServerState::Connected)
+            && !s.servers.iter().any(|srv| srv.id == "host-same")
+            && s.projects
+                .iter()
+                .any(|p| p.name == "shoebox" && !p.needs.is_empty())
+            && s.projects
+                .iter()
+                .any(|p| p.name == "clockwork" && !p.needs.is_empty())
+    })
+    .await;
+
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let signin_tries = std::fs::read_to_string(&signin_count_path)
+        .unwrap_or_default()
+        .lines()
+        .count();
+    let bad_args = std::fs::read_to_string(&bad_args_path).unwrap_or_default();
+    let no_server_started = !no_server_sandbox.socket().exists();
+
+    let merge_checks_ok = all_ready.as_ref().is_some_and(|s| {
+        let unique_servers = s.servers.len() == 7;
+        let clockwork_first = s
+            .projects
+            .first()
+            .is_some_and(|p| p.name == "clockwork" && p.show_server);
+        let clockwork_age_ok = s
+            .projects
+            .first()
+            .and_then(|p| p.needs.first())
+            .and_then(|n| n.since)
+            .is_some_and(|since| {
+                let age_ms = s.server_now - since;
+                age_ms > 1_200_000.0 && age_ms < 2_400_000.0
+            });
+        let local_beta_hides_server = s
+            .projects
+            .iter()
+            .find(|p| p.server_id.as_deref() == Some("local") && p.name == "beta")
+            .is_some_and(|p| !p.show_server);
+        let local_demo_shows_server = s
+            .projects
+            .iter()
+            .find(|p| p.server_id.as_deref() == Some("local") && p.name == "demo")
+            .is_some_and(|p| p.show_server);
+        let remote_demo_shows_server = s
+            .projects
+            .iter()
+            .find(|p| p.server_id.as_deref() == Some("host-live") && p.name == "demo")
+            .is_some_and(|p| p.show_server);
+        let rollup_ok =
+            s.rollup.needs == 2 && s.rollup.collapsed_projects == s.projects.len() as u32;
+        unique_servers
+            && clockwork_first
+            && clockwork_age_ok
+            && local_beta_hides_server
+            && local_demo_shows_server
+            && remote_demo_shows_server
+            && rollup_ok
+    });
+
+    let _ = open_tx.send(true);
+    let mut got_local_stats = false;
+    let mut got_remote_stats = false;
+    let stats_deadline = tokio::time::Instant::now() + IO;
+    while (!got_local_stats || !got_remote_stats) && tokio::time::Instant::now() < stats_deadline {
+        let rem = stats_deadline.saturating_duration_since(tokio::time::Instant::now());
+        if let Ok(Some(WatchLine::ServerStats { server_id, stats })) =
+            tokio::time::timeout(rem, merged_rx.recv()).await
+        {
+            if server_id == "local" && stats.cpus > 0 {
+                got_local_stats = true;
+            }
+            if server_id == "host-live" && stats.cpus > 0 {
+                got_remote_stats = true;
+            }
+        }
+    }
+    let _ = open_tx.send(false);
+
+    remote_client
+        .respond_permission(s_remote.id.clone(), "req-same".into(), true, None)
+        .await
+        .expect("answer remote ask");
+    while let Some(ev) = tokio::time::timeout(IO, ev_remote.recv())
+        .await
+        .expect("remote turn done")
+    {
+        if matches!(ev, SessionEvent::TurnDone { .. }) {
+            break;
+        }
+    }
+    drop(ev_remote);
+    let remote_cleared = next_merged_snap(&mut merged_rx, |s| {
+        s.projects
+            .iter()
+            .find(|p| p.name == "shoebox")
+            .is_some_and(|p| p.needs.is_empty())
+    })
+    .await
+    .is_some();
+
+    let remote_stopped = remote_server.shutdown(&remote_client).await;
+    let remote_dropped = next_merged_snap(&mut merged_rx, |s| {
+        s.servers
+            .iter()
+            .any(|srv| srv.id == "host-live" && srv.state == WatchServerState::NotRunning)
+            && !s
+                .projects
+                .iter()
+                .any(|p| p.server_id.as_deref() == Some("host-live"))
+    })
+    .await
+    .is_some();
+
+    std::fs::write(&hosts_path, "{broken json").expect("write damaged hosts.json");
+    tokio::time::sleep(Duration::from_millis(2400)).await;
+    let damaged_untouched =
+        std::fs::read_to_string(&hosts_path).ok().as_deref() == Some("{broken json");
+
+    std::fs::write(
+        &hosts_path,
+        serde_json::to_string_pretty(&json!({
+            "hosts": [
+                { "destination": "host-live", "label": "loft" }
+            ]
+        }))
+        .expect("serialize trimmed hosts.json"),
+    )
+    .expect("write trimmed hosts.json");
+    let removed_skew = next_merged_snap(&mut merged_rx, |s| {
+        s.servers.len() == 2
+            && !s.servers.iter().any(|srv| srv.id == "host-skew")
+            && !s.projects.iter().any(|p| p.name == "clockwork")
+    })
+    .await
+    .is_some();
+
+    drop(merged_rx);
+    let _ = tokio::time::timeout(IO, merge_task).await;
+
+    let now = 1_700_000_000_000.0;
+    let ten_sources: Vec<WatchSourceInput> = (0..10)
+        .map(|i| WatchSourceInput {
+            id: if i == 0 {
+                "local".into()
+            } else {
+                format!("host-{i}")
+            },
+            name: if i == 0 {
+                "This machine".into()
+            } else {
+                format!("srv-{i}")
+            },
+            local: i == 0,
+            state: if i == 9 {
+                WatchServerState::Offline
+            } else {
+                WatchServerState::Connected
+            },
+            snapshot: Some(WatchSnapshot {
+                format: 1,
+                server_id: Some(format!("sid-{i}")),
+                server_version: "0.10.7".into(),
+                server_now: now,
+                started_at: now - 60_000.0,
+                attended: false,
+                notify: true,
+                total_projects: 1,
+                rollup: Default::default(),
+                servers: Vec::new(),
+                projects: vec![WatchProject {
+                    server_id: None,
+                    server_name: None,
+                    show_server: false,
+                    path: format!("/p/{i}"),
+                    name: format!("proj-{i}"),
+                    last_active_at: Some(now - (i as f64) * 1000.0),
+                    headline: None,
+                    needs: vec![WatchNeed {
+                        id: format!("n-{i}"),
+                        kind: WatchNeedKind::Question,
+                        title: format!("Ask {i}"),
+                        since: Some(now - (10 - i) as f64 * 10_000.0),
+                        workstream_id: None,
+                        target: NoticeAbout::Session {
+                            session_id: format!("s-{i}"),
+                        },
+                    }],
+                    running: Vec::new(),
+                    queue: WatchQueue::default(),
+                }],
+            }),
+            received_at_ms: Some(now),
+        })
+        .collect();
+    let ten_merged = merge_snapshots(&ten_sources, now);
+    let ten_hosts_ok = ten_merged.servers.len() == 10
+        && ten_merged.projects.len() == 9
+        && !ten_merged.projects.iter().any(|p| p.name == "proj-9")
+        && ten_merged.rollup.collapsed_projects == 8
+        && ten_merged.rollup.needs == 9;
+
+    j.guard(
+        "multi-server merge covers states, dedup, clock skew, stats, live edits, and 10-host rollup",
+        all_ready.is_some()
+            && merge_checks_ok
+            && signin_tries == 1
+            && bad_args.is_empty()
+            && no_server_started
+            && got_local_stats
+            && got_remote_stats
+            && remote_cleared
+            && remote_stopped.status.success()
+            && remote_dropped
+            && damaged_untouched
+            && removed_skew
+            && ten_hosts_ok,
+        json!({
+            "allReady": all_ready.is_some(),
+            "mergeChecksOk": merge_checks_ok,
+            "signinTries": signin_tries,
+            "badArgsEmpty": bad_args.is_empty(),
+            "noServerStarted": no_server_started,
+            "gotLocalStats": got_local_stats,
+            "gotRemoteStats": got_remote_stats,
+            "remoteCleared": remote_cleared,
+            "remoteDropped": remote_dropped,
+            "damagedUntouched": damaged_untouched,
+            "removedSkew": removed_skew,
+            "tenHostsOk": ten_hosts_ok,
         }),
     );
 

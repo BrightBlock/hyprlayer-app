@@ -14,12 +14,69 @@ pub const WATCH_FORMAT: u32 = 1;
 pub enum WatchLine {
     Snapshot(WatchSnapshot),
     Stats(HostStats),
+    ServerStats {
+        server_id: String,
+        #[serde(flatten)]
+        stats: HostStats,
+    },
     Down {
         reason: WatchDown,
     },
     // WHY: a newer server may emit a line kind this reader does not know yet.
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WatchServerState {
+    Connecting,
+    Connected,
+    Offline,
+    SignIn,
+    UpdateNeeded,
+    NotRunning,
+    Refused,
+    // WHY: a newer binary may emit a server state this reader does not know yet.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchServer {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub local: bool,
+    pub state: WatchServerState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<f64>,
+    #[serde(default)]
+    pub attended: bool,
+    #[serde(default)]
+    pub notify: bool,
+    #[serde(default)]
+    pub total_projects: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchRollup {
+    #[serde(default)]
+    pub collapsed_projects: u32,
+    #[serde(default)]
+    pub needs: u32,
+    #[serde(default)]
+    pub running: u32,
+    #[serde(default)]
+    pub planned: u32,
+    #[serde(default)]
+    pub merging: u32,
+    #[serde(default)]
+    pub queue_stopped: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +148,8 @@ pub enum WatchHeadline {
 #[serde(rename_all = "camelCase")]
 pub struct WatchSnapshot {
     pub format: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
     pub server_version: String,
     pub server_now: f64,
     pub started_at: f64,
@@ -99,17 +158,24 @@ pub struct WatchSnapshot {
     #[serde(default)]
     pub total_projects: u32,
     #[serde(default)]
+    pub rollup: WatchRollup,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<WatchServer>,
+    #[serde(default)]
     pub projects: Vec<WatchProject>,
 }
 
 impl WatchSnapshot {
     pub fn same_state(&self, other: &Self) -> bool {
         self.format == other.format
+            && self.server_id == other.server_id
             && self.server_version == other.server_version
             && self.started_at == other.started_at
             && self.attended == other.attended
             && self.notify == other.notify
             && self.total_projects == other.total_projects
+            && self.rollup == other.rollup
+            && self.servers == other.servers
             && self.projects == other.projects
     }
 }
@@ -117,6 +183,12 @@ impl WatchSnapshot {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchProject {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_name: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show_server: bool,
     pub path: String,
     pub name: String,
     #[serde(default)]
