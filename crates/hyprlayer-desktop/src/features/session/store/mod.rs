@@ -67,6 +67,8 @@ pub struct QueuedMessage {
     /// The armed goal this send resumes once it lands.
     #[serde(skip)]
     pub resume: Option<String>,
+    #[serde(skip)]
+    pub typed: u64,
 }
 
 impl QueuedMessage {
@@ -83,6 +85,7 @@ impl QueuedMessage {
             timing: Timing::TurnEnd,
             ticket: None,
             resume: None,
+            typed: 0,
         }
     }
 
@@ -99,6 +102,7 @@ impl QueuedMessage {
             timing: self.timing,
             ticket: self.ticket,
             resume: self.resume.clone(),
+            typed: self.typed,
             ..Self::new(
                 self.text.clone(),
                 self.attachments.clone(),
@@ -182,7 +186,6 @@ pub struct Deferred {
 pub enum Later {
     /// `queued`: a flush holds the slot for it.
     Deliver {
-        front: bool,
         queued: bool,
     },
     HandOver {
@@ -224,6 +227,7 @@ pub struct SessionEntry {
     /// The harness's own plan mode, layered over `permission_mode`.
     pub planning: bool,
     pub hold: Hold,
+    pub typed: u64,
     pub queued: Vec<QueuedMessage>,
     pub unechoed: Vec<QueuedMessage>,
     pub send_receipts: HashMap<String, bool>,
@@ -302,21 +306,12 @@ impl Unsent {
     }
 }
 
-/// A send still waiting on a resume or a pull is kept unsent, at the front when a flush took it from there.
 pub fn unsent(entry: &SessionEntry) -> Unsent {
-    let (front, back): (Vec<_>, Vec<_>) = entry.deferred.iter().partition(|d| {
-        matches!(
-            d.how,
-            Later::Deliver { front: true, .. } | Later::HandOver { .. }
-        )
-    });
-    let queued = front
-        .into_iter()
-        .map(|d| &d.message)
+    let mut queued: Vec<_> = (entry.deferred.iter().map(|d| &d.message))
         .chain(&entry.queued)
-        .chain(back.into_iter().map(|d| &d.message))
         .cloned()
         .collect();
+    queued.sort_by_key(|m| m.typed);
     Unsent {
         queued,
         unechoed: entry.unechoed.clone(),

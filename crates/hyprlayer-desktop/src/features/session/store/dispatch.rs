@@ -195,11 +195,7 @@ pub fn apply_event(
     let mut effects = settle_taken_back(entry);
     let handed = handed_back_by(event);
     if let Some(which) = &handed {
-        let (returned, back) = hand_back(entry, which, true);
-        effects.extend(back);
-        if returned && entry.view.streaming {
-            entry.hold = Hold::HandedBack;
-        }
+        effects.extend(hand_back(entry, which, true).1);
     }
     if let Some(item) = synced {
         if let Some(seq) = seq.filter(|seq| *seq > entry.applied_seq) {

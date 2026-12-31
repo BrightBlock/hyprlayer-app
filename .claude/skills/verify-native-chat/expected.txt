@@ -492,6 +492,12 @@ PASS RestartWake.TypeOK
 PASS RestartWake.WakeBounded
 PASS RestartWake.NoWakeWhenArchived
 PASS RestartWake.NoWakeWhenPersonStopped
+PASS ParkedSends.TypeOK
+PASS ParkedSends.InTypedOrder
+PASS ParkedSends.GoesOn
+PASS ParkedSends-place.TypeOK
+FAIL ParkedSends-place.InTypedOrder  # the code before the fix: a parked message goes back in by its place, not by when it was typed
+PASS ParkedSends-place.GoesOn
 PASS PtyResume.TypeOK
 PASS PtyResume.NoDoubleResume
 PASS PtyResume.ResumeBounded
@@ -740,9 +746,9 @@ PASS KeptSends.GoesOn
 PASS KeptSends-overtaken.TypeOK
 PASS KeptSends-overtaken.NothingLost
 PASS KeptSends-overtaken.NothingStuck
-FAIL KeptSends-overtaken.GoesOn  # a message declined before its send is answered waits for the next event: delivery.rs, reask flushes nothing
+PASS KeptSends-overtaken.GoesOn
 PASS KeptSends-overtaken.ReadOnce
-FAIL KeptSends-overtaken.InTypedOrder  # the next message is sent on ahead of one whose decline waits for its reply: dispatch.rs sets no hold
+PASS KeptSends-overtaken.InTypedOrder
 PASS KeptSends-overtaken.TakenBackStays
 PASS KeptSends-overtaken.ReadIsShown
 PASS KeptSends-overtaken.RewindReachesClaude
@@ -836,6 +842,15 @@ FAIL KeptSends-newid.TakenBackStays  # the same, after a Stop or a rewind
 PASS KeptSends-newid.ReadIsShown
 PASS KeptSends-newid.RewindReachesClaude
 PASS KeptSends-newid.GoesOn
+PASS KeptSends-passed.TypeOK
+PASS KeptSends-passed.NothingLost
+PASS KeptSends-passed.NothingStuck
+PASS KeptSends-passed.GoesOn
+PASS KeptSends-passed.ReadOnce
+FAIL KeptSends-passed.InTypedOrder  # the code before the fix: the next message is sent on ahead of one whose decline waits for its reply
+PASS KeptSends-passed.TakenBackStays
+PASS KeptSends-passed.ReadIsShown
+PASS KeptSends-passed.RewindReachesClaude
 PASS KeptSends-removed.TypeOK
 PASS KeptSends-removed.NothingLost
 PASS KeptSends-removed.NothingStuck
@@ -890,6 +905,15 @@ FAIL KeptSends-twostep.TakenBackStays  # the code before the fix: a crash betwee
 PASS KeptSends-twostep.ReadIsShown
 PASS KeptSends-twostep.RewindReachesClaude
 PASS KeptSends-twostep.GoesOn
+PASS KeptSends-unflushed.TypeOK
+PASS KeptSends-unflushed.NothingLost
+PASS KeptSends-unflushed.NothingStuck
+FAIL KeptSends-unflushed.GoesOn  # the code before the fix: a message declined before its send is answered goes back to the queue of an idle chat, and nothing sends it
+PASS KeptSends-unflushed.ReadOnce
+PASS KeptSends-unflushed.InTypedOrder
+PASS KeptSends-unflushed.TakenBackStays
+PASS KeptSends-unflushed.ReadIsShown
+PASS KeptSends-unflushed.RewindReachesClaude
 PASS KeptSends-unlogged.TypeOK
 PASS KeptSends-unlogged.NothingLost
 PASS KeptSends-unlogged.NothingStuck
