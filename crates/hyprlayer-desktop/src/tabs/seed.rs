@@ -195,6 +195,11 @@ impl Navigation {
             self.seeds.done.insert(workstream.to_string());
             return true;
         }
+        if let Some(running) = self.listed(workstream, cx) {
+            self.seeds.done.insert(workstream.to_string());
+            self.seed(workstream, running, cx);
+            return true;
+        }
         let Some(client) = self.connection.read(cx).client() else {
             return false;
         };
@@ -223,6 +228,27 @@ impl Navigation {
         })
         .detach();
         false
+    }
+
+    fn listed(&mut self, workstream: &str, cx: &mut Context<Self>) -> Option<Running> {
+        let settings = self.app_settings(cx)?;
+        let sessions = self.sessions.read(cx);
+        let sessions = sessions.current(cx).filter(|_| sessions.settled())?.clone();
+        let shared = self.services.ptys.clone();
+        let ptys = shared.read(cx);
+        let read = ptys.value_read();
+        let ptys = (ptys.current(cx).filter(|_| ptys.settled())?.iter())
+            .filter(|p| p.workstream_id == workstream)
+            .cloned()
+            .collect();
+        // WHY: an unhooked agent publishes no change, so this list can miss one an agent spawned.
+        self.seeds.reconcile_ptys_after = Some(read);
+        shared.update(cx, |q, cx| q.invalidate(cx));
+        Some(Running {
+            settings,
+            sessions,
+            ptys,
+        })
     }
 
     fn seed(&mut self, workstream: &str, running: Running, cx: &mut Context<Self>) {

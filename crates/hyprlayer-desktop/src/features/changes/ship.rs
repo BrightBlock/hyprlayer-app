@@ -58,12 +58,12 @@ pub fn gate(
     working: Option<Option<Harness>>,
     shipping: bool,
 ) -> Gate {
-    let live_pr = pr
-        .and_then(|lookup| match lookup {
-            PrLookup::Found { pr } | PrLookup::Failed { last: Some(pr), .. } => Some(pr),
-            _ => None,
-        })
-        .is_some_and(|pr| matches!(pr.state, PrState::Open | PrState::Merged));
+    let state = match pr {
+        Some(PrLookup::Found { pr } | PrLookup::Failed { last: Some(pr), .. }) => Some(pr.state),
+        Some(_) => None,
+        None => view.item.observed_pr.map(|pr| pr.state),
+    };
+    let live_pr = state.is_some_and(|s| matches!(s, PrState::Open | PrState::Merged));
     let pr_blocked = match pr {
         Some(PrLookup::Failed { cause, .. }) => {
             Some(format!("PR status unknown: {}", failure_text(cause)))

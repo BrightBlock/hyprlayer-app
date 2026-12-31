@@ -75,6 +75,7 @@ pub struct LeadDock {
     pub phase: DockPhase,
     /// Each motion's id, so the next one starts from its beginning.
     motion: u64,
+    fades_in: bool,
     /// How far the panel's top slides, in window px: the board's height less the docked dock's.
     rise: f32,
     settle: Option<Task<()>>,
@@ -383,7 +384,22 @@ impl LeadDockView {
             window.defer(cx, move |window, cx| input.focus(window, cx));
         }
         self.sync_host_poll(cx);
+        self.take_ask(&project, window, cx);
         self.focus_chat_if_ready(window, cx);
+    }
+
+    fn take_ask(&mut self, project: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dock.phase != DockPhase::Open || self.props.past.is_some() {
+            return;
+        }
+        let composer = (self.lead_for(project, cx))
+            .and_then(|lead| self.chat_tab(&lead))
+            .and_then(|tab| tab.read(cx).composer(cx));
+        if let Some((composer, ask)) = composer.zip(self.ask_for(project, cx))
+            && let Some(text) = ask.update(cx, |a, cx| a.take(window, cx))
+        {
+            composer.update(cx, |c, cx| c.append(&text, window, cx));
+        }
     }
 
     fn sync_host_poll(&mut self, cx: &mut Context<Self>) {
@@ -530,6 +546,7 @@ impl LeadDockView {
             } else {
                 DockPhase::Closed
             };
+            self.dock.fades_in = false;
             self.dock.settle = None;
             return;
         }
@@ -656,11 +673,13 @@ impl LeadDockView {
             notify_nav = true;
         }
         self.dock.phase = next;
+        self.dock.fades_in = next == DockPhase::Open;
         self.dock.motion += 1;
         if next == DockPhase::Closed {
             self.poke_sync(cx);
         }
         self.sync_host_poll(cx);
+        self.take_ask(&project, window, cx);
         self.focus_chat_if_ready(window, cx);
         self.dock.settle = next.motion().map(|wait| {
             cx.spawn_in(window, async move |this, cx| {
@@ -1404,6 +1423,7 @@ impl LeadDockView {
                         el.opacity(1.0 - d)
                     })
                     .into_any_element(),
+                _ if !self.dock.fades_in => body.into_any_element(),
                 _ => body
                     .with_animation(id, Animation::new(QUICK).with_easing(ease_std), |el, d| {
                         el.opacity(d)
@@ -1742,11 +1762,6 @@ impl Navigation {
     pub(crate) fn lead_main_view(&self, cx: &App) -> Option<AnyView> {
         let ws = self.lead_main_workstream(cx)?;
         self.lead_dock.read(cx).lead_main_view(&ws)
-    }
-
-    /// The dock is up over the board, so its header and Remote Control are the panel's.
-    pub(crate) fn lead_dock_open(&self, cx: &App) -> bool {
-        self.lead_dock.read(cx).phase() != DockPhase::Closed
     }
 
     /// The Lead's open question, docked or in its chat.

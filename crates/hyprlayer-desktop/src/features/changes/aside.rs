@@ -6,7 +6,7 @@ use gpui::{
     IntoElement, MouseButton, MouseDownEvent, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div,
 };
-use hyprlayer_models::{Stage, WorktreeMode};
+use hyprlayer_models::{Stage, WorkstreamStatus, WorktreeMode};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::splitter::{self, Axis, Extent};
 use hyprlayer_ui::theme::tokens;
@@ -45,8 +45,17 @@ pub fn aside(
             nav.sessions.clone(),
         );
         let settings = nav.services.settings.clone();
+        let left =
+            (nav.changes.take()).map(|p| (p.read(cx).workstream.clone(), p.read(cx).reads(cx)));
+        let last = nav.kept_reads.update(cx, |kept, _| {
+            if let Some((ws, reads)) = left {
+                kept.keep(&ws, reads);
+            }
+            kept.of(workstream)
+        });
         nav.changes = Some(cx.new(|cx| {
             ChangesPanel::new(services, ws, folder, workstreams, sessions, settings, cx)
+                .opened_on(last, cx)
         }));
     }
     if !shows(nav) {
@@ -100,6 +109,21 @@ pub fn aside(
         )
         .into_any_element(),
     )
+}
+
+pub fn warm(nav: &Navigation, cx: &mut Context<Navigation>) {
+    let Some(project) = nav.route.project_path().filter(|_| !nav.in_practice(cx)) else {
+        return;
+    };
+    let listed = nav.workstreams.read(cx).current(cx);
+    let workstreams = (listed.into_iter().flatten())
+        .map(|w| &w.item)
+        .filter(|w| w.project_path == project && w.status == WorkstreamStatus::Active)
+        .filter(|w| !w.is_folder() && !w.lead)
+        .map(|w| (w.id.clone(), w.observed_pr.is_some()))
+        .collect();
+    nav.kept_reads
+        .update(cx, |kept, cx| kept.warm(workstreams, cx));
 }
 
 /// `PrChecksPanel`, last in the aside's column; under a right dock it draws the aside's left edge.

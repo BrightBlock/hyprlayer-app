@@ -23,10 +23,12 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{PROSE, Type, Typed as _};
 
 use super::ui::{
-    ahead_behind, busy_glyph, fast_forward_label, git_button, plural, pr_pill, pr_unknown,
+    ahead_behind, busy_glyph, fast_forward_label, git_button, plural, pr_face, pr_pill, pr_unknown,
     quota_low, short_branch, spinner, tail_first, tinted, tip,
 };
 use super::{ChangesPanel, Pane, commit, committing, merge, ship};
+
+const ATTACH: &str = "Attach an existing PR…";
 
 /// The target-branch menu, read from the panel on every frame it is open.
 fn base_menu_content(weak: &WeakEntity<ChangesPanel>, cx: &App) -> Div {
@@ -183,6 +185,9 @@ impl ChangesPanel {
                 .filter(|g| g.ready || g.blocked.is_some())
                 .map(|gate| {
                     let off = !gate.open();
+                    if self.lookup(cx).is_none() {
+                        return div().flex_1().h(zpx(36.0)).into_any_element();
+                    }
                     tracked(
                         "changes-ship",
                         git_button("changes-ship", Key::PullRequest, "Ship", true, off, &t, cx)
@@ -192,6 +197,7 @@ impl ChangesPanel {
                                 )
                             }),
                     )
+                    .into_any_element()
                 });
         let commit = (changed > 0).then(|| {
             let busy = committing(&self.workstream, cx).is_some();
@@ -413,21 +419,11 @@ impl ChangesPanel {
             .gap(zpx(6.0))
             .child(tracked(
                 "changes-pr",
-                pr_pill("changes-pr")
-                    .border_color(t.edge)
-                    .bg(t.edge.opacity(0.4))
-                    .text_color(t.ink)
+                pr_face(pr.number, &t)
                     .cursor_pointer()
                     .hover(move |s| s.bg(t.edge.opacity(0.7)))
                     .tooltip(tip(format!("{}\n{}", pr.title, pr.url)))
-                    .on_click(move |_, _, cx| crate::effects::open_link(url.clone(), cx))
-                    .child(icon(Key::PullRequest, IconSize::Sm))
-                    .child(format!("PR #{}", pr.number))
-                    .child(
-                        div()
-                            .text_color(t.ink_dim)
-                            .child(icon(Key::External, IconSize::Xs)),
-                    ),
+                    .on_click(move |_, _, cx| crate::effects::open_link(url.clone(), cx)),
             ))
             .when(pr.state == PrState::Closed, |el| {
                 el.child(
@@ -654,7 +650,7 @@ impl ChangesPanel {
     /// `GitPanel`'s "Pull Request" card.
     fn pr_card(&self, view: &WorkstreamView, cx: &mut Context<Self>) -> Div {
         let t = tokens(cx);
-        let lookup = self.pr.as_ref().and_then(|q| q.read(cx).last().cloned());
+        let lookup = self.lookup(cx).cloned();
         let known = lookup.as_ref().and_then(PrLookup::known).cloned();
         let pr_base = known
             .as_ref()
@@ -684,6 +680,18 @@ impl ChangesPanel {
             _ => None,
         };
         let pr_line = match (&lookup, &known) {
+            (None | Some(PrLookup::NotGitHub), None) => Some(match view.item.observed_pr {
+                Some(pr) => div()
+                    .flex()
+                    .child(tracked("changes-pr", pr_face(pr.number, &t)))
+                    .into_any_element(),
+                None => div()
+                    .invisible()
+                    .typed(Type::Ui)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(ATTACH)
+                    .into_any_element(),
+            }),
             (Some(PrLookup::NoPr), _) => Some(
                 div()
                     .flex()
@@ -705,12 +713,11 @@ impl ChangesPanel {
                                         nav.update(cx, |n, cx| n.attach_pr_dialog(&ws, window, cx));
                                 }
                             })
-                            .child("Attach an existing PR…"),
+                            .child(ATTACH),
                     ))
                     .into_any_element(),
             ),
             (_, Some(pr)) => Some(self.pr_bar(pr, failure.as_ref(), cx).into_any_element()),
-            (Some(PrLookup::NotGitHub), None) | (None, None) => None,
             (Some(lookup), None) => Some(pr_unknown(lookup, &t)),
         };
         let update =

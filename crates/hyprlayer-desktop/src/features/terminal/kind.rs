@@ -194,6 +194,7 @@ impl TabKind for TerminalKind {
             return false;
         };
         let focus = view.focus_handle(cx);
+        window.focus(&focus, cx);
         window.defer(cx, move |window, cx| window.focus(&focus, cx));
         true
     }

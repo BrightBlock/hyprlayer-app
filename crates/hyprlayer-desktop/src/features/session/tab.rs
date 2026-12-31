@@ -35,6 +35,7 @@ use super::drafts::{self, Drafts};
 use super::live;
 use super::model::{SessionModel, SessionNotice, Watch};
 use super::store;
+use super::sync::TurnAuthor;
 use super::tasks;
 use super::tools::{detect_handoff_doc, naming};
 use super::transcript::image_cache::{ImageCache, Shown};
@@ -54,7 +55,7 @@ use crate::keymap::{
 use crate::navigation::HarnessTab;
 use crate::navigation::Navigation;
 use crate::navigation::toast::{Toast, Tone};
-use crate::notifications::{self, Need};
+use crate::notifications::{self, By, Need};
 use crate::notify::About;
 use crate::query::Query;
 use crate::tabs::kinds::{self, Change, TabKind, TabPlace, TabUpdate};
@@ -150,6 +151,12 @@ impl TabKind for SessionTabs {
         else {
             return false;
         };
+        // WHY: the frame being built draws with this focus; what waits for the frame may read the shell.
+        let shown = tab.read(cx);
+        let asked = shown.session_id().is_some_and(|id| ask::wanted(id, cx));
+        if let Some(composer) = shown.composer(cx).filter(|_| !asked) {
+            composer.update(cx, |c, cx| c.focus(window, cx));
+        }
         window.defer(cx, move |window, cx| {
             tab.update(cx, |t, cx| t.attend(window, cx))
         });
@@ -559,6 +566,10 @@ impl SessionTab {
         )];
     }
 
+    fn goal_running(&self, cx: &App) -> bool {
+        (self.view.as_ref()).is_some_and(|view| view.read(cx).transcript.read(cx).goal_running(cx))
+    }
+
     /// `recapIfAway`: only a turn that ended out of view, and not one of a running goal's.
     fn turn_ended(
         &self,
@@ -571,9 +582,7 @@ impl SessionTab {
         let shown = window.is_window_active()
             && (self.shared.navigation.upgrade())
                 .is_some_and(|nav| nav.read(cx).shows(ws, tab, cx));
-        let looping = (self.view.as_ref())
-            .is_some_and(|view| view.read(cx).transcript.read(cx).goal_running(cx));
-        if !shown && !looping {
+        if !shown && !self.goal_running(cx) {
             composer.update(cx, |c, cx| c.recap(ended_at, cx));
         }
     }
@@ -1408,16 +1417,28 @@ impl SessionTab {
         if window.is_window_active() && nav.read(cx).shows(ws, tab, cx) {
             return;
         }
+        let asked = self.model.as_ref().and_then(|m| m.read(cx).entry());
+        // WHY: the device driving a turn answers its asks, but nobody drives a goal's.
+        let elsewhere = asked.is_some_and(|e| e.turn_author == TurnAuthor::Other);
+        if elsewhere && !self.goal_running(cx) {
+            return;
+        }
         let settings = nav.read(cx).services.settings.read(cx).view();
+        let project = nav.read(cx).project_name(&row.workstream.project_path, cx);
+        let (by, agent) = match row.session.lead {
+            true => (By::Lead { project: &project }, "Lead".to_string()),
+            false => (
+                By::Workstream(&row.workstream.title),
+                crate::format::agent_name(&row.session),
+            ),
+        };
         let from = notifications::Source {
             id: ws,
-            title: &row.workstream.title,
+            by,
             about: About::Session {
                 session_id: row.session.id.clone(),
             },
         };
-        let agent = crate::format::agent_name(&row.session);
-        let asked = self.model.as_ref().and_then(|m| m.read(cx).entry());
         let (need, what) = asked.map_or((Need::Answer, String::new()), |entry| {
             let need = match entry.view.pending_question {
                 Some(_) => Need::Question,

@@ -30,6 +30,7 @@ use serde_json::{Value, json};
 pub use dock::{LeadDockOverlay, LeadDockProps, LeadDockView};
 
 use crate::features::session::composer::{LEAD_HINT, LEAD_OFF};
+use crate::features::session::drafts::{self, SavedDrafts};
 use crate::features::session::lead_sign_in;
 use crate::navigation::{Navigation, SignIns};
 use crate::services::Services;
@@ -43,6 +44,7 @@ pub struct LeadAsk {
     dock: WeakEntity<LeadDockView>,
     target: String,
     project: String,
+    draft_key: String,
     _input: Subscription,
     _signed_in: Subscription,
     _lead_on: Subscription,
@@ -56,7 +58,17 @@ impl LeadAsk {
         cx: &mut Context<Self>,
     ) -> Self {
         let target = cx.global::<Services>().connection.read(cx).target().name();
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(LEAD_HINT));
+        let draft_key = drafts::key(&target, &format!("ask:{project}"));
+        let kept = (cx.try_global::<SavedDrafts>())
+            .map(|d| d.0.read(cx).get(&draft_key).to_string())
+            .unwrap_or_default();
+        let input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx)
+                .placeholder(LEAD_HINT)
+                .default_value(kept.clone());
+            input.set_selected_range(kept.len()..kept.len(), cx);
+            input
+        });
         let typed =
             cx.subscribe_in(
                 &input,
@@ -64,6 +76,7 @@ impl LeadAsk {
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::PressEnter { .. } => this.submit(window, cx),
                     InputEvent::Change => {
+                        this.keep(cx);
                         let empty = this.draft(cx).is_empty();
                         this.error =
                             (this.error.take()).filter(|e| !empty && lead_sign_in::needed(e));
@@ -100,6 +113,7 @@ impl LeadAsk {
             dock,
             target,
             project,
+            draft_key,
             _input: typed,
             _signed_in: signed_in,
             _lead_on: lead_on,
@@ -108,6 +122,29 @@ impl LeadAsk {
 
     fn draft(&self, cx: &App) -> String {
         self.input.read(cx).value().trim().to_string()
+    }
+
+    fn keep(&self, cx: &mut App) {
+        let text = self.input.read(cx).value().to_string();
+        if let Some(drafts) = cx.try_global::<SavedDrafts>().map(|d| d.0.clone()) {
+            drafts.update(cx, |d, _| d.set(&self.draft_key, &text));
+        }
+    }
+
+    fn set_text(&self, text: &str, window: &mut Window, cx: &mut App) {
+        (self.input).update(cx, |i, cx| i.set_value(text.to_string(), window, cx));
+        self.keep(cx);
+    }
+
+    pub(super) fn take(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+        let text = self.input.read(cx).value().to_string();
+        if self.sending || text.trim().is_empty() {
+            return None;
+        }
+        self.set_text("", window, cx);
+        self.error = None;
+        cx.notify();
+        Some(text)
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -222,7 +259,7 @@ impl LeadDockView {
     ) {
         let ask = self.ensure_lead_ask(project, window, cx);
         let input = ask.read(cx).input.clone();
-        input.update(cx, |i, cx| i.set_value(text.to_string(), window, cx));
+        ask.update(cx, |a, cx| a.set_text(text, window, cx));
         input.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
@@ -248,7 +285,7 @@ impl LeadDockView {
                 let _ = ask.update(cx, |a, cx| {
                     a.sending = false;
                     match &result {
-                        Ok(_) => a.input.update(cx, |i, cx| i.set_value("", window, cx)),
+                        Ok(_) => a.set_text("", window, cx),
                         Err(e) => a.error = Some(e.clone()),
                     }
                     cx.notify();

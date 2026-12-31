@@ -35,6 +35,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
 use crate::error::{self, UiError};
+use crate::features::changes::KeptReads;
 use crate::features::dashboard::fleet;
 use crate::features::dashboard::model::compact_age;
 use crate::features::goals::{GoalRequest, StartRequest, Target};
@@ -400,6 +401,7 @@ pub struct BoardView {
     practice_board_scroll: ScrollHandle,
     practice_review_scroll: ScrollHandle,
     pub(crate) focus: gpui::FocusHandle,
+    kept_reads: Entity<KeptReads>,
     pending_move: Option<Vec<MergeLine>>,
     suppress_click: bool,
     detail_popover: Option<merge::DetailPopover>,
@@ -418,6 +420,7 @@ impl BoardView {
         services: Services,
         archived: Entity<Query<(), Vec<ArchivedWorkstreamView>>>,
         leads: Entity<Query<(), Vec<LeadView>>>,
+        kept_reads: Entity<KeptReads>,
         cx: &mut Context<Self>,
     ) -> Self {
         let sync_signal = cx.new(|_| ());
@@ -455,6 +458,7 @@ impl BoardView {
             services,
             archived,
             leads,
+            kept_reads,
             cards: Cards::default(),
             project_picker: None,
             props: BoardProps::default(),

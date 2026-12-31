@@ -1,12 +1,11 @@
 //! `goalNotice` (`lib/domain/goals.ts`): the one notification a goal's transition earns.
 
-use hyprlayer_models::{GoalEndReason, GoalPauseReason, GoalStatus, GoalStep};
+use hyprlayer_models::{GoalEndReason, GoalPauseReason, GoalStatus};
 
 /// The `GoalChanged` fields a notice reads.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
     pub status: GoalStatus,
-    pub step: Option<GoalStep>,
     pub pause_reason: Option<GoalPauseReason>,
     pub end_reason: Option<GoalEndReason>,
     pub reason: Option<String>,
@@ -40,12 +39,6 @@ pub fn notice(prev: Option<&Change>, next: &Change) -> Option<(String, String)> 
             let pause = next.pause_reason.filter(|r| *r != GoalPauseReason::User)?;
             let same = !entered && prev.and_then(|p| p.pause_reason) == Some(pause);
             (!same).then(|| (format!("Goal needs you: {}", pause_label(pause)), reason))
-        }
-        GoalStatus::Running
-            if next.step == Some(GoalStep::Waiting)
-                && (entered || prev.and_then(|p| p.step) != Some(GoalStep::Waiting)) =>
-        {
-            Some(("Goal needs an answer".into(), reason))
         }
         _ => None,
     }

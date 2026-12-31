@@ -37,20 +37,20 @@ struct ArchiveDialog {
 fn outcome(mode: WorktreeMode, deletes_remote: bool) -> &'static str {
     match mode {
         WorktreeMode::Folder => {
-            "the folder is left untouched; only this workstream is archived. You can restore it \
+            "The folder is left untouched; only this workstream is archived. You can restore it \
              from the Archive view for 30 days."
         }
         WorktreeMode::Inplace | WorktreeMode::Attached => {
-            "the folder and branch are left untouched; only this workstream is archived. You can \
+            "The folder and branch are left untouched; only this workstream is archived. You can \
              restore it from the Archive view for 30 days."
         }
         WorktreeMode::Isolated if deletes_remote => {
-            "the worktree moves to archived-contexts/ and the local branch is kept. The remote \
+            "The worktree moves to archived-contexts/ and the local branch is kept. The remote \
              branch is deleted if its PR merged everything on it. You can restore it from \
              the Archive view for 30 days."
         }
         WorktreeMode::Isolated | WorktreeMode::Existing => {
-            "the worktree moves to archived-contexts/ and the branch is kept. You can \
+            "The worktree moves to archived-contexts/ and the branch is kept. You can \
              restore it from the Archive view for 30 days."
         }
     }
@@ -125,7 +125,7 @@ impl ArchiveDialog {
         let deletes_remote = (cx.global::<Services>().app_settings(cx))
             .is_none_or(|settings| settings.git.delete_branch_on_archive);
         let text = format!(
-            "{}{branch} : {}",
+            "{}{branch}\n{}",
             item.title,
             outcome(item.worktree_mode, deletes_remote)
         );
