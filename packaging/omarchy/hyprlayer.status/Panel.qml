@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import qs.Commons
@@ -933,183 +932,188 @@ Panel {
     content: PanelKeyCatcher {
       id: catcher
       anchors.fill: parent
-      implicitHeight: mainLayout.implicitHeight
+      readonly property real bodyNaturalHeight: root.effectiveSection === ""
+        ? summaryCol.implicitHeight
+        : (topPinnedCol.implicitHeight + midCol.implicitHeight + bottomPinnedCol.implicitHeight)
+      implicitHeight: hero.implicitHeight
+        + (actionBox.visible ? Style.space(10) + actionBox.implicitHeight : 0)
+        + (root.hasSnapshot ? Style.space(10) + bodyNaturalHeight : 0)
       onMoveRequested: function(dx, dy) { root.moveCursor(dx, dy) }
       onActivateRequested: root.activateCursor()
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
 
-      ColumnLayout {
-        id: mainLayout
-        anchors.fill: parent
-        spacing: Style.space(10)
+      PanelHero {
+        id: hero
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        title: "Hyprlayer"
+        meta: root.heroMeta
+        foreground: root.foreground
+        fontFamily: root.fontFamily
+        iconComponent: Component {
+          Mark {
+            size: Style.font.display
+            tint: root.foreground
+            topTint: root.asking ? root.urgent : tint
+            dim: root.anyServerConnected ? 1 : 0.5
+          }
+        }
+        trailingControl: Component {
+          HeroButton {
+            visible: root.actionLabel === ""
+            glyph: "󰏌"
+            tooltip: "Open Hyprlayer"
+            fontFamily: root.fontFamily
+            onClicked: root.openApp()
+          }
+        }
+      }
 
-        PanelHero {
-          Layout.fillWidth: true
-          title: "Hyprlayer"
-          meta: root.heroMeta
-          foreground: root.foreground
-          fontFamily: root.fontFamily
-          iconComponent: Component {
-            Mark {
-              size: Style.font.display
-              tint: root.foreground
-              topTint: root.asking ? root.urgent : tint
-              dim: root.anyServerConnected ? 1 : 0.5
+      Loader {
+        id: actionBox
+        anchors.top: hero.bottom
+        anchors.topMargin: Style.space(10)
+        anchors.left: parent.left
+        anchors.right: parent.right
+        active: root.actionLabel !== "" || root.actionNote !== ""
+        visible: active
+        sourceComponent: Column {
+          spacing: Style.space(12)
+          PanelSeparator { foreground: root.foreground }
+          Action {
+            text: root.actionNote
+            label: root.actionLabel
+            onTriggered: root.openApp()
+          }
+        }
+      }
+
+      Flickable {
+        id: summaryFlick
+        anchors.top: actionBox.visible ? actionBox.bottom : hero.bottom
+        anchors.topMargin: Style.space(10)
+        anchors.bottom: parent.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.leftMargin: -Style.space(10)
+        anchors.rightMargin: -Style.space(10)
+        visible: root.hasSnapshot && root.effectiveSection === ""
+        opacity: root.link === "lost" ? 0.7 : 1
+        contentWidth: width
+        contentHeight: summaryCol.implicitHeight
+        clip: true
+        interactive: contentHeight > height
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ScrollBar {
+          policy: summaryFlick.contentHeight > summaryFlick.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+          width: Style.space(4)
+          contentItem: Rectangle {
+            implicitWidth: Style.space(4)
+            radius: Style.space(2)
+            color: root.dim
+            opacity: 0.55
+          }
+        }
+
+        Column {
+          id: summaryCol
+          x: Style.space(10)
+          width: summaryFlick.width - Style.space(20)
+          Repeater {
+            model: root.effectiveSection === "" ? root.layoutSlices.top : []
+            RowLoader {
+              required property var modelData
+              required property int index
+              rowIndex: index
+              listRef: root.layoutSlices.top
+              scrollHost: summaryFlick
+              scrollContent: summaryCol
             }
           }
-          trailingControl: Component {
-            HeroButton {
-              visible: root.actionLabel === ""
-              glyph: "󰏌"
-              tooltip: "Open Hyprlayer"
-              fontFamily: root.fontFamily
-              onClicked: root.openApp()
+        }
+      }
+
+      Item {
+        id: expandedBody
+        anchors.top: actionBox.visible ? actionBox.bottom : hero.bottom
+        anchors.topMargin: Style.space(10)
+        anchors.bottom: parent.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        visible: root.hasSnapshot && root.effectiveSection !== ""
+        opacity: root.link === "lost" ? 0.7 : 1
+
+        Column {
+          id: topPinnedCol
+          anchors.top: parent.top
+          anchors.left: parent.left
+          anchors.right: parent.right
+          Repeater {
+            model: root.effectiveSection !== "" ? root.layoutSlices.top : []
+            RowLoader {
+              required property var modelData
+              required property int index
+              rowIndex: index
+              listRef: root.layoutSlices.top
             }
           }
         }
 
-        Loader {
-          Layout.fillWidth: true
-          active: root.actionLabel !== "" || root.actionNote !== ""
-          visible: active
-          sourceComponent: Column {
-            spacing: Style.space(12)
-            PanelSeparator { foreground: root.foreground }
-            Action {
-              text: root.actionNote
-              label: root.actionLabel
-              onTriggered: root.openApp()
+        Column {
+          id: bottomPinnedCol
+          anchors.bottom: parent.bottom
+          anchors.left: parent.left
+          anchors.right: parent.right
+          Repeater {
+            model: root.effectiveSection !== "" ? root.layoutSlices.bottom : []
+            RowLoader {
+              required property var modelData
+              required property int index
+              rowIndex: index
+              listRef: root.layoutSlices.bottom
             }
           }
         }
 
-        // Default summary view: hero pinned, summary body scrolls only on very short screens
-        Item {
-          Layout.fillWidth: true
-          Layout.fillHeight: true
-          Layout.preferredHeight: summaryCol.implicitHeight
-          visible: root.hasSnapshot && root.effectiveSection === ""
-          opacity: root.link === "lost" ? 0.7 : 1
-
-          Flickable {
-            id: summaryFlick
-            anchors.fill: parent
-            anchors.leftMargin: -Style.space(10)
-            anchors.rightMargin: -Style.space(10)
-            contentWidth: width
-            contentHeight: summaryCol.implicitHeight
-            clip: true
-            interactive: contentHeight > height
-            boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar {
-              policy: summaryFlick.contentHeight > summaryFlick.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
-              width: Style.space(4)
-              contentItem: Rectangle {
-                implicitWidth: Style.space(4)
-                radius: Style.space(2)
-                color: root.dim
-                opacity: 0.55
-              }
-            }
-
-            Column {
-              id: summaryCol
-              x: Style.space(10)
-              width: summaryFlick.width - Style.space(20)
-              Repeater {
-                model: root.effectiveSection === "" ? root.layoutSlices.top : []
-                RowLoader {
-                  required property var modelData
-                  required property int index
-                  rowIndex: index
-                  listRef: root.layoutSlices.top
-                  scrollHost: summaryFlick
-                  scrollContent: summaryCol
-                }
-              }
-            }
-          }
-        }
-
-        // Expanded section view: hero + top headers + bottom headers pinned; only mid rows scroll
-        ColumnLayout {
-          Layout.fillWidth: true
-          Layout.fillHeight: true
-          spacing: 0
-          visible: root.hasSnapshot && root.effectiveSection !== ""
-          opacity: root.link === "lost" ? 0.7 : 1
-
-          Column {
-            id: topPinnedCol
-            Layout.fillWidth: true
-            Repeater {
-              model: root.effectiveSection !== "" ? root.layoutSlices.top : []
-              RowLoader {
-                required property var modelData
-                required property int index
-                rowIndex: index
-                listRef: root.layoutSlices.top
-              }
-            }
-          }
-
-          Item {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            Layout.preferredHeight: midCol.implicitHeight
-            visible: root.layoutSlices.mid.length > 0
-
-            Flickable {
-              id: midFlick
-              anchors.fill: parent
-              anchors.leftMargin: -Style.space(10)
-              anchors.rightMargin: -Style.space(10)
-              contentWidth: width
-              contentHeight: midCol.implicitHeight
-              clip: true
-              interactive: contentHeight > height
-              boundsBehavior: Flickable.StopAtBounds
-              ScrollBar.vertical: ScrollBar {
-                policy: midFlick.contentHeight > midFlick.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
-                width: Style.space(4)
-                contentItem: Rectangle {
-                  implicitWidth: Style.space(4)
-                  radius: Style.space(2)
-                  color: root.dim
-                  opacity: 0.55
-                }
-              }
-
-              Column {
-                id: midCol
-                x: Style.space(10)
-                width: midFlick.width - Style.space(20)
-                Repeater {
-                  model: root.effectiveSection !== "" ? root.layoutSlices.mid : []
-                  RowLoader {
-                    required property var modelData
-                    required property int index
-                    rowIndex: index
-                    listRef: root.layoutSlices.mid
-                    scrollHost: midFlick
-                    scrollContent: midCol
-                  }
-                }
-              }
+        Flickable {
+          id: midFlick
+          anchors.top: topPinnedCol.bottom
+          anchors.bottom: bottomPinnedCol.top
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.leftMargin: -Style.space(10)
+          anchors.rightMargin: -Style.space(10)
+          contentWidth: width
+          contentHeight: midCol.implicitHeight
+          clip: true
+          interactive: contentHeight > height
+          boundsBehavior: Flickable.StopAtBounds
+          ScrollBar.vertical: ScrollBar {
+            policy: midFlick.contentHeight > midFlick.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+            width: Style.space(4)
+            contentItem: Rectangle {
+              implicitWidth: Style.space(4)
+              radius: Style.space(2)
+              color: root.dim
+              opacity: 0.55
             }
           }
 
           Column {
-            id: bottomPinnedCol
-            Layout.fillWidth: true
+            id: midCol
+            x: Style.space(10)
+            width: midFlick.width - Style.space(20)
             Repeater {
-              model: root.effectiveSection !== "" ? root.layoutSlices.bottom : []
+              model: root.effectiveSection !== "" ? root.layoutSlices.mid : []
               RowLoader {
                 required property var modelData
                 required property int index
                 rowIndex: index
-                listRef: root.layoutSlices.bottom
+                listRef: root.layoutSlices.mid
+                scrollHost: midFlick
+                scrollContent: midCol
               }
             }
           }

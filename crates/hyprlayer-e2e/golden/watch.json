@@ -184,6 +184,7 @@
             "gotRemoteStats": true,
             "mergeChecksOk": true,
             "noServerStarted": true,
+            "readyAndTargetsOk": true,
             "remoteCleared": true,
             "remoteDropped": true,
             "removedSkew": true,

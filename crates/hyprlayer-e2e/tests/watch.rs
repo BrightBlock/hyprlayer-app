@@ -8,13 +8,17 @@ use hyprlayer_client::paths::AppPaths;
 use hyprlayer_client::ssh::SshSetup;
 use hyprlayer_client::watch::stream_all_with_ssh;
 use hyprlayer_core::models::merge_line::MergePlace;
-use hyprlayer_core::models::session::QuestionAnswers;
+use hyprlayer_core::models::session::{QuestionAnswers, SessionState};
+use hyprlayer_core::models::workstream::{ObservedPr, PrState};
 use hyprlayer_core::models::{
-    NoticeAbout, WatchDown, WatchHeadline, WatchLine, WatchNeed, WatchNeedKind, WatchProject,
-    WatchQueue, WatchQueueState, WatchServerState, WatchSnapshot,
+    LeadQueueState, NoticeAbout, WatchDown, WatchHeadline, WatchLine, WatchNeed, WatchNeedKind,
+    WatchProject, WatchQueue, WatchQueueState, WatchServerState, WatchSnapshot, WatchTargetKind,
 };
 use hyprlayer_core::repo_settings::ScriptSettings;
-use hyprlayer_core::watch::{WatchSourceInput, merge_snapshots};
+use hyprlayer_core::watch::{
+    WatchInput, WatchProjectInput, WatchQueueItem, WatchRecentWorkstream, WatchSourceInput,
+    build_snapshot, merge_snapshots,
+};
 use hyprlayer_core::{Harness, SessionEvent, Stage, WorktreeMode};
 use hyprlayer_e2e::fake_gh::{self, FakePr, open_pr};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -1425,7 +1429,212 @@ esac
         && ten_merged.projects.len() == 9
         && !ten_merged.projects.iter().any(|p| p.name == "proj-9")
         && ten_merged.rollup.collapsed_projects == 8
-        && ten_merged.rollup.needs == 9;
+        && ten_merged.rollup.needs == 9
+        && ten_merged.rollup.collapsed_needs == 5
+        && ten_merged.rollup.needs_collapsed_note == "All 9"
+        && ten_merged.needs.len() == 9
+        && ten_merged.needs.iter().all(|n| {
+            n.click_target.as_ref().is_some_and(|ct| {
+                ct.server_id == n.server_id.as_deref().unwrap_or("")
+                    && matches!(ct.target, WatchTargetKind::Session { .. })
+            })
+        })
+        && ten_merged.servers.iter().all(|s| {
+            s.click_target
+                .as_ref()
+                .is_some_and(|ct| ct.server_id == s.id && ct.target == WatchTargetKind::Server)
+        });
+
+    let layout_b_built = build_snapshot(WatchInput {
+        server_id: Some("sid-local".into()),
+        server_version: "0.10.7".into(),
+        server_now: now,
+        started_at: now - 60_000.0,
+        attended: false,
+        notify: true,
+        projects: vec![WatchProjectInput {
+            path: "/p/demo".into(),
+            name: "demo".into(),
+            last_active_at: Some(now - 5_000.0),
+            sitting_lead: None,
+            queue: vec![WatchQueueItem {
+                id: "q-1".into(),
+                workstream_id: Some("ws-q".into()),
+                title: "Next queued task".into(),
+                state: LeadQueueState::Queued,
+            }],
+            merge_lines: Vec::new(),
+        }],
+        workstreams: Default::default(),
+        sessions: Vec::new(),
+        pty_agents: Vec::new(),
+        recent_workstreams: vec![
+            WatchRecentWorkstream {
+                workstream_id: "ws-open-pr".into(),
+                project_path: "/p/demo".into(),
+                title: "Open PR workstream".into(),
+                pr_number: Some(804),
+                observed_pr: Some(ObservedPr {
+                    number: 804,
+                    state: PrState::Open,
+                }),
+                updated_at: now - 10_000.0,
+                latest_session_id: None,
+                latest_session_title: None,
+                latest_session_state: None,
+                latest_session_ended_at: None,
+                latest_session_event_at: None,
+                person_stopped: false,
+                has_turn_done: false,
+                last_turn_stopped: false,
+            },
+            WatchRecentWorkstream {
+                workstream_id: "ws-finished".into(),
+                project_path: "/p/demo".into(),
+                title: "Finished turn".into(),
+                pr_number: None,
+                observed_pr: None,
+                updated_at: now - 20_000.0,
+                latest_session_id: Some("sess-fin".into()),
+                latest_session_title: None,
+                latest_session_state: Some(SessionState::Idle),
+                latest_session_ended_at: None,
+                latest_session_event_at: Some(now - 15_000.0),
+                person_stopped: false,
+                has_turn_done: true,
+                last_turn_stopped: false,
+            },
+            WatchRecentWorkstream {
+                workstream_id: "ws-person-stopped".into(),
+                project_path: "/p/demo".into(),
+                title: "Stopped by person".into(),
+                pr_number: None,
+                observed_pr: None,
+                updated_at: now - 20_000.0,
+                latest_session_id: Some("sess-stop1".into()),
+                latest_session_title: None,
+                latest_session_state: Some(SessionState::Idle),
+                latest_session_ended_at: None,
+                latest_session_event_at: Some(now - 12_000.0),
+                person_stopped: true,
+                has_turn_done: true,
+                last_turn_stopped: false,
+            },
+            WatchRecentWorkstream {
+                workstream_id: "ws-cut-turn".into(),
+                project_path: "/p/demo".into(),
+                title: "Cut turn".into(),
+                pr_number: None,
+                observed_pr: None,
+                updated_at: now - 20_000.0,
+                latest_session_id: Some("sess-stop2".into()),
+                latest_session_title: None,
+                latest_session_state: Some(SessionState::Idle),
+                latest_session_ended_at: None,
+                latest_session_event_at: Some(now - 11_000.0),
+                person_stopped: false,
+                has_turn_done: true,
+                last_turn_stopped: true,
+            },
+            WatchRecentWorkstream {
+                workstream_id: "ws-interrupted".into(),
+                project_path: "/p/demo".into(),
+                title: "Interrupted session".into(),
+                pr_number: None,
+                observed_pr: None,
+                updated_at: now - 20_000.0,
+                latest_session_id: Some("sess-int".into()),
+                latest_session_title: None,
+                latest_session_state: Some(SessionState::Interrupted),
+                latest_session_ended_at: Some(now - 10_000.0),
+                latest_session_event_at: Some(now - 10_000.0),
+                person_stopped: false,
+                has_turn_done: true,
+                last_turn_stopped: false,
+            },
+            WatchRecentWorkstream {
+                workstream_id: "ws-merged-pr".into(),
+                project_path: "/p/demo".into(),
+                title: "Merged PR".into(),
+                pr_number: Some(790),
+                observed_pr: Some(ObservedPr {
+                    number: 790,
+                    state: PrState::Merged,
+                }),
+                updated_at: now - 20_000.0,
+                latest_session_id: Some("sess-merged".into()),
+                latest_session_title: None,
+                latest_session_state: Some(SessionState::Completed),
+                latest_session_ended_at: Some(now - 9_000.0),
+                latest_session_event_at: Some(now - 9_000.0),
+                person_stopped: false,
+                has_turn_done: true,
+                last_turn_stopped: false,
+            },
+            WatchRecentWorkstream {
+                workstream_id: "ws-closed-pr".into(),
+                project_path: "/p/demo".into(),
+                title: "Closed PR".into(),
+                pr_number: Some(791),
+                observed_pr: Some(ObservedPr {
+                    number: 791,
+                    state: PrState::Closed,
+                }),
+                updated_at: now - 20_000.0,
+                latest_session_id: Some("sess-closed".into()),
+                latest_session_title: None,
+                latest_session_state: Some(SessionState::Completed),
+                latest_session_ended_at: Some(now - 8_000.0),
+                latest_session_event_at: Some(now - 8_000.0),
+                person_stopped: false,
+                has_turn_done: true,
+                last_turn_stopped: false,
+            },
+            WatchRecentWorkstream {
+                workstream_id: "ws-crashed".into(),
+                project_path: "/p/demo".into(),
+                title: "Crashed session".into(),
+                pr_number: None,
+                observed_pr: None,
+                updated_at: now - 20_000.0,
+                latest_session_id: Some("sess-crash".into()),
+                latest_session_title: None,
+                latest_session_state: Some(SessionState::Crashed),
+                latest_session_ended_at: Some(now - 7_000.0),
+                latest_session_event_at: Some(now - 7_000.0),
+                person_stopped: false,
+                has_turn_done: false,
+                last_turn_stopped: false,
+            },
+        ],
+    })
+    .snapshot;
+    let ready_ids: Vec<&str> = layout_b_built
+        .ready
+        .iter()
+        .filter_map(|r| r.workstream_id.as_deref())
+        .collect();
+    let ready_and_targets_ok = ready_ids == vec!["ws-open-pr", "ws-finished"]
+        && layout_b_built.needs.len() == 1
+        && layout_b_built.needs[0].kind == Some(WatchNeedKind::SessionFailed)
+        && layout_b_built.needs[0].detail == "Failed"
+        && matches!(
+            layout_b_built.needs[0].click_target.as_ref().map(|c| &c.target),
+            Some(WatchTargetKind::Session { session_id }) if session_id == "sess-crash"
+        )
+        && matches!(
+            layout_b_built.ready[0].click_target.as_ref().map(|c| &c.target),
+            Some(WatchTargetKind::Workstream { workstream_id }) if workstream_id == "ws-open-pr"
+        )
+        && matches!(
+            layout_b_built.ready[1].click_target.as_ref().map(|c| &c.target),
+            Some(WatchTargetKind::Session { session_id }) if session_id == "sess-fin"
+        )
+        && matches!(
+            layout_b_built.projects[0].queue.click_target.as_ref().map(|c| &c.target),
+            Some(WatchTargetKind::Queue { project_path, queue_item_id, .. })
+                if project_path == "/p/demo" && queue_item_id.as_deref() == Some("q-1")
+        );
 
     j.guard(
         "multi-server merge covers states, dedup, clock skew, stats, live edits, and 10-host rollup",
@@ -1441,7 +1650,8 @@ esac
             && remote_dropped
             && damaged_untouched
             && removed_skew
-            && ten_hosts_ok,
+            && ten_hosts_ok
+            && ready_and_targets_ok,
         json!({
             "allReady": all_ready.is_some(),
             "mergeChecksOk": merge_checks_ok,
@@ -1455,6 +1665,7 @@ esac
             "damagedUntouched": damaged_untouched,
             "removedSkew": removed_skew,
             "tenHostsOk": ten_hosts_ok,
+            "readyAndTargetsOk": ready_and_targets_ok,
         }),
     );
 

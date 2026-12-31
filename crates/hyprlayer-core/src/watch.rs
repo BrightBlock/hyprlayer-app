@@ -1031,7 +1031,7 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
                     && !ws.last_turn_stopped
                     && matches!(
                         ws.latest_session_state,
-                        Some(SessionState::Completed | SessionState::Idle)
+                        Some(SessionState::Completed | SessionState::Idle | SessionState::Running)
                     )
                     && (ws.has_turn_done
                         || ws.latest_session_state == Some(SessionState::Completed))
