@@ -1,4 +1,4 @@
-name: "No Claude attribution"
+name: "Lint"
 
 # GitHub counts a co-author on main as a contributor. The pull_request run is the merge gate;
 # the push run catches a trailer typed into the merge box, which no check sees beforehand.
@@ -13,11 +13,11 @@ permissions:
   pull-requests: read
 
 jobs:
-  no-claude-attribution:
-    name: NoClaudeAttribution
+  lint:
+    name: Lint
     runs-on: ubuntu-latest
     steps:
-      - name: "Look for Claude attribution"
+      - name: "No Claude attribution"
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}

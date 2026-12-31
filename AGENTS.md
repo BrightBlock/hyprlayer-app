@@ -213,7 +213,7 @@ validator: the passing run is the validation. A small PR with no klaw trigger (a
 or docs cleanup) may merge once the Lead has read the diff and checked its logic. A larger change no klaw
 check covers, or any PR the owner asks to have validated, needs a validator's `verdict: promote` for its
 head. Once validated, no further approval is needed. `main` needs a PR and the `CLAAssistant`
-and `NoClaudeAttribution` checks but no approving review, so squash with plain `gh pr merge`,
+and `Lint` checks but no approving review, so squash with plain `gh pr merge`,
 pinned to the validated head:
 
 ```sh
