@@ -10,9 +10,12 @@
 | `cargo nextest run -p hyprlayer-e2e` | The E2E scenarios, one process each, in parallel; the only Rust tests the repo keeps |
 | `cargo build -p hyprlayer-desktop -p hyprlayer-server` | Build the GPUI desktop (`hyprlayer-native`) and server binaries |
 
-Run the compile gate (`fmt`, `clippy`, `cargo xtask lint`) before pushing. There is no CI (releases are built locally), so
-unformatted code or broken RPC compatibility stays in the tree until someone trips on
-it. The release gate, `cargo xtask gate`, runs `fmt`, `clippy`, the E2E scenarios as one `cargo nextest
+CI runs the compile gate on every PR: `Lint` runs `fmt`, `cargo xtask lint` and the attribution check, and `Clippy` runs
+on Linux, macOS and Windows. Before pushing, run only `cargo fmt --all` and `cargo xtask lint`, which take seconds; the
+repo is public and CI can't see the names in `hosts.env`, so only the local lint catches those. Leave clippy to CI and
+fix what it reports. CI runs no E2E scenarios, and releases are built locally.
+
+The release gate, `cargo xtask gate`, runs `fmt`, `clippy`, the E2E scenarios as one `cargo nextest
 run -p hyprlayer-e2e --run-ignored all` (adding the container tier and the desktop's ssh sign-in), a `packaged`
 desktop check, and the GPUI E2E scenarios. On macOS it runs on three hosts at once: that gate on the Linux test host,
 the E2E scenarios that build on Windows plus the GPUI tier on the Windows test host, and the non-container scenarios
@@ -212,8 +215,8 @@ A stack whose triggered klaw check passed at its tip, with the implementer's che
 validator: the passing run is the validation. A small PR with no klaw trigger (a UI fix, a one-liner, a test
 or docs cleanup) may merge once the Lead has read the diff and checked its logic. A larger change no klaw
 check covers, or any PR the owner asks to have validated, needs a validator's `verdict: promote` for its
-head. Once validated, no further approval is needed. `main` needs a PR and the `CLAAssistant`
-and `Lint` checks but no approving review, so squash with plain `gh pr merge`,
+head. Once validated, no further approval is needed. `main` needs a PR and the `CLAAssistant`,
+`Lint` and `Clippy` checks but no approving review, so squash with plain `gh pr merge`,
 pinned to the validated head:
 
 ```sh
