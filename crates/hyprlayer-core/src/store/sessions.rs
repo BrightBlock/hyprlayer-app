@@ -385,6 +385,11 @@ fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Session> {
         ),
         // A Lead is a user's session; `origin = 'lead'` parses as `User` on an older server too.
         lead: origin == LEAD_ORIGIN,
+        agent_key: None,
+        agent_name: None,
+        agent_exists: None,
+        permission_mode_origin: None,
+        agent_helpers: None,
     })
 }
 
@@ -450,6 +455,11 @@ fn new_row(new: &NewSession) -> Session {
         requested_permission_mode: None,
         permission_mode: Some(pipeline::policy_for(new.stage).permission_mode),
         lead: false,
+        agent_key: None,
+        agent_name: None,
+        agent_exists: None,
+        permission_mode_origin: None,
+        agent_helpers: None,
     }
 }
 

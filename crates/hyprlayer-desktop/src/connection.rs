@@ -192,6 +192,11 @@ impl Connection {
             .is_some_and(|client| client.server_features().helper_agent_settings)
     }
 
+    pub fn chat_agent_supported(&self) -> bool {
+        self.client()
+            .is_some_and(|client| client.server_features().chat_agent)
+    }
+
     /// The generation reads must match to count as current; `None` unless connected.
     pub fn live_generation(&self) -> Option<u64> {
         self.client.as_ref().map(|_| self.generation)

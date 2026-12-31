@@ -96,6 +96,7 @@ pub struct StartStageSessionRequest {
     pub client_message_id: Option<String>,
     /// A person's link to the session this one follows from, such as a validation's implement session.
     pub parent_session_id: Option<String>,
+    pub agent_key: Option<String>,
 }
 
 /// Who started a session, as its row records it.
@@ -2074,6 +2075,7 @@ impl SessionService<'_> {
             prompt_name,
             client_message_id,
             parent_session_id: _,
+            agent_key: _,
         } = request;
 
         plain_docs(&attached_docs)?;

@@ -94,6 +94,11 @@ fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Session> {
             requested_permission_mode.unwrap_or(pipeline::policy_for(stage).permission_mode),
         ),
         lead: origin == "lead",
+        agent_key: None,
+        agent_name: None,
+        agent_exists: None,
+        permission_mode_origin: None,
+        agent_helpers: None,
     })
 }
 
