@@ -642,7 +642,7 @@ impl BoardView {
                 el.child(
                     div()
                         .flex_none()
-                        .font_family(fonts::MONO)
+                        .font_family(fonts::mono().family)
                         .typed(Type::Meta)
                         .text_color(t.ink_2)
                         .child("◎"),
@@ -709,7 +709,7 @@ impl BoardView {
             let foot = merge_foot(matched, now_ms());
             return merge::render_merge_foot(&foot, id, connected, board, &t, cx);
         }
-        let mono = || div().font_family(fonts::MONO).typed(Type::Meta);
+        let mono = || div().font_family(fonts::mono().family).typed(Type::Meta);
         let left: Vec<AnyElement> = if waiting {
             let since = match ask {
                 Some(ask) => ask.since,
@@ -822,7 +822,7 @@ impl BoardView {
                 .gap(zpx(6.0))
                 .cursor_pointer()
                 .tab_index(0)
-                .font_family(fonts::MONO)
+                .font_family(fonts::mono().family)
                 .typed(Type::Meta)
                 .text_color(t.ink_dim)
                 .hover(move |s| s.text_color(ink))
@@ -905,7 +905,7 @@ impl BoardView {
                 .child(
                     div()
                         .flex_none()
-                        .font_family(fonts::MONO)
+                        .font_family(fonts::mono().family)
                         .typed(Type::Meta)
                         .text_color(t.ink_4)
                         .child(column.label()),
@@ -939,7 +939,7 @@ pub(super) fn merged_card(title: &str, branch: &str, cx: &App) -> gpui::Div {
             div()
                 .mt(zpx(4.0))
                 .truncate()
-                .font_family(fonts::MONO)
+                .font_family(fonts::mono().family)
                 .typed(Type::Meta)
                 .text_color(t.ink_4)
                 .child(short_branch(branch).to_string()),
@@ -953,7 +953,7 @@ pub(super) fn waited_chip(label: String, t: &Tokens) -> gpui::Div {
         .py(zpx(2.0))
         .rounded(zpx(3.0))
         .bg(t.warn.opacity(0.18))
-        .font_family(fonts::MONO)
+        .font_family(fonts::mono().family)
         .typed(Type::Meta)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(t.tints.q_label)
@@ -992,7 +992,7 @@ fn card_place(
             div()
                 .min_w_0()
                 .truncate()
-                .font_family(fonts::MONO)
+                .font_family(fonts::mono().family)
                 .typed(Type::Meta)
                 .text_color(t.ink_4)
                 .child(line),

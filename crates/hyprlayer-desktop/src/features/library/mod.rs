@@ -190,17 +190,6 @@ pub(crate) fn list_scroll_area(
         ))
 }
 
-/// `RowSpine`.
-pub(crate) fn spine(t: hyprlayer_ui::theme::Tokens) -> impl IntoElement {
-    div()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .left_0()
-        .w(zpx(3.0))
-        .bg(t.accent)
-}
-
 /// The title bar's crumb on the Library: `‹ project › Library › <box> › <doc>`.
 pub fn breadcrumb(nav: &Navigation, cx: &App) -> Option<Breadcrumb> {
     let projects = nav.projects(cx).map(<[_]>::to_vec).unwrap_or_default();

@@ -1,17 +1,16 @@
 //! Workstream aside switcher: orchestrates Plan, Goal, Lead, Changes, Tasks and Scripts.
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    Window, div,
 };
 use hyprlayer_models::{Stage, WorkstreamStatus, WorktreeMode};
+use hyprlayer_ui::list_frame::strip_tab;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::splitter::{self, Axis, Extent};
 use hyprlayer_ui::theme::tokens;
 use hyprlayer_ui::track::tracked;
-use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
 use super::{ChangesPanel, checks as pr_checks};
@@ -357,33 +356,12 @@ fn switcher(nav: &Navigation, cx: &mut Context<Navigation>) -> Option<AnyElement
             AsideView::Goal => "Goal",
             AsideView::Changes => "Changes",
         };
-        tracked(
-            id.clone(),
-            div()
-                .id(SharedString::from(id))
-                .relative()
-                .px(zpx(10.))
-                .py(zpx(2.))
-                .rounded(zpx(2.))
-                .cursor_pointer()
-                .typed(Type::Ui)
-                .font_weight(if on {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if on { t.ink } else { t.ink_2 })
-                .when(on, |el| el.bg(t.panel).shadow_sm())
-                .hover(move |s| s.text_color(t.ink))
-                // `setAsideView` records the choice, which auto-open never overrides.
-                .on_click(cx.listener(move |nav, _, _, cx| {
-                    nav.state.aside_view = this;
-                    nav.aside_view_chosen = true;
-                    nav.save();
-                    cx.notify();
-                }))
-                .child(label),
-        )
+        strip_tab(id, label, on, cx).on_click(cx.listener(move |nav, _, _, cx| {
+            nav.state.aside_view = this;
+            nav.aside_view_chosen = true;
+            nav.save();
+            cx.notify();
+        }))
     };
     let buttons: Vec<_> = views.into_iter().map(|v| segment(v, cx)).collect();
     Some(
@@ -392,18 +370,11 @@ fn switcher(nav: &Navigation, cx: &mut Context<Navigation>) -> Option<AnyElement
             .flex_none()
             .h(zpx(36.))
             .items_center()
-            .px(zpx(8.))
+            .gap(zpx(4.))
+            .px(zpx(12.))
             .border_b_1()
             .border_color(t.edge)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .rounded(zpx(3.))
-                    .bg(t.panel_2)
-                    .p(zpx(2.))
-                    .children(buttons),
-            )
+            .children(buttons)
             .into_any_element(),
     )
 }

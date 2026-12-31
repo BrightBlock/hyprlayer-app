@@ -739,7 +739,7 @@ impl Transcript {
                     .child(
                         markdown::view(state, cx)
                             .typed(Type::Meta)
-                            .font_family(fonts::MONO),
+                            .font_family(fonts::mono().family),
                     )
             });
         div()

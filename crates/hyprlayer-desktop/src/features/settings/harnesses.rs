@@ -29,6 +29,7 @@ use hyprlayer_core::settings::ProviderSettings;
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::icon::{Key, Size, icon};
+use hyprlayer_ui::list_frame::strip_tab;
 use hyprlayer_ui::note::callout;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -154,59 +155,36 @@ impl Render for Harnesses {
         let strip = div()
             .flex()
             .items_center()
-            .gap(zpx(20.0))
+            .gap(zpx(4.0))
+            .pb(zpx(6.0))
             .border_b_1()
             .border_color(t.edge)
             .children(
                 TABS.iter()
                     .filter(|&&(tab, ..)| antigravity_supported || tab != HarnessTab::Antigravity)
                     .map(|&(tab, slug, label)| {
-                        let selected = tab == active;
                         let id: SharedString = format!("settings:harness:{slug}").into();
                         let page = self.ctx.page.clone();
-                        tracked(
-                            id.clone(),
-                            div()
-                                .id(ElementId::Name(id))
-                                .relative()
-                                .flex()
-                                .items_center()
-                                .gap(zpx(6.0))
-                                .px(zpx(2.0))
-                                .pb(zpx(10.0))
-                                .border_b_2()
-                                .typed(Type::Body)
-                                .cursor_pointer()
-                                .map(|el| {
-                                    if selected {
-                                        el.border_color(t.accent).text_color(t.ink)
-                                    } else {
-                                        el.border_color(gpui::transparent_black())
-                                            .text_color(t.ink_dim)
-                                            .hover(move |s| s.text_color(t.ink))
-                                    }
-                                })
-                                .child(label)
-                                .when(tab == HarnessTab::Antigravity, |el| {
-                                    el.child(
-                                        div()
-                                            .px(zpx(4.0))
-                                            .py(zpx(2.0))
-                                            .rounded(zpx(4.0))
-                                            .bg(t.accent.opacity(0.15))
-                                            .typed(Type::Tag)
-                                            .text_color(t.accent)
-                                            .child("NEW"),
-                                    )
-                                })
-                                .on_click(move |_, _, cx| {
-                                    if let Some(page) = page.upgrade() {
-                                        page.update(cx, |p, cx| {
-                                            p.show(Section::Harnesses, Some(tab), cx)
-                                        });
-                                    }
-                                }),
-                        )
+                        let label = div().flex().items_center().gap(zpx(6.0)).child(label).when(
+                            tab == HarnessTab::Antigravity,
+                            |el| {
+                                el.child(
+                                    div()
+                                        .px(zpx(4.0))
+                                        .py(zpx(2.0))
+                                        .rounded(zpx(4.0))
+                                        .bg(t.accent.opacity(0.15))
+                                        .typed(Type::Tag)
+                                        .text_color(t.accent)
+                                        .child("NEW"),
+                                )
+                            },
+                        );
+                        strip_tab(id, label, tab == active, cx).on_click(move |_, _, cx| {
+                            if let Some(page) = page.upgrade() {
+                                page.update(cx, |p, cx| p.show(Section::Harnesses, Some(tab), cx));
+                            }
+                        })
                     }),
             );
         let body = self.body(active, window, cx);

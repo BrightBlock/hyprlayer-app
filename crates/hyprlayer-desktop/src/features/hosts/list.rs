@@ -3,6 +3,7 @@
 
 use gpui::Focusable as _;
 use gpui_component::Sizable as _;
+use hyprlayer_ui::rows;
 use hyprlayer_ui::scale::zpx;
 use std::collections::{HashMap, VecDeque};
 
@@ -358,17 +359,12 @@ impl HostList {
             .items_center()
             .gap(zpx(8.0))
             .rounded(zpx(6.0))
-            .border_1()
-            .pl(zpx(10.0))
-            .pr(zpx(6.0))
-            .py(zpx(4.0))
-            .when(is_active, |el| {
-                el.border_color(t.accent.opacity(0.3))
-                    .bg(t.accent.opacity(0.1))
-            })
-            .when(!is_active, |el| {
-                el.border_color(gpui::transparent_black())
-                    .hover(move |s| s.bg(t.edge.opacity(0.4)))
+            .pl(zpx(11.0))
+            .pr(zpx(7.0))
+            .py(zpx(5.0))
+            .map(|el| match is_active {
+                true => rows::chosen(el, &t),
+                false => el.hover(move |s| s.bg(t.edge.opacity(0.4))),
             })
             .text_color(t.ink);
         let el = match editing {
@@ -526,7 +522,7 @@ impl HostList {
                     .on_drag(Dragged(i), move |_, _, _, cx| {
                         cx.new(|_| DragGhost(dragged.clone().into()))
                     })
-                    .drag_over::<Dragged>(move |s, _, _, _| s.border_color(t.accent.opacity(0.4)))
+                    .drag_over::<Dragged>(move |s, _, _, _| s.bg(t.accent.opacity(0.1)))
                     .on_drop(cx.listener(move |this, d: &Dragged, _, cx| this.reorder(d.0, i, cx)))
             }
             Some(editor) => {
@@ -811,17 +807,12 @@ pub fn local_servers(hosts: &Entity<Hosts>, cx: &App) -> Option<AnyElement> {
                 .items_center()
                 .gap(zpx(8.0))
                 .rounded(zpx(6.0))
-                .border_1()
-                .pl(zpx(10.0))
-                .pr(zpx(6.0))
-                .py(zpx(4.0))
-                .when(is_active, |el| {
-                    el.border_color(t.accent.opacity(0.3))
-                        .bg(t.accent.opacity(0.1))
-                })
-                .when(!is_active, |el| {
-                    el.border_color(gpui::transparent_black())
-                        .hover(move |s| s.bg(t.edge.opacity(0.4)))
+                .pl(zpx(11.0))
+                .pr(zpx(7.0))
+                .py(zpx(5.0))
+                .map(|el| match is_active {
+                    true => rows::chosen(el, &t),
+                    false => el.hover(move |s| s.bg(t.edge.opacity(0.4))),
                 })
                 .when(can, |el| {
                     el.cursor_pointer().on_click(move |_, _, cx| {

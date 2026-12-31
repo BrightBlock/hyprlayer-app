@@ -278,7 +278,7 @@ pub fn render(body: &Body, cx: &mut Context<LifecycleSteps>) -> Vec<AnyElement> 
     let changed = (!body.changed.is_empty()).then(|| changed_list(&body.changed, cx));
     let untouched = body.untouched.as_ref().map(|untouched| {
         div()
-            .typed(Type::Meta)
+            .typed(Type::UiSm)
             .text_color(t.ink_dim)
             .child(untouched.clone())
             .into_any_element()

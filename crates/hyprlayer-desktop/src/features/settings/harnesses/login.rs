@@ -141,7 +141,10 @@ impl Render for Login {
                     .flex_wrap()
                     .gap_x(zpx(4.0))
                     .child(ui::copy("Runs", cx))
-                    .child(ui::copy(self.spec.command, cx).font_family(hyprlayer_ui::fonts::MONO))
+                    .child(
+                        ui::copy(self.spec.command, cx)
+                            .font_family(hyprlayer_ui::fonts::mono().family),
+                    )
                     .child(ui::copy(self.spec.tail, cx)),
             )
             .child(tracked(
