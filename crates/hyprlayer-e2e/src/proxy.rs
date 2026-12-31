@@ -253,6 +253,7 @@ async fn pipe(
         .map(|(from, to)| ReplaceStream::new(from, to));
     let (mut down_rd, mut down_wr) = tokio::io::split(down);
     let (mut up_rd, mut up_wr) = tokio::io::split(up);
+    let severed = cut.clone();
     let to_server = async {
         let mut buf = vec![0u8; 16 * 1024];
         let mut line = Vec::new();
@@ -327,6 +328,10 @@ async fn pipe(
             };
             // A read already parked when the stall began holds its bytes too.
             unstalled(&stalled).await;
+            // WHY: a test cuts, then lifts the stall; `select!` may poll this side before the cut.
+            if *severed.borrow() {
+                break;
+            }
             let passed = match &mut blank {
                 Some(blank) => blank.pass(&buf[..n]),
                 None => buf[..n].to_vec(),

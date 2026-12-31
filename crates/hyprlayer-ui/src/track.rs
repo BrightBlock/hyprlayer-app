@@ -4,8 +4,6 @@
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-#[cfg(any(debug_assertions, feature = "drive-bridge"))]
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -16,7 +14,7 @@ use gpui::{
     canvas, deferred, div, point, px,
 };
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
-use gpui::{EntityId, Hitbox, HitboxBehavior};
+use gpui::{EntityId, GlobalElementId, Hitbox, HitboxBehavior};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
 
@@ -129,9 +127,16 @@ pub struct Tracker {
 #[derive(Clone)]
 struct Recorded {
     id: SharedString,
-    view: EntityId,
+    path: GlobalElementId,
     bounds: Bounds<Pixels>,
     hitbox: Option<Hitbox>,
+}
+
+#[cfg(any(debug_assertions, feature = "drive-bridge"))]
+impl Recorded {
+    fn within(&self, view: EntityId) -> bool {
+        self.path.contains(&ElementId::View(view))
+    }
 }
 
 pub enum Aim {
@@ -313,7 +318,12 @@ pub fn record_spinner(_: Bounds<Pixels>, _: &Window, _: &mut App) {}
 
 /// Records what a canvas paints without an element of its own; clipped-out parts are not recorded.
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
-pub fn record(id: impl Into<SharedString>, bounds: Bounds<Pixels>, window: &Window, cx: &mut App) {
+pub fn record(
+    id: impl Into<SharedString>,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     push_visible(id.into(), bounds, None, window, cx);
 }
 
@@ -322,14 +332,15 @@ fn push_visible(
     id: SharedString,
     bounds: Bounds<Pixels>,
     hitbox: Option<Hitbox>,
-    window: &Window,
+    window: &mut Window,
     cx: &mut App,
 ) {
     let visible = bounds.intersect(&window.content_mask().bounds);
     if !visible.is_empty() {
+        let path = window.with_global_id(id.clone().into(), |path, _| path.clone());
         cx.default_global::<Tracker>().push(Recorded {
             id,
-            view: window.current_view(),
+            path,
             bounds: visible,
             hitbox,
         });
@@ -338,7 +349,7 @@ fn push_visible(
 
 #[cfg(not(any(debug_assertions, feature = "drive-bridge")))]
 #[inline(always)]
-pub fn record(_: impl Into<SharedString>, _: Bounds<Pixels>, _: &Window, _: &mut App) {}
+pub fn record(_: impl Into<SharedString>, _: Bounds<Pixels>, _: &mut Window, _: &mut App) {}
 
 /// A cached view's ids: a frame that reuses the view runs none of its probes, so the ones it
 /// last drew carry over.
@@ -354,13 +365,7 @@ struct Carried {
     renders: u64,
     ids: Vec<Recorded>,
     spinners: u32,
-    deferred: Option<Deferred>,
-}
-
-#[cfg(any(debug_assertions, feature = "drive-bridge"))]
-struct Deferred {
-    after: usize,
-    views: HashSet<EntityId>,
+    deferred_after: Option<usize>,
 }
 
 #[cfg(any(debug_assertions, feature = "drive-bridge"))]
@@ -384,11 +389,12 @@ impl Carry {
             probe(Box::new(move |cx| {
                 let t = cx.default_global::<Tracker>();
                 let mut carried = start.borrow_mut();
-                if let Some(Deferred { after, views }) = carried.deferred.take() {
+                if let Some(after) = carried.deferred_after.take() {
                     let drawn = t.last.get(after..).unwrap_or_default().iter();
-                    let deferred: Vec<Recorded> =
-                        drawn.filter(|r| views.contains(&r.view)).cloned().collect();
-                    carried.ids.extend(deferred);
+                    // WHY: a popup menu is a view of its own, drawn after the view that opened it.
+                    carried
+                        .ids
+                        .extend(drawn.filter(|r| r.within(entity)).cloned());
                 }
                 carried.from = t.order.len();
                 carried.from_spinners = t.spinners;
@@ -405,10 +411,7 @@ impl Carry {
                     let drawn = t.order.get(carried.from..).unwrap_or_default();
                     carried.ids = drawn.to_vec();
                     carried.spinners = t.spinners.saturating_sub(carried.from_spinners);
-                    carried.deferred = Some(Deferred {
-                        after: t.order.len(),
-                        views: drawn.iter().map(|r| r.view).chain([entity]).collect(),
-                    });
+                    carried.deferred_after = Some(t.order.len());
                     carried.renders = now;
                 }
             })),

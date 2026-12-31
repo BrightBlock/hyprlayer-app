@@ -56,6 +56,10 @@ debug = "line-tables-only"
 [profile.test.package."*"]
 debug = false
 
+# Unoptimized, one long scenario's frame alone nearly fills its 2 MB test thread.
+[profile.test.package.hyprlayer-e2e]
+opt-level = 1
+
 # `cargo xtask`: its own build, so its regex-heavy lint runs at full speed without changing anyone's dev build.
 [profile.xtask]
 inherits = "dev"
