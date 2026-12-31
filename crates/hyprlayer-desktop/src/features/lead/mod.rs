@@ -447,7 +447,7 @@ pub(crate) fn render_lead_chip(
             .rounded(zpx(3.0))
             .border_1()
             .border_color(t.line_strong)
-            .font_family(fonts::MONO)
+            .font_family(fonts::mono().family)
             .typed(Type::Meta)
             .text_color(t.ink_2)
             .child(dock::lead_mark(16.0, t))

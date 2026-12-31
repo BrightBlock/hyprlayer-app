@@ -214,7 +214,7 @@ impl DocDetail {
                     .small()
                     .p_0()
                     .typed(Type::Body)
-                    .when(mono, |i| i.font_family(fonts::MONO)),
+                    .when(mono, |i| i.font_family(fonts::mono().family)),
             ),
         )
         .into_any_element()
@@ -260,7 +260,7 @@ impl DocDetail {
                         .typed(Type::Body)
                         .text_color(t.ink)
                         .cursor_pointer()
-                        .when(selected, |el| el.bg(t.accent_soft))
+                        .when(selected, |el| hyprlayer_ui::rows::chosen(el, &t))
                         .hover(move |s| s.bg(t.panel_2))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.props.menu = None;
@@ -718,7 +718,7 @@ impl DocDetail {
                                 .p_0()
                                 .h_full()
                                 .typed(Type::Meta)
-                                .font_family(fonts::MONO),
+                                .font_family(fonts::mono().family),
                         ),
                 ))
                 // The inline textarea's line box leaves about 5px under it in WebKit.

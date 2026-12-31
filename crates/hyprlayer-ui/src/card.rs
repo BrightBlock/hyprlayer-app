@@ -184,8 +184,8 @@ pub fn with_code(before: &str, code: &str, after: &str, color: Hsla) -> StyledTe
         strikethrough: None,
     };
     StyledText::new(format!("{before}{code}{after}")).with_runs(vec![
-        run(before.len(), fonts::SANS),
-        run(code.len(), fonts::MONO),
-        run(after.len(), fonts::SANS),
+        run(before.len(), fonts::sans().family),
+        run(code.len(), fonts::mono().family),
+        run(after.len(), fonts::sans().family),
     ])
 }

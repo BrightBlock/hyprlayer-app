@@ -1,0 +1,62 @@
+{
+  "scenario": "lead_guard_git_searches",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "dashCLogRegexWithO": "allow",
+            "diffPickaxeO": "allow",
+            "diffRegexWithO": "allow",
+            "diffTreePickaxeO": "allow",
+            "diffTreeRegexWithO": "allow",
+            "logPickaxeBraces": "allow",
+            "logPickaxeDashO": "allow",
+            "logPickaxeFoo": "allow",
+            "logPickaxeSeparate": "allow",
+            "logRegexWithO": "allow",
+            "showPickaxeO": "allow",
+            "showRegexSeparate": "allow",
+            "whatchangedPickaxeO": "allow",
+            "whatchangedRegexWithO": "allow"
+          },
+          "guard": "every read-only -S/-G search on log, show, diff, diff-tree and whatchanged is allowed",
+          "ok": true
+        }
+      ],
+      "step": "read-only git -S and -G searches are allowed across log, show, diff, diff-tree and whatchanged"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "archiveDashGO": "deny",
+            "archiveDashSO": "deny",
+            "diffDashOX": "deny",
+            "diffTreeDashOX": "deny",
+            "grepDashGO": "deny",
+            "grepDashNO": "deny",
+            "grepDashOCat": "deny",
+            "grepDashSO": "deny",
+            "logDashOPath": "deny",
+            "logDashOS": "deny",
+            "logDashOX": "deny",
+            "logDashPOS": "deny",
+            "logDashPOX": "deny",
+            "logOutputEq": "deny",
+            "logOutputSep": "deny",
+            "logPickaxeSpaceDashO": "deny",
+            "logPickaxeThenDashO": "deny",
+            "logPickaxeThenOutput": "deny",
+            "logRegexThenDashOX": "deny",
+            "showDashOX": "deny",
+            "whatchangedDashOX": "deny"
+          },
+          "guard": "every -oX, -poX, --output, git grep -O and git archive -o form is refused",
+          "ok": true
+        }
+      ],
+      "step": "output-writing and grep -O forms stay refused"
+    }
+  ]
+}

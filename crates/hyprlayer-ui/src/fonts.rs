@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gpui::App;
 
-pub const SANS: &str = "Hyprlayer Inter";
-pub const MONO: &str = "Hyprlayer JetBrains Mono";
+const SANS: &str = "Hyprlayer Inter";
+pub(crate) const MONO: &str = "Hyprlayer JetBrains Mono";
 pub const WORDMARK: &str = "Hyprlayer Wordmark";
 
 pub(crate) const DISPLAY_M20: &str = "Hyprlayer Michroma -20";

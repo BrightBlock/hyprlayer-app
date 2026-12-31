@@ -23,6 +23,7 @@ use hyprlayer_ui::checkbox::checkbox;
 use hyprlayer_ui::cursor;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::input::{Enter, Escape, Input, InputState, MoveDown};
+use hyprlayer_ui::list_frame::strip_tab;
 use hyprlayer_ui::rows::{Tier, row};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::{Pick, segmented, segmented_with};
@@ -157,7 +158,7 @@ impl Render for ReviewTab {
             .child(self.header(&weak, cx))
             .children(query.last().map(|r| {
                 let plan = plan.as_ref().map(ReviewTab::plan_label);
-                strip(r.files.files.len(), plan, self.showing, &weak, &t)
+                strip(r.files.files.len(), plan, self.showing, &weak, cx)
             }))
             .child(body)
     }
@@ -1161,36 +1162,21 @@ fn strip(
     plan: Option<String>,
     showing: Showing,
     weak: &WeakEntity<ReviewTab>,
-    t: &Tokens,
-) -> impl IntoElement {
-    let (ink, ink_dim, panel_2) = (t.ink, t.ink_dim, t.panel_2);
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let t = tokens(cx);
     let tab = |key: &'static str, label: String, count: Option<String>, to: Showing| {
         let id = format!("review-tab:{key}");
-        let active = showing == to;
         let label = match count {
             Some(_) => format!("{label}\u{a0}"),
             None => label,
         };
-        tracked(
-            id.clone(),
-            div()
-                .id(SharedString::from(id))
-                .relative()
-                .flex()
-                .px(zpx(8.))
-                .py(zpx(4.))
-                .rounded(zpx(6.))
-                .typed(Type::Ui)
-                .font_weight(FontWeight::MEDIUM)
-                .cursor_pointer()
-                .map(|d| match active {
-                    true => d.bg(panel_2).text_color(ink),
-                    false => d.text_color(ink_dim).hover(move |s| s.text_color(ink)),
-                })
-                .child(label)
-                .children(count.map(|c| div().tabular().text_color(ink_dim).child(c)))
-                .on_click(act(weak, move |tab, _, cx| tab.show(to, cx))),
-        )
+        let label = div()
+            .flex()
+            .child(label)
+            .children(count.map(|c| div().tabular().text_color(t.ink_dim).child(c)));
+        strip_tab(id, label, showing == to, cx)
+            .on_click(act(weak, move |tab, _, cx| tab.show(to, cx)))
     };
     let plan = plan.map(|label| {
         let (name, count) = match label.split_once(' ') {

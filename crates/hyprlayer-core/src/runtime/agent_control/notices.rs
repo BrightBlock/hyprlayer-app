@@ -37,7 +37,6 @@ type Waits = HashMap<(String, String), Told>;
 struct Told {
     live_waits: usize,
     newest: Option<ChildTurn>,
-    gone: bool,
 }
 
 impl Told {
@@ -53,14 +52,13 @@ impl Told {
         self.newest = Some(self.newest.map_or(turn, |was| was.newest(turn)));
     }
 
-    fn spent(&self, line_open: bool) -> bool {
-        self.live_waits == 0 && (self.newest.is_none() || (self.gone && !line_open))
+    fn is_empty(&self) -> bool {
+        self.live_waits == 0 && self.newest.is_none()
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Unsent {
-    StartUnseen,
     CutBySpawner,
     FollowupDue,
     FollowupSent,
@@ -76,7 +74,6 @@ enum Unsent {
 impl fmt::Display for Unsent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Unsent::StartUnseen => f.write_str("its start was never seen"),
             Unsent::CutBySpawner => f.write_str("its spawner cut it"),
             Unsent::FollowupDue => f.write_str("held until its follow-up is sent or given up"),
             Unsent::FollowupSent => f.write_str("its follow-up was sent"),
@@ -156,8 +153,7 @@ pub(crate) struct ChildNotices {
     /// whether by a settle or by the end of the turn that closed it. `forget` keeps them: a told
     /// end told again would revive its spent notice.
     ends: Mutex<HashSet<RelayedAsk>>,
-    /// Session children whose turn their spawner killed or interrupted, and when that turn opened.
-    halted: Mutex<HashMap<String, f64>>,
+    halted: Mutex<HashMap<String, Vec<f64>>>,
     /// Children asking again while their spawner, named here, holds a relay question of an
     /// earlier ask open: the child's next event checks that question again.
     watched: Mutex<HashMap<String, String>>,
@@ -232,36 +228,47 @@ impl Drop for Awaiting {
 }
 
 impl ChildNotices {
-    // WHY: locks `awaited`, then `lines`; nothing locks them the other way round.
     fn lock(&self) -> MutexGuard<'_, Waits> {
         let mut waits = locked(&self.awaited);
-        let mut lines = locked(&self.lines);
-        lines.retain(|_, newest| matches!(newest.try_recv(), Err(TryRecvError::Empty)));
-        waits.retain(|(child, _), told| !told.spent(lines.contains_key(child)));
+        waits.retain(|_, told| !told.is_empty());
         waits
     }
 
-    pub(crate) fn child_gone(&self, child: &str) {
-        self.lock()
-            .iter_mut()
-            .filter(|((of, _), _)| of == child)
-            .for_each(|(_, told)| told.gone = true);
+    // WHY: a wait hands a turn over only after its close is broadcast, so with `awaited` locked
+    // and nothing left to read, no queued close needs these records. Locks `awaited`, then
+    // `lines`; nothing locks them the other way round.
+    fn drop_exited(&self, exited: &mut HashSet<String>, all_read: impl FnOnce() -> bool) {
+        let mut waits = self.lock();
+        if !all_read() {
+            return;
+        }
+        let waited: HashSet<String> = waits
+            .iter()
+            .filter(|(_, told)| told.live_waits > 0)
+            .map(|((child, _), _)| child.clone())
+            .collect();
+        let lines = self.open_lines();
+        let done: HashSet<String> = exited
+            .extract_if(|child| !waited.contains(child) && !lines.contains_key(child))
+            .collect();
+        waits.retain(|(child, _), _| !done.contains(child));
     }
 
-    fn keep_children(&self, alive: impl Fn(&str) -> bool) {
-        self.lock()
-            .iter_mut()
-            .filter(|((child, _), _)| !alive(child))
-            .for_each(|(_, told)| told.gone = true);
+    fn children_told(&self) -> HashSet<String> {
+        self.lock().keys().map(|(child, _)| child.clone()).collect()
+    }
+
+    fn open_lines(&self) -> MutexGuard<'_, HashMap<String, oneshot::Receiver<()>>> {
+        let mut lines = locked(&self.lines);
+        lines.retain(|_, newest| matches!(newest.try_recv(), Err(TryRecvError::Empty)));
+        lines
     }
 
     /// The next place in `child`'s line. Take it where the notice is raised, before any await.
     pub(crate) fn line_up(&self, child: &str) -> Place {
         let (gone, last) = oneshot::channel();
-        let mut lines = locked(&self.lines);
-        lines.retain(|_, newest| matches!(newest.try_recv(), Err(TryRecvError::Empty)));
         Place {
-            ahead: lines.insert(child.to_string(), last),
+            ahead: self.open_lines().insert(child.to_string(), last),
             _gone: gone,
         }
     }
@@ -352,23 +359,25 @@ impl ChildNotices {
     }
 
     fn halt(&self, child: &str, turn: f64) {
-        locked(&self.halted).insert(child.to_string(), turn);
+        locked(&self.halted)
+            .entry(child.to_string())
+            .or_default()
+            .push(turn);
     }
 
     /// True, once, for the end of the turn the spawner cut off: it already knows the outcome. The
     /// end of a later turn means the cut turn's end was missed, so its mark goes unspent.
-    fn take_halt(&self, child: &str, closed: Option<f64>) -> bool {
-        let Some(closed) = closed else {
+    fn take_halt(&self, child: &str, closed: f64) -> bool {
+        let mut halted = locked(&self.halted);
+        let Some(marks) = halted.get_mut(child) else {
             return false;
         };
-        let mut halted = locked(&self.halted);
-        match halted.get(child).copied() {
-            Some(turn) if turn <= closed => {
-                halted.remove(child);
-                turn == closed
-            }
-            _ => false,
+        let cut = marks.contains(&closed);
+        marks.retain(|turn| *turn > closed);
+        if marks.is_empty() {
+            halted.remove(child);
         }
+        cut
     }
 
     fn watch(&self, child: &str, spawner: &str) {
@@ -379,8 +388,7 @@ impl ChildNotices {
         locked(&self.watched).remove(child)
     }
 
-    fn drop_halt(&self, child: &str) {
-        locked(&self.halted).remove(child);
+    fn drop_sent_followup(&self, child: &str) {
         // WHY: the follow-up task settles an unsent follow-up itself, even after the child exits.
         locked(&self.continued).retain(|of, c| of != child || !c.sent);
     }
@@ -736,11 +744,12 @@ pub(crate) async fn is_stale_notice(rt: &HyprlayerRuntime, text: &str) -> bool {
     }
 }
 
-/// Where a session child stands, as its events told the worker.
+// WHY: the worker reads events late, so one may be about an earlier turn or process than the
+// child's current one: it never proves what is true of the child now.
 #[derive(Default)]
-struct Child {
-    working: bool,
-    noticed: HashSet<String>,
+struct Children {
+    noticed: HashMap<String, HashSet<String>>,
+    exited: HashSet<String>,
 }
 
 pub(crate) fn spawn_worker(
@@ -750,7 +759,7 @@ pub(crate) fn spawn_worker(
     let mut events = runtime.events.subscribe();
     let runtime = Arc::downgrade(runtime);
     TrackedTask::spawn(async move |stop| {
-        let mut children: HashMap<String, Child> = HashMap::new();
+        let mut children = Children::default();
         let mut stopping = false;
         loop {
             let event = match stopping {
@@ -782,6 +791,9 @@ pub(crate) fn spawn_worker(
                 Err(RecvError::Lagged(missed)) => resync(&rt, &mut children, missed).await,
                 Err(RecvError::Closed) => return,
             }
+            if !children.exited.is_empty() {
+                notices.drop_exited(&mut children.exited, || events.is_empty());
+            }
         }
     })
 }
@@ -797,7 +809,7 @@ async fn on_child_event(rt: &HyprlayerRuntime, child: &str) {
 async fn on_event(
     rt: &HyprlayerRuntime,
     notices: &ChildNotices,
-    children: &mut HashMap<String, Child>,
+    children: &mut Children,
     event: RuntimeEvent,
 ) {
     match event {
@@ -809,31 +821,29 @@ async fn on_event(
                 notice_asks(rt, children, &session_id).await;
                 withdraw_dead_relays(rt, &session_id).await;
             }
-            SessionState::Running => children.entry(session_id).or_default().working = true,
             SessionState::Completed
             | SessionState::Interrupted
             | SessionState::Killed
             | SessionState::SpawnFailed
             | SessionState::Crashed => {
-                rt.child_notices.drop_halt(&session_id);
-                rt.child_notices.child_gone(&session_id);
-                children.remove(&session_id);
+                notices.drop_sent_followup(&session_id);
+                forget_closed_asks(rt, children, &session_id).await;
+                children.exited.insert(session_id);
             }
-            SessionState::Starting | SessionState::Idle => {}
+            SessionState::Starting | SessionState::Running | SessionState::Idle => {}
         },
         RuntimeEvent::SessionRevised {
             session_id,
             working: true,
             ..
-        } => {
-            notices.followup_opened(&session_id);
-            children.entry(session_id).or_default().working = true;
-        }
+        } => notices.followup_opened(&session_id),
         RuntimeEvent::PtyAgentChanged {
             terminal_id,
             state: PtyAgentState::Exited,
             ..
-        } => rt.child_notices.child_gone(&terminal_id),
+        } => {
+            children.exited.insert(terminal_id);
+        }
         RuntimeEvent::SessionRevised {
             session_id,
             working: false,
@@ -841,27 +851,13 @@ async fn on_event(
             closed_turn,
             ..
         } => {
-            let ended = children.get_mut(&session_id).is_some_and(|child| {
-                let was = child.working;
-                child.working = false;
-                child.noticed.clear();
-                was
-            });
-            // A revision that closed no turn after the worker lost the close (a lag) is no
-            // turn end: resync lets a missed one go.
-            let halted = rt.child_notices.take_halt(&session_id, closed_turn);
+            forget_closed_asks(rt, children, &session_id).await;
             let Some(turn) = closed_turn else {
-                if ended && has_spawner(rt, &session_id).await {
-                    tracing::info!(
-                        "session {session_id}: went idle at {at}, no notice: no turn closed"
-                    );
-                }
                 return;
             };
-            let end = match (halted, ended) {
-                (true, _) => Err(Unsent::CutBySpawner),
-                (false, false) => Err(Unsent::StartUnseen),
-                (false, true) => Ok((at, turn)),
+            let end = match notices.take_halt(&session_id, turn) {
+                true => Err(Unsent::CutBySpawner),
+                false => Ok((at, turn)),
             };
             let (end, passed) = notices.hold_turn_end(&session_id, end);
             if let Some((_, first)) = passed {
@@ -887,7 +883,7 @@ fn relay_child(event: &RuntimeEvent) -> Option<&str> {
 }
 
 /// After a lag: a child left asking gets its unnoticed asks; turn ends missed are let go.
-async fn resync(rt: &HyprlayerRuntime, children: &mut HashMap<String, Child>, missed: u64) {
+async fn resync(rt: &HyprlayerRuntime, children: &mut Children, missed: u64) {
     for child in rt.child_notices.relayed_children() {
         settle_relays(rt, &child).await;
     }
@@ -899,21 +895,36 @@ async fn resync(rt: &HyprlayerRuntime, children: &mut HashMap<String, Child>, mi
         tracing::warn!("child notices: {missed} events missed; a turn end among them is not told");
     }
     let live: HashSet<String> = active.into_iter().map(|a| a.session.id).collect();
-    children.retain(|id, _| live.contains(id));
-    rt.child_notices.keep_children(|child| {
+    children.noticed.retain(|id, _| live.contains(id));
+    let alive = |child: &str| {
         live.contains(child)
             || rt
                 .pty_agents
                 .snapshot(child)
                 .is_some_and(|now| now.agent.state != PtyAgentState::Exited)
-    });
+    };
+    let told = rt.child_notices.children_told().into_iter();
+    children.exited.extend(told.filter(|child| !alive(child)));
     for id in live {
         notice_asks(rt, children, &id).await;
         withdraw_dead_relays(rt, &id).await;
     }
 }
 
-async fn notice_asks(rt: &HyprlayerRuntime, children: &mut HashMap<String, Child>, id: &str) {
+async fn forget_closed_asks(rt: &HyprlayerRuntime, children: &mut Children, id: &str) {
+    let Some(noticed) = children.noticed.get_mut(id) else {
+        return;
+    };
+    match rt.agent_control().open_session_prompts(id).await {
+        Ok(open) => noticed.retain(|ask| open.iter().any(|p| request_id(p) == ask)),
+        Err(e) => return tracing::warn!("session {id}: its asks are unreadable: {e}"),
+    }
+    if noticed.is_empty() {
+        children.noticed.remove(id);
+    }
+}
+
+async fn notice_asks(rt: &HyprlayerRuntime, children: &mut Children, id: &str) {
     let Some((spawner, project, label)) = session_spawner(rt, id).await else {
         return;
     };
@@ -921,10 +932,13 @@ async fn notice_asks(rt: &HyprlayerRuntime, children: &mut HashMap<String, Child
         Ok(prompts) => prompts,
         Err(e) => return tracing::warn!("session {id}: its asks are unreadable: {e}"),
     };
-    let child = children.entry(id.to_string()).or_default();
+    if prompts.is_empty() {
+        return;
+    }
+    let noticed = children.noticed.entry(id.to_string()).or_default();
     let fresh: Vec<PendingPrompt> = prompts
         .into_iter()
-        .filter(|p| child.noticed.insert(request_id(p).to_string()))
+        .filter(|p| noticed.insert(request_id(p).to_string()))
         .collect();
     for prompt in &fresh {
         tell_ask(rt, &spawner, &project, &label, id, prompt);

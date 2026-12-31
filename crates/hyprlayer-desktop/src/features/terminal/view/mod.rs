@@ -562,7 +562,7 @@ impl Render for TerminalView {
                 .absolute()
                 .bottom(zpx(8.0))
                 .left(zpx(12.0))
-                .typed(Type::Meta)
+                .typed(Type::UiSm)
                 .text_color(t.bad)
                 .child(error)
         });

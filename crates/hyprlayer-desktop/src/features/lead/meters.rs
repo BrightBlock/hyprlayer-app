@@ -119,7 +119,7 @@ fn meter_row(
                     .flex()
                     .justify_end()
                     .typed(Type::UiSm)
-                    .font_family(fonts::MONO)
+                    .font_family(fonts::mono().family)
                     .tabular()
                     .text_color(p.ink(tone(percent)))
                     .child(format_percent(percent)),
@@ -283,7 +283,7 @@ pub fn host_meters_for(prefix: &'static str, stats: &HostStats, cpu: f32, cx: &A
         .gap(zpx(14.0))
         .px(zpx(12.0))
         .pb(zpx(16.0))
-        .font_family(fonts::MONO)
+        .font_family(fonts::mono().family)
         .tabular()
         .child(cpu_block)
         .children(memory)

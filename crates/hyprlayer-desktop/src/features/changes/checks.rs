@@ -263,7 +263,7 @@ fn mark(child: impl IntoElement) -> Div {
         .w(zpx(12.0))
         .flex_none()
         .justify_center()
-        .font_family(fonts::MONO)
+        .font_family(fonts::mono().family)
         .child(child)
 }
 

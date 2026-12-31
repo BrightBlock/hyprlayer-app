@@ -428,3 +428,117 @@ fn gpui_system() {
     drop(server);
     j.finish();
 }
+
+#[test]
+fn quit_prompt_stays_above_dialogs() {
+    use gpui::{AppContext as _, ParentElement as _};
+    use gpui_component::WindowExt as _;
+
+    let io = Io::start();
+    let sandbox = Sandbox::new();
+    let mut j = Journey::new("gpui_quit_above_dialogs", &sandbox);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    io.handle()
+        .block_on(hyprlayer_e2e::flows::onboard(&mut j, &client));
+    let mut shell = Shell::open(&io, &sandbox);
+    shell.resize(1280., 800.);
+    j.step("connect and open/close 45 dialogs so gpui-component's next_dialog_id climbs past 35");
+    let (connected, _) = shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected") && painted(d, "projects-add")
+    });
+    j.guard(
+        "the shell connects with the add button painted",
+        connected,
+        json!({}),
+    );
+    for _ in 0..45 {
+        shell
+            .cx
+            .update_window(shell.window.into(), |_, window, cx| {
+                hyprlayer_ui::dialog::open(window, cx, |dialog, _, _| dialog.child("spacer"));
+                window.close_dialog(cx);
+            })
+            .expect("cycle a dialog");
+        shell.cx.run_until_parked();
+    }
+
+    j.step("open Add project, type a partial URL, and trigger Quit");
+    shell.click("projects-add");
+    let (opened, _) = shell.wait(SETTLE, |d| painted(d, "add-url"));
+    shell.click("add-url");
+    shell.type_text("https://example.com/half-typed");
+    let (typed, d) = shell.wait(PAINT, |d| {
+        d["shell"]["addProject"]["url"] == json!("https://example.com/half-typed")
+    });
+    j.guard(
+        "the 46th dialog is open with half-typed text",
+        opened && typed,
+        json!({ "url": d["shell"]["addProject"]["url"] }),
+    );
+
+    shell.action("hyprlayer::Quit");
+    let (asked, _) = shell.wait(PAINT, |d| {
+        d["shell"]["system"]["quit"]["open"] == json!(true) && painted(d, "quit:cancel")
+    });
+    let click_reply = shell.ask(json!({ "op": "click", "id": "quit:cancel" }));
+    let (cancelled, d) = shell.wait(PAINT, |d| {
+        d["shell"]["system"]["quit"]["open"] == json!(false) && !painted(d, "quit-dialog")
+    });
+    j.guard(
+        "the quit prompt sits above the 46th dialog, takes clicks on Cancel, and preserves the dialog and its text",
+        asked
+            && click_reply["ok"] == json!(true)
+            && cancelled
+            && painted(&d, "add-url")
+            && d["shell"]["addProject"]["url"] == json!("https://example.com/half-typed"),
+        json!({
+            "asked": asked,
+            "clickOk": click_reply["ok"],
+            "coveredBy": click_reply["coveredBy"],
+            "cancelled": cancelled,
+            "url": d["shell"]["addProject"]["url"],
+        }),
+    );
+
+    j.step("Escape cancels a second quit prompt and restores keyboard focus to the open dialog");
+    shell.action("hyprlayer::Quit");
+    let (reopened, _) = shell.wait(PAINT, |d| {
+        d["shell"]["system"]["quit"]["open"] == json!(true) && painted(d, "quit:confirm")
+    });
+    shell.key("escape");
+    let (escaped, _) = shell.wait(PAINT, |d| {
+        d["shell"]["system"]["quit"]["open"] == json!(false) && !painted(d, "quit-dialog")
+    });
+    shell.type_text("-more");
+    let (kept_focus, d) = shell.wait(PAINT, |d| {
+        d["shell"]["addProject"]["url"] == json!("https://example.com/half-typed-more")
+    });
+    j.guard(
+        "Escape closes only the quit prompt and typing continues into the open dialog",
+        reopened && escaped && kept_focus,
+        json!({
+            "reopened": reopened,
+            "escaped": escaped,
+            "url": d["shell"]["addProject"]["url"],
+        }),
+    );
+
+    j.step("Enter confirms a third quit prompt");
+    let quits_before = count(&shell.dump(), "quit");
+    shell.action("hyprlayer::Quit");
+    let (third, _) = shell.wait(PAINT, |d| {
+        d["shell"]["system"]["quit"]["open"] == json!(true) && painted(d, "quit:confirm")
+    });
+    shell.key("enter");
+    let (confirmed, d) = shell.wait(PAINT, |d| count(d, "quit") == quits_before + 1);
+    j.guard(
+        "Enter on the quit prompt triggers Quit",
+        third && confirmed,
+        json!({ "third": third, "quits": count(&d, "quit") - quits_before }),
+    );
+
+    shell.quit();
+    drop(server);
+    j.finish();
+}

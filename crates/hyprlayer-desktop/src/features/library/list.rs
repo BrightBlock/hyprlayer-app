@@ -20,6 +20,7 @@ use hyprlayer_ui::button::icon_button;
 use hyprlayer_ui::elevation;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::input::Input;
+use hyprlayer_ui::rows;
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::segmented::pick;
 use hyprlayer_ui::select::{Choice, select};
@@ -32,7 +33,7 @@ use super::model::{
     status_label, ticket_label, type_icon, type_label,
 };
 use super::page::{LibraryPage, Popup, RowMenu};
-use super::{anchor_point, list_scroll_area, probe, spine};
+use super::{anchor_point, list_scroll_area, probe};
 use crate::format::plural;
 use crate::list::{changed_span, reveal};
 use crate::navigation::ShellServices;
@@ -102,7 +103,7 @@ impl Render for LibraryListView {
                 ListEntry::Empty(Some(name)) => div()
                     .px(zpx(16.0))
                     .py(zpx(24.0))
-                    .typed(Type::Meta)
+                    .typed(Type::UiSm)
                     .text_color(t.ink_dim)
                     .child(format!("no thoughts in {name} yet"))
                     .into_any_element(),
@@ -586,7 +587,7 @@ impl LibraryPage {
                 })
                 .map(|el| {
                     if selected {
-                        el.bg(t.accent_soft).child(spine(t))
+                        rows::chosen(el, &t)
                     } else {
                         el.hover(move |s| s.bg(t.edge.opacity(0.5)))
                     }

@@ -8,6 +8,8 @@ use std::path::Path;
 const MAP: &str = "crates/hyprlayer-verify/affected.toml";
 const CRATE: &str = "crates/hyprlayer-verify/";
 const TRAILER: &str = "Model-Reviewed:";
+// WHY: the merge queue tests squashes that drop the branches' messages; each PR's own Lint has read those.
+const QUEUE: &str = "merge-line@localhost";
 
 const USAGE: &str = "\
 usage: cargo xtask verify <command>
@@ -174,15 +176,20 @@ fn unreviewed(root: &Path, base: &str, areas: &[Area]) -> Result<Vec<String>> {
             continue;
         }
         let commits = git(root)
-            .args(["rev-list", &format!("{base}..HEAD"), "--"])
+            .args(["log", "--format=%H %ce", &format!("{base}..HEAD"), "--"])
             .args(&area.code)
             .read()?;
         let read = !uncommitted.iter().any(|path| area.covers(path))
-            && commits.lines().all(|commit| {
-                reviews.iter().any(|review| {
-                    review.areas.contains(&area.name) && is_ancestor(root, commit, &review.commit)
-                })
-            });
+            && commits
+                .lines()
+                .filter_map(|line| line.split_once(' '))
+                .filter(|(_, committer)| *committer != QUEUE)
+                .all(|(commit, _)| {
+                    reviews.iter().any(|review| {
+                        review.areas.contains(&area.name)
+                            && is_ancestor(root, commit, &review.commit)
+                    })
+                });
         if !read {
             open.push(format!("{}: {}", area.name, code.join(", ")));
         }

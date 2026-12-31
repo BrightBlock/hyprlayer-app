@@ -740,6 +740,8 @@ hook() {
   if [ "$out" = "{}" ]; then echo ok >> "$dir/acks.log"; else printf 'bad:%s\n' "$out" >> "$dir/acks.log"; fi
 }
 ev() { printf '{"session_id":"%s","turn_id":"turn-1","hook_event_name":"%s"%s}' "$sid" "$1" "$2"; }
+call() { hook "$1" "$(ev "$1" ',"tool_name":"Bash","tool_input":{"command":"'"$2"'"}')"; }
+approval() { printf '\033[2J\033[H\n  Approve command?\n  %s\n\n\342\200\272 1. Yes, proceed\n  2. No\n\n  enter confirm \302\267 esc cancel\n' "$1"; }
 case " $* " in *" --stub-trust "*)
   stty -icanon -echo min 1 time 0
   esc=$(printf '\033'); cr=$(printf '\r'); lf=$(printf '\nx'); lf=${lf%x}; yes=1
@@ -817,6 +819,34 @@ while IFS= read -r line; do
       printf '\033[2J\033[H\342\200\272 '
       hook PostToolUse "$(ev PostToolUse ',"tool_name":"Bash","tool_input":{"command":"rm -rf build"},"transcript_path":"'"$rollout_json"'"')"
       hook Stop "$(ev Stop ',"transcript_path":"'"$rollout_json"'","last_assistant_message":"done: handed-over"')" ;;
+    three-reviewed)
+      printf '\033[2J\033[H\342\200\272 '
+      hook UserPromptSubmit "$(ev UserPromptSubmit ',"prompt":"three-reviewed"')"
+      for c in one two three; do
+        call PreToolUse "make $c"
+        call PermissionRequest "make $c"
+      done ;;
+    dialog-two) approval "make two" ;;
+    one-ends) call PostToolUse "make one" ;;
+    allow-two) printf '\033[2J\033[H\342\200\272 ' ;;
+    dialog-three) approval "make three" ;;
+    allow-three)
+      printf '\033[2J\033[H\342\200\272 '
+      call PostToolUse "make three"
+      call PostToolUse "make two"
+      hook Stop "$(ev Stop ',"last_assistant_message":"done: three-reviewed"')" ;;
+    person-ask)
+      approval "make one"
+      hook UserPromptSubmit "$(ev UserPromptSubmit ',"prompt":"person-ask"')"
+      call PermissionRequest "make one" ;;
+    allow-as-another-asks)
+      call PermissionRequest "make two"
+      printf '\033[2J\033[H\342\200\272 '
+      sleep 0.3
+      approval "make two" ;;
+    allow-as-another-starts)
+      call PreToolUse "make three"
+      printf '\033[2J\033[H\342\200\272 ' ;;
     reviewer-user)
       rollout_json=$(printf '%s/rollout.jsonl' "$dir" | sed 's/\\/\\\\/g')
       printf '%s\n' \

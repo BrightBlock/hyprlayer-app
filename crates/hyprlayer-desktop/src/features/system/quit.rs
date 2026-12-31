@@ -26,8 +26,6 @@ use hyprlayer_ui::button::click;
 
 const TITLE: &str = "Quit Hyprlayer?";
 const BODY: &str = "Agents, terminals, and scripts keep running on the server. Notifications pause until you reopen Hyprlayer.";
-/// Above the hosts layer's 30, under the toast's 40, as in Root.tsx.
-const LAYER: usize = 35;
 
 actions!(hyprlayer_quit, [TabNext, TabPrev]);
 
@@ -235,7 +233,13 @@ impl System {
             // In this transition, so a key pressed before the next frame still reaches the shell.
             if self.focus.contains_focused(window, cx) {
                 let shell = self.nav.upgrade().map(|nav| nav.read(cx).focus_handle(cx));
-                if let Some(back) = self.quit.opener.take().or(shell) {
+                if let Some(back) = self
+                    .quit
+                    .opener
+                    .take()
+                    .filter(|h| h.is_rendered(window))
+                    .or(shell)
+                {
                     back.focus(window, cx);
                 }
             }
@@ -450,7 +454,7 @@ impl System {
                 }))
                 .child(dialog),
         )
-        .with_priority(LAYER)
+        .with_priority(hyprlayer_ui::popover::QUIT_LAYER)
         .into_any_element()
     }
 }

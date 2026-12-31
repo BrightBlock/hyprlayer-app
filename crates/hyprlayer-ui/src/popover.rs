@@ -30,8 +30,14 @@ pub fn popover(id: impl Into<ElementId>) -> Popover {
 /// Panels that stay up with the page: over its content, under every modal (dialogs from 10, the
 /// Navigation overlay, hosts, quit, toasts), so a modal that opens on its own covers them.
 pub const PAGE_LAYER: usize = 5;
-/// Menus a click opens inside a dialog or modal layer: gpui-component's popup priority, over it.
-pub const FLOAT_LAYER: usize = gpui_base::POPUP_PRIORITY;
+// WHY: gpui-component 0.13.0 paints dialogs at priority `10 + self.id` with a monotonic id that
+// never resets, so layers above dialogs must sit out of its reach.
+const ABOVE_DIALOGS: usize = usize::MAX - 1024;
+pub const HOSTS_LAYER: usize = ABOVE_DIALOGS;
+pub const FLOAT_LAYER: usize = ABOVE_DIALOGS + 10;
+pub const TOUR_DIALOG_LAYER: usize = ABOVE_DIALOGS + 20;
+pub const QUIT_LAYER: usize = ABOVE_DIALOGS + 30;
+pub const TOAST_LAYER: usize = ABOVE_DIALOGS + 40;
 
 /// Which of the two layers a floating panel paints on. A panel opened inside another on the same
 /// layer is deferred a round later, so it paints over its parent.
