@@ -1195,6 +1195,142 @@ fn gpui_settings() {
         }),
     );
 
+    j.step("Critters: Match theme picks Ring in Volt and Classic elsewhere, explicit Ring persists, and files stay forward and backward compatible");
+    let _ = std::fs::remove_file(&state_path);
+    let mut critter_shell = Shell::open_with(&io, &sandbox, "proxy-16", Some(omarchy_dir.clone()));
+    let (critter_ready, d_init) = critter_shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected") && !d["lists"]["projects"].is_null()
+    });
+    let volt_default_ring = d_init["critters"]["choice"] == json!("match-theme")
+        && d_init["critters"]["set"] == json!("ring");
+    let desktop_c = critter_shell.desktop.clone();
+    critter_shell.cx.update_entity(&desktop_c, |d, cx| {
+        d.set_os_appearance(UiMode::Dark, cx);
+    });
+    let (_, d_vdark_ring) = critter_shell.wait(SETTLE, |d| theme(d)["mode"] == json!("dark"));
+    let volt_dark_ring = d_vdark_ring["critters"]["set"] == json!("ring");
+    critter_shell.cx.update_entity(&desktop_c, |d, cx| {
+        d.set_os_appearance(UiMode::Light, cx);
+    });
+    let (_, d_vlight_ring) = critter_shell.wait(SETTLE, |d| theme(d)["mode"] == json!("light"));
+    let volt_light_ring = d_vlight_ring["critters"]["set"] == json!("ring");
+
+    let critter_opened = open_settings(&mut critter_shell)
+        && critter_shell.click("settings-nav:appearance")
+        && critter_shell
+            .wait(SETTLE, |d| {
+                painted(d, "settings:critters:match-theme")
+                    && painted(d, "settings:critters:classic")
+                    && painted(d, "settings:critters:sci-fi")
+                    && painted(d, "settings:critters:ring")
+            })
+            .0;
+
+    critter_shell.click("settings:theme:dark");
+    let (dark_classic, _) = critter_shell.wait(SETTLE, |d| {
+        theme(d)["choice"] == json!("dark") && d["critters"]["set"] == json!("classic")
+    });
+    critter_shell.click("settings:theme:omarchy");
+    let (omarchy_classic, _) = critter_shell.wait(SETTLE, |d| {
+        theme(d)["choice"] == json!("omarchy") && d["critters"]["set"] == json!("classic")
+    });
+
+    critter_shell.click("settings:critters:sci-fi");
+    let (scifi_picked, _) = critter_shell.wait(SETTLE, |d| {
+        d["critters"]["choice"] == json!("sci-fi") && d["critters"]["set"] == json!("sci-fi")
+    });
+    critter_shell.click("settings:critters:classic");
+    let (classic_picked, _) = critter_shell.wait(SETTLE, |d| {
+        d["critters"]["choice"] == json!("classic") && d["critters"]["set"] == json!("classic")
+    });
+    critter_shell.click("settings:critters:ring");
+    let (ring_picked, _) = critter_shell.wait(SETTLE, |d| {
+        d["critters"]["choice"] == json!("ring") && d["critters"]["set"] == json!("ring")
+    });
+    critter_shell.chord("view.zoomIn");
+    let _ = critter_shell.wait(SETTLE, |d| d["zoom"]["level"] == json!(1));
+    let (ring_saved, _) = critter_shell.wait(SETTLE, |_| {
+        std::fs::read_to_string(&state_path).is_ok_and(|raw| {
+            serde_json::from_str::<Value>(&raw)
+                .is_ok_and(|v| v["appearance"]["critters"] == json!("ring"))
+        })
+    });
+    let ring_raw = std::fs::read_to_string(&state_path).unwrap_or_default();
+    let ring_json: Value = serde_json::from_str(&ring_raw).unwrap_or(Value::Null);
+    let ring_older_ok = ring_json["appearance"]["theme"] == json!("omarchy")
+        && ring_json["appearance"]["critters"] == json!("ring");
+    critter_shell.quit();
+
+    let mut critter_reopen = Shell::open_with(&io, &sandbox, "proxy-17", Some(omarchy_dir.clone()));
+    let (reopen_ring_ready, d_reopen_ring) = critter_reopen.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected") && !d["lists"]["projects"].is_null()
+    });
+    let reopen_ring_ok = d_reopen_ring["critters"]["choice"] == json!("ring")
+        && d_reopen_ring["critters"]["set"] == json!("ring")
+        && theme(&d_reopen_ring)["choice"] == json!("omarchy");
+    critter_reopen.quit();
+
+    std::fs::write(
+        &state_path,
+        serde_json::to_string(&json!({
+            "appearance": {
+                "theme": "system",
+                "theme_v2": "volt",
+                "critters": "future-style",
+                "explicit": true,
+                "zoom": 2,
+                "sans_font": "geist"
+            },
+            "toggles": { "server_stats": true }
+        }))
+        .expect("encode unknown critter choice"),
+    )
+    .expect("write unknown critter choice");
+    let mut critter_unknown = Shell::open_with(&io, &sandbox, "proxy-18", None);
+    let (unknown_critter_ready, d_unknown_critter) = critter_unknown.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected") && !d["lists"]["projects"].is_null()
+    });
+    let unknown_sans = critter_unknown.nav(|n, _, _| n.appearance.sans_font.id());
+    let unknown_critter_ok = d_unknown_critter["critters"]["choice"] == json!("match-theme")
+        && d_unknown_critter["critters"]["set"] == json!("ring")
+        && d_unknown_critter["zoom"]["level"] == json!(2)
+        && unknown_sans == "geist";
+    critter_unknown.quit();
+
+    j.guard(
+        "Match theme picks Ring in Volt (dark and light) and Classic in other themes and Omarchy; explicit choices work, Ring persists, and unknown values fall back cleanly",
+        critter_ready
+            && volt_default_ring
+            && volt_dark_ring
+            && volt_light_ring
+            && critter_opened
+            && dark_classic
+            && omarchy_classic
+            && scifi_picked
+            && classic_picked
+            && ring_picked
+            && ring_saved
+            && ring_older_ok
+            && reopen_ring_ready
+            && reopen_ring_ok
+            && unknown_critter_ready
+            && unknown_critter_ok,
+        json!({
+            "voltDefaultRing": volt_default_ring,
+            "voltDarkRing": volt_dark_ring,
+            "voltLightRing": volt_light_ring,
+            "darkClassic": dark_classic,
+            "omarchyClassic": omarchy_classic,
+            "scifiPicked": scifi_picked,
+            "classicPicked": classic_picked,
+            "ringPicked": ring_picked,
+            "ringSaved": ring_saved,
+            "ringOlderOk": ring_older_ok,
+            "reopenRingOk": reopen_ring_ok,
+            "unknownCritterOk": unknown_critter_ok,
+        }),
+    );
+
     frame_theme_consistency(&mut j, &io, &sandbox, &client, &project);
     j.finish();
 }

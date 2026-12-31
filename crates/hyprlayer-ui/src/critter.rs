@@ -849,8 +849,8 @@ fn ring_tint(hue: [u8; 3], light_mode: bool) -> [u8; 3] {
         ((r - g) / delta + 4.0) / 6.0
     };
     let (s2, v2) = match light_mode {
-        false => ((s * 1.55).min(1.0), (max * 1.06).min(0.90)),
-        true => ((s * 1.45).min(1.0), max * 0.95),
+        false => ((s * 1.45).min(0.82).max(s), (max * 1.05).min(1.0)),
+        true => ((s * 1.35).min(0.90).max(s), max * 0.95),
     };
     let (r2, g2, b2) = hsv_to_rgb(h, s2, v2);
     [
