@@ -887,10 +887,13 @@ impl AgentControlService<'_> {
         }))
     }
 
-    /// The Lead that sits in a project's main workstream.
     pub(super) async fn sitting_lead(&self, main: &str) -> Result<Option<Session>> {
-        let (rows, replaced) = self.lead_rows(main).await?;
-        Ok(newest_lead(&rows, &replaced).cloned())
+        let (db, main) = (self.runtime.db.clone(), main.to_string());
+        blocking(move || match db.sitting_lead_id(&main)? {
+            Some(id) => db.get_session(&id),
+            None => Ok(None),
+        })
+        .await
     }
 
     // WHY: a start that failed is archived too, but holds nothing once its handoff is taken back.
@@ -907,13 +910,6 @@ impl AgentControlService<'_> {
                 .transpose()
         })
         .await
-    }
-
-    async fn lead_rows(&self, main: &str) -> Result<(Vec<Session>, HashSet<String>)> {
-        let rows = self.runtime.sessions().list(main).await?;
-        let (db, main) = (self.runtime.db.clone(), main.to_string());
-        let replaced = blocking(move || db.replaced_leads(&main)).await?;
-        Ok((rows, replaced))
     }
 
     /// The Lead's own in-place workstream, made for it when it has none: never a user's.
@@ -980,12 +976,4 @@ impl LeadSeat {
             )),
         }
     }
-}
-
-/// A Lead another has taken over from never sits again, even once its successor is archived.
-fn newest_lead<'a>(sessions: &'a [Session], replaced: &HashSet<String>) -> Option<&'a Session> {
-    sessions
-        .iter()
-        .filter(|s| s.lead && s.archived_at.is_none() && !replaced.contains(&s.id))
-        .max_by(|a, b| a.started_at.total_cmp(&b.started_at))
 }

@@ -74,11 +74,8 @@ pub(super) async fn read(rt: &HyprlayerRuntime, session_id: &str, id: &str) {
         tracing::warn!("session {session_id}: message {id} was read, and stays held: {e}");
         return;
     }
-    if let Err(e) = rt.agent_control().note_letter_read(session_id, id).await {
-        tracing::warn!("message {id} was read, and its row does not say so: {e}");
-    }
-    if is_shown(rt, session_id, id).await {
-        release(rt, session_id, id).await;
+    if let Err(e) = rt.agent_control().note_held_read(session_id, id).await {
+        tracing::warn!("session {session_id}: message {id} was read, and stays held: {e}");
     }
 }
 
@@ -203,20 +200,30 @@ pub(super) async fn recover_late_hold(rt: &HyprlayerRuntime, session_id: &str, n
     }
 }
 
-pub(crate) fn settle_read(db: &Db, claude_config_dir: &Path) -> Result<usize> {
+pub(crate) fn settle_read(db: &Db, claude_config_dir: &Path, lead_enabled: bool) -> Result<usize> {
     let mut settled = 0;
     for id in db.held_session_ids()? {
-        let Some(session) = db
-            .get_session(&id)?
-            .filter(|s| s.harness == Harness::Claude)
-        else {
+        let Some(session) = db.get_session(&id)? else {
             continue;
         };
         let held = db.held_messages(&id)?;
-        let ids: Vec<String> = held.iter().map(|held| held.nonce.clone()).collect();
-        let read = messages_read(&id, claude_config_dir, Path::new(&session.cwd), &ids);
+        let read: HashSet<String> = match session.harness {
+            Harness::Claude => {
+                let ids: Vec<String> = held.iter().map(|held| held.nonce.clone()).collect();
+                messages_read(&id, claude_config_dir, Path::new(&session.cwd), &ids)
+            }
+            _ => {
+                let mut shown = HashSet::new();
+                for held in &held {
+                    if db.shows_message(&id, &held.nonce)? {
+                        shown.insert(held.nonce.clone());
+                    }
+                }
+                shown
+            }
+        };
         for held in held.iter().filter(|held| read.contains(&held.nonce)) {
-            db.settle_held(held)?;
+            db.settle_held(held, lead_enabled)?;
             settled += 1;
         }
     }

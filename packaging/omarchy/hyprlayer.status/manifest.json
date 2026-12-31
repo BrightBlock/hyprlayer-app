@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "id": "hyprlayer.status",
+  "name": "Hyprlayer",
+  "version": "0.1.0",
+  "author": "BrightBlock",
+  "license": "MIT",
+  "description": "Live status of Hyprlayer projects, agents, and merge queues.",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Hyprlayer",
+    "description": "Live status of Hyprlayer projects, agents, and merge queues.",
+    "category": "AI",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "binary": "hyprlayer-server",
+      "appCommand": "hyprlayer-desktop"
+    },
+    "schema": [
+      {
+        "key": "binary",
+        "type": "path",
+        "label": "Server binary",
+        "defaultValue": "hyprlayer-server",
+        "description": "Path to the hyprlayer-server binary that streams watch --json."
+      },
+      {
+        "key": "appCommand",
+        "type": "path",
+        "label": "App binary",
+        "defaultValue": "hyprlayer-desktop",
+        "description": "Command launched to open or raise Hyprlayer."
+      }
+    ]
+  }
+}

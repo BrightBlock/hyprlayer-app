@@ -7,7 +7,8 @@ use std::time::Duration;
 use hyprlayer_core::models::merge_line::MergePlace;
 use hyprlayer_core::models::session::QuestionAnswers;
 use hyprlayer_core::models::{
-    NoticeAbout, WatchDown, WatchLine, WatchNeed, WatchNeedKind, WatchQueueState, WatchSnapshot,
+    NoticeAbout, WatchDown, WatchHeadline, WatchLine, WatchNeed, WatchNeedKind, WatchQueueState,
+    WatchSnapshot,
 };
 use hyprlayer_core::repo_settings::ScriptSettings;
 use hyprlayer_core::{Harness, SessionEvent, Stage, WorktreeMode};
@@ -318,11 +319,13 @@ async fn watch() {
                 && s.server_version == hyprlayer_server::VERSION
                 && !s.attended
                 && s.started_at > 0.0
+                && s.total_projects == 0
                 && s.projects.is_empty()
         }) && quiet_lines == 0,
         json!({
             "gotInitial": initial.is_some(),
             "attended": initial.as_ref().map(|s| s.attended),
+            "totalProjects": initial.as_ref().map(|s| s.total_projects),
             "quietLines": quiet_lines,
         }),
     );
@@ -427,6 +430,18 @@ async fn watch() {
             .iter()
             .all(|p| p.running.iter().all(|r| r.id != format!("session:{sid}")))
     });
+    let headline_ok = snap_perm.as_ref().is_some_and(|s| {
+        s.total_projects == 1
+            && s.projects.first().is_some_and(|p| {
+                matches!(
+                    p.headline,
+                    Some(WatchHeadline::Need {
+                        need_kind: WatchNeedKind::Permission,
+                        ..
+                    })
+                )
+            })
+    });
     j.guard(
         "permission ask appears as a need and not also a run",
         perm_need.as_ref().is_some_and(|n| {
@@ -436,11 +451,13 @@ async fn watch() {
                         session_id: sid.clone(),
                     }
         }) && queue_ok
-            && ask_not_run,
+            && ask_not_run
+            && headline_ok,
         json!({
             "hasPermNeed": perm_need.is_some(),
             "queueOk": queue_ok,
             "askNotRun": ask_not_run,
+            "headlineOk": headline_ok,
         }),
     );
 
@@ -750,6 +767,237 @@ async fn watch() {
         }),
     );
 
+    j.step("shared ordering, headline, total_projects, and stopped merge queue");
+    let repo_beta = sandbox.fixture_repo("beta", &[("README.md", "# beta\n")]);
+    let beta_project = onboard_and_import(&mut j, &client2, &sandbox, &repo_beta).await;
+    let demo_ws2_view = create_workstream(&mut j, &client2, &project, "Watch second ask").await;
+    let demo_ws2 = text(&demo_ws2_view, "/item/id");
+    j.alias(&demo_ws2, "$WS_WATCH_DEMO2");
+    let beta_ws_view = create_workstream(&mut j, &client2, &beta_project, "Beta ask").await;
+    let beta_ws = text(&beta_ws_view, "/item/id");
+    j.alias(&beta_ws, "$WS_WATCH_BETA");
+
+    let (s_demo_old, _, _, mut ev_demo_old) = client2
+        .start_stage_session_stream(
+            ws.clone(),
+            Stage::Implement,
+            "ASK_PERMISSION older demo ask".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start older demo ask");
+    client2
+        .launch_and_converse(s_demo_old.id.clone())
+        .await
+        .expect("launch older demo ask");
+    let _ = watcher1
+        .next_snapshot(IO, |s| {
+            s.projects
+                .iter()
+                .any(|p| p.path == project && !p.needs.is_empty())
+        })
+        .await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+
+    let (s_demo_new, _, _, mut ev_demo_new) = client2
+        .start_stage_session_stream(
+            demo_ws2.clone(),
+            Stage::Plan,
+            "ASK_QUESTION newer demo ask".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start newer demo ask");
+    client2
+        .launch_and_converse(s_demo_new.id.clone())
+        .await
+        .expect("launch newer demo ask");
+    let (s_beta, _, _, mut ev_beta) = client2
+        .start_stage_session_stream(
+            beta_ws.clone(),
+            Stage::Validate,
+            "ASK_PERMISSION newer beta ask".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start beta ask");
+    client2
+        .launch_and_converse(s_beta.id.clone())
+        .await
+        .expect("launch beta ask");
+
+    let snap_order = watcher1
+        .next_snapshot(IO, |s| {
+            s.total_projects == 2
+                && s.projects
+                    .iter()
+                    .find(|p| p.path == project)
+                    .is_some_and(|p| p.needs.len() == 2)
+                && s.projects
+                    .iter()
+                    .find(|p| p.path == beta_project)
+                    .is_some_and(|p| p.needs.len() == 1)
+        })
+        .await;
+    let demo_first = snap_order
+        .as_ref()
+        .and_then(|s| s.projects.first())
+        .is_some_and(|p| p.path == project);
+    let demo_needs_oldest_first = snap_order
+        .as_ref()
+        .and_then(|s| s.projects.iter().find(|p| p.path == project))
+        .is_some_and(|p| {
+            p.needs.len() == 2
+                && p.needs[0].kind == WatchNeedKind::Permission
+                && p.needs[1].kind == WatchNeedKind::Question
+                && matches!(
+                    p.headline,
+                    Some(WatchHeadline::Need {
+                        need_kind: WatchNeedKind::Permission,
+                        ..
+                    })
+                )
+        });
+
+    client2
+        .respond_permission(s_demo_old.id.clone(), "req-same".into(), true, None)
+        .await
+        .expect("allow demo old");
+    let mut demo_q_answers = BTreeMap::new();
+    demo_q_answers.insert("SECRET_QUESTION_BODY?".to_string(), "Yes".to_string());
+    client2
+        .answer_question(
+            s_demo_new.id.clone(),
+            "q-1".into(),
+            QuestionAnswers(demo_q_answers),
+        )
+        .await
+        .expect("answer demo new");
+    for ev_rx in [&mut ev_demo_old, &mut ev_demo_new] {
+        while let Some(ev) = tokio::time::timeout(IO, ev_rx.recv())
+            .await
+            .expect("demo turn done")
+        {
+            if matches!(ev, SessionEvent::TurnDone { .. }) {
+                break;
+            }
+        }
+    }
+    let snap_beta_first = watcher1
+        .next_snapshot(IO, |s| {
+            s.projects
+                .first()
+                .is_some_and(|p| p.path == beta_project && !p.needs.is_empty())
+                && s.projects
+                    .get(1)
+                    .is_some_and(|p| p.path == project && p.needs.is_empty())
+        })
+        .await;
+
+    client2
+        .respond_permission(s_beta.id.clone(), "req-same".into(), true, None)
+        .await
+        .expect("allow beta");
+    while let Some(ev) = tokio::time::timeout(IO, ev_beta.recv())
+        .await
+        .expect("beta turn done")
+    {
+        if matches!(ev, SessionEvent::TurnDone { .. }) {
+            break;
+        }
+    }
+    drop((ev_demo_old, ev_demo_new, ev_beta));
+
+    std::fs::write(repo.join("bad.txt"), "fail main\n").expect("write main bad.txt");
+    sandbox.git(&repo, &["add", "bad.txt"]);
+    sandbox.git(&repo, &["commit", "--quiet", "--message", "break main"]);
+    sandbox.git(&repo, &["push", "--quiet", "origin", "main"]);
+    sandbox.git(&repo, &["checkout", "--quiet", "-b", "good-pr"]);
+    std::fs::write(repo.join("ok.txt"), "ok\n").expect("write ok.txt");
+    sandbox.git(&repo, &["add", "ok.txt"]);
+    sandbox.git(&repo, &["commit", "--quiet", "--message", "good pr"]);
+    sandbox.git(
+        &repo,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/good-pr"],
+    );
+    sandbox.git(&repo, &["checkout", "--quiet", "main"]);
+    open_pr(
+        &gh_state,
+        "good-pr",
+        FakePr {
+            merge_state: "CLEAN",
+            ..FakePr::new(43, "OPEN")
+        },
+    );
+    let stopped_ws_view = j
+        .call(
+            &client2,
+            Request::CreateWorkstream {
+                project_path: project.clone(),
+                title: "Good PR on broken main".into(),
+                base: None,
+                mode: WorktreeMode::Existing,
+                branch: Some("good-pr".into()),
+                branch_prefix: None,
+            },
+        )
+        .await
+        .expect("create good-pr workstream");
+    let stopped_ws = text(&stopped_ws_view, "/item/id");
+    j.alias(&stopped_ws, "$WS_STOPPED_QUEUE");
+    client2
+        .join_merge_line(stopped_ws.clone(), MergePlace::Back, None)
+        .await
+        .expect("join stopped merge line");
+
+    let snap_stopped = watcher1
+        .next_snapshot(Duration::from_secs(40), |s| {
+            s.projects
+                .iter()
+                .find(|p| p.path == project)
+                .is_some_and(|p| p.queue.stopped)
+        })
+        .await;
+    let queue_stopped_ok = snap_stopped
+        .as_ref()
+        .and_then(|s| s.projects.iter().find(|p| p.path == project))
+        .is_some_and(|p| {
+            p.queue.stopped
+                && p.queue.front.as_ref().is_some_and(|f| {
+                    f.state == WatchQueueState::Stopped && f.title == "main fails its check"
+                })
+                && p.needs
+                    .iter()
+                    .any(|n| n.kind == WatchNeedKind::MergeStopped)
+        });
+    client2
+        .take_out_merge_entry(stopped_ws.clone())
+        .await
+        .expect("take out stopped merge entry");
+
+    j.guard(
+        "project order, need order, headline, total_projects, and stopped queue come from Rust",
+        demo_first && demo_needs_oldest_first && snap_beta_first.is_some() && queue_stopped_ok,
+        json!({
+            "demoFirst": demo_first,
+            "demoNeedsOldestFirst": demo_needs_oldest_first,
+            "betaFirstAfterClear": snap_beta_first.is_some(),
+            "queueStoppedOk": queue_stopped_ok,
+        }),
+    );
+
     j.step("no secret or message text leaked and unknown future fields decode cleanly");
     let leaked: Vec<&str> = [
         "SECRET_PROMPT_MARKER",
@@ -767,7 +1015,7 @@ async fn watch() {
     let unknown_samples = [
         r#"{"kind":"futureKind","extra":123}"#,
         r#"{"kind":"down","reason":"futureReason","extra":true}"#,
-        r#"{"kind":"snapshot","format":1,"serverVersion":"9.0.0","serverNow":1,"startedAt":1,"attended":false,"notify":true,"extraField":42,"projects":[{"path":"/p","name":"p","needs":[{"id":"x","kind":"futureNeed","title":"t","target":{"kind":"futureTarget","foo":"bar"}}],"running":[{"id":"r","title":"t","stage":"futureStage","lead":false,"target":{"kind":"session","sessionId":"s"}}],"queue":{"planned":0,"merging":0,"front":{"title":"q","state":"futureState"}}}]}"#,
+        r#"{"kind":"snapshot","format":1,"serverVersion":"9.0.0","serverNow":1,"startedAt":1,"attended":false,"notify":true,"totalProjects":1,"extraField":42,"projects":[{"path":"/p","name":"p","headline":{"kind":"futureHeadline","extra":1},"needs":[{"id":"x","kind":"futureNeed","title":"t","target":{"kind":"futureTarget","foo":"bar"}}],"running":[{"id":"r","title":"t","stage":"futureStage","lead":false,"target":{"kind":"session","sessionId":"s"}}],"queue":{"planned":0,"merging":0,"stopped":false,"front":{"title":"q","state":"futureState"}}}]}"#,
     ];
     let forward_ok = unknown_samples
         .iter()
