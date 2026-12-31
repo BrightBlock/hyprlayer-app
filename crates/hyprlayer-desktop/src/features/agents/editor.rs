@@ -8,8 +8,9 @@ use gpui::{
     Window, div, relative,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
-use hyprlayer_core::agents::AgentFile;
+use hyprlayer_core::agents::{AgentFile, AgentRuleAction, AgentStatus};
 use hyprlayer_core::settings::AgentLibrarySettings;
+use hyprlayer_models::{Harness, PermissionMode};
 use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::zpx;
@@ -18,12 +19,14 @@ use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::model::{
-    AGENT_TOOLS, BYPASS, EFFORTS, EditorTab, HARNESSES, INHERIT_MODEL, MEMORY_SCOPES,
-    PERMISSION_MODES, PROMPT_VARS, RULE_ACTIONS, Working, extra_skills, extra_tools,
-    has_unknown_memory_scope, insert_var, is_all_projects, is_complete, is_managed, is_system,
-    is_unsaved, mcp_enabled, mcp_tools, model_label, new_rule, prompt_stats, read_only_tools,
-    set_mcp, set_skill, set_tool, short_description, skill_enabled, skill_summary, skill_tokens_k,
-    skills_restricted, sync_skill_rules, tool_enabled, tool_summary,
+    AGENT_TOOLS, EFFORTS, EditorTab, INHERIT_MODEL, MEMORY_SCOPES, PERMISSION_MODES, PROMPT_VARS,
+    Working, available_harnesses, claude_file_model_value, claude_model_matches,
+    custom_claude_model, effective_harness, effective_model_label, enable_all_tools, extra_skills,
+    extra_tools, harness_caps, harness_label, has_unknown_memory_scope, insert_var,
+    is_all_projects, is_complete, is_managed, is_system, is_unsaved, mcp_enabled, mcp_tools,
+    new_rule, prompt_stats, read_only_tools, set_mcp, set_skill, set_skills_restricted, set_tool,
+    short_description, skill_enabled, skill_summary, skill_tokens_k, skills_restricted,
+    tool_enabled, tool_summary,
 };
 use super::parts::{FolderCombo, chip, editor_section, form_row, radio_row};
 use super::{AgentLibrary, Field, FieldState, Menu, follow_combo};
@@ -192,11 +195,13 @@ impl AgentLibrary {
         let t = tokens(cx);
         let agent = &now.agent;
         let managed = is_managed(agent);
+        let broken = agent.parse_error.is_some();
+        let ro = managed || broken;
         let system = is_system(agent);
         let is_new = is_unsaved(agent);
         let is_default = self.is_default(agent, library);
         let dirty = self.is_dirty(&now, &base, library);
-        let draft_status = now.overlay.status == "draft";
+        let draft_status = now.overlay.status == Some(AgentStatus::Draft);
         let catalog = self.catalog(cx);
         let where_ = if is_all_projects(agent) {
             "all projects".to_string()
@@ -205,6 +210,7 @@ impl AgentLibrary {
         };
         let badges: Vec<_> = [
             (is_default, "Default", Tone::Accent),
+            (broken, "Error", Tone::Bad),
             (system, "System", Tone::Dim),
             (managed, "Read-only", Tone::Dim),
             (draft_status, "Draft", Tone::Warn),
@@ -213,8 +219,8 @@ impl AgentLibrary {
         .filter(|(on, ..)| *on)
         .map(|(_, label, tone)| badge(label, tone, cx))
         .collect();
-        let can_save = dirty && is_complete(agent) && !self.saving;
-        let more = (!managed).then(|| {
+        let can_save = dirty && is_complete(agent) && !self.saving && !ro;
+        let more = (!ro).then(|| {
             tracked(
                 "agent-more",
                 div()
@@ -246,7 +252,7 @@ impl AgentLibrary {
             Btn::new("agent-cancel", "Cancel")
                 .render(cx.listener(|this, _, _, cx| this.back(cx)), cx)
         });
-        let save = (!managed).then(|| {
+        let save = (!ro).then(|| {
             Btn::new("agent-save", "Save")
                 .accent()
                 .busy(self.saving)
@@ -291,10 +297,14 @@ impl AgentLibrary {
                             .min_w_0()
                             .typed(Type::Meta)
                             .text_color(t.ink_dim)
-                            .child(div().truncate().child(format!(
-                                "{} · {where_}",
-                                model_label(agent.model.as_deref(), &catalog)
-                            )))
+                            .child(div().truncate().child(if agent.parse_error.is_some() {
+                                where_.to_string()
+                            } else {
+                                format!(
+                                    "{} · {where_}",
+                                    effective_model_label(agent, &now.overlay, &catalog)
+                                )
+                            }))
                             .when(dirty, |el| el.child(div().flex_none().child(" · Unsaved"))),
                     ),
             )
@@ -320,10 +330,10 @@ impl AgentLibrary {
                 .children(tabs),
         );
         let body = match self.editor_tab {
-            EditorTab::Setup => self.setup_tab(&now, library, managed, window, cx),
-            EditorTab::Prompt => self.prompt_tab(&now, managed, window, cx),
-            EditorTab::Capabilities => self.capabilities_tab(&now, managed, cx),
-            EditorTab::Permissions => self.permissions_tab(&now, managed, window, cx),
+            EditorTab::Setup => self.setup_tab(&now, &base, library, ro, window, cx),
+            EditorTab::Prompt => self.prompt_tab(&now, ro, window, cx),
+            EditorTab::Capabilities => self.capabilities_tab(&now, &base, ro, cx),
+            EditorTab::Permissions => self.permissions_tab(&now, ro, window, cx),
         };
         tracked(
             "agent-editor",
@@ -360,6 +370,7 @@ impl AgentLibrary {
     fn setup_tab(
         &mut self,
         now: &Working,
+        base: &Working,
         library: &AgentLibrarySettings,
         ro: bool,
         window: &mut Window,
@@ -368,7 +379,19 @@ impl AgentLibrary {
         let t = tokens(cx);
         let agent = &now.agent;
         let system = is_system(agent);
-        let notice = if agent.managed {
+        let notice = if let Some(err) = &agent.parse_error {
+            let text = if agent.path.is_empty() {
+                format!(
+                    "{err} Fix the file on disk before editing it here; the file has been left untouched."
+                )
+            } else {
+                format!(
+                    "{err} Fix {} on disk before editing it here; the file has been left untouched.",
+                    agent.path
+                )
+            };
+            Some(callout(Tone::Bad, Key::Warning, text, cx).into_any_element())
+        } else if agent.managed {
             Some(callout(
                 Tone::Warn,
                 Key::Permissions,
@@ -421,103 +444,222 @@ impl AgentLibrary {
             window,
             cx,
         );
+        let name_hint = (agent.name == base.agent.name)
+            .then(|| agent.field_warnings.get("name"))
+            .flatten()
+            .map(|msg| field_warning("name", msg, cx));
+        let desc_hint = if let Some(msg) = (agent.description == base.agent.description)
+            .then(|| agent.field_warnings.get("description"))
+            .flatten()
+        {
+            Some(field_warning("description", msg, cx))
+        } else {
+            Some("Required. Claude reads this to decide when to use the agent.".into_any_element())
+        };
         let identity = editor_section(notice.is_none(), Some("Identity"), None, None, cx)
-            .child(form_row("Name", name, None, cx))
-            .child(form_row(
-                "Description",
-                description,
-                Some(
-                    "Required. Claude reads this to decide when to use the agent."
-                        .into_any_element(),
-                ),
-                cx,
-            ))
+            .child(form_row("Name", name, name_hint, cx))
+            .child(form_row("Description", description, desc_hint, cx))
             .into_any_element();
 
         let catalog = self.catalog(cx);
-        let inherit = agent
-            .model
-            .as_deref()
-            .is_none_or(|m| m.is_empty() || m == INHERIT_MODEL);
-        let inherit_row = radio_row(
-            "agent-model:inherit",
-            inherit,
-            false,
-            div().text_color(t.ink).child("Inherit from session"),
-            None,
-            None,
-            cx,
-        )
-        .when(!ro, |el| {
-            el.on_click(cx.listener(|this, _, _, cx| this.patch(cx, |w| w.agent.model = None)))
-        })
-        .into_any_element();
-        let model_rows = catalog.iter().map(|m| {
-            let key = m.key.clone();
-            let hint = if m.disabled {
-                Some(
-                    m.description
-                        .clone()
-                        .unwrap_or_else(|| "unavailable".into()),
+        let active_harness = effective_harness(&now.overlay);
+        let caps = harness_caps(active_harness);
+        let models: Vec<AnyElement> = match active_harness {
+            Harness::Claude => {
+                let inherit = agent
+                    .model
+                    .as_deref()
+                    .is_none_or(|m| m.is_empty() || m == INHERIT_MODEL);
+                let inherit_row = radio_row(
+                    "agent-model:inherit",
+                    inherit,
+                    ro,
+                    div().text_color(t.ink).child("Inherit from session"),
+                    None,
+                    None,
+                    cx,
                 )
-            } else {
-                m.hint.clone()
-            };
-            radio_row(
-                format!("agent-model:{key}"),
-                agent.model.as_deref() == Some(key.as_str()),
-                m.disabled,
-                div().text_color(t.ink).child(m.label.clone()),
-                hint,
-                None,
-                cx,
-            )
-            .when(!ro && !m.disabled, |el| {
-                el.on_click(cx.listener(move |this, _, _, cx| {
-                    let key = key.clone();
-                    this.patch(cx, move |w| w.agent.model = Some(key))
-                }))
-            })
-            .into_any_element()
-        });
-        let models: Vec<AnyElement> = std::iter::once(inherit_row).chain(model_rows).collect();
-        let efforts = EFFORTS.map(|(key, label)| {
+                .when(!ro, |el| {
+                    el.on_click(
+                        cx.listener(|this, _, _, cx| this.patch(cx, |w| w.agent.model = None)),
+                    )
+                })
+                .into_any_element();
+                let model_rows = catalog.iter().map(|m| {
+                    let key = m.key.clone();
+                    let file_value = claude_file_model_value(m);
+                    let disabled = ro || m.disabled;
+                    let hint = if m.disabled {
+                        Some(
+                            m.description
+                                .clone()
+                                .unwrap_or_else(|| "unavailable".into()),
+                        )
+                    } else {
+                        m.hint.clone()
+                    };
+                    radio_row(
+                        format!("agent-model:{key}"),
+                        claude_model_matches(agent.model.as_deref(), m),
+                        disabled,
+                        div().text_color(t.ink).child(m.label.clone()),
+                        hint,
+                        None,
+                        cx,
+                    )
+                    .when(!disabled, |el| {
+                        el.on_click(cx.listener(move |this, _, _, cx| {
+                            let value = file_value.clone();
+                            this.patch(cx, move |w| w.agent.model = Some(value))
+                        }))
+                    })
+                    .into_any_element()
+                });
+                let custom = custom_claude_model(agent.model.as_deref(), &catalog).map(|id| {
+                    let value = id.clone();
+                    radio_row(
+                        format!("agent-model:custom:{id}"),
+                        true,
+                        ro,
+                        div().truncate().text_color(t.ink).child(id),
+                        Some("From file".into()),
+                        None,
+                        cx,
+                    )
+                    .when(!ro, |el| {
+                        el.on_click(cx.listener(move |this, _, _, cx| {
+                            let value = value.clone();
+                            this.patch(cx, move |w| w.agent.model = Some(value))
+                        }))
+                    })
+                    .into_any_element()
+                });
+                std::iter::once(inherit_row)
+                    .chain(model_rows)
+                    .chain(custom)
+                    .collect()
+            }
+            other => {
+                let selected = now.overlay.harness_model(other).map(str::to_string);
+                let mut choices = self.harness_model_choices(other, cx);
+                if let Some(current) = &selected
+                    && !choices.iter().any(|c| c == current)
+                {
+                    choices.push(current.clone());
+                }
+                let inherit_row = radio_row(
+                    "agent-model:inherit",
+                    selected.is_none(),
+                    ro,
+                    div().text_color(t.ink).child("Inherit from session"),
+                    None,
+                    None,
+                    cx,
+                )
+                .when(!ro, |el| {
+                    el.on_click(cx.listener(move |this, _, _, cx| {
+                        this.patch(cx, move |w| w.overlay.set_harness_model(other, None))
+                    }))
+                })
+                .into_any_element();
+                let rows = choices.into_iter().map(|id| {
+                    let checked = selected.as_deref() == Some(id.as_str());
+                    let value = id.clone();
+                    radio_row(
+                        format!("agent-model:{id}"),
+                        checked,
+                        ro,
+                        div().text_color(t.ink).child(id),
+                        None,
+                        None,
+                        cx,
+                    )
+                    .when(!ro, |el| {
+                        el.on_click(cx.listener(move |this, _, _, cx| {
+                            let value = value.clone();
+                            this.patch(cx, move |w| w.overlay.set_harness_model(other, Some(value)))
+                        }))
+                    })
+                    .into_any_element()
+                });
+                std::iter::once(inherit_row).chain(rows).collect()
+            }
+        };
+        let efforts: Vec<Segment> = std::iter::once(self.pick(
+            "agent-effort:none",
+            "Not set",
+            agent.effort.is_none(),
+            ro,
+            cx,
+            |w| w.agent.effort = None,
+        ))
+        .chain(EFFORTS.map(|(key, label)| {
             self.pick(
                 format!("agent-effort:{key}"),
                 label,
-                now.overlay.effort == key,
+                agent.effort.as_deref() == Some(key),
                 ro,
                 cx,
-                move |w| w.overlay.effort = key.into(),
+                move |w| w.agent.effort = Some(key.into()),
             )
-        });
-        let harnesses = HARNESSES.map(|(key, label)| {
+        }))
+        .collect();
+        let mut harness_list = available_harnesses(self.antigravity_supported(cx));
+        if let Some(saved) = now.overlay.harness
+            && !harness_list.contains(&saved)
+        {
+            harness_list.push(saved);
+        }
+        let harnesses: Vec<Segment> = std::iter::once(self.pick(
+            "agent-harness:none",
+            "Not set",
+            now.overlay.harness.is_none(),
+            ro,
+            cx,
+            |w| w.overlay.harness = None,
+        ))
+        .chain(harness_list.into_iter().map(|h| {
             self.pick(
-                format!("agent-harness:{key}"),
-                label,
-                now.overlay.harness == key,
+                format!("agent-harness:{}", h.as_str()),
+                harness_label(h),
+                now.overlay.harness == Some(h),
                 ro,
                 cx,
-                move |w| w.overlay.harness = key.into(),
+                move |w| w.overlay.harness = Some(h),
             )
-        });
+        }))
+        .collect();
         let memory = agent.memory.clone();
-        let off = self.pick("agent-memory:off", "Off", memory.is_none(), ro, cx, |w| {
-            w.agent.memory = None
-        });
+        let memory_disabled = ro || caps.memory.is_some();
+        let off = self.pick(
+            "agent-memory:off",
+            "Off",
+            memory.is_none(),
+            memory_disabled,
+            cx,
+            |w| w.agent.memory = None,
+        );
         let picked = MEMORY_SCOPES.iter().map(|s| {
             let key = s.key;
             self.pick(
                 format!("agent-memory:{key}"),
                 s.label,
                 memory.as_deref() == Some(key),
-                ro,
+                memory_disabled,
                 cx,
                 move |w| w.agent.memory = Some(key.into()),
             )
         });
         let scopes: Vec<Segment> = std::iter::once(off).chain(picked).collect();
-        let memory_hint = if has_unknown_memory_scope(memory.as_deref()) {
+        let memory_hint = if let Some(reason) = caps.memory {
+            reason.into_any_element()
+        } else if let Some(msg) = memory
+            .is_none()
+            .then(|| agent.field_warnings.get("memory"))
+            .flatten()
+        {
+            field_warning("memory", msg, cx)
+        } else if has_unknown_memory_scope(memory.as_deref()) {
             div()
                 .text_color(t.warn_ink)
                 .child(format!(
@@ -532,7 +674,30 @@ impl AgentLibrary {
                 .map_or("Starts fresh every invocation", |s| s.hint)
                 .into_any_element()
         };
+        let model_hint = if let Some(msg) = (active_harness == Harness::Claude
+            && agent.model.is_none())
+        .then(|| agent.field_warnings.get("model"))
+        .flatten()
+        {
+            Some(field_warning("model", msg, cx))
+        } else {
+            Some("Fixed when a session spawns.".into_any_element())
+        };
+        let effort_hint = agent
+            .effort
+            .is_none()
+            .then(|| agent.field_warnings.get("effort"))
+            .flatten()
+            .map(|msg| field_warning("effort", msg, cx));
         let runtime = editor_section(false, Some("Runtime"), None, None, cx)
+            .child(form_row(
+                "Harness",
+                div()
+                    .flex()
+                    .child(segmented(harnesses, false, Ground::Panel, cx)),
+                None,
+                cx,
+            ))
             .child(form_row(
                 "Model",
                 div()
@@ -541,23 +706,15 @@ impl AgentLibrary {
                     .gap_x(zpx(16.0))
                     .gap_y(zpx(2.0))
                     .children(models),
-                Some("Fixed when a session spawns.".into_any_element()),
+                model_hint,
                 cx,
             ))
             .child(form_row(
                 "Reasoning effort",
                 div()
                     .flex()
-                    .child(segmented(efforts.into(), false, Ground::Panel, cx)),
-                None,
-                cx,
-            ))
-            .child(form_row(
-                "Harness",
-                div()
-                    .flex()
-                    .child(segmented(harnesses.into(), false, Ground::Panel, cx)),
-                None,
+                    .child(segmented(efforts, false, Ground::Panel, cx)),
+                effort_hint,
                 cx,
             ))
             .child(form_row(
@@ -606,12 +763,13 @@ impl AgentLibrary {
                 }
             });
         let folder_value = if system {
-            now.overlay.folder.clone()
+            now.overlay.folder.clone().unwrap_or_default()
         } else {
             agent
                 .category
                 .clone()
-                .unwrap_or_else(|| now.overlay.folder.clone())
+                .or_else(|| now.overlay.folder.clone())
+                .unwrap_or_default()
         };
         let all = self.agents(cx).to_vec();
         let folders = self.listing(&all, cx).folders;
@@ -831,11 +989,18 @@ impl AgentLibrary {
     fn capabilities_tab(
         &mut self,
         now: &Working,
+        base: &Working,
         ro: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let t = tokens(cx);
         let agent = now.agent.clone();
+        let caps = harness_caps(effective_harness(&now.overlay));
+        let tools_disabled = ro || caps.tools.is_some();
+        let mcp_disabled = ro || caps.mcp.is_some();
+        let skills_disabled = ro || caps.skills_preload.is_some();
+        let skills_restrict_disabled = ro || caps.skills_restrict.is_some();
+        let delegates_disabled = ro || caps.delegates.is_some();
         let rule_line = t.edge.opacity(0.45);
         let tools: Vec<AnyElement> = AGENT_TOOLS
             .iter()
@@ -875,10 +1040,14 @@ impl AgentLibrary {
                     .child(self.switch(
                         format!("agent-tool:{key}"),
                         on,
-                        !ro,
+                        !tools_disabled,
                         cx,
                         move |this, cx| {
-                            this.patch(cx, move |w| w.agent.tools = set_tool(&w.agent, key, !on))
+                            this.patch(cx, move |w| {
+                                let (tools, explicit) = set_tool(&w.agent, key, !on);
+                                w.agent.tools = tools;
+                                w.agent.tools_explicit = explicit;
+                            })
                         },
                     ))
                     .into_any_element()
@@ -891,19 +1060,29 @@ impl AgentLibrary {
             .child(
                 Btn::new("agent-tools:all", "Enable all")
                     .small()
-                    .disabled(ro)
+                    .disabled(tools_disabled)
                     .render(
-                        cx.listener(|this, _, _, cx| this.patch(cx, |w| w.agent.tools.clear())),
+                        cx.listener(|this, _, _, cx| {
+                            this.patch(cx, |w| {
+                                let (tools, explicit) = enable_all_tools();
+                                w.agent.tools = tools;
+                                w.agent.tools_explicit = explicit;
+                            })
+                        }),
                         cx,
                     ),
             )
             .child(
                 Btn::new("agent-tools:read-only", "Read-only preset")
                     .small()
-                    .disabled(ro)
+                    .disabled(tools_disabled)
                     .render(
                         cx.listener(|this, _, _, cx| {
-                            this.patch(cx, |w| w.agent.tools = read_only_tools(&w.agent))
+                            this.patch(cx, |w| {
+                                let (tools, explicit) = read_only_tools(&w.agent);
+                                w.agent.tools = tools;
+                                w.agent.tools_explicit = explicit;
+                            })
                         }),
                         cx,
                     ),
@@ -926,15 +1105,24 @@ impl AgentLibrary {
                     .children(names.into_iter().map(|n| chip(n, t.panel_2, t.ink_dim, cx)))
             })
         };
+        let tools_desc = caps
+            .tools
+            .map_or_else(|| tool_summary(&agent), str::to_string);
+        let tools_warning = (agent.tools == base.agent.tools
+            && agent.tools_explicit == base.agent.tools_explicit)
+            .then(|| agent.field_warnings.get("tools"))
+            .flatten()
+            .map(|msg| div().mt(zpx(8.0)).child(field_warning("tools", msg, cx)));
         let tools_section = editor_section(
             true,
             Some("Built-in tools"),
-            Some(tool_summary(&agent).into_any_element()),
+            Some(tools_desc.into_any_element()),
             Some(tool_actions),
             cx,
         )
         .child(div().grid().grid_cols(2).gap_x(zpx(20.0)).children(tools))
         .children(also(extras, cx))
+        .children(tools_warning)
         .into_any_element();
 
         let servers = self.reads.mcp.read(cx).last().cloned().unwrap_or_default();
@@ -997,12 +1185,14 @@ impl AgentLibrary {
                                 .child(self.switch(
                                     format!("agent-mcp:{}", s.name),
                                     on,
-                                    !ro,
+                                    !mcp_disabled,
                                     cx,
                                     move |this, cx| {
                                         let name = name.clone();
                                         this.patch(cx, move |w| {
-                                            w.agent.tools = set_mcp(&w.agent, &name, !on)
+                                            let (tools, explicit) = set_mcp(&w.agent, &name, !on);
+                                            w.agent.tools = tools;
+                                            w.agent.tools_explicit = explicit;
                                         })
                                     },
                                 )),
@@ -1031,9 +1221,15 @@ impl AgentLibrary {
                 .children(cards)
                 .into_any_element()
         };
-        let mcp_section = editor_section(false, Some("MCP servers"), None, None, cx)
-            .child(mcp)
-            .into_any_element();
+        let mcp_section = editor_section(
+            false,
+            Some("MCP servers"),
+            caps.mcp.map(|r| r.into_any_element()),
+            None,
+            cx,
+        )
+        .child(mcp)
+        .into_any_element();
 
         let skills = self
             .scope
@@ -1042,7 +1238,7 @@ impl AgentLibrary {
             .last()
             .cloned()
             .unwrap_or_default();
-        let restricted = skills_restricted(&now.overlay.rules);
+        let restricted = skills_restricted(&now.overlay);
         let skill_list = if skills.is_empty() {
             div()
                 .flex()
@@ -1126,18 +1322,15 @@ impl AgentLibrary {
                         .child(self.switch(
                             format!("agent-skill:{}", s.name),
                             on,
-                            !ro,
+                            !skills_disabled,
                             cx,
                             move |this, cx| {
                                 let name = name.clone();
-                                this.drop_rule_fields();
                                 this.patch(cx, move |w| {
-                                    let (skills, tools) = set_skill(&w.agent, &name, !on);
-                                    let restrict = skills_restricted(&w.overlay.rules);
-                                    w.overlay.rules =
-                                        sync_skill_rules(&w.overlay.rules, &skills, restrict);
+                                    let (skills, tools, explicit) = set_skill(&w.agent, &name, !on);
                                     w.agent.skills = skills;
                                     w.agent.tools = tools;
+                                    w.agent.tools_explicit = explicit;
                                 })
                             },
                         ))
@@ -1147,21 +1340,27 @@ impl AgentLibrary {
             div().flex().flex_col().children(rows).into_any_element()
         };
         let extra_skill_names = extra_skills(&agent.skills, &skills);
+        let skills_desc = match caps.skills_preload {
+            Some(reason) => reason.to_string(),
+            None => format!(
+                "Preloaded into this agent when it runs · {}",
+                skill_summary(&agent, &skills)
+            ),
+        };
+        let skills_warning = (agent.skills == base.agent.skills)
+            .then(|| agent.field_warnings.get("skills"))
+            .flatten()
+            .map(|msg| div().mt(zpx(8.0)).child(field_warning("skills", msg, cx)));
         let skills_section = editor_section(
             false,
             Some("Skills"),
-            Some(
-                format!(
-                    "Preloaded into this agent when it runs · {}",
-                    skill_summary(&agent, &skills)
-                )
-                .into_any_element(),
-            ),
+            Some(skills_desc.into_any_element()),
             None,
             cx,
         )
         .child(skill_list)
         .children(also(extra_skill_names, cx))
+        .children(skills_warning)
         .child(
             div()
                 .mt(zpx(12.0))
@@ -1174,14 +1373,21 @@ impl AgentLibrary {
                 .typed(Type::Ui)
                 .text_color(t.ink_dim)
                 .child("Only allow these skills")
-                .child(
-                    self.switch("agent-skills:only", restricted, !ro, cx, move |this, cx| {
+                .child(self.switch(
+                    "agent-skills:only",
+                    restricted,
+                    !skills_restrict_disabled,
+                    cx,
+                    move |this, cx| {
                         this.drop_rule_fields();
                         this.patch(cx, move |w| {
-                            w.overlay.rules =
-                                sync_skill_rules(&w.overlay.rules, &w.agent.skills, !restricted)
+                            set_skills_restricted(&mut w.overlay, !restricted);
                         })
-                    }),
+                    },
+                ))
+                .children(
+                    caps.skills_restrict
+                        .map(|reason| div().typed(Type::Meta).text_color(t.ink_dim).child(reason)),
                 ),
         )
         .into_any_element();
@@ -1239,7 +1445,7 @@ impl AgentLibrary {
                         .child(self.switch(
                             format!("agent-delegate:{}", p.path),
                             on,
-                            !ro,
+                            !delegates_disabled,
                             cx,
                             move |this, cx| {
                                 let path = path.clone();
@@ -1257,21 +1463,23 @@ impl AgentLibrary {
                 .collect();
             div().flex().flex_col().children(rows).into_any_element()
         };
+        let delegates_desc = match caps.delegates {
+            Some(reason) => reason.into_any_element(),
+            None => div()
+                .flex()
+                .child("Agents this one may spawn with the ")
+                .child(
+                    div()
+                        .font_family(hyprlayer_ui::fonts::mono().family)
+                        .child("Task"),
+                )
+                .child(" tool.")
+                .into_any_element(),
+        };
         let delegates_section = editor_section(
             false,
             Some("Can delegate to"),
-            Some(
-                div()
-                    .flex()
-                    .child("Agents this one may spawn with the ")
-                    .child(
-                        div()
-                            .font_family(hyprlayer_ui::fonts::mono().family)
-                            .child("Task"),
-                    )
-                    .child(" tool.")
-                    .into_any_element(),
-            ),
+            Some(delegates_desc),
             None,
             cx,
         )
@@ -1301,38 +1509,77 @@ impl AgentLibrary {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let t = tokens(cx);
+        let agent = &now.agent;
         let overlay = &now.overlay;
-        let modes: Vec<AnyElement> = PERMISSION_MODES
-            .iter()
-            .map(|(key, label, description)| {
-                let key = *key;
-                radio_row(
-                    format!("agent-permission:{key}"),
-                    overlay.permission_mode == key,
-                    false,
-                    div()
-                        .text_color(if key == BYPASS { t.bad } else { t.ink })
-                        .child(*label),
-                    None,
-                    Some(description),
-                    cx,
-                )
-                .when(!ro, |el| {
-                    el.on_click(cx.listener(move |this, _, _, cx| {
-                        this.patch(cx, move |w| w.overlay.permission_mode = key.into())
-                    }))
-                })
-                .into_any_element()
-            })
-            .collect();
-        let bypass = (overlay.permission_mode == BYPASS).then(|| {
-            div().mt(zpx(12.0)).child(callout(
-                Tone::Bad,
-                Key::Warning,
-                "This agent will run every command without asking. Hyprlayer will only launch it inside a worktree, never on your main checkout.",
+        let caps = harness_caps(effective_harness(overlay));
+        let not_set_row = radio_row(
+            "agent-permission:none",
+            agent.permission_mode.is_none(),
+            ro,
+            div().text_color(t.ink).child("Not set"),
+            None,
+            Some("Follows the session's permission mode."),
+            cx,
+        )
+        .when(!ro, |el| {
+            el.on_click(
+                cx.listener(|this, _, _, cx| this.patch(cx, |w| w.agent.permission_mode = None)),
+            )
+        })
+        .into_any_element();
+        let mode_rows = PERMISSION_MODES.iter().map(|(mode, label, description)| {
+            let mode = *mode;
+            let reason = match mode {
+                PermissionMode::Auto => caps.auto_mode,
+                PermissionMode::BypassPermissions if agent.source != "user" => {
+                    Some("Global agents only")
+                }
+                _ => None,
+            };
+            let disabled = ro || reason.is_some();
+            radio_row(
+                format!("agent-permission:{}", mode.as_str()),
+                agent.permission_mode == Some(mode),
+                disabled,
+                div()
+                    .text_color(if mode == PermissionMode::BypassPermissions {
+                        t.bad
+                    } else {
+                        t.ink
+                    })
+                    .child(*label),
+                reason.map(str::to_string),
+                Some(description),
                 cx,
-            ))
+            )
+            .when(!disabled, |el| {
+                el.on_click(cx.listener(move |this, _, _, cx| {
+                    this.patch(cx, move |w| w.agent.permission_mode = Some(mode))
+                }))
+            })
+            .into_any_element()
         });
+        let modes: Vec<AnyElement> = std::iter::once(not_set_row).chain(mode_rows).collect();
+        let bypass = (agent.permission_mode == Some(PermissionMode::BypassPermissions)
+            && agent.source == "user")
+            .then(|| {
+                div().mt(zpx(12.0)).child(callout(
+                    Tone::Bad,
+                    Key::Warning,
+                    "This agent will run every command without asking. Hyprlayer will only launch it inside a worktree, never on your main checkout.",
+                    cx,
+                ))
+            });
+        let perm_warning = agent
+            .permission_mode
+            .is_none()
+            .then(|| agent.field_warnings.get("permissionMode"))
+            .flatten()
+            .map(|msg| {
+                div()
+                    .mt(zpx(8.0))
+                    .child(field_warning("permissionMode", msg, cx))
+            });
         let mode_section = editor_section(
             true,
             Some("Permission mode"),
@@ -1353,6 +1600,7 @@ impl AgentLibrary {
                 })
                 .children(modes),
         )
+        .children(perm_warning)
         .children(bypass)
         .into_any_element();
 
@@ -1360,15 +1608,15 @@ impl AgentLibrary {
         let rows: Vec<AnyElement> = rules
             .iter()
             .map(|r| {
-                let actions = RULE_ACTIONS.map(|action| {
+                let actions = AgentRuleAction::ALL.map(|action| {
                     let tone = match action {
-                        "allow" => t.ok,
-                        "ask" => t.warn,
-                        _ => t.bad,
+                        AgentRuleAction::Allow => t.ok,
+                        AgentRuleAction::Ask => t.warn,
+                        AgentRuleAction::Deny => t.bad,
                     };
                     let on = r.action == action;
                     let id = r.id.clone();
-                    let key = format!("agent-rule:{}:{action}", r.id);
+                    let key = format!("agent-rule:{}:{}", r.id, action.as_str());
                     tracked(
                         key.clone(),
                         div()
@@ -1387,18 +1635,20 @@ impl AgentLibrary {
                             })
                             .when(!ro, |el| {
                                 el.cursor_pointer()
+                                    .tab_index(0)
+                                    .focus_visible(move |s| s.bg(t.accent_soft))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let id = id.clone();
                                         this.patch(cx, move |w| {
                                             if let Some(r) =
                                                 w.overlay.rules.iter_mut().find(|r| r.id == id)
                                             {
-                                                r.action = action.into();
+                                                r.action = action;
                                             }
                                         })
                                     }))
                             })
-                            .child(action),
+                            .child(action.as_str()),
                     )
                 });
                 let pattern = self.field(Field::Rule(r.id.clone()), &r.pattern, "", ro, window, cx);
@@ -1470,7 +1720,7 @@ impl AgentLibrary {
             Some("Rules"),
             Some(
                 with_code(
-                    "Matched top to bottom; the first hit wins. Patterns use the harness's ",
+                    "Evaluated deny, then ask, then allow. Patterns use the harness's ",
                     "Tool(arg:*)",
                     " syntax.",
                     t.ink_dim,
@@ -1496,30 +1746,62 @@ impl AgentLibrary {
         })
         .into_any_element();
 
-        let network = overlay.network;
-        let outside = overlay.outside_worktree;
+        let network = overlay.network.unwrap_or(true);
+        let outside = overlay.outside_worktree.unwrap_or(true);
+        let network_hint = caps
+            .network
+            .unwrap_or("Allow WebFetch and MCP calls to leave the machine.");
+        let outside_hint = caps
+            .outside_worktree
+            .unwrap_or("Off confines every read and write to this workstream's worktree.");
         let reach_section = editor_section(false, Some("Reach"), None, None, cx)
             .child(form_row(
                 "Network access",
-                self.switch("agent-network", network, !ro, cx, move |this, cx| {
-                    this.patch(cx, move |w| w.overlay.network = !network)
-                }),
-                Some("Allow WebFetch and MCP calls to leave the machine.".into_any_element()),
+                self.switch(
+                    "agent-network",
+                    network,
+                    !ro && caps.network.is_none(),
+                    cx,
+                    move |this, cx| {
+                        this.patch(cx, move |w| {
+                            w.overlay.network = if network { Some(false) } else { None };
+                        })
+                    },
+                ),
+                Some(network_hint.into_any_element()),
                 cx,
             ))
             .child(form_row(
                 "Outside the worktree",
-                self.switch("agent-outside", outside, !ro, cx, move |this, cx| {
-                    this.patch(cx, move |w| w.overlay.outside_worktree = !outside)
-                }),
-                Some(
-                    "Off confines every read and write to this workstream's worktree."
-                        .into_any_element(),
+                self.switch(
+                    "agent-outside",
+                    outside,
+                    !ro && caps.outside_worktree.is_none(),
+                    cx,
+                    move |this, cx| {
+                        this.patch(cx, move |w| {
+                            w.overlay.outside_worktree = if outside { Some(false) } else { None };
+                        })
+                    },
                 ),
+                Some(outside_hint.into_any_element()),
                 cx,
             ))
             .into_any_element();
 
         vec![mode_section, rules_section, reach_section]
     }
+}
+
+fn field_warning(key: &str, message: &str, cx: &gpui::App) -> AnyElement {
+    let t = tokens(cx);
+    tracked(
+        format!("agent-warning:{key}"),
+        div()
+            .relative()
+            .typed(Type::UiSm)
+            .text_color(t.warn_ink)
+            .child(message.to_string()),
+    )
+    .into_any_element()
 }

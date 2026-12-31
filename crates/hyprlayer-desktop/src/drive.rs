@@ -543,6 +543,18 @@ fn answer(
                 .store(n, std::sync::atomic::Ordering::SeqCst);
             json!({ "ok": true, "savedReads": n })
         }
+        "fail" if request.get("agentSettingsSaves").is_some() => {
+            let n = request
+                .get("agentSettingsSaves")
+                .and_then(Value::as_u64)
+                .unwrap_or(1) as usize;
+            let delay_ms = request.get("delayMs").and_then(Value::as_u64).unwrap_or(0);
+            crate::features::agents::FAIL_AGENT_SETTINGS_DELAY_MS
+                .store(delay_ms, std::sync::atomic::Ordering::SeqCst);
+            crate::features::agents::FAIL_AGENT_SETTINGS_SAVES
+                .store(n, std::sync::atomic::Ordering::SeqCst);
+            json!({ "ok": true, "agentSettingsSaves": n, "delayMs": delay_ms })
+        }
         "fail" => {
             let op = request
                 .get("effect")
