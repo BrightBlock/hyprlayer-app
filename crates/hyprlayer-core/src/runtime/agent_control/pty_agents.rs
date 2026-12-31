@@ -426,13 +426,22 @@ impl PtyAgents {
         options.write(true).create(true).truncate(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
             builder.mode(0o700);
             options.mode(0o600);
+            builder.create(dir)?;
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+            let mut file = options.open(&path)?;
+            let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+            std::io::Write::write_all(&mut file, contents)?;
+            return Ok(path);
         }
-        builder.create(dir)?;
-        std::io::Write::write_all(&mut options.open(&path)?, contents)?;
-        Ok(path)
+        #[cfg(not(unix))]
+        {
+            builder.create(dir)?;
+            std::io::Write::write_all(&mut options.open(&path)?, contents)?;
+            Ok(path)
+        }
     }
 
     /// Links `<launch dir>/<rel>` to the directory `target`, replacing a link left there.

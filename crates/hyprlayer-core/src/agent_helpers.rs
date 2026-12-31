@@ -1,0 +1,871 @@
+use std::collections::HashSet;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+
+use hyprlayer_models::PermissionMode;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::agents::{
+    self, AgentFile, MAX_AGENT_BYTES, canonical_claude_model, claude_agent_name, effective_effort,
+    effective_permission_mode, has_unimplemented_protections, list_agents, overlay_lookup_keys,
+    parse_frontmatter_json, permission_mode_rank, resolve_overlay,
+};
+use crate::pipeline::PromptVars;
+use crate::runtime::agent_control::inject::{
+    CLAUDE_HOOK_FAILURE_MIN, READ_TOOLS, msys_program, quoted_ctl,
+};
+use crate::runtime::terminals::sh_quote;
+use crate::settings::AgentLibrarySettings;
+use crate::skills::{self, SkillHome};
+
+pub const CLAUDE_HELPER_FIELDS_MIN: [u64; 3] = CLAUDE_HOOK_FAILURE_MIN;
+pub const INLINE_AGENTS_MAX_WIN: usize = 4096;
+pub const INLINE_AGENTS_MAX_UNIX: usize = 65_536;
+
+const MAX_CONTEXT_FILE_BYTES: usize = 64 * 1024;
+const MAX_CONTEXT_TOTAL_BYTES: usize = 128 * 1024;
+const MAX_CONTEXT_DIR_FILES: usize = 50;
+const HELPER_GUARD_TIMEOUT_SECS: u32 = 5;
+
+const PROMPT_VAR_TOKENS: [&str; 5] = [
+    "{{branch}}",
+    "{{base_branch}}",
+    "{{changed_files}}",
+    "{{diff}}",
+    "{{last_commit}}",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HelperGuardPolicy {
+    pub helper_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<PermissionMode>,
+    pub parent_mode: PermissionMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_delegates: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HelperGuardVerdict {
+    Allow,
+    Ask(String),
+    Deny(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedHelper {
+    pub name: String,
+    pub definition: Map<String, Value>,
+    pub guard_policy: Option<HelperGuardPolicy>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ResolvedHelpers {
+    pub entries: Vec<ResolvedHelper>,
+    pub disallowed_tools: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+pub struct HelperResolveInput<'a> {
+    pub worktree: &'a Path,
+    pub project_root: &'a Path,
+    pub home: &'a Path,
+    pub skill_home: &'a SkillHome,
+    pub store_root: Option<&'a Path>,
+    pub library: &'a AgentLibrarySettings,
+    pub parent_mode: PermissionMode,
+    pub prompt_vars: &'a PromptVars,
+    pub reserved_agent_name: Option<&'a str>,
+    pub ctl: Option<&'a Path>,
+    pub claude_version: Option<[u64; 3]>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NeededGitVars {
+    pub changed_files: bool,
+    pub diff: bool,
+    pub last_commit: bool,
+}
+
+impl NeededGitVars {
+    pub fn any(self) -> bool {
+        self.changed_files || self.diff || self.last_commit
+    }
+}
+
+pub fn inline_agents_limit() -> usize {
+    if cfg!(windows) {
+        INLINE_AGENTS_MAX_WIN
+    } else {
+        INLINE_AGENTS_MAX_UNIX
+    }
+}
+
+pub fn is_windows_batch_command(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+}
+
+pub fn needed_git_vars(
+    worktree: &Path,
+    project_root: &Path,
+    home: &Path,
+    store_root: Option<&Path>,
+    library: &AgentLibrarySettings,
+) -> NeededGitVars {
+    let mut need = NeededGitVars::default();
+    for agent in list_agents(Some(worktree), Some(home), store_root) {
+        if agent.parse_error.is_some() {
+            continue;
+        }
+        let overlay = resolve_overlay(&library.overlays, &agent, Some(project_root));
+        if (!agent.managed && overlay.is_draft()) || has_unimplemented_protections(&overlay) {
+            continue;
+        }
+        need.changed_files |= agent.prompt.contains("{{changed_files}}");
+        need.diff |= agent.prompt.contains("{{diff}}");
+        need.last_commit |= agent.prompt.contains("{{last_commit}}");
+        if need.changed_files && need.diff && need.last_commit {
+            break;
+        }
+    }
+    need
+}
+
+pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers {
+    let all_agents = list_agents(Some(input.worktree), Some(input.home), input.store_root);
+    let mut out = ResolvedHelpers::default();
+    if all_agents.is_empty() {
+        return out;
+    }
+
+    let valid_agents: Vec<&AgentFile> = all_agents
+        .iter()
+        .filter(|a| a.parse_error.is_none())
+        .collect();
+    for broken in all_agents.iter().filter(|a| a.parse_error.is_some()) {
+        out.warnings.push(format!(
+            "Skipped malformed agent file {}: {}",
+            broken.path,
+            broken.parse_error.as_deref().unwrap_or("parse error")
+        ));
+    }
+
+    let mut available_skills: Option<Vec<String>> = None;
+    let old_claude = input
+        .claude_version
+        .is_some_and(|v| v < CLAUDE_HELPER_FIELDS_MIN);
+
+    let mut denied_names: HashSet<String> = HashSet::new();
+    let mut deny_helper = |agent: &AgentFile, eff_name: &str, out: &mut ResolvedHelpers| {
+        if denied_names.insert(eff_name.to_string()) {
+            out.disallowed_tools
+                .extend(agents::agent_deny_rules(&[eff_name.to_string()]));
+        }
+        if agent.source == "plugin"
+            && agent.modified
+            && agent.name != eff_name
+            && denied_names.insert(agent.name.clone())
+        {
+            out.disallowed_tools
+                .extend(agents::agent_deny_rules(&[agent.name.clone()]));
+        }
+    };
+
+    for agent in &valid_agents {
+        let eff_name = claude_agent_name(agent);
+        if input
+            .reserved_agent_name
+            .is_some_and(|reserved| reserved == eff_name || reserved == agent.name)
+        {
+            continue;
+        }
+        let overlay = resolve_overlay(&input.library.overlays, agent, Some(input.project_root));
+        if !agent.managed && overlay.is_draft() {
+            deny_helper(agent, &eff_name, &mut out);
+            continue;
+        }
+        if has_unimplemented_protections(&overlay) {
+            deny_helper(agent, &eff_name, &mut out);
+            out.warnings.push(format!(
+                "Blocked helper '{eff_name}': rules and protections are not enforced for helpers yet."
+            ));
+            continue;
+        }
+
+        let Some(raw_text) = read_agent_file_safe(Path::new(&agent.path)) else {
+            out.warnings.push(format!(
+                "Skipped unreadable agent file {} while resolving helpers.",
+                agent.path
+            ));
+            continue;
+        };
+        let Ok(mut def) = parse_frontmatter_json(&raw_text) else {
+            out.warnings.push(format!(
+                "Skipped agent file {} whose frontmatter could not be parsed.",
+                agent.path
+            ));
+            continue;
+        };
+
+        let raw_has_model = def.get("model").and_then(Value::as_str).map(str::to_string);
+        let raw_has_effort = def
+            .get("effort")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let raw_has_permission_mode = def
+            .get("permissionMode")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+
+        def.remove("name");
+        if agent.source == "plugin" && !agent.modified {
+            def.remove("hooks");
+            def.remove("mcpServers");
+        }
+
+        if agent.description.trim().is_empty() {
+            let existing = def
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default();
+            if existing.is_empty() {
+                continue;
+            }
+        } else {
+            def.insert(
+                "description".into(),
+                Value::String(agent.description.clone()),
+            );
+        }
+
+        let mut needs_override = agent.source == "plugin" && agent.modified;
+
+        let canonical_model = agent
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty() && *m != "inherit")
+            .map(canonical_claude_model);
+        match canonical_model {
+            Some(model) => {
+                if raw_has_model.as_deref() != Some(model.as_str()) {
+                    needs_override = true;
+                }
+                def.insert("model".into(), Value::String(model));
+            }
+            None => {
+                if raw_has_model
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|raw| !raw.is_empty() && raw != "inherit")
+                {
+                    needs_override = true;
+                }
+                def.remove("model");
+            }
+        }
+
+        let resolved_effort = effective_effort(agent, &overlay).map(|e| {
+            if e == "ultracode" {
+                "xhigh".to_string()
+            } else {
+                e
+            }
+        });
+        match resolved_effort {
+            Some(effort) => {
+                if raw_has_effort.as_deref() != Some(effort.as_str()) {
+                    needs_override = true;
+                }
+                def.insert("effort".into(), Value::String(effort));
+            }
+            None => {
+                def.remove("effort");
+            }
+        }
+
+        match agent
+            .memory
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            Some(memory) => {
+                def.insert("memory".into(), Value::String(memory.to_string()));
+            }
+            None => {
+                def.remove("memory");
+            }
+        }
+
+        if agent.tools_explicit || !agent.tools.is_empty() {
+            def.insert("tools".into(), json!(agent.tools));
+        } else {
+            def.remove("tools");
+        }
+
+        if !agent.skills.is_empty() {
+            def.insert("skills".into(), json!(agent.skills));
+        } else {
+            def.remove("skills");
+        }
+
+        let mut disallowed = agent.disallowed_tools.clone();
+        if overlay.restrict_skills == Some(true) {
+            needs_override = true;
+            if agent.skills.is_empty() {
+                push_unique(&mut disallowed, "Skill".into());
+            } else {
+                let skills_list = available_skills.get_or_insert_with(|| {
+                    skills::list_skills(Some(input.worktree), input.skill_home)
+                        .into_iter()
+                        .map(|s| s.name)
+                        .collect()
+                });
+                for skill in skills_list.iter() {
+                    if !agent.skills.iter().any(|allowed| allowed == skill)
+                        && !skill.contains(['(', ')', ','])
+                    {
+                        push_unique(&mut disallowed, format!("Skill({skill})"));
+                    }
+                }
+            }
+        }
+
+        let allowed_delegates = if !overlay.delegates.is_empty() {
+            needs_override = true;
+            let mut allowed = Vec::new();
+            let mut other_names = Vec::new();
+            for peer in &valid_agents {
+                let peer_name = claude_agent_name(peer);
+                if peer.path == agent.path && peer_name == eff_name {
+                    continue;
+                }
+                let peer_overlay =
+                    resolve_overlay(&input.library.overlays, peer, Some(input.project_root));
+                let peer_blocked = (!peer.managed && peer_overlay.is_draft())
+                    || has_unimplemented_protections(&peer_overlay);
+                if !peer_blocked
+                    && delegate_matches(peer, &peer_name, &overlay.delegates, input.project_root)
+                {
+                    push_unique(&mut allowed, peer_name);
+                } else {
+                    push_unique(&mut other_names, peer_name);
+                }
+            }
+            for rule in agents::agent_deny_rules(&other_names) {
+                push_unique(&mut disallowed, rule);
+            }
+            Some(allowed)
+        } else {
+            None
+        };
+
+        if !disallowed.is_empty() {
+            def.insert("disallowedTools".into(), json!(disallowed));
+        } else {
+            def.remove("disallowedTools");
+        }
+
+        let eff_mode = effective_permission_mode(agent, &overlay);
+        let stricter_mode =
+            eff_mode.filter(|m| permission_mode_rank(*m) < permission_mode_rank(input.parent_mode));
+        match stricter_mode {
+            Some(mode) => {
+                needs_override = true;
+                def.insert("permissionMode".into(), Value::String(mode.as_str().into()));
+            }
+            None => {
+                let raw_mode = raw_has_permission_mode
+                    .as_deref()
+                    .map(str::trim)
+                    .and_then(PermissionMode::try_parse);
+                if let Some(raw) = raw_mode
+                    && raw != input.parent_mode
+                {
+                    needs_override = true;
+                }
+                def.remove("permissionMode");
+            }
+        }
+
+        let has_prompt_vars = PROMPT_VAR_TOKENS.iter().any(|t| agent.prompt.contains(t));
+        let mut prompt = if has_prompt_vars {
+            needs_override = true;
+            expand_helper_prompt(&agent.prompt, input.prompt_vars)
+        } else {
+            agent.prompt.clone()
+        };
+        if !overlay.context.is_empty() {
+            let appendix = load_context_appendix(input.worktree, &overlay.context);
+            if !appendix.is_empty() {
+                needs_override = true;
+                prompt.push_str(&appendix);
+            }
+        }
+        def.insert("prompt".into(), Value::String(prompt));
+
+        if !needs_override {
+            continue;
+        }
+
+        let needs_mode_hook = matches!(
+            stricter_mode,
+            Some(
+                PermissionMode::Plan
+                    | PermissionMode::DontAsk
+                    | PermissionMode::Default
+                    | PermissionMode::AcceptEdits
+            )
+        );
+        let guard_policy =
+            (needs_mode_hook || allowed_delegates.is_some()).then(|| HelperGuardPolicy {
+                helper_name: eff_name.clone(),
+                permission_mode: needs_mode_hook.then_some(stricter_mode).flatten(),
+                parent_mode: input.parent_mode,
+                allowed_delegates,
+            });
+
+        let uses_extended_fields = guard_policy.is_some()
+            || def.contains_key("effort")
+            || def.contains_key("memory")
+            || def.contains_key("skills")
+            || def.contains_key("disallowedTools")
+            || def.contains_key("permissionMode")
+            || def.contains_key("hooks")
+            || def.contains_key("mcpServers")
+            || def.contains_key("maxTurns");
+
+        if old_claude && uses_extended_fields {
+            deny_helper(agent, &eff_name, &mut out);
+            out.warnings.push(format!(
+                "Blocked helper '{eff_name}': installed Claude version is older than {}.{}.{} and would ignore helper settings.",
+                CLAUDE_HELPER_FIELDS_MIN[0],
+                CLAUDE_HELPER_FIELDS_MIN[1],
+                CLAUDE_HELPER_FIELDS_MIN[2],
+            ));
+            continue;
+        }
+
+        if guard_policy.is_some() && input.ctl.is_none() {
+            deny_helper(agent, &eff_name, &mut out);
+            out.warnings.push(format!(
+                "Blocked helper '{eff_name}': helper guard hook binary is unavailable."
+            ));
+            continue;
+        }
+
+        out.entries.push(ResolvedHelper {
+            name: eff_name,
+            definition: def,
+            guard_policy,
+        });
+    }
+
+    out
+}
+
+fn non_empty<'a>(val: &'a str, fallback: &'a str) -> &'a str {
+    if val.trim().is_empty() { fallback } else { val }
+}
+
+pub fn expand_helper_prompt(template: &str, vars: &PromptVars) -> String {
+    let table: [(&str, &str); 5] = [
+        ("{{branch}}", non_empty(&vars.branch, "(no branch)")),
+        (
+            "{{base_branch}}",
+            non_empty(&vars.base_branch, "(no base branch)"),
+        ),
+        (
+            "{{changed_files}}",
+            non_empty(&vars.changed_files, "(no changes)"),
+        ),
+        ("{{diff}}", non_empty(&vars.diff, "(no diff)")),
+        (
+            "{{last_commit}}",
+            non_empty(&vars.last_commit, "(no commits yet)"),
+        ),
+    ];
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some((at, token, value)) = table
+        .iter()
+        .filter_map(|&(token, value)| rest.find(token).map(|at| (at, token, value)))
+        .min_by_key(|&(at, ..)| at)
+    {
+        out.push_str(&rest[..at]);
+        out.push_str(value);
+        rest = &rest[at + token.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+pub fn load_context_appendix(worktree: &Path, paths: &[String]) -> String {
+    let Ok(real_root) = std::fs::canonicalize(worktree) else {
+        return String::new();
+    };
+    let mut out = String::new();
+    let mut total_bytes = 0usize;
+
+    for raw in paths {
+        if total_bytes >= MAX_CONTEXT_TOTAL_BYTES {
+            break;
+        }
+        let rel = raw.trim();
+        if rel.is_empty() || !is_safe_relative(Path::new(rel)) {
+            continue;
+        }
+        let candidate = worktree.join(rel);
+        let Ok(real) = std::fs::canonicalize(&candidate) else {
+            continue;
+        };
+        if !real.starts_with(&real_root) {
+            continue;
+        }
+        if real.is_dir() {
+            append_context_dir(
+                &real,
+                &real_root,
+                rel,
+                &mut out,
+                &mut total_bytes,
+                MAX_CONTEXT_TOTAL_BYTES,
+            );
+        } else if real.is_file() {
+            append_context_file(
+                &real,
+                rel,
+                &mut out,
+                &mut total_bytes,
+                MAX_CONTEXT_TOTAL_BYTES,
+            );
+        }
+    }
+
+    out
+}
+
+fn is_safe_relative(path: &Path) -> bool {
+    let mut has_normal = false;
+    for component in path.components() {
+        match component {
+            Component::Normal(_) => has_normal = true,
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    has_normal
+}
+
+fn append_context_dir(
+    dir: &Path,
+    real_root: &Path,
+    rel_prefix: &str,
+    out: &mut String,
+    total_bytes: &mut usize,
+    budget: usize,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("md"))
+        .collect();
+    files.sort();
+    let prefix = rel_prefix.trim_end_matches('/');
+    for file in files.into_iter().take(MAX_CONTEXT_DIR_FILES) {
+        if *total_bytes >= budget {
+            break;
+        }
+        let Ok(real) = std::fs::canonicalize(&file) else {
+            continue;
+        };
+        if !real.starts_with(real_root) || !real.is_file() {
+            continue;
+        }
+        let Some(name) = file.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let label = format!("{prefix}/{name}");
+        append_context_file(&real, &label, out, total_bytes, budget);
+    }
+}
+
+fn append_context_file(
+    real: &Path,
+    label: &str,
+    out: &mut String,
+    total_bytes: &mut usize,
+    budget: usize,
+) {
+    let remaining = budget.saturating_sub(*total_bytes);
+    if remaining == 0 {
+        return;
+    }
+    let cap = remaining.min(MAX_CONTEXT_FILE_BYTES);
+    let Ok(file) = std::fs::File::open(real) else {
+        return;
+    };
+    let mut buf = Vec::new();
+    if file.take((cap + 1) as u64).read_to_end(&mut buf).is_err() {
+        return;
+    }
+    if buf.is_empty() || buf.contains(&0) {
+        return;
+    }
+    let truncated = buf.len() > cap;
+    if truncated {
+        buf.truncate(cap);
+    }
+    let text = match String::from_utf8(buf) {
+        Ok(s) => s,
+        Err(err) => {
+            if !truncated {
+                return;
+            }
+            let valid = err.utf8_error().valid_up_to();
+            if valid == 0 {
+                return;
+            }
+            String::from_utf8_lossy(&err.into_bytes()[..valid]).into_owned()
+        }
+    };
+    out.push_str("\n\n---\n<!-- context: ");
+    out.push_str(label);
+    out.push_str(" -->\n");
+    out.push_str(text.trim_end());
+    if truncated {
+        out.push_str("\n... (truncated)");
+    }
+    *total_bytes += text.len();
+}
+
+fn read_agent_file_safe(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_AGENT_BYTES {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
+fn delegate_matches(
+    peer: &AgentFile,
+    peer_name: &str,
+    delegates: &[String],
+    project_root: &Path,
+) -> bool {
+    let keys = overlay_lookup_keys(peer, Some(project_root));
+    let peer_file = Path::new(&peer.path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    delegates.iter().any(|entry| {
+        if entry == peer_name || keys.iter().any(|k| k == entry) {
+            return true;
+        }
+        if peer.source == "plugin"
+            && let Some(plugin) = peer.plugin.as_deref()
+            && !peer_file.is_empty()
+            && entry.contains(plugin)
+            && Path::new(entry)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n == peer_file)
+        {
+            return true;
+        }
+        false
+    })
+}
+
+fn push_unique(list: &mut Vec<String>, item: String) {
+    if !list.iter().any(|existing| existing == &item) {
+        list.push(item);
+    }
+}
+
+pub fn helper_guard_hook_entry(
+    ctl: &Path,
+    policy_path: &Path,
+    policy: &HelperGuardPolicy,
+) -> Value {
+    let path_str = policy_path.to_string_lossy();
+    let quoted_policy = if cfg!(windows) {
+        sh_quote(&msys_program(&path_str))
+    } else {
+        sh_quote(&path_str)
+    };
+    let command = format!("{} helper-guard {quoted_policy}", quoted_ctl(ctl));
+    let matcher = helper_guard_matcher(policy);
+    json!({
+        "matcher": matcher,
+        "hooks": [{
+            "type": "command",
+            "command": command,
+            "timeout": HELPER_GUARD_TIMEOUT_SECS,
+            "onFailure": "block",
+        }],
+    })
+}
+
+fn helper_guard_matcher(policy: &HelperGuardPolicy) -> &'static str {
+    let mode_matcher = match policy.permission_mode {
+        None => None,
+        Some(PermissionMode::Plan | PermissionMode::DontAsk) => {
+            Some("Bash|PowerShell|Edit|Write|NotebookEdit|mcp__.*")
+        }
+        Some(PermissionMode::Default) => {
+            if policy.parent_mode == PermissionMode::AcceptEdits {
+                Some("Edit|Write|NotebookEdit")
+            } else {
+                Some("Bash|PowerShell|Edit|Write|NotebookEdit|mcp__.*")
+            }
+        }
+        Some(PermissionMode::AcceptEdits) => Some("Bash|PowerShell|mcp__.*"),
+        Some(PermissionMode::Auto | PermissionMode::BypassPermissions) => None,
+    };
+    match (policy.allowed_delegates.is_some(), mode_matcher) {
+        (true, None) => "Agent|Task",
+        (false, Some(m)) => m,
+        (true, Some("Edit|Write|NotebookEdit")) => "Agent|Task|Edit|Write|NotebookEdit",
+        (true, Some("Bash|PowerShell|mcp__.*")) => "Agent|Task|Bash|PowerShell|mcp__.*",
+        (true, Some(_)) => "Agent|Task|Bash|PowerShell|Edit|Write|NotebookEdit|mcp__.*",
+        (false, None) => "Agent|Task",
+    }
+}
+
+pub fn attach_guard_hook(def: &mut Map<String, Value>, hook_entry: Value) {
+    let hooks = def
+        .entry("hooks".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !hooks.is_object() {
+        *hooks = Value::Object(Map::new());
+    }
+    let Some(hooks_obj) = hooks.as_object_mut() else {
+        return;
+    };
+    let pre = hooks_obj
+        .entry("PreToolUse".to_string())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if !pre.is_array() {
+        *pre = Value::Array(Vec::new());
+    }
+    if let Some(arr) = pre.as_array_mut() {
+        arr.push(hook_entry);
+    }
+}
+
+pub fn pack_inline_agents(
+    base: &Map<String, Value>,
+    helpers: &[(String, Value)],
+    max_bytes: usize,
+    encoded_len: impl Fn(&str) -> usize,
+) -> (Map<String, Value>, Vec<String>) {
+    let mut map = base.clone();
+    let mut indexed: Vec<(usize, &str, &Value, usize)> = helpers
+        .iter()
+        .enumerate()
+        .map(|(idx, (name, val))| {
+            let approx = name.len() + val.to_string().len() + 4;
+            (idx, name.as_str(), val, approx)
+        })
+        .collect();
+    indexed.sort_by_key(|&(_, name, _, approx)| (approx, name));
+
+    let mut overflowed = Vec::new();
+    for (_, name, val, _) in indexed {
+        map.insert(name.to_string(), val.clone());
+        let json_text = Value::Object(map.clone()).to_string();
+        if encoded_len(&json_text) > max_bytes {
+            map.remove(name);
+            overflowed.push(name.to_string());
+        }
+    }
+    (map, overflowed)
+}
+
+pub fn evaluate_helper_guard(
+    policy: &HelperGuardPolicy,
+    tool_name: &str,
+    tool_input: Option<&Value>,
+) -> HelperGuardVerdict {
+    if matches!(tool_name, "Agent" | "Task")
+        && let Some(allowed) = &policy.allowed_delegates
+    {
+        let target = tool_input
+            .and_then(|input| input.get("subagent_type"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if target.is_empty() || !allowed.iter().any(|name| name == target) {
+            return HelperGuardVerdict::Deny(format!(
+                "Helper '{}' is not allowed to delegate to '{}'.",
+                policy.helper_name,
+                if target.is_empty() {
+                    "(unnamed)"
+                } else {
+                    target
+                }
+            ));
+        }
+    }
+
+    let Some(helper_mode) = policy.permission_mode else {
+        return HelperGuardVerdict::Allow;
+    };
+    let is_edit = matches!(tool_name, "Write" | "Edit" | "NotebookEdit");
+    let is_shell = matches!(tool_name, "Bash" | "PowerShell");
+    let is_mutating_mcp = tool_name.starts_with("mcp__") && !is_read_only_hyprlayer_mcp(tool_name);
+
+    match helper_mode {
+        PermissionMode::Plan if is_edit || is_shell || is_mutating_mcp => {
+            HelperGuardVerdict::Deny(format!(
+                "Helper '{}' runs in Plan mode and cannot run {}.",
+                policy.helper_name, tool_name
+            ))
+        }
+        PermissionMode::DontAsk if is_edit || is_shell || is_mutating_mcp => {
+            HelperGuardVerdict::Deny(format!(
+                "Helper '{}' runs in Don't ask mode and cannot run {} without an allow rule.",
+                policy.helper_name, tool_name
+            ))
+        }
+        PermissionMode::Default => {
+            let needs_ask = if policy.parent_mode == PermissionMode::AcceptEdits {
+                is_edit
+            } else {
+                is_edit || is_shell || is_mutating_mcp
+            };
+            if needs_ask {
+                HelperGuardVerdict::Ask(format!(
+                    "Helper '{}' runs in Ask each time mode and requires approval for {}.",
+                    policy.helper_name, tool_name
+                ))
+            } else {
+                HelperGuardVerdict::Allow
+            }
+        }
+        PermissionMode::AcceptEdits if is_shell || is_mutating_mcp => {
+            HelperGuardVerdict::Ask(format!(
+                "Helper '{}' runs in Accept edits mode and requires approval for {}.",
+                policy.helper_name, tool_name
+            ))
+        }
+        _ => HelperGuardVerdict::Allow,
+    }
+}
+
+fn is_read_only_hyprlayer_mcp(tool_name: &str) -> bool {
+    let Some(rest) = tool_name.strip_prefix("mcp__hyprlayer__") else {
+        return false;
+    };
+    READ_TOOLS.contains(&rest)
+}

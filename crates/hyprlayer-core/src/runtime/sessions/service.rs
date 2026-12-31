@@ -12,7 +12,6 @@ use tokio::sync::{broadcast, mpsc};
 
 use crate::AgentControlEndpoint;
 use crate::agent::{self, AgentDriver, Harness, LiveRewind, Message, OwedCut};
-use crate::agents;
 use crate::antigravity::{
     AgyDriver, AgyGuardPolicy, Debt, SpawnConfig as AgySpawnConfig, guard as agy_guard,
     stop_note::debt_after,
@@ -2698,6 +2697,7 @@ impl SessionService<'_> {
         let spawned = self
             .spawn_driver(
                 &params,
+                &workstream,
                 policy,
                 identity_env.unwrap_or_default(),
                 lead_prompt.as_deref(),
@@ -2911,6 +2911,7 @@ impl SessionService<'_> {
     async fn spawn_driver(
         &self,
         params: &LaunchSessionParams,
+        workstream: &Workstream,
         policy: LaunchPolicy,
         identity_env: Vec<(String, String)>,
         lead_prompt: Option<&str>,
@@ -3131,19 +3132,93 @@ impl SessionService<'_> {
                     agent = Some(lead_agent);
                 }
                 let library = &settings.agents;
-                let drafts: Vec<String> = agents::list_agents(
-                    Some(Path::new(project_path)),
-                    Some(&self.runtime.environment.home_dir),
-                    None,
-                )
-                .into_iter()
-                .filter(|a| {
-                    agents::resolve_overlay(&library.overlays, a, Some(Path::new(project_path)))
-                        .is_draft()
-                })
-                .map(|a| a.name)
-                .collect();
-                disallowed_tools.extend(agents::agent_deny_rules(&drafts));
+                let helper_ctl = self
+                    .runtime
+                    .agent_control_endpoint
+                    .as_ref()
+                    .map(|ep| ep.ctl.clone());
+                let store_root = self
+                    .runtime
+                    .paths
+                    .hyprlayer_config_file
+                    .parent()
+                    .map(|dir| dir.join("agents"));
+                let worktree_path = PathBuf::from(&session.cwd);
+                let project_root = PathBuf::from(project_path);
+                let home_dir = self.runtime.environment.home_dir.clone();
+                let need_git = {
+                    let wt = worktree_path.clone();
+                    let pr = project_root.clone();
+                    let home = home_dir.clone();
+                    let store = store_root.clone();
+                    let lib = library.clone();
+                    blocking(move || {
+                        Ok(crate::agent_helpers::needed_git_vars(
+                            &wt,
+                            &pr,
+                            &home,
+                            store.as_deref(),
+                            &lib,
+                        ))
+                    })
+                    .await
+                    .unwrap_or_default()
+                };
+                let git_vars = if need_git.any() {
+                    let wt = worktree_path.clone();
+                    tokio::task::spawn_blocking(move || {
+                        crate::gitops::prompt_git_vars(
+                            &wt,
+                            need_git.changed_files,
+                            need_git.diff,
+                            need_git.last_commit,
+                        )
+                    })
+                    .await
+                    .unwrap_or_default()
+                } else {
+                    Default::default()
+                };
+                let prompt_vars = pipeline::PromptVars {
+                    branch: workstream.branch.clone(),
+                    base_branch: workstream.base_branch.trim_prefix("origin/").to_string(),
+                    changed_files: git_vars.changed_files,
+                    diff: git_vars.diff,
+                    last_commit: git_vars.last_commit,
+                };
+                let skill_home = self.runtime.skills().skill_home();
+                let reserved_name = agent.as_ref().map(|a| a.name);
+                let resolved_helpers = {
+                    let wt = worktree_path;
+                    let pr = project_root;
+                    let home = home_dir;
+                    let store = store_root;
+                    let lib = library.clone();
+                    let ctl = helper_ctl.clone();
+                    blocking(move || {
+                        Ok(crate::agent_helpers::resolve_claude_helpers(
+                            &crate::agent_helpers::HelperResolveInput {
+                                worktree: &wt,
+                                project_root: &pr,
+                                home: &home,
+                                skill_home: &skill_home,
+                                store_root: store.as_deref(),
+                                library: &lib,
+                                parent_mode: permission_mode,
+                                prompt_vars: &prompt_vars,
+                                reserved_agent_name: reserved_name,
+                                ctl: ctl.as_deref(),
+                                claude_version,
+                            },
+                        ))
+                    })
+                    .await
+                    .unwrap_or_default()
+                };
+                for warning in &resolved_helpers.warnings {
+                    tracing::warn!("session {}: {warning}", session.id);
+                }
+                disallowed_tools.extend(resolved_helpers.disallowed_tools);
                 // The app owns goals: no native goal can be proposed in its sessions.
                 disallowed_tools.push("ProposeGoal".into());
                 if !*report_only {
@@ -3224,6 +3299,8 @@ impl SessionService<'_> {
                     chrome: claude_cfg.chrome_enabled,
                     auto_compact_window: session.lead.then_some(lead::CLAUDE_AUTO_COMPACT_WINDOW),
                     agent,
+                    helper_agents: resolved_helpers.entries,
+                    helper_ctl,
                     append_system_prompt: review_notes
                         .then(|| pipeline::review_notes_instruction(&session.workstream_id)),
                     fresh_system_prompt: session.lead,

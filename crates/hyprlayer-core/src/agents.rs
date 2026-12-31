@@ -427,10 +427,49 @@ pub fn overlay_lookup_keys(agent: &AgentFile, project_root: Option<&Path>) -> Ve
     };
     push(overlay_key(agent, project_root));
     push(agent.path.clone());
+    if agent.source == "project"
+        && let Some(root) = project_root
+        && let Some(name) = Path::new(&agent.path).file_name()
+    {
+        push(
+            root.join(".claude")
+                .join("agents")
+                .join(name)
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
     if let Some(shipped) = &agent.shipped_path {
         push(shipped.clone());
     }
     keys
+}
+
+pub fn claude_agent_name(agent: &AgentFile) -> String {
+    if agent.source == "plugin"
+        && let Some(plugin) = agent.plugin.as_deref().filter(|p| !p.is_empty())
+    {
+        format!("{plugin}:{}", agent.name)
+    } else {
+        agent.name.clone()
+    }
+}
+
+pub fn has_unimplemented_protections(overlay: &AgentOverlay) -> bool {
+    !overlay.rules.is_empty()
+        || overlay.network == Some(false)
+        || overlay.outside_worktree == Some(false)
+}
+
+pub fn permission_mode_rank(mode: PermissionMode) -> u8 {
+    match mode {
+        PermissionMode::Plan => 0,
+        PermissionMode::DontAsk => 1,
+        PermissionMode::Default => 2,
+        PermissionMode::AcceptEdits => 3,
+        PermissionMode::Auto => 4,
+        PermissionMode::BypassPermissions => 5,
+    }
 }
 
 pub fn resolve_overlay(
@@ -778,6 +817,56 @@ fn parse_frontmatter_map(text: &str) -> std::result::Result<ParsedFrontmatter, S
                 was_strict_yaml: false,
             })
         }
+    }
+}
+
+pub(crate) fn parse_frontmatter_json(
+    text: &str,
+) -> std::result::Result<serde_json::Map<String, serde_json::Value>, String> {
+    let parsed = parse_frontmatter_map(text)?;
+    let Some(map) = parsed.map else {
+        return Ok(serde_json::Map::new());
+    };
+    let mut out = serde_json::Map::new();
+    for (k, v) in map {
+        let Some(key) = yaml_key_string(&k) else {
+            continue;
+        };
+        if let Some(json_val) = yaml_to_json(&v) {
+            out.insert(key, json_val);
+        }
+    }
+    Ok(out)
+}
+
+fn yaml_key_string(key: &serde_yaml::Value) -> Option<String> {
+    match key {
+        serde_yaml::Value::String(s) => Some(s.clone()),
+        serde_yaml::Value::Number(n) => Some(n.to_string()),
+        serde_yaml::Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn yaml_to_json(value: &serde_yaml::Value) -> Option<serde_json::Value> {
+    match value {
+        serde_yaml::Value::Null => Some(serde_json::Value::Null),
+        serde_yaml::Value::Bool(b) => Some(serde_json::Value::Bool(*b)),
+        serde_yaml::Value::Number(n) => serde_json::to_value(n).ok(),
+        serde_yaml::Value::String(s) => Some(serde_json::Value::String(s.clone())),
+        serde_yaml::Value::Sequence(seq) => Some(serde_json::Value::Array(
+            seq.iter().filter_map(yaml_to_json).collect(),
+        )),
+        serde_yaml::Value::Mapping(map) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in map {
+                if let (Some(key), Some(val)) = (yaml_key_string(k), yaml_to_json(v)) {
+                    out.insert(key, val);
+                }
+            }
+            Some(serde_json::Value::Object(out))
+        }
+        serde_yaml::Value::Tagged(tagged) => yaml_to_json(&tagged.value),
     }
 }
 
