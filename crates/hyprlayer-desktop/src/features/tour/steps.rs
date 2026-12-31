@@ -215,7 +215,6 @@ pub const SAFE_FIRST_TASK: &str = concat!(
 
 const LEAD_RELEASE: &str = "0.8.25";
 const MERGE_QUEUE_RELEASE: &str = "0.11.0";
-pub const RINGS_RELEASE: &str = "0.11.0-rc.2.3";
 pub const RINGS_STEP_ID: &str = "wn.rings";
 pub const RINGS_FEATURE: &str = "critters.rings";
 
@@ -561,7 +560,7 @@ pub static STEPS: &[Step] = &[
         id: RINGS_STEP_ID,
         path: TourPath::WhatsNew,
         feature: RINGS_FEATURE,
-        since: RINGS_RELEASE,
+        since: "0.11.0-rc.2.4",
         anchor: Some(Anchor::SidebarRing),
         side: Side::Right,
         title: "Agent rings",

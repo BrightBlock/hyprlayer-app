@@ -386,7 +386,7 @@ fn gpui_whats_new() {
     let project_btn = format!("projects:{project}");
     let settled_notes = json!({ "seenVersion": "999.0.0" }).to_string();
     let old_tour = json!({
-        "lastSeenVersion": "0.10.0",
+        "lastSeenVersion": "0.11.0",
         "seen": [],
         "firstRun": { "status": "done", "stepIds": [], "index": 0 },
         "mergeQueue": { "status": "done", "stepIds": [], "index": 0 },

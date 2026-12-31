@@ -1838,7 +1838,7 @@ mod capture {
             );
             let _ = std::fs::write(
                 config.paths.config.join("native-tour.json"),
-                r#"{"version":1,"firstRun":{"status":"done","stepIds":[],"index":0},"mergeQueue":{"status":"new","stepIds":[],"index":0},"lastSeenVersion":"0.11.0","seen":[]}"#,
+                r#"{"version":1,"firstRun":{"status":"done","stepIds":[],"index":0},"mergeQueue":{"status":"new","stepIds":[],"index":0},"lastSeenVersion":"0.11.0","seen":["critters.rings"]}"#,
             );
             config.release = release_split(
                 "0.11.0",

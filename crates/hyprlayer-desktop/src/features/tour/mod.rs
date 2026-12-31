@@ -31,10 +31,8 @@ use crate::query::Query;
 use hyprlayer_ui::critter;
 use practice::PracticeBoard;
 use release_notes::{Release, ReleaseNotesStore};
-use selection::{compare_versions, owes_first_run, path_steps, starts_owed_first_run};
-use steps::{
-    Anchor, Need, RINGS_FEATURE, RINGS_RELEASE, RINGS_STEP_ID, Reveal, Signal, Step, TourPath,
-};
+use selection::{owes_first_run, path_steps, starts_owed_first_run};
+use steps::{Anchor, Need, RINGS_FEATURE, RINGS_STEP_ID, Reveal, Signal, Step, TourPath};
 use store::{ActiveTour, Status, TourStore};
 
 pub use crate::config::APP_VERSION;
@@ -230,7 +228,7 @@ impl Tour {
         ];
         let lead_dock = nav.read(cx).lead_dock.clone();
         let mut this = Self {
-            store: TourStore::load(config_dir, &release.version, io),
+            store: TourStore::load(config_dir, io),
             release,
             notes: ReleaseNotesStore::load(config_dir, io),
             nav,
@@ -278,12 +276,6 @@ impl Tour {
 
     fn rings_callout_pending(&self) -> bool {
         !self.store.is_seen(RINGS_FEATURE)
-            && self
-                .store
-                .state
-                .last_seen_version
-                .as_deref()
-                .is_none_or(|v| compare_versions(RINGS_RELEASE, v).is_gt())
     }
 
     fn rings_callout_ready(&self, cx: &App) -> bool {

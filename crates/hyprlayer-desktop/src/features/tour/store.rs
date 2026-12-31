@@ -5,7 +5,7 @@ use std::path::Path;
 use hyprlayer_client::client_identity::LEGACY_CLIENT_ID;
 use serde::{Deserialize, Serialize};
 
-use super::steps::{self, Step, TourPath};
+use super::steps::{self, RINGS_FEATURE, Step, TourPath};
 use crate::io::Io;
 use crate::persist::{self, Writer};
 
@@ -89,15 +89,15 @@ fn steps_of(p: &Progress) -> Vec<&'static Step> {
 impl TourStore {
     /// Written back at once, as the webview's store persists on every launch: a relaunch
     /// mid-setup then counts as stored.
-    pub fn load(config_dir: &Path, release_version: &str, io: &Io) -> Self {
+    pub fn load(config_dir: &Path, io: &Io) -> Self {
         let path = config_dir.join(FILE);
         let (mut state, stored_at_launch) = persist::load::<Persisted>(&path);
         if state.merge_queue.status == Status::Active {
             state.merge_queue.status = Status::Paused;
         }
         let upgraded = stored_at_launch || config_dir.join(LEGACY_CLIENT_ID).exists();
-        if !upgraded && state.last_seen_version.is_none() {
-            state.last_seen_version = Some(release_version.to_string());
+        if !upgraded && !state.seen.iter().any(|f| f == RINGS_FEATURE) {
+            state.seen.push(RINGS_FEATURE.to_string());
         }
         let store = Self {
             state,

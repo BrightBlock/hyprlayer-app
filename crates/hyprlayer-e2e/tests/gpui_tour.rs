@@ -477,6 +477,7 @@ fn gpui_tour() {
         finished
             && tour(&d)["seen"]
                 == json!([
+                    "critters.rings",
                     "lead.intro",
                     "lead.how",
                     "lead.open",
