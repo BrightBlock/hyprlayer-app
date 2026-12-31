@@ -36,7 +36,7 @@ as raw `String`s or ad-hoc enums**.
 | `MergeMethod` | `crates/hyprlayer-models/src/workstream.rs` |
 | `LeadNeed` / `ThoughtsStatus` / `FolderProblem` | `crates/hyprlayer-core/src/runtime/setup.rs` |
 | `ConflictKind` | `crates/hyprlayer-core/src/agent_bundle.rs` |
-| `WatchLine` / `WatchDown` / `WatchNeedKind` / `WatchQueueState` | `crates/hyprlayer-models/src/watch.rs` |
+| `WatchLine` / `WatchDown` / `WatchHeadline` / `WatchNeedKind` / `WatchQueueState` | `crates/hyprlayer-models/src/watch.rs` |
 
 SQLite columns stay TEXT. Core `parse()` functions do tolerant parsing so legacy
 rows keep loading.

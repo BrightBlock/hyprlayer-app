@@ -5,6 +5,7 @@ use rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use super::lead_handoffs::{self, LeadHandoff, another_lead_sits};
+use super::lead_threads::record_lead_message_read;
 use super::partial_replies::drop_reply_pieces;
 use super::session_event_codec::{decode_raw_event, encode_raw_event};
 use super::{Db, now_ms};
@@ -122,6 +123,12 @@ pub(crate) enum FieldOp<T> {
     Clear,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) enum HeldRelease {
+    Any(String),
+    NonLetter(String),
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SessionRowMutation {
     pub provider_session_id: FieldOp<String>,
@@ -132,7 +139,7 @@ pub(crate) struct SessionRowMutation {
     pub exit_summary: FieldOp<String>,
     pub clear_orphans: bool,
     pub ends_reply: bool,
-    pub reads: Option<String>,
+    pub reads: Option<HeldRelease>,
 }
 
 #[derive(Debug, Default)]
@@ -1407,15 +1414,7 @@ impl Db {
     }
 
     pub fn shows_message(&self, session_id: &str, client_message_id: &str) -> Result<bool> {
-        self.with(|conn| {
-            conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM session_events
-                                WHERE session_id = ?1 AND kind = 'userMessage'
-                                  AND json_extract(payload, '$.clientMessageId') = ?2)",
-                params![session_id, client_message_id],
-                |row| row.get(0),
-            )
-        })
+        self.with(|conn| shows_message(conn, session_id, client_message_id))
     }
 
     pub fn declines_message(&self, session_id: &str, client_message_id: &str) -> Result<bool> {
@@ -1939,8 +1938,7 @@ impl Db {
         Ok(held || self.shows_message(session_id, id)? || self.declines_message(session_id, id)?)
     }
 
-    pub fn settle_held(&self, held: &HeldMessage) -> Result<()> {
-        let unshown = held.from_person && !self.shows_message(&held.session_id, &held.nonce)?;
+    pub fn settle_held(&self, held: &HeldMessage, lead_enabled: bool) -> Result<()> {
         let shown = SessionEvent::UserMessage {
             text: held.text.clone(),
             stage: None,
@@ -1949,8 +1947,9 @@ impl Db {
             author: held.author.clone(),
             attachments: held.attachments.clone(),
         };
-        self.with_core(|conn| {
+        let logged = self.with_core(|conn| {
             let tx = conn.unchecked_transaction()?;
+            let unshown = held.from_person && !shows_message(&tx, &held.session_id, &held.nonce)?;
             if unshown {
                 apply_event(
                     &tx,
@@ -1962,13 +1961,37 @@ impl Db {
                     now_ms(),
                 )?;
             }
+            if !held.from_person {
+                record_lead_message_read(&tx, &held.nonce, &held.session_id, lead_enabled)?;
+            }
             tx.execute(
                 "DELETE FROM held_messages WHERE session_id = ?1 AND nonce = ?2",
                 params![held.session_id, held.nonce],
             )?;
-            Ok(tx.commit()?)
+            tx.commit()?;
+            Ok(unshown)
+        })?;
+        if logged {
+            self.bump_session_events_rev();
+        }
+        Ok(())
+    }
+
+    pub fn mark_held_read(
+        &self,
+        session_id: &str,
+        id: &str,
+        lead_enabled: bool,
+    ) -> Result<Option<(String, String, String)>> {
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let announced = record_lead_message_read(&tx, id, session_id, lead_enabled)?;
+            if shows_message(&tx, session_id, id)? {
+                release_held(&tx, session_id, id)?;
+            }
+            tx.commit()?;
+            Ok(announced)
         })
-        .inspect(|()| self.bump_session_events_rev())
     }
 
     /// For a resend that never reached the harness, so it does not count as the one resend.
@@ -2126,8 +2149,10 @@ pub(super) fn apply_event(
         }
     };
     apply_row_mutation(tx, session_id, &mutation)?;
-    if let Some(nonce) = &mutation.reads {
-        release_held(tx, session_id, nonce)?;
+    match &mutation.reads {
+        Some(HeldRelease::Any(nonce)) => release_held(tx, session_id, nonce)?,
+        Some(HeldRelease::NonLetter(nonce)) => release_non_letter_held(tx, session_id, nonce)?,
+        None => {}
     }
     Ok(outcome)
 }
@@ -2207,10 +2232,38 @@ fn drop_asked_rewind(conn: &Connection, session_id: &str) -> rusqlite::Result<()
     .map(drop)
 }
 
+fn shows_message(
+    conn: &Connection,
+    session_id: &str,
+    client_message_id: &str,
+) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM session_events
+                        WHERE session_id = ?1 AND kind = 'userMessage'
+                          AND json_extract(payload, '$.clientMessageId') = ?2)",
+        params![session_id, client_message_id],
+        |row| row.get(0),
+    )
+}
+
 fn release_held(conn: &Connection, session_id: &str, nonce: &str) -> rusqlite::Result<()> {
     conn.execute(
         "DELETE FROM held_messages
           WHERE nonce = ?2 AND (session_id = ?1 OR sender IS NULL)",
+        params![session_id, nonce],
+    )
+    .map(drop)
+}
+
+fn release_non_letter_held(
+    conn: &Connection,
+    session_id: &str,
+    nonce: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM held_messages
+          WHERE nonce = ?2 AND (session_id = ?1 OR sender IS NULL)
+            AND NOT EXISTS (SELECT 1 FROM lead_messages WHERE id = ?2 AND state = 'sending')",
         params![session_id, nonce],
     )
     .map(drop)

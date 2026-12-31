@@ -69,7 +69,8 @@ A rule is listed only in the configs where it can fail: `Bounded` needs more mes
 | `drop`, `busy` | a harness gives messages back, or holds one past the wait window | all PASS |
 | `seat`, `seat_lost` | a Lead switches engine step by step, with the other faults | all PASS |
 | `everything` | crashes, messages given back and engine switches with 3 messages and handovers | all PASS |
-| `gap` | a read the server never hears of, with no rule change | FAIL `ReadOnce` |
+| `recovered`, `recovered_twice`, `recovered_everything` | a read found at the next server start (`settle_read`), with a rule change, twice, and with every other recoverable fault | all PASS |
+| `gap` | an unrecorded read (harness dies or no transcript record), with no rule change | FAIL `ReadOnce` |
 | `gap_change`, `gap_twice`, `gap_everything` | the same with a rule change, twice, and with every other fault | FAIL `ReadOnce`, `WaitsUnread` |
 
 | Broken design | What it breaks | Fails |
@@ -91,26 +92,29 @@ A rule is listed only in the configs where it can fail: `Bounded` needs more mes
 | `busy_gives_up` (`BusyCountsAsFailure`) | a wait window expiring while a busy Lead still holds the message counts as a failed try and stops the round | `NeverLost` |
 | `no_claim` (`HandsSameIdTwice`) | a harness can be handed the same id twice | `ReadOnce` |
 | `read_again` (`GivesReadMessageAgain`) | a Lead that read a message while another was starting is given it again when that start fails | `ReadOnce` |
+| `settle_held_only` (`SettlesHeldOnly`) | `settle_read` deletes only the held row at server start without recording the read on `lead_messages` | `ReadOnce`, `WaitsUnread` |
 | `any_order` (`PicksAnyMessage`) | the postman takes any cleared message | `InOrder` |
 | `no_cap` (`CountsNothing`) | nothing counts the messages | `Bounded` |
 
 ## Findings
 
-The `gap` configs show what the code does when a harness reads a message and the server never hears of
-it, because the harness dies first or the server is killed. No message is lost, sent out of order, or
-handed over against the rules, but two rules fail:
+The `recovered` configs show that when the server crashes right after a Lead reads a message and the
+next start finds that read (`settle_read`, `runtime/sessions/held.rs`, calling `Db::settle_held` in
+`store/sessions.rs`), recording the read on `lead_messages` and deleting `held_messages` in one
+transaction closes the server-crash half: every rule (`ReadOnce`, `WaitsUnread`, `NeverLost`) passes.
+`settle_held_only` plants the pre-fix bug and breaks both `ReadOnce` and `WaitsUnread`.
+
+The `gap` configs show what remains when a harness dies right after reading and leaves no record for
+the server to check. No message is lost, sent out of order, or handed over against the rules, but two
+rules still fail on that unrecoverable path:
 
 - **`ReadOnce`, a known limit.** The message is sent again. The Lead sees the same message id twice,
   and its instructions say to ignore the repeat. hyprlayer's own held messages have the same gap.
-- **`WaitsUnread`, a real gap.** You change a mode while the harness has the message, it reads it and
-  dies, and the postman gives the message back to you although that Lead has read it: no live harness has
-  it (`any_handed`), so `pull_back` (`runtime/agent_control/lead_post.rs`) calls
-  `hold_uncleared_lead_message`. You review a message the Lead already acted on, and approving it sends it
-  again. A harness that dies leaves nobody to say what it read. A killed server could find out: at the
-  next start `settle_read` (`runtime/sessions/held.rs`, called in `runtime/mod.rs`) sees in claude's
-  transcript that the message was read, but `settle_held` (`store/sessions.rs`) only deletes the held row.
-  The `lead_messages` row stays `sending` with no `read_by`, so the message is posted again or given back
-  to you. Marking it read there closes that half.
+- **`WaitsUnread`, a known unrecoverable limit.** You change a mode while the harness has the message,
+  it reads it and dies with no transcript record, and the postman gives the message back to you: no
+  live harness has it (`any_handed`), so `pull_back` (`runtime/agent_control/lead_post.rs`) calls
+  `hold_uncleared_lead_message`. Without a record that it was read, the server must not guess and risk
+  losing an unread message.
 
 ## Does a change touch the verified code?
 
@@ -138,8 +142,8 @@ Paths are `crates/hyprlayer-core/src/` unless they name another crate.
 | `HandOver` | `SessionService::send` with `letter` set: `clear_letter`, `compose`, the held row, the claim and the driver, holding `lead_clearance` for reading |
 | `given`, `claimed` | a harness's queue, and `LiveSession::handed` through `SessionRegistry::claim` |
 | `held`, `resent`, `Relaunch` | `held_messages`; `held::resend` through `Db::relaunch_held`, which sends every row again once, in order, and drops the ones it had sent again before. `send_again` passes `clear_letter` first. `sweep_after_restart` relaunches a Lead that holds one |
-| `Show`, `Read` | the harness's echo, and its report that it read the message (`read_id` in `service.rs`), which calls `note_letter_read` with the session that read it |
-| `ReadAndDie`, `ReadAsServerDies` | a read nobody reports, as the harness or the server dies. With `found_later` the next start finds it in claude's transcript and drops the held row (`settle_read`, `runtime/sessions/held.rs`) |
+| `Show`, `Read` | the harness's echo, and its report that it read the message (`read_id` in `service.rs`), which calls `held::read` -> `note_held_read` -> `Db::mark_held_read`, recording `lead_messages` and releasing `held_messages` in one transaction |
+| `ReadAndDie`, `ReadAsServerDies` | a read nobody reports, as the harness or the server dies. With `found_later` the next start finds it in claude's transcript (or in `session_events` for `!tells_reads` harnesses) and atomically records `lead_messages` read and drops the held row (`settle_read` -> `Db::settle_held`) |
 | `Settle` | `post_next`, once the row is no longer `sending` |
 | `Drop` | a harness's `cancelled` for a message, then `held::send_dropped`, when the check or the harness refuses it. One that is taken again changes nothing |
 | `Retry` | `post_next`, once `was_handed` says the harness no longer has the message, or `read_by` names that Lead |
@@ -169,7 +173,7 @@ Each action is one step where the code makes it one: a transaction, or what one 
 | `SwitchEngine` | the rows held for the old session stay with it |
 | `TakeSeat`, `SeatDone` | the old harness runs on until the new one runs. What it reads meanwhile goes to `seen` and is still owed to the Lead that sits |
 | `ServerDies` | a Lead that had the seat and was still starting keeps it |
-| `Fault` | what can go wrong, `max_crashes` times in all. `Crash`: the server or a Lead's harness dies, or a Lead switches engine in one step. `ReadGap`: a harness reads a message, and it or the server dies before that is stored. `Drop`: a harness gives a message back unread and runs on. `Busy`: a harness holds a message past the wait window. `SeatChange`: a Lead switches engine step by step, and the new one can fail to start |
+| `Fault` | what can go wrong, `max_crashes` times in all. `Crash`: the server or a Lead's harness dies, or a Lead switches engine in one step. `ReadRecovered`: a harness reads a message as the server dies and the next start recovers the read from its record. `ReadGap`: a harness reads a message and it or the server dies with no record left behind. `Drop`: a harness gives a message back unread and runs on. `Busy`: a harness holds a message past the wait window. `SeatChange`: a Lead switches engine step by step, and the new one can fail to start |
 | `Duty` | what is sure to happen in the end when it stays possible, which `NeverLost` needs: the postman's steps, a picked message's Lead starting, a harness reading, a new Lead taking the seat for a picked message and running |
 
 ## Bounds and what it leaves out

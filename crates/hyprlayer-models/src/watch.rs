@@ -54,7 +54,35 @@ pub enum WatchNeedKind {
 pub enum WatchQueueState {
     Queued,
     Running,
+    Stopped,
     // WHY: a newer server may emit a queue state this reader does not know yet.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum WatchHeadline {
+    Need {
+        need_kind: WatchNeedKind,
+        title: String,
+        #[serde(default)]
+        since: Option<f64>,
+    },
+    Running {
+        title: String,
+        #[serde(default, deserialize_with = "deserialize_optional_stage")]
+        stage: Option<Stage>,
+        #[serde(default)]
+        lead: bool,
+        #[serde(default)]
+        since: Option<f64>,
+    },
+    // WHY: a newer server may emit a headline kind this reader does not know yet.
     #[serde(other)]
     Unknown,
 }
@@ -69,6 +97,8 @@ pub struct WatchSnapshot {
     pub attended: bool,
     pub notify: bool,
     #[serde(default)]
+    pub total_projects: u32,
+    #[serde(default)]
     pub projects: Vec<WatchProject>,
 }
 
@@ -79,6 +109,7 @@ impl WatchSnapshot {
             && self.started_at == other.started_at
             && self.attended == other.attended
             && self.notify == other.notify
+            && self.total_projects == other.total_projects
             && self.projects == other.projects
     }
 }
@@ -90,6 +121,8 @@ pub struct WatchProject {
     pub name: String,
     #[serde(default)]
     pub last_active_at: Option<f64>,
+    #[serde(default)]
+    pub headline: Option<WatchHeadline>,
     #[serde(default)]
     pub needs: Vec<WatchNeed>,
     #[serde(default)]
@@ -143,6 +176,8 @@ pub struct WatchQueue {
     pub planned: u32,
     #[serde(default)]
     pub merging: u32,
+    #[serde(default)]
+    pub stopped: bool,
     #[serde(default)]
     pub front: Option<WatchQueueFront>,
 }
