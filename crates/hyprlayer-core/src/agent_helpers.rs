@@ -28,6 +28,7 @@ const MAX_CONTEXT_FILE_BYTES: usize = 64 * 1024;
 const MAX_CONTEXT_TOTAL_BYTES: usize = 128 * 1024;
 const MAX_CONTEXT_DIR_FILES: usize = 50;
 const HELPER_GUARD_TIMEOUT_SECS: u32 = 5;
+const CONTEXT_DELIMITER: &str = "\n\n---\n<!-- context: ";
 
 const PROMPT_VAR_TOKENS: [&str; 5] = [
     "{{branch}}",
@@ -885,26 +886,104 @@ pub fn pack_inline_agents(
     encoded_len: impl Fn(&str) -> usize,
 ) -> (Map<String, Value>, Vec<String>) {
     let mut map = base.clone();
-    let mut indexed: Vec<(usize, &str, &Value, usize)> = helpers
+    let mut indexed: Vec<(usize, bool, &str, &Value, usize)> = helpers
         .iter()
         .enumerate()
         .map(|(idx, (name, val))| {
             let approx = name.len() + val.to_string().len() + 4;
-            (idx, name.as_str(), val, approx)
+            let is_deny_stub = val
+                .as_object()
+                .and_then(|o| o.get("tools"))
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+                && val
+                    .as_object()
+                    .and_then(|o| o.get("description"))
+                    .and_then(Value::as_str)
+                    == Some("Blocked by Hyprlayer.");
+            (idx, !is_deny_stub, name.as_str(), val, approx)
         })
         .collect();
-    indexed.sort_by_key(|&(_, name, _, approx)| (approx, name));
+    indexed.sort_by_key(|&(_, not_deny, name, _, approx)| (not_deny, approx, name));
 
     let mut overflowed = Vec::new();
-    for (_, name, val, _) in indexed {
+    for (_, _, name, val, _) in indexed {
         map.insert(name.to_string(), val.clone());
         let json_text = Value::Object(map.clone()).to_string();
-        if encoded_len(&json_text) > max_bytes {
+        if encoded_len(&json_text) <= max_bytes {
+            continue;
+        }
+        if !shrink_context_to_fit(&mut map, name, val, max_bytes, &encoded_len) {
             map.remove(name);
             overflowed.push(name.to_string());
         }
     }
     (map, overflowed)
+}
+
+fn shrink_context_to_fit(
+    map: &mut Map<String, Value>,
+    name: &str,
+    val: &Value,
+    max_bytes: usize,
+    encoded_len: &impl Fn(&str) -> usize,
+) -> bool {
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    let Some(prompt) = obj.get("prompt").and_then(Value::as_str) else {
+        return false;
+    };
+    let Some(ctx_pos) = prompt.find(CONTEXT_DELIMITER) else {
+        return false;
+    };
+    let base_prompt = &prompt[..ctx_pos];
+    let ctx_tail = &prompt[ctx_pos..];
+    let marker = "\n... (truncated)";
+
+    let try_prompt = |map: &mut Map<String, Value>, candidate: String| -> bool {
+        let mut shrunk = obj.clone();
+        shrunk.insert("prompt".into(), Value::String(candidate));
+        map.insert(name.to_string(), Value::Object(shrunk));
+        let json_text = Value::Object(map.clone()).to_string();
+        encoded_len(&json_text) <= max_bytes
+    };
+
+    if !try_prompt(map, base_prompt.to_string()) {
+        return false;
+    }
+
+    let mut lo = 0usize;
+    let mut hi = ctx_tail.len();
+    let mut best = 0usize;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let mut boundary = mid;
+        while boundary > 0 && !ctx_tail.is_char_boundary(boundary) {
+            boundary -= 1;
+        }
+        let candidate = if boundary == 0 {
+            format!("{base_prompt}{marker}")
+        } else {
+            format!("{base_prompt}{}{marker}", &ctx_tail[..boundary])
+        };
+        if try_prompt(map, candidate) {
+            best = boundary;
+            lo = mid + 1;
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+
+    if best > 0 {
+        let final_prompt = format!("{base_prompt}{}{marker}", &ctx_tail[..best]);
+        let _ = try_prompt(map, final_prompt);
+    } else if !try_prompt(map, format!("{base_prompt}{marker}")) {
+        let _ = try_prompt(map, base_prompt.to_string());
+    }
+    true
 }
 
 pub fn evaluate_helper_guard(
