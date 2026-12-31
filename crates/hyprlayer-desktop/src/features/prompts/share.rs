@@ -167,7 +167,7 @@ fn share_check(id: String, checked: bool, cx: &App) -> gpui::Stateful<gpui::Div>
 fn row_icon(builtin: Option<BuiltinId>) -> Key {
     match builtin {
         Some(BuiltinId::Commit) => Key::Commit,
-        Some(BuiltinId::Ship) => Key::PullRequest,
+        Some(BuiltinId::Ship) => Key::Ship,
         None => Key::Prompt,
     }
 }

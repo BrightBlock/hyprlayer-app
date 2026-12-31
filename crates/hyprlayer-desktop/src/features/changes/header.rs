@@ -181,25 +181,27 @@ impl ChangesPanel {
         let base = short_branch(&view.item.base_branch).to_string();
         let changed = self.changed(cx);
         let fetching = self.calls.fetch.running();
-        let ship =
-            self.ship_gate(cx)
-                .filter(|g| g.ready || g.blocked.is_some())
-                .map(|gate| {
-                    let off = !gate.open();
-                    if self.lookup(cx).is_none() {
-                        return div().flex_1().h(zpx(36.0)).into_any_element();
-                    }
-                    tracked(
-                        "changes-ship",
-                        git_button("changes-ship", Key::PullRequest, "Ship", true, off, &t, cx)
-                            .when(!off, |b| {
-                                b.on_click(
-                                    cx.listener(|this, _, window, cx| this.ship_check(window, cx)),
-                                )
-                            }),
-                    )
-                    .into_any_element()
-                });
+        let ship = self
+            .ship_gate(cx)
+            .filter(|g| g.ready || g.blocked.is_some())
+            .map(|gate| {
+                let off = !gate.open();
+                if self.lookup(cx).is_none() {
+                    return div().flex_1().h(zpx(36.0)).into_any_element();
+                }
+                tracked(
+                    "changes-ship",
+                    git_button("changes-ship", Key::Ship, "Ship", true, off, &t, cx).when(
+                        !off,
+                        |b| {
+                            b.on_click(
+                                cx.listener(|this, _, window, cx| this.ship_check(window, cx)),
+                            )
+                        },
+                    ),
+                )
+                .into_any_element()
+            });
         let commit = (changed > 0).then(|| {
             let busy = committing(&self.workstream, cx).is_some();
             tracked(

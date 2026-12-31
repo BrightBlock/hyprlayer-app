@@ -343,7 +343,7 @@ impl PromptLibrary {
         };
         let glyph = match builtin {
             Some(BuiltinId::Commit) => Key::Commit,
-            Some(BuiltinId::Ship) => Key::PullRequest,
+            Some(BuiltinId::Ship) => Key::Ship,
             None => Key::Prompt,
         };
         let slugged = slug(&name);
