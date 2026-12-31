@@ -43,12 +43,19 @@ while IFS= read -r line; do
   turn=$((turn + 1))
   [ "$turn" = 1 ] && printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"
   case "$line" in
+    *ASK_BOTH*)
+      printf '{"type":"control_request","request_id":"req-same","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"echo SECRET_PERM_CMD"}}}\n'
+      printf '{"type":"control_request","request_id":"q-%s","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"SECRET_QUESTION_BODY?","header":"Ship","multiSelect":false,"options":[{"label":"Yes","description":"ship now"},{"label":"No","description":"hold"}]}]}}}\n' "$turn"
+      IFS= read -r _ || break
+      printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu-%s","name":"Read","input":{"file_path":"README.md"}}]},"session_id":"%s"}\n' "$turn" "$sid"
+      IFS= read -r _ || break
+      ;;
     *ASK_QUESTION*)
       printf '{"type":"control_request","request_id":"q-%s","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"SECRET_QUESTION_BODY?","header":"Ship","multiSelect":false,"options":[{"label":"Yes","description":"ship now"},{"label":"No","description":"hold"}]}]}}}\n' "$turn"
       IFS= read -r _ || break
       ;;
     *ASK_PERMISSION*)
-      printf '{"type":"control_request","request_id":"req-%s","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"echo SECRET_PERM_CMD"}}}\n' "$turn"
+      printf '{"type":"control_request","request_id":"req-same","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"echo SECRET_PERM_CMD"}}}\n'
       IFS= read -r _ || break
       ;;
   esac
@@ -438,7 +445,7 @@ async fn watch() {
     );
 
     client
-        .respond_permission(sid.clone(), "req-1".into(), true, None)
+        .respond_permission(sid.clone(), "req-same".into(), true, None)
         .await
         .expect("respond_permission");
     while let Some(ev) = tokio::time::timeout(IO, events.recv())
@@ -465,7 +472,7 @@ async fn watch() {
     client
         .send_user_message(
             sid.clone(),
-            "ASK_QUESTION SECRET_QUESTION_MARKER".into(),
+            "ASK_BOTH SECRET_QUESTION_MARKER".into(),
             vec![],
             None,
             None,
@@ -481,11 +488,6 @@ async fn watch() {
         .and_then(|s| find_need(s, WatchNeedKind::Question))
         .map(|n| n.id.clone())
         .unwrap_or_default();
-    j.guard(
-        "second ask has a distinct need id",
-        !perm_id.is_empty() && !q_id.is_empty() && perm_id != q_id,
-        json!({ "distinct": !perm_id.is_empty() && !q_id.is_empty() && perm_id != q_id }),
-    );
 
     let mut answers = BTreeMap::new();
     answers.insert("SECRET_QUESTION_BODY?".to_string(), "Yes".to_string());
@@ -493,6 +495,41 @@ async fn watch() {
         .answer_question(sid.clone(), "q-2".into(), QuestionAnswers(answers))
         .await
         .expect("answer_question");
+    let snap_perm_2 = watcher1
+        .next_snapshot(IO, |s| find_need(s, WatchNeedKind::Permission).is_some())
+        .await;
+    let perm_id_2 = snap_perm_2
+        .as_ref()
+        .and_then(|s| find_need(s, WatchNeedKind::Permission))
+        .map(|n| n.id.clone())
+        .unwrap_or_default();
+    let state_still_question = client
+        .list_active_sessions()
+        .await
+        .expect("list_active_sessions")
+        .into_iter()
+        .find(|a| a.session.id == sid)
+        .is_some_and(|a| a.session.state == hyprlayer_core::SessionState::AwaitingQuestion);
+    j.guard(
+        "remaining ask keeps its own kind despite stale state and reused request id gets a new need id",
+        !perm_id.is_empty()
+            && !q_id.is_empty()
+            && !perm_id_2.is_empty()
+            && perm_id != q_id
+            && perm_id != perm_id_2
+            && state_still_question,
+        json!({
+            "distinctFromQuestion": !perm_id.is_empty() && !q_id.is_empty() && perm_id != q_id,
+            "distinctReusedRequestId": !perm_id.is_empty() && !perm_id_2.is_empty() && perm_id != perm_id_2,
+            "remainingIsPermission": snap_perm_2.is_some(),
+            "stateStillQuestion": state_still_question,
+        }),
+    );
+
+    client
+        .respond_permission(sid.clone(), "req-same".into(), true, None)
+        .await
+        .expect("respond_permission 2");
     while let Some(ev) = tokio::time::timeout(IO, events.recv())
         .await
         .expect("turn 2 event")
@@ -509,7 +546,7 @@ async fn watch() {
         })
         .await;
     j.guard(
-        "answered question clears too",
+        "answered remaining permission clears too",
         cleared_2.is_some(),
         json!({ "cleared": cleared_2.is_some() }),
     );

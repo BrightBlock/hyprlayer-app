@@ -2,7 +2,6 @@ use std::io::{self, Write as _};
 use std::time::Duration;
 
 use hyprlayer_models::{WatchDown, WatchLine};
-use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 
@@ -16,6 +15,7 @@ const BACKOFF: [Duration; 4] = [
     Duration::from_secs(5),
 ];
 const STATS_INTERVAL: Duration = Duration::from_secs(3);
+const EOF_EXIT_GRACE: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StdinState {
@@ -26,11 +26,19 @@ enum StdinState {
 
 fn spawn_stdin_reader() -> watch::Receiver<StdinState> {
     let (tx, rx) = watch::channel(StdinState::Closed);
-    tokio::spawn(async move {
-        let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    // WHY: a blocked stdout write_all holds the runtime task, so EOF watches on its own OS thread.
+    std::thread::spawn(move || {
+        let stdin = io::stdin();
+        let mut line = String::new();
         loop {
-            match lines.next_line().await {
-                Ok(Some(line)) => match line.trim() {
+            line.clear();
+            match stdin.read_line(&mut line) {
+                Ok(0) | Err(_) => {
+                    let _ = tx.send(StdinState::Eof);
+                    std::thread::sleep(EOF_EXIT_GRACE);
+                    std::process::exit(0);
+                }
+                Ok(_) => match line.trim() {
                     "open" => {
                         let _ = tx.send(StdinState::Open);
                     }
@@ -39,10 +47,6 @@ fn spawn_stdin_reader() -> watch::Receiver<StdinState> {
                     }
                     _ => {}
                 },
-                Ok(None) | Err(_) => {
-                    let _ = tx.send(StdinState::Eof);
-                    return;
-                }
             }
         }
     });
@@ -89,7 +93,6 @@ async fn sleep_or_eof(delay: Duration, stdin: &mut watch::Receiver<StdinState>) 
 
 pub(crate) async fn run() -> i32 {
     let (_, data_dir) = app_dirs();
-    let path = socket::socket_path(&data_dir);
     let mut stdin = spawn_stdin_reader();
     let mut stdout = io::stdout();
     let mut last_down: Option<WatchDown> = None;
@@ -99,6 +102,7 @@ pub(crate) async fn run() -> i32 {
         if *stdin.borrow() == StdinState::Eof {
             return 0;
         }
+        let path = socket::socket_path(&data_dir);
         let connected = tokio::select! {
             res = RpcClient::connect_socket(&path) => res,
             () = wait_eof(&mut stdin) => return 0,
