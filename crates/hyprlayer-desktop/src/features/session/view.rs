@@ -119,7 +119,11 @@ impl SessionView {
         };
         composer.update(cx, |c, cx| c.set_session(&row.session, cx));
         let drawn = row.session.workstream_id.clone();
-        transcript.update(cx, |t, cx| t.set_drawer(drawn, cx));
+        let agent_name = row.session.agent_name.clone();
+        transcript.update(cx, |t, cx| {
+            t.set_drawer(drawn, cx);
+            t.set_agent_name(agent_name, cx);
+        });
         let mut subscriptions = vec![
             cx.subscribe(
                 &transcript,
@@ -152,7 +156,10 @@ impl SessionView {
                     | ComposerEvent::OpenDoc(_)
                     | ComposerEvent::DetachDoc(_)
                     | ComposerEvent::TurnEnded(_)
-                    | ComposerEvent::Mode(_) => {}
+                    | ComposerEvent::Mode(_)
+                    | ComposerEvent::AgentChanged
+                    | ComposerEvent::DismissDefaultAgent
+                    | ComposerEvent::EditAgents => {}
                 },
             ),
         ];

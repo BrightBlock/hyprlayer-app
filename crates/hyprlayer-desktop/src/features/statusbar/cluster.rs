@@ -42,10 +42,11 @@ use super::goal_chip::GoalChip;
 use crate::catalog;
 use crate::error::UiError;
 use crate::features::goals::permission_label;
-use crate::features::session::composer::{Composer, LaunchFor};
+use crate::features::session::composer::{Composer, ComposerLaunch, LaunchFor};
 use crate::features::session::tab::SessionTab;
 use crate::features::session_extras::pty;
 use crate::navigation::SettingsSection as Section;
+use crate::navigation::toast::{Toast, Tone};
 use crate::navigation::{Navigation, Route};
 use crate::query::Query;
 use crate::services::Services;
@@ -785,6 +786,9 @@ impl SessionControls {
             Stage::General => self.lead_started_in(tab, cx),
             _ => None,
         };
+        let active_agent = (id.is_none())
+            .then(|| tab.composer(cx).and_then(|c| c.read(cx).active_agent(cx)))
+            .flatten();
         let facts = Facts {
             started: id.is_some(),
             row,
@@ -794,6 +798,7 @@ impl SessionControls {
             starts_lead: starts.is_some(),
             entry: tab.model().and_then(|m| m.read(cx).entry()),
             stage,
+            agent: active_agent.as_ref(),
         };
         let settings = self.services.app_settings(cx);
         let bootstrap = self.services.settings.read(cx).bootstrap.read(cx).last();
@@ -932,6 +937,9 @@ impl SessionControls {
             };
             width += ctx_w + gap + 1.0 + gap;
         }
+        if c.agent.is_some() {
+            width += 26.0 + gap;
+        }
         if let Some(perm) = c.permission {
             let mode = if perm.planning {
                 PermissionMode::Plan
@@ -1054,13 +1062,8 @@ impl SessionControls {
         let goal = match &target {
             Target::Chat(tab) => {
                 self.want_catalogs(cx);
-                // A relaunched tab's picks are on its spec; its start reads them through the launch.
-                let (unpicked, composer) =
-                    (tab.read(cx).picks().is_empty(), tab.read(cx).composer(cx));
-                let starts_lead = self.lead_started_in(tab.read(cx), cx).is_some();
-                if let Some(composer) =
-                    composer.filter(|c| (!unpicked || starts_lead) && !c.read(cx).has_launch())
-                {
+                let composer = tab.read(cx).composer(cx);
+                if let Some(composer) = composer.filter(|c| !c.read(cx).has_launch()) {
                     self.wire_launch(tab, &composer, cx);
                 }
                 Self::goal_chip_in(nav, tab, cx)
@@ -1093,6 +1096,10 @@ impl SessionControls {
         let context = (c.context)
             .filter(|_| self.props.show_context)
             .map(|u| self.context_meter(u, cx));
+        let agent = c
+            .agent
+            .as_ref()
+            .map(|badge| self.agent_button(badge, &target, cx));
         let permission = (c.permission).map(|p| self.permission_pill(p, &c, &target, cx));
         let model = (c.model.as_ref()).map(|m| self.model_picker(m, &c, &target, cx));
         let effort = (c.effort.as_ref())
@@ -1109,6 +1116,7 @@ impl SessionControls {
         Some(
             (context.into_iter())
                 .flat_map(|meter| [meter, divider(t).into_any_element()])
+                .chain(agent)
                 .chain(permission)
                 .chain(paired.into_iter().flatten())
                 .chain(
@@ -1171,6 +1179,58 @@ impl SessionControls {
             }
             _ => {}
         }
+    }
+
+    fn agent_button(
+        &self,
+        badge: &controls::ChatAgentBadge,
+        target: &Target,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = tokens(cx);
+        let name = badge.name.clone();
+        let key = badge.key.clone();
+        let exists = badge.exists;
+        let project = match target {
+            Target::Chat(tab) => Some(tab.read(cx).project_path().to_string()),
+            Target::Pty => None,
+        };
+        let tip_name = name.clone();
+        tracked(
+            "status:agent",
+            bar_button("status:agent", true, t.panel_2)
+                .opacity(1.)
+                .cursor_pointer()
+                .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+                .w(zpx(26.))
+                .px_0()
+                .justify_center()
+                .text_color(t.ink_dim)
+                .tooltip(tip(tip_name))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let Some(nav) = this.nav.upgrade() else {
+                        return;
+                    };
+                    if exists == Some(false) {
+                        nav.update(cx, |n, cx| {
+                            n.show_toast(
+                                Toast::new(
+                                    format!("The agent \"{name}\" no longer exists."),
+                                    Tone::Warn,
+                                ),
+                                cx,
+                            );
+                        });
+                        return;
+                    }
+                    let (key, name, project) = (key.clone(), name.clone(), project.clone());
+                    nav.update(cx, |n, cx| {
+                        n.open_workshop_agent(key, name, project, window, cx)
+                    });
+                }))
+                .child(icon(Key::Agents, Size::Xs)),
+        )
+        .into_any_element()
     }
 
     /// `RestartButton`: a terminal agent's relaunch, keeping what it reported.
@@ -1752,9 +1812,13 @@ impl SessionControls {
         let launch: LaunchFor = Rc::new(move |stage, cx: &App| {
             let tab = weak.upgrade()?;
             let controls = controls.upgrade()?;
-            let launch = controls
-                .read(cx)
-                .with_facts(&tab, stage, cx, |p, f, s| controls::resolve(p, f, s).launch);
+            let launch = controls.read(cx).with_facts(&tab, stage, cx, |p, f, s| {
+                let resolved = controls::resolve(p, f, s);
+                ComposerLaunch {
+                    normal: resolved.launch,
+                    agent_overrides: resolved.agent_overrides,
+                }
+            });
             Some(launch)
         });
         composer.update(cx, |c, _| c.set_launch(launch));

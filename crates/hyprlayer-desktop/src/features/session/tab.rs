@@ -444,6 +444,10 @@ impl SessionTab {
         &self.place.workstream
     }
 
+    pub fn project_path(&self) -> &str {
+        &self.place.project
+    }
+
     /// The status bar's picks for this tab.
     pub fn picks(&self) -> &Picks {
         &self.place.spec.picks
@@ -457,6 +461,9 @@ impl SessionTab {
             ..Default::default()
         };
         kinds::update(&self.place, update, cx);
+        if let Some(composer) = self.composer(cx) {
+            composer.update(cx, |_, cx| cx.notify());
+        }
     }
 
     fn hold(&mut self, row: Session, cx: &mut App) {
@@ -472,6 +479,12 @@ impl SessionTab {
         }
         if picks != self.place.spec.picks {
             self.set_picks(picks, cx);
+        }
+        if let Some(view) = &self.view {
+            let composer = view.read(cx).composer.clone();
+            let transcript = view.read(cx).transcript.clone();
+            composer.update(cx, |c, cx| c.set_session(&row, cx));
+            transcript.update(cx, |t, cx| t.set_agent_name(row.agent_name.clone(), cx));
         }
         self.session = Some(row);
     }
@@ -503,7 +516,20 @@ impl SessionTab {
             self.shared.navigation.clone(),
             self.place.workstream.clone(),
         );
-        let (tab, dismissed) = (self.place.tab, self.place.spec.handoff_nudge_dismissed);
+        let (tab, dismissed, default_dismissed) = (
+            self.place.tab,
+            self.place.spec.handoff_nudge_dismissed,
+            self.place.spec.default_agent_dismissed,
+        );
+        let seed_agent = self.place.spec.seed_agent.take();
+        if seed_agent.is_some() {
+            let update = TabUpdate {
+                default_agent_dismissed: Some(true),
+                seed_agent: Some(None),
+                ..Default::default()
+            };
+            kinds::update(&self.place, update, cx);
+        }
         let panel = match self.place.tab {
             LEAD_CHAT => Some(Panel::Current),
             PAST_LEAD => Some(Panel::Past),
@@ -516,7 +542,11 @@ impl SessionTab {
                     .unwrap_or_default()
             }));
             c.set_nudge_dismissed(dismissed, cx);
+            c.set_default_agent_dismissed(default_dismissed);
             c.set_panel(panel, window, cx);
+            if let Some(seed) = seed_agent {
+                c.seed_agent(seed.key, seed.name, window, cx);
+            }
         });
         // Its mode badges the tab's pill, which the shell paints, so Mode emits a notify.
         self._composer = vec![cx.subscribe_in(
@@ -561,6 +591,33 @@ impl SessionTab {
                         let pick = pick.clone();
                         window.defer(cx, move |window, cx| {
                             controls.update(cx, |c, cx| c.pick_focused(pick, window, cx));
+                        });
+                    }
+                }
+                ComposerEvent::AgentChanged => {
+                    if let Some(nav) = this.shared.navigation.upgrade() {
+                        let controls = nav.read(cx).session_controls.clone();
+                        controls.update(cx, |_, cx| cx.notify());
+                        nav.update(cx, |n, cx| {
+                            n.tabs_rev += 1;
+                            cx.notify();
+                        });
+                    }
+                    cx.notify();
+                }
+                ComposerEvent::DismissDefaultAgent => {
+                    this.place.spec.default_agent_dismissed = true;
+                    let update = TabUpdate {
+                        default_agent_dismissed: Some(true),
+                        ..Default::default()
+                    };
+                    kinds::update(&this.place, update, cx);
+                }
+                ComposerEvent::EditAgents => {
+                    if let Some(nav) = this.shared.navigation.upgrade() {
+                        let project = Some(this.place.project.clone());
+                        nav.update(cx, |n, cx| {
+                            n.open_workshop(crate::features::workshop::Section::Agents, project, cx)
                         });
                     }
                 }

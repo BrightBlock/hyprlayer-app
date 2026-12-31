@@ -8,6 +8,7 @@ use gpui_component::Disableable as _;
 use gpui_component::scroll::{Scrollbar, ScrollbarMode, ScrollbarThumbStyle};
 use gpui_component::tooltip::Tooltip;
 use hyprlayer_models::{Harness, Stage};
+use hyprlayer_ui::brand::{Brand, mark};
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea};
 use hyprlayer_ui::popover::trigger as menu_tile;
@@ -16,7 +17,7 @@ use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-use super::super::complete::{self, TriggerKind};
+use super::super::complete::{self, Suggestion, SuggestionKind, TriggerKind};
 use super::super::handoff;
 use super::super::lead_sign_in;
 use super::super::store::{self, Timing};
@@ -43,13 +44,15 @@ impl Render for Composer {
         let guard = sync.is_some_and(|s| s.phase == SyncPhase::Guard);
         let blocked = sync.is_some_and(|s| !s.can_send());
         let text = self.text(cx);
+        let effective_text = self.effective_message_text(cx);
+        let agent_block = self.agent_block(cx);
         let (prompts, slash) = (
             self.custom_prompts(cx).to_vec(),
             self.slash_commands(cx).to_vec(),
         );
-        let pending_arg = complete::match_prompt(&text, &self.offered(cx))
+        let pending_arg = complete::match_prompt(&effective_text, &self.offered(cx))
             .and_then(|(p, typed)| complete::pending_arg(p, &typed, self.project()));
-        let can_submit = !text.trim().is_empty() || !self.attachments.is_empty();
+        let can_submit = !effective_text.trim().is_empty() || !self.attachments.is_empty();
         let asking = self.question.is_some();
         let menu = self.menu(cx);
         let trigger_key = menu.as_ref().map(|(trigger, _)| trigger.key());
@@ -58,7 +61,9 @@ impl Render for Composer {
             self.reset_menu_scroll();
         }
         if let Some((_, rows)) = &menu {
-            self.menu.active = self.menu.active.min(rows.len().saturating_sub(1));
+            let active = self.resolved_active(rows);
+            self.menu.active = active;
+            self.menu.active_id = rows.get(active).map(Suggestion::identity);
         }
         let open = menu.is_some();
         let behind = matches!(notice, Some(Notice::Behind { .. }));
@@ -71,17 +76,21 @@ impl Render for Composer {
             .filter(|_| behind)
             .map(|n| self.notice_view(n, window, cx));
         let banner = self.handoff(cx).map(|b| self.handoff_view(b, cx));
+        let offer_agents = self.can_offer_agents(cx);
+        let agents_loading = self.agents_loading(cx);
+        let files_loading = self.files_loading();
         let dropdown = menu.map(|(trigger, rows)| {
             let active = self.menu.active;
-            let title = match trigger.kind {
-                TriggerKind::Command => "SKILLS & COMMANDS",
-                TriggerKind::File => "FILES",
-            };
-            let items = rows.iter().enumerate().map(|(i, s)| {
+            let row_el = |i: usize, s: &Suggestion, cx: &mut Context<Self>| {
                 let id = format!("composer:suggestion:{i}");
-                let label = match trigger.kind {
-                    TriggerKind::Command => format!("{}{}", s.sigil, s.label),
-                    TriggerKind::File => s.label.clone(),
+                let identity = s.identity();
+                let label = match &s.kind {
+                    SuggestionKind::Command => format!("{}{}", s.sigil, s.label),
+                    SuggestionKind::File | SuggestionKind::Agent { .. } => s.label.clone(),
+                };
+                let agent_brand = match &s.kind {
+                    SuggestionKind::Agent { harness, .. } => Some(harness_brand(*harness)),
+                    _ => None,
                 };
                 tracked(
                     id.clone(),
@@ -101,11 +110,28 @@ impl Render for Composer {
                         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                             if *hovered && this.menu.active != i {
                                 this.menu.active = i;
+                                this.menu.active_id = Some(identity.clone());
                                 cx.notify();
                             }
                         }))
                         .on_click(cx.listener(move |this, _, window, cx| this.apply(i, window, cx)))
-                        .child(div().flex_shrink_0().text_color(t.ink).child(label))
+                        .when_some(agent_brand, |el, brand| {
+                            el.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(t.ink_dim)
+                                    .child(mark(brand, Size::Xs)),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .when(agent_brand.is_some(), |el| {
+                                    el.font_weight(FontWeight::MEDIUM)
+                                })
+                                .text_color(t.ink)
+                                .child(label),
+                        )
                         .when(!s.detail.is_empty(), |el| {
                             el.child(
                                 div()
@@ -129,10 +155,127 @@ impl Render for Composer {
                             )
                         }),
                 )
-            });
+            };
             let rem = window.rem_size();
             let len = move |v: f32| zpx(v).to_pixels(rem);
             let overflowing = self.menu.scroll.max_offset().y > Pixels::ZERO;
+            let agent_count = rows
+                .iter()
+                .take_while(|r| matches!(r.kind, SuggestionKind::Agent { .. }))
+                .count();
+            let show_agents_section = trigger.kind == TriggerKind::File
+                && offer_agents
+                && (agent_count > 0 || agents_loading || trigger.query.is_empty());
+            let file_count = rows.len().saturating_sub(agent_count);
+            let mut list_children: Vec<gpui::AnyElement> = Vec::new();
+            if show_agents_section {
+                if agent_count > 0 {
+                    for (i, s) in rows[..agent_count].iter().enumerate() {
+                        list_children.push(row_el(i, s, cx).into_any_element());
+                    }
+                } else if agents_loading {
+                    list_children.push(
+                        div()
+                            .px(zpx(12.))
+                            .py(zpx(8.))
+                            .text_color(t.ink_dim)
+                            .child("Loading agents…")
+                            .into_any_element(),
+                    );
+                } else {
+                    list_children.push(
+                        div()
+                            .px(zpx(12.))
+                            .py(zpx(8.))
+                            .text_color(t.ink_dim)
+                            .child("No agents")
+                            .into_any_element(),
+                    );
+                }
+                if file_count > 0 || files_loading {
+                    list_children.push(
+                        div()
+                            .mt(zpx(4.))
+                            .border_t_1()
+                            .border_color(t.edge.opacity(0.6))
+                            .px(zpx(12.))
+                            .py(zpx(6.))
+                            .typed(Type::Label)
+                            .text_color(t.ink_dim)
+                            .child("FILES")
+                            .into_any_element(),
+                    );
+                    if file_count > 0 {
+                        for (offset, s) in rows[agent_count..].iter().enumerate() {
+                            list_children
+                                .push(row_el(agent_count + offset, s, cx).into_any_element());
+                        }
+                    } else {
+                        list_children.push(
+                            div()
+                                .px(zpx(12.))
+                                .py(zpx(8.))
+                                .text_color(t.ink_dim)
+                                .child("Searching…")
+                                .into_any_element(),
+                        );
+                    }
+                }
+            } else if rows.is_empty() {
+                list_children.push(
+                    div()
+                        .px(zpx(12.))
+                        .py(zpx(8.))
+                        .text_color(t.ink_dim)
+                        .child("Searching…")
+                        .into_any_element(),
+                );
+            } else {
+                for (i, s) in rows.iter().enumerate() {
+                    list_children.push(row_el(i, s, cx).into_any_element());
+                }
+            }
+            let header = if show_agents_section {
+                div()
+                    .border_b_1()
+                    .border_color(t.edge.opacity(0.6))
+                    .px(zpx(12.))
+                    .py(zpx(6.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .typed(Type::Label)
+                    .text_color(t.ink_dim)
+                    .child("AGENTS")
+                    .child(tracked(
+                        "composer:menu:edit-agents",
+                        div()
+                            .id("composer:menu:edit-agents")
+                            .relative()
+                            .cursor_pointer()
+                            .text_color(t.ink_dim)
+                            .hover(move |s| s.text_color(t.ink))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.menu.dismissed = this.trigger(cx).map(|t| t.key());
+                                cx.emit(ComposerEvent::EditAgents);
+                                cx.notify();
+                            }))
+                            .child("EDIT AGENTS"),
+                    ))
+            } else {
+                let title = match trigger.kind {
+                    TriggerKind::Command => "SKILLS & COMMANDS",
+                    TriggerKind::File => "FILES",
+                };
+                div()
+                    .border_b_1()
+                    .border_color(t.edge.opacity(0.6))
+                    .px(zpx(12.))
+                    .py(zpx(6.))
+                    .typed(Type::Label)
+                    .text_color(t.ink_dim)
+                    .child(title)
+            };
             div()
                 .absolute()
                 .bottom_full()
@@ -149,16 +292,7 @@ impl Render for Composer {
                 .shadow_lg()
                 .typed(Type::Body)
                 .map(keep_clear)
-                .child(
-                    div()
-                        .border_b_1()
-                        .border_color(t.edge.opacity(0.6))
-                        .px(zpx(12.))
-                        .py(zpx(6.))
-                        .typed(Type::Label)
-                        .text_color(t.ink_dim)
-                        .child(title),
-                )
+                .child(header)
                 .child(
                     div()
                         .relative()
@@ -170,16 +304,7 @@ impl Render for Composer {
                                 .track_scroll(&self.menu.scroll)
                                 .py(zpx(4.))
                                 .when(overflowing, |el| el.pr(zpx(8.)))
-                                .when(rows.is_empty(), |el| {
-                                    el.child(
-                                        div()
-                                            .px(zpx(12.))
-                                            .py(zpx(8.))
-                                            .text_color(t.ink_dim)
-                                            .child("Searching…"),
-                                    )
-                                })
-                                .children(items),
+                                .children(list_children),
                         )
                         .child(
                             Scrollbar::vertical(&self.menu.scroll)
@@ -264,6 +389,10 @@ impl Render for Composer {
                 .children(files)
         });
         let paste = cx.weak_entity();
+        let token_click = cx.weak_entity();
+        let token_hover = cx.weak_entity();
+        let hovered_token = self.hovered_token.clone();
+        let warn_chip = self.session.is_none() && agent_block.is_some();
         let input = Textarea::new(&self.input)
             .appearance(false)
             .bordered(false)
@@ -274,6 +403,63 @@ impl Render for Composer {
                 paste
                     .update(cx, |this, cx| this.paste(item, cx))
                     .unwrap_or(false)
+            })
+            .on_token_hover(move |event, _, cx| {
+                let hovered = event.is_hovered().then(|| event.range());
+                let _ = token_hover.update(cx, |this, cx| {
+                    if this.hovered_token != hovered {
+                        this.hovered_token = hovered;
+                        cx.notify();
+                    }
+                });
+            })
+            .on_token_click(move |event, window, cx| {
+                let range = event.range();
+                let _ = token_click.update(cx, |this, cx| this.remove_token(range, window, cx));
+            })
+            .token(move |ctx, _, cx| {
+                let t = tokens(cx);
+                let is_hovered = hovered_token.as_ref() == Some(&ctx.range());
+                let label = ctx.token().label().clone();
+                let tip_name = label.clone();
+                let glyph = if is_hovered { Key::Close } else { Key::Agents };
+                let chip_id = format!("composer:agent-chip:{}", ctx.token().id());
+                tracked(
+                    chip_id.clone(),
+                    div()
+                        .id(SharedString::from(chip_id))
+                        .relative()
+                        .h(zpx(20.))
+                        .max_w(zpx(180.))
+                        .px(zpx(6.))
+                        .gap(zpx(4.))
+                        .rounded(zpx(4.))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .typed(Type::Ui)
+                        .map(|el| match (warn_chip, ctx.is_selected()) {
+                            (true, _) => el
+                                .bg(t.warn.opacity(0.15))
+                                .border_1()
+                                .border_color(t.warn.opacity(0.45))
+                                .text_color(t.warn_ink),
+                            (false, true) => el
+                                .bg(t.accent.opacity(0.2))
+                                .border_1()
+                                .border_color(t.accent.opacity(0.5))
+                                .text_color(t.ink),
+                            (false, false) => el.bg(t.edge).text_color(t.ink),
+                        })
+                        .tooltip(move |window, cx| Tooltip::new(tip_name.clone()).build(window, cx))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(if warn_chip { t.warn_ink } else { t.ink_dim })
+                                .child(icon(glyph, Size::Xs)),
+                        )
+                        .child(div().min_w_0().truncate().child(label)),
+                )
             });
         let now = format::now_ms();
         let status = self
@@ -300,6 +486,7 @@ impl Render for Composer {
             (true, false) => "Send".into(),
         };
         let sendable = can_submit
+            && agent_block.is_none()
             && pending_arg.is_none()
             && !asking
             && (self.clearing || !blocked)
@@ -484,6 +671,41 @@ impl Render for Composer {
                     Self::set_text,
                     cx,
                 ))
+                .when_some(agent_block, |el, block| {
+                    let remove_range = self.active_chat_token(cx).map(|(r, _, _)| r);
+                    el.child(tracked(
+                        "composer:agent-warn",
+                        div()
+                            .id("composer:agent-warn")
+                            .relative()
+                            .mb(zpx(6.))
+                            .flex()
+                            .items_center()
+                            .gap(zpx(6.))
+                            .typed(Type::Ui)
+                            .text_color(t.warn_ink)
+                            .child(div().flex_shrink_0().child(icon(Key::Warning, Size::Xs)))
+                            .child(div().min_w_0().truncate().child(block.message))
+                            .when(block.removable, |el| {
+                                el.when_some(remove_range, |el, range| {
+                                    el.child(tracked(
+                                        "composer:agent-warn:remove",
+                                        div()
+                                            .id("composer:agent-warn:remove")
+                                            .relative()
+                                            .flex_shrink_0()
+                                            .cursor_pointer()
+                                            .text_color(t.info)
+                                            .hover(|s| s.underline())
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.remove_token(range.clone(), window, cx)
+                                            }))
+                                            .child("Remove it"),
+                                    ))
+                                })
+                            }),
+                    ))
+                })
                 .when_some(status, |el, bar| el.child(bar))
                 .child(tracked(
                     "composer:box",
@@ -512,15 +734,23 @@ impl Render for Composer {
                             }
                         }))
                         .capture_action(cx.listener(move |this, _: &Enter, window, cx| {
-                            if open && this.menu(cx).is_some_and(|(_, r)| !r.is_empty()) {
+                            if open
+                                && let Some((_, rows)) = this.menu(cx)
+                                && !rows.is_empty()
+                            {
                                 cx.stop_propagation();
-                                this.apply(this.menu.active, window, cx);
+                                let idx = this.resolved_active(&rows);
+                                this.apply(idx, window, cx);
                             }
                         }))
                         .capture_action(cx.listener(move |this, _: &IndentInline, window, cx| {
-                            if open && this.menu(cx).is_some_and(|(_, r)| !r.is_empty()) {
+                            if open
+                                && let Some((_, rows)) = this.menu(cx)
+                                && !rows.is_empty()
+                            {
                                 cx.stop_propagation();
-                                this.apply(this.menu.active, window, cx);
+                                let idx = this.resolved_active(&rows);
+                                this.apply(idx, window, cx);
                             }
                         }))
                         // A menu closes before Esc reaches the turn.
@@ -706,6 +936,15 @@ fn doc_chip(chip: DocChip, t: &Tokens, cx: &mut Context<Composer>) -> impl IntoE
             .children(tag)
             .child(detach),
     )
+}
+
+fn harness_brand(harness: Harness) -> Brand {
+    match harness {
+        Harness::Claude => Brand::Claude,
+        Harness::Codex => Brand::OpenAi,
+        Harness::Opencode => Brand::OpenCode,
+        Harness::Antigravity => Brand::Antigravity,
+    }
 }
 
 /// The mode tile's tooltip: the mode, its step in the spec flow, and what its harness lets it do.

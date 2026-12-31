@@ -278,7 +278,49 @@ impl Transcript {
                     .child(stage.to_uppercase()),
             );
         }
+        let first_user_id = self.model.read(cx).entry().and_then(|e| {
+            e.view.items.iter().find_map(|item| {
+                matches!(
+                    item.kind,
+                    hyprlayer_client::session::transcript::ItemKind::User { .. }
+                )
+                .then(|| item.id.clone())
+            })
+        });
+        let agent_chip = self
+            .agent_name
+            .as_ref()
+            .filter(|_| first_user_id.as_deref() == Some(id))
+            .map(|name| {
+                let tip_name = name.clone();
+                tracked(
+                    "transcript:agent-chip",
+                    div()
+                        .id("transcript:agent-chip")
+                        .relative()
+                        .flex_shrink_0()
+                        .h(zpx(20.))
+                        .max_w(zpx(180.))
+                        .px(zpx(6.))
+                        .gap(zpx(4.))
+                        .rounded(zpx(4.))
+                        .bg(t.edge)
+                        .flex()
+                        .items_center()
+                        .typed(Type::Ui)
+                        .text_color(t.ink)
+                        .tooltip(move |window, cx| Tooltip::new(tip_name.clone()).build(window, cx))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(t.ink_dim)
+                                .child(icon(Key::Agents, Size::Xs)),
+                        )
+                        .child(div().min_w_0().truncate().child(name.clone())),
+                )
+            });
         if !user.text.is_empty() {
+            let plain_body = user.incoming.is_none() && user.prompt.is_none();
             let body = if let Some(incoming) = &user.incoming {
                 self.incoming(id, incoming, cx)
             } else if let (Some(review), Some(_)) = (&user.review, &user.prompt) {
@@ -288,7 +330,27 @@ impl Transcript {
             } else {
                 self.plain(id, Type::Body, cx)
             };
-            bubble = bubble.child(div().w_full().child(body));
+            if let Some(chip) = agent_chip {
+                if plain_body {
+                    bubble = bubble.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_start()
+                            .gap(zpx(6.))
+                            .child(chip)
+                            .child(div().min_w_0().child(body)),
+                    );
+                } else {
+                    bubble = bubble
+                        .child(div().mb(zpx(4.)).child(chip))
+                        .child(div().w_full().child(body));
+                }
+            } else {
+                bubble = bubble.child(div().w_full().child(body));
+            }
+        } else if let Some(chip) = agent_chip {
+            bubble = bubble.child(chip);
         }
         let (images, files): (Vec<&Attachment>, Vec<&Attachment>) = user
             .attachments
