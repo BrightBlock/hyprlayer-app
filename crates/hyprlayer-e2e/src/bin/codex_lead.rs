@@ -157,8 +157,9 @@ fn app_server(args: &[String]) {
         };
         if request.get("method").is_none()
             && request.get("id").and_then(Value::as_u64) == Some(APPROVAL)
-            && let Some((turn, Held::AutoHandover)) = held.take()
+            && let Some((turn, Held::AutoHandover)) = held
         {
+            held = None;
             turn.approved();
             continue;
         }

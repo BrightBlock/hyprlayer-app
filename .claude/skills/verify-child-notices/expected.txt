@@ -14,20 +14,20 @@ PASS ChildTurnEnds-followup.TypeOK
 PASS ChildTurnEnds-followup.NoticeOnce
 PASS ChildTurnEnds-followup.NoCutNotice
 PASS ChildTurnEnds-followup.NoStaleHalt
-FAIL ChildTurnEnds-followup.NoWaitedNotice # open: finding 20 (a lag drops a dead child's record while its turn end is queued)
+PASS ChildTurnEnds-followup.NoWaitedNotice
 PASS ChildTurnEnds-followup.NoEarlyReport
 PASS ChildTurnEnds-followup.NoPartialNotice
 PASS ChildTurnEnds-grace.TypeOK
 PASS ChildTurnEnds-grace.NoticeOnce
 PASS ChildTurnEnds-grace.NoCutNotice
 FAIL ChildTurnEnds-grace.NoStaleHalt    # broken variant: the code before finding 4 (WAIT_GRACE covered a turn no wait returned)
-FAIL ChildTurnEnds-grace.NoWaitedNotice # open: finding 20 (a lag drops a dead child's record while its turn end is queued)
+PASS ChildTurnEnds-grace.NoWaitedNotice
 PASS ChildTurnEnds-grace.NoPartialNotice
 PASS ChildTurnEnds-now.TypeOK
 PASS ChildTurnEnds-now.NoticeOnce
 PASS ChildTurnEnds-now.NoCutNotice
-FAIL ChildTurnEnds-now.NoStaleHalt # open: finding 21 (a lag drops a dead child's entry, so its queued turn end reads as never started)
-FAIL ChildTurnEnds-now.NoWaitedNotice # open: finding 20 (a lag drops a dead child's record while its turn end is queued)
+PASS ChildTurnEnds-now.NoStaleHalt
+PASS ChildTurnEnds-now.NoWaitedNotice
 PASS ChildTurnEnds-now.NoPartialNotice
 PASS ChildTurnEnds-nowfollowup.TypeOK
 PASS ChildTurnEnds-nowfollowup.NoticeOnce
@@ -46,7 +46,7 @@ PASS ChildTurnEnds-unheld.TypeOK
 PASS ChildTurnEnds-unheld.NoticeOnce
 PASS ChildTurnEnds-unheld.NoCutNotice
 PASS ChildTurnEnds-unheld.NoStaleHalt
-FAIL ChildTurnEnds-unheld.NoWaitedNotice # open: finding 20 (a lag drops a dead child's record while its turn end is queued)
+PASS ChildTurnEnds-unheld.NoWaitedNotice
 FAIL ChildTurnEnds-unheld.NoEarlyReport # broken variant: the code before finding 15 (a ship child's first turn end was told before its describe turn ran)
 PASS ChildTurnEnds-unheld.NoPartialNotice
 PASS ChildTurnEnds-unjoined.TypeOK
@@ -65,14 +65,20 @@ PASS ChildTurnEnds-unsent.TypeOK
 PASS ChildTurnEnds-unsent.NoticeOnce
 PASS ChildTurnEnds-unsent.NoCutNotice
 FAIL ChildTurnEnds-unsent.NoStaleHalt   # broken variant: the code before finding 17 (a failed send found its own claim, so its notice was dropped)
-FAIL ChildTurnEnds-unsent.NoWaitedNotice # open: finding 20 (a lag drops a dead child's record while its turn end is queued)
+PASS ChildTurnEnds-unsent.NoWaitedNotice
 PASS ChildTurnEnds-unsent.NoPartialNotice
 PASS ChildTurnEnds-waits.TypeOK
 PASS ChildTurnEnds-waits.NoticeOnce
 PASS ChildTurnEnds-waits.NoCutNotice
 PASS ChildTurnEnds-waits.NoStaleHalt
-FAIL ChildTurnEnds-waits.NoWaitedNotice # open: finding 20 (a lag drops a dead child's record while its turn end is queued)
+PASS ChildTurnEnds-waits.NoWaitedNotice
 PASS ChildTurnEnds-waits.NoPartialNotice
+PASS ChildTurnEnds-recut.TypeOK
+PASS ChildTurnEnds-recut.NoticeOnce
+PASS ChildTurnEnds-recut.NoCutNotice
+PASS ChildTurnEnds-recut.NoStaleHalt
+PASS ChildTurnEnds-recut.NoWaitedNotice
+PASS ChildTurnEnds-recut.NoPartialNotice
 PASS ChildTurnEnds-unlagged.TypeOK
 PASS ChildTurnEnds-unlagged.NoticeOnce
 PASS ChildTurnEnds-unlagged.NoCutNotice
@@ -81,14 +87,14 @@ PASS ChildTurnEnds-unlagged.NoWaitedNotice
 PASS ChildTurnEnds-unlagged.NoPartialNotice
 PASS ChildTurnEnds-revived.TypeOK
 PASS ChildTurnEnds-revived.NoticeOnce
-FAIL ChildTurnEnds-revived.NoCutNotice # open: finding 22 (a late exit event wipes the halt mark of the child's next life)
+PASS ChildTurnEnds-revived.NoCutNotice
 PASS ChildTurnEnds-revived.NoStaleHalt
-FAIL ChildTurnEnds-revived.NoWaitedNotice # open: finding 23 (a late exit event marks the next life's record as gone)
+PASS ChildTurnEnds-revived.NoWaitedNotice
 PASS ChildTurnEnds-revived.NoPartialNotice
 PASS ChildRelays.TypeOK
 PASS ChildRelays.RelayClosesWithAsk
 PASS ChildRelays.NoEarlyWithdraw
-FAIL ChildRelays.AskNoticeOnce # open: finding 19 (a close clears the noticed asks, so one ask is noticed twice)
+PASS ChildRelays.AskNoticeOnce
 PASS ChildRelays.NoticeOnce
 PASS ChildRelays.EndNoticeOnce
 PASS ChildRelays-one-ask.TypeOK
@@ -100,36 +106,36 @@ PASS ChildRelays-one-ask.EndNoticeOnce
 PASS ChildRelays-revived.TypeOK
 PASS ChildRelays-revived.RelayClosesWithAsk
 PASS ChildRelays-revived.NoEarlyWithdraw
-FAIL ChildRelays-revived.AskNoticeOnce # open: finding 19 (a close clears the noticed asks, so one ask is noticed twice)
+PASS ChildRelays-revived.AskNoticeOnce
 PASS ChildRelays-revived.NoticeOnce
 PASS ChildRelays-revived.EndNoticeOnce
 PASS ChildRelays-end.TypeOK
 PASS ChildRelays-end.RelayClosesWithAsk
 PASS ChildRelays-end.NoEarlyWithdraw
-FAIL ChildRelays-end.AskNoticeOnce # open: finding 19 (a close clears the noticed asks, so one ask is noticed twice)
+PASS ChildRelays-end.AskNoticeOnce
 PASS ChildRelays-end.NoticeOnce
 FAIL ChildRelays-end.EndNoticeOnce   # broken variant: the code before finding 11 (a kill mid-ask sent the turn end beside the settle)
 PASS ChildRelays-old.TypeOK
 FAIL ChildRelays-old.RelayClosesWithAsk # broken variant: the code before the fixes (findings 6-8)
 PASS ChildRelays-old.NoEarlyWithdraw
-FAIL ChildRelays-old.AskNoticeOnce # open: finding 19 (a close clears the noticed asks, so one ask is noticed twice)
+PASS ChildRelays-old.AskNoticeOnce
 PASS ChildRelays-old.NoticeOnce
 FAIL ChildRelays-old.EndNoticeOnce   # broken variant: the ancestor forgot the relay (finding 7), so a failed answer and the turn end both told
 PASS ChildRelays-refused.TypeOK
 PASS ChildRelays-refused.RelayClosesWithAsk
 PASS ChildRelays-refused.NoEarlyWithdraw
-FAIL ChildRelays-refused.AskNoticeOnce # open: finding 19 (a close clears the noticed asks, so one ask is noticed twice)
+PASS ChildRelays-refused.AskNoticeOnce
 FAIL ChildRelays-refused.NoticeOnce    # broken variant: the code before finding 13 (a refused answer and the cut turn's close both told)
 FAIL ChildRelays-refused.EndNoticeOnce # broken variant: finding 13's double tell
 PASS ChildRelays-settle.TypeOK
 PASS ChildRelays-settle.RelayClosesWithAsk
 FAIL ChildRelays-settle.NoEarlyWithdraw # broken variant: the code before finding 10 (a late tell withdrew the next ask's relay)
-FAIL ChildRelays-settle.AskNoticeOnce # open: finding 19 (a close clears the noticed asks, so one ask is noticed twice)
+PASS ChildRelays-settle.AskNoticeOnce
 FAIL ChildRelays-settle.NoticeOnce      # broken variant: the code before finding 9 (the waiter's settle and a dead relay's withdrawal both told)
 FAIL ChildRelays-settle.EndNoticeOnce # broken variant: finding 9's double tell
 PASS ChildRelays-withdrawn.TypeOK
 PASS ChildRelays-withdrawn.RelayClosesWithAsk
 PASS ChildRelays-withdrawn.NoEarlyWithdraw
-FAIL ChildRelays-withdrawn.AskNoticeOnce # open: finding 19 (a close clears the noticed asks, so one ask is noticed twice)
+PASS ChildRelays-withdrawn.AskNoticeOnce
 PASS ChildRelays-withdrawn.NoticeOnce
 FAIL ChildRelays-withdrawn.EndNoticeOnce # broken variant: the code before finding 12 (the log read an interrupt's withdrawal as an answer)

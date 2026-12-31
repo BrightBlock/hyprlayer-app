@@ -3646,7 +3646,11 @@ fn git_read_refused(sub: &str, rest: &[String], options: &[String]) -> Option<St
                     })
                     .any(|danger| danger.starts_with(known))
         });
-    let short = flag_names(options, "efA").into_iter().find(|f| match sub {
+    let valued = match sub {
+        "log" | "show" | "diff" | "diff-tree" | "whatchanged" => "efASG",
+        _ => "efA",
+    };
+    let short = flag_names(options, valued).into_iter().find(|f| match sub {
         "grep" => f == "-O",
         "config" => f == "-f",
         "archive" => f == "-o" || hidden(f),

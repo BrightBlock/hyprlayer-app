@@ -136,6 +136,13 @@ pub fn restore(meta: Meta, read: &Read, live: bool, ctx: &Ctx) -> (SessionEntry,
     if let (true, Some(open)) = (live, &read.open) {
         settle_unwaited_asks(&mut view, &open.iter().cloned().collect());
     }
+    let mut unsent = meta.unsent;
+    let typed = (unsent.unechoed.iter_mut().chain(&mut unsent.queued))
+        .zip(1..)
+        .fold(0, |_, (message, typed)| {
+            message.typed = typed;
+            typed
+        });
     let mut entry = SessionEntry {
         id: meta.id,
         view: restored_view(view, live),
@@ -152,8 +159,9 @@ pub fn restore(meta: Meta, read: &Read, live: bool, ctx: &Ctx) -> (SessionEntry,
         confirmed_permission_mode: meta.permission_mode,
         planning: false,
         hold: Hold::None,
-        queued: meta.unsent.queued,
-        unechoed: meta.unsent.unechoed,
+        typed,
+        queued: unsent.queued,
+        unechoed: unsent.unechoed,
         send_receipts: HashMap::new(),
         rewinding: None,
         handed_over: false,
