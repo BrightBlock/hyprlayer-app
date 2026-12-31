@@ -67,6 +67,7 @@ use crate::features::session_extras;
 use crate::features::settings::reauth::Reauth;
 use crate::features::settings::{Section, SettingsPage};
 use crate::features::system::System;
+use crate::features::system::notices::untell_all;
 use crate::features::terminal::{AgentState, Detected, Lifecycle, RestartAsked, TerminalView};
 use crate::io::Io;
 use crate::keymap::*;
@@ -771,11 +772,13 @@ impl Navigation {
                     crate::features::terminal::follow_started(event, cx);
                 }
                 Notice::EventsMissed => {
+                    // WHY: the end of an ask may be among them, and the next one must still post.
+                    untell_all(cx);
                     this.archiving.clear();
                     this.arm_spawned_reconcile(cx);
                     cx.notify();
                 }
-                Notice::Lost => {}
+                Notice::Lost => untell_all(cx),
             }),
             cx.observe_global::<crate::features::session::written::Written>(|_, cx| cx.notify()),
             cx.observe_global::<subagents::Expanded>(|this, cx| {

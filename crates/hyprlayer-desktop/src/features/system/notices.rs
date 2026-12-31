@@ -1,7 +1,7 @@
 //! Notifications runtime events earn: a goal's transitions (`goalBridge.ts`) and an agent's own
 //! `notify_user`, `request_attention` and asks (`agentControlBridge.ts`).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use gpui::{App, Context, Global, Task};
@@ -25,6 +25,28 @@ use crate::tabs::tree::{LEAD_CHAT, SESSION, TabSpec};
 struct Seen(HashMap<String, Change>);
 
 impl Global for Seen {}
+
+#[derive(Default)]
+struct Told(HashSet<String>);
+
+impl Global for Told {}
+
+pub(crate) fn told(terminal: &str, cx: &App) -> bool {
+    cx.try_global::<Told>()
+        .is_some_and(|told| told.0.contains(terminal))
+}
+
+pub(crate) fn tell(terminal: &str, cx: &mut App) {
+    cx.default_global::<Told>().0.insert(terminal.to_string());
+}
+
+pub(crate) fn untell(terminal: &str, cx: &mut App) {
+    cx.default_global::<Told>().0.remove(terminal);
+}
+
+pub(crate) fn untell_all(cx: &mut App) {
+    cx.default_global::<Told>().0.clear();
+}
 
 const HELD: usize = 32;
 const NAMED_WITHIN: Duration = Duration::from_secs(3);
@@ -129,6 +151,15 @@ impl Navigation {
                     reason: reason.clone(),
                 };
                 self.goal_changed(goal_id, session_id, workstream_id, change, cx);
+            }
+            RuntimeEvent::PtyAgentChanged {
+                terminal_id, state, ..
+            } if !matches!(
+                state,
+                PtyAgentState::AwaitingPermission | PtyAgentState::AwaitingQuestion
+            ) =>
+            {
+                untell(terminal_id, cx)
             }
             RuntimeEvent::UiRequested {
                 request:
@@ -407,6 +438,9 @@ impl Navigation {
             by,
             about: about.clone(),
         };
+        if let (About::Terminal { terminal_id }, Some(_)) = (about, &notice.ask) {
+            tell(terminal_id, cx);
+        }
         let title = self.current_title(notice, cx);
         let body = notifications::brief(&notice.body).unwrap_or_default();
         notifications::post(settings.as_ref(), from, &title, body, cx);

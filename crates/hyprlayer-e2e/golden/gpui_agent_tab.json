@@ -398,6 +398,20 @@
         },
         {
           "evidence": {
+            "next": [
+              [
+                "Never opened CLI: Claude Code needs permission",
+                "Bash · rm -rf build"
+              ]
+            ],
+            "opened": [],
+            "read": true
+          },
+          "guard": "opened while the window is behind, that terminal posts nothing more for the ask, and its next ask posts once",
+          "ok": true
+        },
+        {
+          "evidence": {
             "neverOpened": [
               [
                 "Never opened CLI: Goal E2E needs permission",

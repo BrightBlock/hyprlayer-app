@@ -1280,7 +1280,34 @@ fn gpui_agent_tab() {
     shell.wait(SETTLE, |d| notified(d).len() > from);
     shell.wait(Duration::from_secs(2), |_| false);
     let never_opened = notified_since(&shell.dump(), from);
+    let from = notified(&shell.dump()).len();
+    shell.set_active(false);
+    // WHY: a real click opens the tab before its window is in front; the harness raises it at once.
+    let of = unopened.clone();
+    shell.nav(move |n, _, cx| n.open_workstream(&of, cx));
+    let (read, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == json!(unopened)
+            && shown_dot(d).0.as_deref() == Some("warn")
+    });
+    shell.wait(Duration::from_secs(3), |_| false);
+    let once_opened = notified_since(&shell.dump(), from);
     write_unopened("\x1b");
+    let next = write_unopened("work\n")
+        && idle(&terminal).as_deref() == Some("Idle")
+        && write_unopened("ask\n");
+    shell.wait(SETTLE, |d| notified(d).len() > from);
+    shell.wait(Duration::from_secs(2), |_| false);
+    let next_asked = notified_since(&shell.dump(), from);
+    write_unopened("\x1b");
+    j.guard(
+        "opened while the window is behind, that terminal posts nothing more for the ask, and its next ask posts once",
+        read && once_opened.is_empty() && next && next_asked.len() == 1,
+        json!({ "read": read, "opened": once_opened, "next": next_asked }),
+    );
+    shell.set_active(true);
+    shell = shell.reopen(&io, &sandbox);
+    shell.wait(SETTLE, |d| d["connection"]["state"] == "connected");
+    shell.nav(|n, _, cx| n.go(Route::project(&project), cx));
     j.guard(
         "with the window active, a terminal out of view posts its ask once, and so does one never opened",
         settled
