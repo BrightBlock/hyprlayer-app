@@ -889,6 +889,83 @@ async fn leads_across_projects() {
     }
     set_lead_mode(&mut j, &c, PermissionMode::BypassPermissions).await;
 
+    j.step(
+        "the user lowers the Leads' mode, and the server crashes after one Claude Lead read its message",
+    );
+    stop_reading(&c, &sandbox, &orders, &maker).await;
+    stop_reading(&c, &sandbox, &shop, &asker).await;
+    let read_before = json!({ "project": "orders-api", "summary": "Can we ship the tax change?" });
+    let read_before = parsed(&a.call("message_lead", read_before).await);
+    let unread_before =
+        json!({ "project": "storefront", "summary": "Should we backfill old orders?" });
+    let unread_before = parsed(&b.call("message_lead", unread_before).await);
+    let (read_id, read_thread) = (text(&read_before, "/id"), text(&read_before, "/threadId"));
+    let (unread_id, unread_thread) = (
+        text(&unread_before, "/id"),
+        text(&unread_before, "/threadId"),
+    );
+    j.alias(&read_id, "$READ_BEFORE_CRASH");
+    j.alias(&unread_id, "$UNREAD_BEFORE_CRASH");
+    let both_held = eventually(IO, || {
+        held(&sandbox, &read_id) && held(&sandbox, &unread_id)
+    })
+    .await;
+    let transcripts = sandbox.home.join(".claude/projects/stub");
+    std::fs::create_dir_all(&transcripts).expect("transcript dir");
+    std::fs::write(
+        transcripts.join(format!("{maker}.jsonl")),
+        format!(
+            "{{\"type\":\"user\",\"uuid\":\"{read_id}\",\"message\":{{\"role\":\"user\",\"content\":\"Can we ship the tax change?\"}}}}\n"
+        ),
+    )
+    .expect("write read transcript");
+    std::fs::write(
+        transcripts.join(format!("{asker}.jsonl")),
+        format!(
+            "{{\"type\":\"user\",\"uuid\":\"quoted-only\",\"message\":{{\"role\":\"user\",\"content\":\"quoted {unread_id}\"}}}}\n"
+        ),
+    )
+    .expect("write decoy transcript");
+    set_lead_mode(&mut j, &c, PermissionMode::Auto).await;
+    let tokens = [token(&sandbox, &asker), token(&sandbox, &maker)];
+    drop((a, b));
+    server.crash().await;
+    release(&sandbox, &asker, "unread");
+    release(&sandbox, &maker, "unread");
+    let server = restarted(&mut j, &sandbox).await;
+    let c = server.client();
+    let only_unread_waits = reviews_become(&c, &[format!("modes {unread_id}")]).await;
+    let mut a = lead_mcp(&mut j, &sandbox, &asker, "$SHOP_TOKEN_3B", &tokens[0]).await;
+    let mut b = lead_mcp(&mut j, &sandbox, &maker, "$ORDERS_TOKEN_5B", &tokens[1]).await;
+    let rested = rests(&c, &asker).await && rests(&c, &maker).await;
+    tokio::time::sleep(QUIET).await;
+    let read_state = state_of(&c, &read_thread, &read_id).await;
+    let read_once = count(&c, &maker, &read_id).await == 1;
+    let read_released = held_count(&sandbox, &read_id) == 0;
+    let still_only_unread = reviews(&mut j, &c).await == [format!("modes {unread_id}")];
+    j.guard(
+        "the message claude already read settles delivered once with no review, while an unread one still waits",
+        both_held
+            && rested
+            && only_unread_waits
+            && still_only_unread
+            && read_state == Some(LeadMessageState::Delivered)
+            && read_once
+            && read_released,
+        json!({
+            "bothHeld": both_held,
+            "rested": rested,
+            "onlyUnreadWaits": only_unread_waits,
+            "stillOnlyUnread": still_only_unread,
+            "readState": read_state,
+            "readOnce": read_once,
+            "readReleased": read_released,
+        }),
+    );
+    decide(&mut j, &c, &unread_id, LeadReviewDecision::Decline).await;
+    settles(&c, &unread_thread).await;
+    set_lead_mode(&mut j, &c, PermissionMode::BypassPermissions).await;
+
     j.step("the user switches a Lead's engine, and the server restarts before the old Lead has read its message");
     stop_reading(&c, &sandbox, &orders, &maker).await;
     let moved = hand_over(&mut a, json!({ "project": "orders-api", "title": "Round the totals", "summary": "Round each total to cents." })).await;
