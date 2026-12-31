@@ -426,7 +426,13 @@ mod imp {
         target: Option<Target>,
     ) -> Result<(), Refused> {
         let mut toast = notify_rust::Notification::new();
-        toast.appname("Hyprlayer").summary(title).body(&plain(body));
+        // WHY: Hyprland only marks a window urgent; its notification service finds the window to focus by this pid.
+        let pid = i32::try_from(std::process::id()).unwrap_or_default();
+        toast
+            .appname("Hyprlayer")
+            .summary(title)
+            .body(&plain(body))
+            .hint(notify_rust::Hint::CustomInt("sender-pid".into(), pid));
         if target.is_some() {
             toast.action("default", "Open");
         }
