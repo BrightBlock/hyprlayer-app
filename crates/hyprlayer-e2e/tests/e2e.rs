@@ -90,6 +90,7 @@ mod transcript_revisions;
 mod transcript_sync;
 mod unsupported_command;
 mod update_on_stop;
+mod watch;
 mod workstream_branch_rename;
 mod workstream_lifecycle;
 mod worktree_files;
