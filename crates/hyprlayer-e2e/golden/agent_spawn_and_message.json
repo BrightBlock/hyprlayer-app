@@ -706,6 +706,25 @@
       "guards": [
         {
           "evidence": {
+            "archivedOk": true,
+            "beforeArchive": true,
+            "listedLive": false,
+            "restoredLive": true,
+            "restoredLogHasTurn": true,
+            "secondStillLive": false,
+            "thirdSpawned": true,
+            "unarchived": true
+          },
+          "guard": "archiving an idle child ends its process, drops it from list_agents, frees the slot, and unarchiving still resumes its conversation",
+          "ok": true
+        }
+      ],
+      "step": "archiving a finished child ends its process and frees its live-children slot"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "refusal": "agent_control_denied: agent control refused this: an agent cannot archive its own workstream",
             "statuses": [
               "Active",

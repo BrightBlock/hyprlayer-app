@@ -1095,15 +1095,29 @@ impl SessionService<'_> {
         };
         let op = self.op_lock(session_id).await;
         let _op_guard = op.lock().await;
-        let session = self.require_row(session_id).await?;
+        let mut session = self.require_row(session_id).await?;
         if archived {
             self.refuse_live_goal(session_id).await?;
-        }
-        // A running Lead would keep leading from the archive while the next message seats another.
-        if archived && (session.working || (session.lead && self.is_live(session_id).await)) {
-            return Err(CoreError::SessionBusy {
-                session_id: session_id.to_string(),
-            });
+            let live = self.is_live(session_id).await;
+            let live_busy = live
+                && (session.lead
+                    || !is_idle(&self.runtime.session_actors, session_id).await
+                    || matches!(
+                        session.state,
+                        SessionState::Starting
+                            | SessionState::AwaitingPermission
+                            | SessionState::AwaitingQuestion
+                    )
+                    || self.background_pending(session_id).await?);
+            if session.working || live_busy {
+                return Err(CoreError::SessionBusy {
+                    session_id: session_id.to_string(),
+                });
+            }
+            if live {
+                self.end_idle_for_archive(&session).await?;
+                session.state = SessionState::Idle;
+            }
         }
         let (db, id) = (self.runtime.db.clone(), session_id.to_string());
         match session.lead && !archived {
@@ -1118,6 +1132,37 @@ impl SessionService<'_> {
             self.remove_lead_dirs(&session).await;
         }
         self.announce(session);
+        Ok(())
+    }
+
+    async fn end_idle_for_archive(&self, session: &Session) -> Result<()> {
+        let Some(driver) = self.live_driver(&session.id).await else {
+            return Ok(());
+        };
+        tracing::info!("session {}: ending its idle harness on archive", session.id);
+        if let Err(e) = self
+            .runtime
+            .session_actors
+            .settle_on_detach(&session.id)
+            .await
+        {
+            tracing::warn!(
+                "session {}: its row keeps the harness's last state: {e}",
+                session.id
+            );
+        }
+        if !self.end_harness(&session.id, &driver).await {
+            return Err(CoreError::HarnessStillRunning {
+                binary: session.harness.as_str().into(),
+            });
+        }
+        super::held::report_undelivered(
+            self.runtime,
+            &session.id,
+            false,
+            "the session was archived before it read it",
+        )
+        .await;
         Ok(())
     }
 
