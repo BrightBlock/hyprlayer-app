@@ -3413,6 +3413,93 @@ archive = 'if [ -f "$HOME/hold-archive" ]; then : > "$HOME/archive-entered"; whi
         json!({ "archived": qmerge_archived, "recordKept": record_kept }),
     );
 
+    j.step("an idle terminal permits archiving and a foreground command delays it until exit");
+    let release_terminal = sandbox.home.join("release-terminal");
+    let terminal_started = sandbox.home.join("terminal-started");
+    let (filename, command, script) = if cfg!(windows) {
+        (
+            "hold-terminal.ps1",
+            r#"& (Get-Process -Id $PID).Path -NoProfile -ExecutionPolicy Bypass -File "$env:HOME/hold-terminal.ps1""#,
+            r#"New-Item -ItemType File -Force -Path "$env:HOME/terminal-started" | Out-Null
+while (-not (Test-Path -LiteralPath "$env:HOME/release-terminal")) { Start-Sleep -Milliseconds 100 }"#,
+        )
+    } else {
+        (
+            "hold-terminal.sh",
+            r#"/bin/sh "$HOME/hold-terminal.sh""#,
+            r#": > "$HOME/terminal-started"
+while [ ! -f "$HOME/release-terminal" ]; do sleep 0.1; done"#,
+        )
+    };
+    std::fs::write(sandbox.home.join(filename), script).expect("write foreground command");
+    c.set_foreground(true)
+        .await
+        .expect("focus for terminal PRs");
+    let mut terminal_checks = Vec::new();
+    for (branch, number) in [("idle-terminal", 29), ("busy-terminal", 30)] {
+        gh.push(&sandbox, branch, "main", &[(branch, "work\n")]);
+        open_pr(&gh.state, branch, ready(number));
+        let id = workstream(&mut j, &c, &project, branch).await;
+        let (terminal, _, stream) = c
+            .terminal_open_stream(id.clone(), 80, 24)
+            .await
+            .expect("open terminal");
+        let busy = branch == "busy-terminal";
+        if busy {
+            c.terminal_write(terminal, format!("{command}\r"))
+                .await
+                .expect("start foreground command");
+            assert!(eventually(IO, || terminal_started.exists()).await);
+        }
+        open_pr(
+            &gh.state,
+            branch,
+            FakePr {
+                state: "MERGED",
+                merged_at: Some("2099-01-01T00:00:00Z"),
+                ..ready(number)
+            },
+        );
+        c.fetch_workstream_remote(id.clone())
+            .await
+            .expect("poll merged terminal PR");
+        if busy {
+            let seen = tokio::time::timeout(IO, async {
+                loop {
+                    if matches!(
+                        c.workstream_pr_status(id.clone()).await,
+                        Ok(hyprlayer_core::pr::PrLookup::Found { pr })
+                            if pr.state == hyprlayer_core::pr::PrState::Merged
+                    ) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await;
+            assert!(seen.is_ok(), "server did not observe merged terminal PR");
+            let stayed = tokio::time::timeout(Duration::from_secs(3), wait_archived(&c, &id))
+                .await
+                .is_err();
+            std::fs::write(&release_terminal, "").expect("release foreground command");
+            terminal_checks.push(stayed);
+        }
+        terminal_checks.push(wait_archived(&c, &id).await);
+        drop(stream);
+    }
+    c.set_foreground(false)
+        .await
+        .expect("unfocus after terminal PRs");
+    j.guard(
+        "the idle terminal archives and the busy terminal archives only after its command exits",
+        terminal_checks == [true, true, true],
+        json!({
+            "idleArchived": terminal_checks[0],
+            "busyStayed": terminal_checks[1],
+            "busyArchivedAfterExit": terminal_checks[2],
+        }),
+    );
+
     j.step("a busy agent defers auto-archive until it finishes its turn");
     goal_stub::control(&sandbox, "idle-turn", "");
     goal_stub::control(&sandbox, "hold", "");

@@ -27,7 +27,8 @@ const RETRY_BACKOFFS: [Duration; 4] = [
     Duration::from_secs(30),
     Duration::from_secs(120),
 ];
-const PENDING_BUSY_RECHECK: Duration = Duration::from_secs(2);
+const PENDING_BUSY_RECHECK: Duration = Duration::from_secs(15);
+const DEFERRED_RECHECK: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub(crate) struct ArchiveRunners {
@@ -223,7 +224,7 @@ impl MergeArchiver {
             AutoArchiveOutcome::Deferred => {
                 self.backoff_until.remove(&workstream_id);
                 self.has_pending = true;
-                self.busy_recheck_at = Some(Instant::now() + PENDING_BUSY_RECHECK);
+                self.busy_recheck_at = Some(Instant::now() + DEFERRED_RECHECK);
             }
             AutoArchiveOutcome::Stopped => {}
             AutoArchiveOutcome::Failed(reason) => {
