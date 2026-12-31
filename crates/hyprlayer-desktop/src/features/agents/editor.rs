@@ -661,6 +661,14 @@ impl AgentLibrary {
         };
         let runtime = editor_section(false, Some("Runtime"), None, None, cx)
             .child(form_row(
+                "Harness",
+                div()
+                    .flex()
+                    .child(segmented(harnesses, false, Ground::Panel, cx)),
+                None,
+                cx,
+            ))
+            .child(form_row(
                 "Model",
                 div()
                     .grid()
@@ -676,14 +684,6 @@ impl AgentLibrary {
                 div()
                     .flex()
                     .child(segmented(efforts, false, Ground::Panel, cx)),
-                None,
-                cx,
-            ))
-            .child(form_row(
-                "Harness",
-                div()
-                    .flex()
-                    .child(segmented(harnesses, false, Ground::Panel, cx)),
                 None,
                 cx,
             ))

@@ -390,6 +390,146 @@
       "guards": [
         {
           "evidence": {
+            "antigravityPainted": true,
+            "dirty": false,
+            "effort": "low",
+            "harness": null,
+            "network": null,
+            "outsideWorktree": null,
+            "permissionMode": null
+          },
+          "guard": "opening and closing writes neither settings.json nor the agent file, and shows true file values",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "dirty": false,
+            "effort": "max",
+            "network": false,
+            "outsideWorktree": null,
+            "permissionMode": "plan"
+          },
+          "guard": "non-default legacy overlay choices survive migration and show cleanly without marking dirty",
+          "ok": true
+        }
+      ],
+      "step": "updating from main migrates legacy defaults in memory without writing files or adding limits"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "dirty": false,
+            "effort": "low",
+            "permissionMode": null
+          },
+          "guard": "project agent file beats saved effort, ignores bypassPermissions, and disables picking bypass",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "legacyReadable": true,
+            "noNullOverlayFields": true,
+            "overlayVersion": 1,
+            "saved": true
+          },
+          "guard": "Save normalizes opus-4-8, preserves comments/hooks/mcpServers/disallowedTools/Glob/Grep/CRLF, and writes legacy-readable settings",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "kept": true
+          },
+          "guard": "an unknown full model id is kept verbatim across Save",
+          "ok": true
+        }
+      ],
+      "step": "project and plugin bypass is ignored, and Save preserves unknown keys, comments, CRLF and models"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "editorError": true,
+            "refusals": [
+              [
+                "bad_effort",
+                true,
+                true
+              ],
+              [
+                "bad_list",
+                true,
+                true
+              ],
+              [
+                "bad_yaml",
+                true,
+                true
+              ],
+              [
+                "huge",
+                true,
+                true
+              ],
+              [
+                "readonly",
+                true,
+                true
+              ]
+            ]
+          },
+          "guard": "malformed, huge and read-only files show an error, disable Save, and refuse writes untouched",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "conflictFailed": true,
+            "externalKept": true,
+            "roFailed": true,
+            "roUntouched": true
+          },
+          "guard": "read-only Save and external-edit Save both fail with an error toast and leave the file untouched",
+          "ok": true
+        }
+      ],
+      "step": "broken, huge, read-only and externally modified files fail safely and stay untouched"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "readOnlyTools": [
+              "Read"
+            ],
+            "reopenedExplicit": true,
+            "savedEmpty": true
+          },
+          "guard": "Read-only preset sets only Read, and turning off all tools saves tools: [] without becoming all tools",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "bothSaved": true,
+            "choiceSurvivedRestart": true,
+            "defaultCleared": true,
+            "draftSurvived": true,
+            "duplicateOverlayKept": true,
+            "exportCodex": true,
+            "pluginUpdateKept": true,
+            "preservedAcrossSwitch": true,
+            "systemMoveMinimal": true
+          },
+          "guard": "harness switch, export, duplicate, plugin update, system move, default delete, concurrent draft and restart persistence all hold",
+          "ok": true
+        }
+      ],
+      "step": "read-only preset, empty tools list, harness switching, export, duplicate, delete and concurrent saves work"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "kept": true,
             "notice": true,
             "page": "workshop"

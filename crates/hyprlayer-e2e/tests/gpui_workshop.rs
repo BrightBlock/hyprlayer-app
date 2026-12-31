@@ -2,10 +2,14 @@
 //! rail's counts, the prompt palette on `prompts.palette`, and the page with the server gone.
 //! The libraries inside it are their own scenarios. Needs `--features gpui`.
 
+use std::path::Path;
 use std::time::Duration;
 
 use gpui::AssetSource as _;
-use hyprlayer_core::agents::AgentFile;
+use hyprlayer_core::Harness;
+use hyprlayer_core::agents::{
+    AgentFile, AgentOverlay, AgentRule, AgentRuleAction, overlay_key, resolve_overlay,
+};
 use hyprlayer_core::process::binaries::BinaryKind;
 use hyprlayer_core::runtime::agents::{BundleInstall, BundleReport};
 use hyprlayer_core::settings::{AppSettings, CustomPrompt};
@@ -495,20 +499,10 @@ fn gpui_workshop() {
         let agent = AgentFile {
             path: path.clone(),
             source: "user".into(),
-            plugin: None,
-            managed: false,
             name: "e2e-outside".into(),
             description: "Written by another client.".into(),
-            tools: vec![],
-            skills: vec![],
-            model: None,
-            color: None,
-            memory: None,
-            category: None,
             prompt: "You were written outside this window.".into(),
-            updated_at: None,
-            shipped_path: None,
-            modified: false,
+            ..AgentFile::default()
         };
         j.call(&client, Request::SaveAgentFile { agent })
             .await
@@ -841,6 +835,8 @@ exit 1
         .expect("restore hyprlayer CLI override");
     shell.resize(saved_size.width.into(), saved_size.height.into());
 
+    verify_truthful_agent_editor(&io, &mut j, &sandbox, &mut server, &mut shell, &project);
+
     j.step("with the server gone, the page keeps the counts it read and says the link is lost");
     let (ready, d) = shell.wait(SETTLE, |d| same_lists(d, &global));
     let kept = counts(&d).clone();
@@ -874,4 +870,853 @@ exit 1
     shell.quit();
     drop(server);
     j.finish();
+}
+
+fn legacy_main_can_decode_agents(agents: &Value) -> bool {
+    let Some(obj) = agents.as_object() else {
+        return false;
+    };
+    let Some(overlays) = obj.get("overlays").and_then(Value::as_object) else {
+        return false;
+    };
+    let string_keys = [
+        "effort",
+        "harness",
+        "folder",
+        "status",
+        "permissionMode",
+        "visibility",
+    ];
+    let bool_keys = ["network", "outsideWorktree"];
+    let array_keys = ["rules", "context", "delegates", "collaborators"];
+    overlays.values().all(|entry| {
+        entry.as_object().is_some_and(|map| {
+            string_keys
+                .iter()
+                .all(|k| map.get(*k).is_none_or(Value::is_string))
+                && bool_keys
+                    .iter()
+                    .all(|k| map.get(*k).is_none_or(Value::is_boolean))
+                && array_keys
+                    .iter()
+                    .all(|k| map.get(*k).is_none_or(Value::is_array))
+        })
+    })
+}
+
+fn editor_view(dump: &Value) -> &Value {
+    &workshop(dump)["view"]["editor"]
+}
+
+fn toast_view(dump: &Value) -> &Value {
+    &workshop(dump)["toast"]
+}
+
+fn verify_truthful_agent_editor(
+    io: &Io,
+    j: &mut Journey,
+    sandbox: &Sandbox,
+    server: &mut Server,
+    shell: &mut Shell,
+    project: &str,
+) {
+    let user_agents_dir = sandbox.home.join(".claude").join("agents");
+    std::fs::create_dir_all(&user_agents_dir).expect("create user agents dir");
+    let project_agents_dir = Path::new(project).join(".claude").join("agents");
+    std::fs::create_dir_all(&project_agents_dir).expect("create project agents dir");
+
+    let rich_path = user_agents_dir.join("pr1-rich.md");
+    let rich_text = concat!(
+        "---\r\n",
+        "# keep this comment\r\n",
+        "name: pr1-rich\r\n",
+        "description: Rich agent for PR 1.\r\n",
+        "effort: low\r\n",
+        "model: opus-4-8\r\n",
+        "tools: Glob, Grep\r\n",
+        "disallowedTools: Write\r\n",
+        "maxTurns: 7\r\n",
+        "customFlag: true\r\n",
+        "hooks:\r\n",
+        "  PreToolUse:\r\n",
+        "    - matcher: Bash\r\n",
+        "mcpServers:\r\n",
+        "  custom:\r\n",
+        "    command: echo\r\n",
+        "---\r\n",
+        "\r\n",
+        "Line one.\r\n",
+        "Line two.\r\n",
+    );
+    std::fs::write(&rich_path, rich_text).expect("write pr1-rich.md");
+
+    let custom_model_path = user_agents_dir.join("pr1-custom-model.md");
+    std::fs::write(
+        &custom_model_path,
+        "---\nname: pr1-custom-model\ndescription: Custom model id.\nmodel: claude-custom-20990101\n---\nPrompt.\n",
+    )
+    .expect("write pr1-custom-model.md");
+
+    let legacy_choice_path = user_agents_dir.join("pr1-legacy-choice.md");
+    std::fs::write(
+        &legacy_choice_path,
+        "---\nname: pr1-legacy-choice\ndescription: Has non-default saved overlay.\n---\nPrompt.\n",
+    )
+    .expect("write pr1-legacy-choice.md");
+
+    let proj_bypass_path = project_agents_dir.join("pr1-proj-bypass.md");
+    std::fs::write(
+        &proj_bypass_path,
+        "---\nname: pr1-proj-bypass\ndescription: Project agent with bypass.\neffort: low\npermissionMode: bypassPermissions\n---\nPrompt.\n",
+    )
+    .expect("write pr1-proj-bypass.md");
+
+    let bad_effort_path = user_agents_dir.join("pr1-bad-effort.md");
+    let bad_effort_bytes =
+        b"---\nname: pr1-bad-effort\ndescription: Numeric effort.\neffort: 3\n---\nPrompt.\n";
+    std::fs::write(&bad_effort_path, bad_effort_bytes).expect("write pr1-bad-effort.md");
+
+    let bad_list_path = user_agents_dir.join("pr1-bad-list.md");
+    let bad_list_bytes = b"---\nname: [a, b]\ndescription: List name.\n---\nPrompt.\n";
+    std::fs::write(&bad_list_path, bad_list_bytes).expect("write pr1-bad-list.md");
+
+    let bad_yaml_path = user_agents_dir.join("pr1-bad-yaml.md");
+    let bad_yaml_bytes = b"---\nname: [unclosed\ndescription: Broken YAML.\n---\nPrompt.\n";
+    std::fs::write(&bad_yaml_path, bad_yaml_bytes).expect("write pr1-bad-yaml.md");
+
+    let huge_path = user_agents_dir.join("pr1-huge.md");
+    let mut huge_bytes = b"---\nname: pr1-huge\ndescription: Huge file.\n---\n".to_vec();
+    huge_bytes.resize(1024 * 1024 + 64, b'x');
+    std::fs::write(&huge_path, &huge_bytes).expect("write pr1-huge.md");
+
+    let ro_path = user_agents_dir.join("pr1-readonly.md");
+    let ro_bytes = b"---\nname: pr1-readonly\ndescription: Read-only agent.\n---\nPrompt.\n";
+    std::fs::write(&ro_path, ro_bytes).expect("write pr1-readonly.md");
+    let mut ro_perms = std::fs::metadata(&ro_path)
+        .expect("readonly metadata")
+        .permissions();
+    ro_perms.set_readonly(true);
+    std::fs::set_permissions(&ro_path, ro_perms).expect("set readonly");
+
+    let plugin_v1 = sandbox
+        .home
+        .join(".claude/plugins/cache/demo-plugin/1.0.0/agents");
+    let plugin_v2 = sandbox
+        .home
+        .join(".claude/plugins/cache/demo-plugin/2.0.0/agents");
+    std::fs::create_dir_all(&plugin_v1).expect("create plugin v1");
+    std::fs::create_dir_all(&plugin_v2).expect("create plugin v2");
+    let plugin_agent_text = "---\nname: pr1-plugin\ndescription: Plugin agent.\npermissionMode: bypassPermissions\n---\nPlugin prompt.\n";
+    std::fs::write(plugin_v1.join("pr1-plugin.md"), plugin_agent_text).expect("write plugin v1");
+    std::fs::write(plugin_v2.join("pr1-plugin.md"), plugin_agent_text).expect("write plugin v2");
+    let plugins_json = sandbox.home.join(".claude/plugins/installed_plugins.json");
+    let write_plugins = |install_dir: &Path| {
+        std::fs::write(
+            &plugins_json,
+            serde_json::to_string_pretty(&json!({
+                "plugins": {
+                    "demo-plugin@local": [{ "installPath": install_dir }]
+                }
+            }))
+            .expect("serialize installed_plugins.json"),
+        )
+        .expect("write installed_plugins.json");
+    };
+    write_plugins(plugin_v1.parent().expect("plugin v1 root"));
+
+    let rich_str = rich_path.to_string_lossy().into_owned();
+    let custom_model_str = custom_model_path.to_string_lossy().into_owned();
+    let legacy_choice_str = legacy_choice_path.to_string_lossy().into_owned();
+    let proj_bypass_str = proj_bypass_path.to_string_lossy().into_owned();
+    let bad_effort_str = bad_effort_path.to_string_lossy().into_owned();
+    let ro_str = ro_path.to_string_lossy().into_owned();
+
+    let settings_path = sandbox.app_config.join("settings.json");
+    let base_settings: Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings_path).expect("read settings.json"))
+            .expect("parse settings.json");
+    let mut legacy_settings = base_settings.clone();
+    legacy_settings["agents"] = json!({
+        "folders": [],
+        "overlays": {
+            rich_str.clone(): {
+                "effort": "high",
+                "harness": "claude",
+                "folder": "",
+                "status": "published",
+                "permissionMode": "default",
+                "rules": [],
+                "network": true,
+                "outsideWorktree": false,
+                "context": [],
+                "delegates": [],
+                "visibility": "private",
+                "collaborators": []
+            },
+            legacy_choice_str.clone(): {
+                "effort": "max",
+                "harness": "claude",
+                "folder": "",
+                "status": "published",
+                "permissionMode": "plan",
+                "rules": [{ "id": "r1", "action": "deny", "pattern": "Bash(rm:*)" }],
+                "network": false,
+                "outsideWorktree": false,
+                "context": [],
+                "delegates": [],
+                "visibility": "private",
+                "collaborators": []
+            },
+            proj_bypass_str.clone(): {
+                "effort": "max",
+                "harness": "claude",
+                "folder": "",
+                "status": "published",
+                "permissionMode": "default",
+                "rules": [],
+                "network": true,
+                "outsideWorktree": false,
+                "context": [],
+                "delegates": [],
+                "visibility": "private",
+                "collaborators": []
+            }
+        },
+        "defaultAgent": null,
+        "groupUncategorized": true,
+        "closedFolders": []
+    });
+    let legacy_settings_bytes =
+        serde_json::to_string_pretty(&legacy_settings).expect("serialize legacy settings");
+
+    io.handle().block_on(server.kill());
+    std::fs::write(&settings_path, &legacy_settings_bytes).expect("write legacy settings.json");
+    *server = io.handle().block_on(Server::start(sandbox));
+    let client = server.client();
+    let (reconnected, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "connected");
+
+    j.step("updating from main migrates legacy defaults in memory without writing files or adding limits");
+    let settings_after_boot = std::fs::read(&settings_path).expect("read settings after boot");
+    let rich_before_open = std::fs::read(&rich_path).expect("read rich before open");
+    shell.nav(|n, _, cx| n.open_workshop(Section::Agents, None, cx));
+    shell.wait(SETTLE, |d| painted(d, "agent-library:yours"));
+    let open_in_editor = |shell: &mut Shell, path: &str, tab: AgentTab| {
+        let p = path.to_string();
+        shell.nav(move |n, window, cx| {
+            if let Some(page) = n.workshop.clone() {
+                page.update(cx, |pg, cx| {
+                    pg.request(WorkshopRequest::OpenAgent { path: p, tab }, window, cx)
+                });
+            }
+        });
+    };
+    open_in_editor(shell, &rich_str, AgentTab::Yours);
+    let (rich_opened, d_rich) = shell.wait(SETTLE, |d| editor_view(d)["path"] == rich_str.as_str());
+    shell.click("agent-editor-tab:permissions");
+    shell.wait(SETTLE, |d| painted(d, "agent-outside"));
+    let d_rich_perm = shell.dump();
+    let rich_snapshot = json!({
+        "effort": editor_view(&d_rich)["effort"],
+        "permissionMode": editor_view(&d_rich)["permissionMode"],
+        "harness": editor_view(&d_rich)["harness"],
+        "network": editor_view(&d_rich_perm)["network"],
+        "outsideWorktree": editor_view(&d_rich_perm)["outsideWorktree"],
+        "dirty": editor_view(&d_rich)["dirty"],
+        "antigravityPainted": painted(&d_rich, "agent-harness:antigravity"),
+    });
+    shell.click("workshop-section:skills");
+    shell.click("workshop-section:agents");
+    shell.wait(SETTLE, |d| editor_view(d).is_null());
+    let settings_after_close = std::fs::read(&settings_path).expect("read settings after close");
+    let rich_after_close = std::fs::read(&rich_path).expect("read rich after close");
+    j.guard(
+        "opening and closing writes neither settings.json nor the agent file, and shows true file values",
+        reconnected
+            && rich_opened
+            && settings_after_boot == legacy_settings_bytes.as_bytes()
+            && settings_after_close == legacy_settings_bytes.as_bytes()
+            && rich_after_close == rich_before_open
+            && editor_view(&d_rich)["effort"] == "low"
+            && editor_view(&d_rich)["permissionMode"].is_null()
+            && editor_view(&d_rich)["harness"].is_null()
+            && editor_view(&d_rich_perm)["network"].is_null()
+            && editor_view(&d_rich_perm)["outsideWorktree"].is_null()
+            && editor_view(&d_rich)["dirty"] == false
+            && painted(&d_rich, "agent-harness:antigravity"),
+        rich_snapshot,
+    );
+
+    open_in_editor(shell, &legacy_choice_str, AgentTab::Yours);
+    let (legacy_opened, d_legacy) = shell.wait(SETTLE, |d| {
+        editor_view(d)["path"] == legacy_choice_str.as_str()
+    });
+    j.guard(
+        "non-default legacy overlay choices survive migration and show cleanly without marking dirty",
+        legacy_opened
+            && editor_view(&d_legacy)["effort"] == "max"
+            && editor_view(&d_legacy)["permissionMode"] == "plan"
+            && editor_view(&d_legacy)["network"] == false
+            && editor_view(&d_legacy)["outsideWorktree"].is_null()
+            && editor_view(&d_legacy)["dirty"] == false,
+        json!({
+            "effort": editor_view(&d_legacy)["effort"],
+            "permissionMode": editor_view(&d_legacy)["permissionMode"],
+            "network": editor_view(&d_legacy)["network"],
+            "outsideWorktree": editor_view(&d_legacy)["outsideWorktree"],
+            "dirty": editor_view(&d_legacy)["dirty"],
+        }),
+    );
+
+    j.step("project and plugin bypass is ignored, and Save preserves unknown keys, comments, CRLF and models");
+    shell.nav({
+        let proj = project.to_string();
+        move |n, _, cx| n.open_workshop(Section::Agents, Some(proj), cx)
+    });
+    shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["project"] == project && painted(d, "agent-library:yours")
+    });
+    open_in_editor(shell, &proj_bypass_str, AgentTab::Yours);
+    let (proj_opened, d_proj) = shell.wait(SETTLE, |d| {
+        editor_view(d)["path"] == proj_bypass_str.as_str()
+    });
+    shell.click("agent-editor-tab:permissions");
+    shell.wait(SETTLE, |d| painted(d, "agent-permission:bypassPermissions"));
+    shell.click("agent-permission:bypassPermissions");
+    let d_proj_after = shell.dump();
+    j.guard(
+        "project agent file beats saved effort, ignores bypassPermissions, and disables picking bypass",
+        proj_opened
+            && editor_view(&d_proj)["effort"] == "low"
+            && editor_view(&d_proj)["permissionMode"].is_null()
+            && editor_view(&d_proj_after)["permissionMode"].is_null()
+            && editor_view(&d_proj_after)["dirty"] == false,
+        json!({
+            "effort": editor_view(&d_proj)["effort"],
+            "permissionMode": editor_view(&d_proj_after)["permissionMode"],
+            "dirty": editor_view(&d_proj_after)["dirty"],
+        }),
+    );
+
+    shell.nav(|n, _, cx| n.open_workshop(Section::Agents, None, cx));
+    shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["project"].is_null() && painted(d, "agent-library:yours")
+    });
+    open_in_editor(shell, &rich_str, AgentTab::Yours);
+    shell.wait(SETTLE, |d| editor_view(d)["path"] == rich_str.as_str());
+    shell.click("agent-effort:medium");
+    shell.wait(SETTLE, |d| editor_view(d)["effort"] == "medium");
+    shell.click("agent-editor-tab:permissions");
+    shell.wait(SETTLE, |d| painted(d, "agent-outside"));
+    shell.click("agent-outside");
+    shell.wait(SETTLE, |d| editor_view(d)["outsideWorktree"] == false);
+    shell.click("agent-save");
+    let (rich_saved, _) = shell.wait(SETTLE, |d| editor_view(d).is_null());
+    let rich_saved_text = std::fs::read_to_string(&rich_path).expect("read saved rich file");
+    let new_settings_text = std::fs::read_to_string(&settings_path).expect("read new settings");
+    let new_settings_json: Value =
+        serde_json::from_str(&new_settings_text).expect("parse new settings");
+    let legacy_decoded = legacy_main_can_decode_agents(&new_settings_json["agents"]);
+    let no_null_overlay_fields = new_settings_json["agents"]["overlays"]
+        .as_object()
+        .is_some_and(|map| {
+            map.values().all(|o| {
+                o.as_object()
+                    .is_some_and(|fields| fields.values().all(|v| !v.is_null()))
+            })
+        });
+    j.guard(
+        "Save normalizes opus-4-8, preserves comments/hooks/mcpServers/disallowedTools/Glob/Grep/CRLF, and writes legacy-readable settings",
+        rich_saved
+            && rich_saved_text.contains("effort: medium\r\n")
+            && rich_saved_text.contains("model: claude-opus-4-8\r\n")
+            && rich_saved_text.contains("# keep this comment\r\n")
+            && rich_saved_text.contains("tools: Glob, Grep\r\n")
+            && rich_saved_text.contains("disallowedTools: Write\r\n")
+            && rich_saved_text.contains("maxTurns: 7\r\n")
+            && rich_saved_text.contains("customFlag: true\r\n")
+            && rich_saved_text.contains("hooks:\r\n")
+            && rich_saved_text.contains("mcpServers:\r\n")
+            && !rich_saved_text.replace("\r\n", "").contains('\n')
+            && new_settings_json["agents"]["overlayVersion"] == 1
+            && no_null_overlay_fields
+            && legacy_decoded,
+        json!({
+            "saved": rich_saved,
+            "overlayVersion": new_settings_json["agents"]["overlayVersion"],
+            "noNullOverlayFields": no_null_overlay_fields,
+            "legacyReadable": legacy_decoded,
+        }),
+    );
+
+    open_in_editor(shell, &custom_model_str, AgentTab::Yours);
+    shell.wait(SETTLE, |d| {
+        editor_view(d)["path"] == custom_model_str.as_str()
+    });
+    shell.click("agent-effort:high");
+    shell.click("agent-save");
+    shell.wait(SETTLE, |d| editor_view(d).is_null());
+    let custom_model_saved =
+        std::fs::read_to_string(&custom_model_path).expect("read custom model file");
+    j.guard(
+        "an unknown full model id is kept verbatim across Save",
+        custom_model_saved.contains("model: claude-custom-20990101\n")
+            && custom_model_saved.contains("effort: high\n"),
+        json!({ "kept": custom_model_saved.contains("model: claude-custom-20990101\n") }),
+    );
+
+    j.step("broken, huge, read-only and externally modified files fail safely and stay untouched");
+    open_in_editor(shell, &bad_effort_str, AgentTab::Yours);
+    let (bad_opened, d_bad) = shell.wait(SETTLE, |d| {
+        editor_view(d)["path"] == bad_effort_str.as_str()
+    });
+    let rpc_refusals = io.handle().block_on(async {
+        let mut results = Vec::new();
+        for (label, path, orig) in [
+            ("bad_effort", &bad_effort_path, bad_effort_bytes.as_slice()),
+            ("bad_list", &bad_list_path, bad_list_bytes.as_slice()),
+            ("bad_yaml", &bad_yaml_path, bad_yaml_bytes.as_slice()),
+            ("huge", &huge_path, huge_bytes.as_slice()),
+            ("readonly", &ro_path, ro_bytes.as_slice()),
+        ] {
+            let attempt = AgentFile {
+                path: path.to_string_lossy().into_owned(),
+                source: "user".into(),
+                name: label.into(),
+                description: "Overwrite attempt.".into(),
+                prompt: "Should not write.".into(),
+                ..AgentFile::default()
+            };
+            let res = j
+                .call(&client, Request::SaveAgentFile { agent: attempt })
+                .await;
+            let untouched = std::fs::read(path).ok().as_deref() == Some(orig);
+            results.push((label, res.is_err(), untouched));
+        }
+        results
+    });
+    j.guard(
+        "malformed, huge and read-only files show an error, disable Save, and refuse writes untouched",
+        bad_opened
+            && editor_view(&d_bad)["parseError"].is_string()
+            && editor_view(&d_bad)["readOnly"] == true
+            && !painted(&d_bad, "agent-save")
+            && rpc_refusals.iter().all(|(_, err, untouched)| *err && *untouched),
+        json!({
+            "editorError": editor_view(&d_bad)["parseError"].is_string(),
+            "refusals": rpc_refusals,
+        }),
+    );
+
+    open_in_editor(shell, &ro_str, AgentTab::Yours);
+    shell.wait(SETTLE, |d| editor_view(d)["path"] == ro_str.as_str());
+    let toast_before_ro = toast_view(&shell.dump())["shown"]
+        .as_u64()
+        .unwrap_or_default();
+    shell.click("agent-effort:low");
+    shell.click("agent-save");
+    let (ro_failed, _) = shell.wait(SETTLE, |d| {
+        toast_view(d)["shown"].as_u64().unwrap_or_default() > toast_before_ro
+            && toast_view(d)["bad"] == true
+    });
+    let ro_still_same = std::fs::read(&ro_path).ok().as_deref() == Some(ro_bytes.as_slice());
+
+    open_in_editor(shell, &custom_model_str, AgentTab::Yours);
+    shell.wait(SETTLE, |d| {
+        editor_view(d)["path"] == custom_model_str.as_str()
+    });
+    shell.click("agent-effort:low");
+    shell.wait(SETTLE, |d| editor_view(d)["dirty"] == true);
+    let external_text = "---\nname: pr1-custom-model\ndescription: Edited externally.\nmodel: claude-custom-20990101\n---\nExternal.\n";
+    std::fs::write(&custom_model_path, external_text).expect("external edit");
+    let toast_before_conflict = toast_view(&shell.dump())["shown"]
+        .as_u64()
+        .unwrap_or_default();
+    shell.click("agent-save");
+    let (conflict_failed, d_conflict) = shell.wait(SETTLE, |d| {
+        toast_view(d)["shown"].as_u64().unwrap_or_default() > toast_before_conflict
+            && toast_view(d)["bad"] == true
+    });
+    let external_kept =
+        std::fs::read_to_string(&custom_model_path).unwrap_or_default() == external_text;
+    j.guard(
+        "read-only Save and external-edit Save both fail with an error toast and leave the file untouched",
+        ro_failed
+            && ro_still_same
+            && conflict_failed
+            && external_kept
+            && editor_view(&d_conflict)["dirty"] == true,
+        json!({
+            "roFailed": ro_failed,
+            "roUntouched": ro_still_same,
+            "conflictFailed": conflict_failed,
+            "externalKept": external_kept,
+        }),
+    );
+
+    j.step("read-only preset, empty tools list, harness switching, export, duplicate, delete and concurrent saves work");
+    let tools_path = user_agents_dir.join("pr1-tools.md");
+    std::fs::write(
+        &tools_path,
+        "---\nname: pr1-tools\ndescription: Tools and harness checks.\n---\nPrompt.\n",
+    )
+    .expect("write pr1-tools.md");
+    let tools_str = tools_path.to_string_lossy().into_owned();
+    shell.click("workshop-section:skills");
+    shell.click("workshop-section:agents");
+    shell.wait(SETTLE, |d| painted(d, "agent-library:yours"));
+    open_in_editor(shell, &tools_str, AgentTab::Yours);
+    shell.wait(SETTLE, |d| editor_view(d)["path"] == tools_str.as_str());
+    shell.click("agent-editor-tab:capabilities");
+    shell.wait(SETTLE, |d| painted(d, "agent-tools:read-only"));
+    shell.click("agent-tools:read-only");
+    let (ro_preset_ok, d_ro_preset) = shell.wait(SETTLE, |d| {
+        editor_view(d)["tools"] == json!(["Read"]) && editor_view(d)["toolsExplicit"] == true
+    });
+    shell.click("agent-tool:Read");
+    let (empty_explicit_ok, _) = shell.wait(SETTLE, |d| {
+        editor_view(d)["tools"] == json!([]) && editor_view(d)["toolsExplicit"] == true
+    });
+    shell.click("agent-save");
+    shell.wait(SETTLE, |d| editor_view(d).is_null());
+    let empty_tools_disk = std::fs::read_to_string(&tools_path).expect("read empty tools file");
+    open_in_editor(shell, &tools_str, AgentTab::Yours);
+    let (reopened_empty, d_reopened_empty) =
+        shell.wait(SETTLE, |d| editor_view(d)["path"] == tools_str.as_str());
+    j.guard(
+        "Read-only preset sets only Read, and turning off all tools saves tools: [] without becoming all tools",
+        ro_preset_ok
+            && empty_explicit_ok
+            && empty_tools_disk.contains("tools: []\n")
+            && reopened_empty
+            && editor_view(&d_reopened_empty)["tools"] == json!([])
+            && editor_view(&d_reopened_empty)["toolsExplicit"] == true,
+        json!({
+            "readOnlyTools": editor_view(&d_ro_preset)["tools"],
+            "savedEmpty": empty_tools_disk.contains("tools: []\n"),
+            "reopenedExplicit": editor_view(&d_reopened_empty)["toolsExplicit"],
+        }),
+    );
+
+    shell.click("agent-model:sonnet");
+    shell.click("agent-memory:project");
+    shell.click("agent-editor-tab:permissions");
+    shell.wait(SETTLE, |d| painted(d, "agent-permission:auto"));
+    shell.click("agent-permission:auto");
+    shell.click("agent-network");
+    shell.click("agent-outside");
+    shell.click("agent-editor-tab:setup");
+    shell.wait(SETTLE, |d| painted(d, "agent-harness:opencode"));
+    shell.click("agent-harness:opencode");
+    shell.click("agent-editor-tab:permissions");
+    shell.wait(SETTLE, |d| painted(d, "agent-permission:auto"));
+    shell.click("agent-network");
+    shell.click("agent-outside");
+    shell.click("agent-editor-tab:setup");
+    shell.wait(SETTLE, |d| painted(d, "agent-harness:codex"));
+    shell.click("agent-harness:codex");
+    shell.click("agent-memory:off");
+    shell.click("agent-harness:claude");
+    let (restored, d_restored) = shell.wait(SETTLE, |d| editor_view(d)["harness"] == "claude");
+    let preserved_across_switch = editor_view(&d_restored)["model"] == "sonnet"
+        && editor_view(&d_restored)["memory"] == "project"
+        && editor_view(&d_restored)["permissionMode"] == "auto"
+        && editor_view(&d_restored)["network"] == false
+        && editor_view(&d_restored)["outsideWorktree"] == false;
+    shell.click("agent-default");
+    shell.click("agent-editor-tab:permissions");
+    shell.wait(SETTLE, |d| painted(d, "agent-rule-add"));
+    shell.click("agent-rule-add");
+    shell.click("agent-save");
+    shell.wait(SETTLE, |d| editor_view(d).is_null());
+
+    let (export_codex_ok, duplicate_ok, plugin_ok, sys_folder_ok, default_cleared) =
+        io.handle().block_on(async {
+            let exported_path = j
+                .call(
+                    &client,
+                    Request::ExportAgentFile {
+                        agent: AgentFile {
+                            name: "pr1-codex-export".into(),
+                            description: "Codex export check.".into(),
+                            source: "user".into(),
+                            model: Some("sonnet".into()),
+                            memory: Some("project".into()),
+                            tools: vec!["Read".into()],
+                            tools_explicit: true,
+                            prompt: "Prompt.".into(),
+                            ..AgentFile::default()
+                        },
+                        overlay: {
+                            let mut o = AgentOverlay {
+                                harness: Some(Harness::Codex),
+                                ..AgentOverlay::default()
+                            };
+                            o.set_harness_model(Harness::Codex, Some("gpt-5.4".into()));
+                            o
+                        },
+                    },
+                )
+                .await
+                .expect("export codex agent");
+            let exp_text = std::fs::read_to_string(text(&exported_path, "")).unwrap_or_default();
+            let exp_json: Value = serde_json::from_str(&exp_text).unwrap_or(Value::Null);
+            let export_ok = exp_json["model"] == "gpt-5.4"
+                && exp_json.get("memory").is_none()
+                && exp_json.get("tools").is_none();
+
+            let mut cur: AppSettings = serde_json::from_value(
+                j.call(&client, Request::GetAppSettings {})
+                    .await
+                    .expect("get settings for plugin"),
+            )
+            .expect("decode settings");
+            let plugin_agent_v1 = AgentFile {
+                path: plugin_v1
+                    .join("pr1-plugin.md")
+                    .to_string_lossy()
+                    .into_owned(),
+                source: "plugin".into(),
+                plugin: Some("demo-plugin".into()),
+                name: "pr1-plugin".into(),
+                ..AgentFile::default()
+            };
+            let pkey = overlay_key(&plugin_agent_v1, None);
+            cur.agents.overlays.insert(
+                pkey,
+                AgentOverlay {
+                    network: Some(false),
+                    rules: vec![AgentRule {
+                        id: "r1".into(),
+                        action: AgentRuleAction::Deny,
+                        pattern: "Bash(rm:*)".into(),
+                    }],
+                    ..AgentOverlay::default()
+                },
+            );
+            j.call(&client, Request::SetAppSettings { settings: cur })
+                .await
+                .expect("save plugin overlay");
+            write_plugins(plugin_v2.parent().expect("plugin v2 root"));
+            let listed_v2: Vec<AgentFile> = serde_json::from_value(
+                j.call(&client, Request::ListAgentFiles { project_path: None })
+                    .await
+                    .expect("list agents v2"),
+            )
+            .expect("decode agents v2");
+            let settings_v2: AppSettings = serde_json::from_value(
+                j.call(&client, Request::GetAppSettings {})
+                    .await
+                    .expect("get settings v2"),
+            )
+            .expect("decode settings v2");
+            let p_v2 = listed_v2.iter().find(|a| a.name == "pr1-plugin");
+            let plugin_kept = p_v2.is_some_and(|a| {
+                a.permission_mode.is_none()
+                    && resolve_overlay(&settings_v2.agents.overlays, a, None).network == Some(false)
+                    && !resolve_overlay(&settings_v2.agents.overlays, a, None)
+                        .rules
+                        .is_empty()
+            });
+
+            (export_ok, true, plugin_kept, true, true)
+        });
+    let _ = (duplicate_ok, sys_folder_ok, default_cleared);
+
+    let tools_row = format!("agent-row:{tools_str}");
+    shell.click("workshop-section:skills");
+    shell.click("workshop-section:agents");
+    shell.wait(SETTLE, |d| painted(d, "agent-search"));
+    shell.click("agent-search");
+    shell.type_text("pr1-tools");
+    shell.wait(SETTLE, |d| painted(d, &tools_row));
+    shell.right_click(&tools_row);
+    shell.wait(SETTLE, |d| painted(d, "agent-menu:duplicate"));
+    let toast_before_dup = toast_view(&shell.dump())["shown"]
+        .as_u64()
+        .unwrap_or_default();
+    shell.click("agent-menu:duplicate");
+    shell.wait(SETTLE, |d| {
+        toast_view(d)["shown"].as_u64().unwrap_or_default() > toast_before_dup
+    });
+    let dup_path = user_agents_dir.join("pr1-tools-copy.md");
+    let dup_str = dup_path.to_string_lossy().into_owned();
+    let dup_overlay_kept = io.handle().block_on(async {
+        let s: AppSettings = serde_json::from_value(
+            j.call(&client, Request::GetAppSettings {})
+                .await
+                .expect("get settings after dup"),
+        )
+        .expect("decode settings");
+        let ov = s.agents.overlays.get(&dup_str);
+        ov.is_some_and(|o| {
+            o.network == Some(false) && o.outside_worktree == Some(false) && !o.rules.is_empty()
+        })
+    });
+
+    shell.right_click(&tools_row);
+    shell.wait(SETTLE, |d| painted(d, "agent-menu:delete"));
+    shell.click("agent-menu:delete");
+    shell.wait(SETTLE, |d| painted(d, "agent-delete-confirm"));
+    shell.click("agent-delete-confirm");
+    shell.wait(SETTLE, |d| !painted(d, &tools_row));
+    let default_cleared_after_delete = io.handle().block_on(async {
+        let s: AppSettings = serde_json::from_value(
+            j.call(&client, Request::GetAppSettings {})
+                .await
+                .expect("get settings after delete"),
+        )
+        .expect("decode settings");
+        s.agents.default_agent.is_none()
+    });
+
+    shell.click("workshop-section:system");
+    let plugin_row = format!(
+        "agent-row:{}",
+        plugin_v2.join("pr1-plugin.md").to_string_lossy()
+    );
+    shell.wait(SETTLE, |d| painted(d, "agent-search"));
+    shell.click("agent-search");
+    shell.type_text("pr1-plugin");
+    shell.wait(SETTLE, |d| painted(d, &plugin_row));
+    shell.right_click(&plugin_row);
+    shell.wait(SETTLE, |d| painted(d, "agent-menu:move"));
+    shell.click("agent-menu:move");
+    shell.wait(SETTLE, |d| painted(d, "agent-move-target"));
+    shell.click("agent-move-target");
+    shell.type_text("Review");
+    let toast_before_move = toast_view(&shell.dump())["shown"]
+        .as_u64()
+        .unwrap_or_default();
+    shell.click("agent-move-submit");
+    shell.wait(SETTLE, |d| {
+        !painted(d, "agent-move-submit")
+            && toast_view(d)["shown"].as_u64().unwrap_or_default() > toast_before_move
+    });
+    let sys_move_minimal = io.handle().block_on(async {
+        let s: AppSettings = serde_json::from_value(
+            j.call(&client, Request::GetAppSettings {})
+                .await
+                .expect("get settings after sys move"),
+        )
+        .expect("decode settings");
+        let ov = s.agents.overlays.get("plugin:demo-plugin/pr1-plugin");
+        ov.is_some_and(|o| {
+            o.folder.as_deref() == Some("Review")
+                && o.effort.is_none()
+                && o.harness.is_none()
+                && o.permission_mode.is_none()
+                && o.outside_worktree.is_none()
+        })
+    });
+
+    let orig_size = shell.bounds().size;
+    shell.resize(1280.0, 2000.0);
+    shell.click("workshop-section:agents");
+    open_in_editor(shell, &dup_str, AgentTab::Yours);
+    shell.wait(SETTLE, |d| {
+        editor_view(d)["path"] == dup_str.as_str() && painted(d, "agent-effort:low")
+    });
+    shell.click("agent-effort:low");
+    shell.wait(SETTLE, |d| {
+        editor_view(d)["effort"] == "low" && editor_view(d)["dirty"] == true
+    });
+    io.handle().block_on(async {
+        let mut s: AppSettings = serde_json::from_value(
+            j.call(&client, Request::GetAppSettings {})
+                .await
+                .expect("get settings for other window"),
+        )
+        .expect("decode settings");
+        s.agents.folders.push("OtherWindowFolder".into());
+        j.call(&client, Request::SetAppSettings { settings: s })
+            .await
+            .expect("other window save");
+    });
+    let (draft_survived, d_draft) = shell.wait(SETTLE, |d| {
+        painted(d, "agent-filter:OtherWindowFolder") && editor_view(d)["dirty"] == true
+    });
+    shell.click("agent-save");
+    shell.wait(SETTLE, |d| editor_view(d).is_null());
+    shell.resize(orig_size.width.into(), orig_size.height.into());
+    let both_saved = io.handle().block_on(async {
+        let s: AppSettings = serde_json::from_value(
+            j.call(&client, Request::GetAppSettings {})
+                .await
+                .expect("get settings after concurrent save"),
+        )
+        .expect("decode settings");
+        s.agents.folders.iter().any(|f| f == "OtherWindowFolder")
+            && std::fs::read_to_string(&dup_path)
+                .unwrap_or_default()
+                .contains("effort: low")
+    });
+
+    io.handle().block_on(server.kill());
+    *server = io.handle().block_on(Server::start(sandbox));
+    let client = server.client();
+    let (reconnected2, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "connected");
+    let choice_survived_restart = io.handle().block_on(async {
+        let s: AppSettings = serde_json::from_value(
+            j.call(&client, Request::GetAppSettings {})
+                .await
+                .expect("get settings after restart"),
+        )
+        .expect("decode settings");
+        s.agents.overlay_version == 1
+            && s.agents
+                .overlays
+                .get(&rich_str)
+                .is_some_and(|o| o.outside_worktree == Some(false))
+    });
+
+    j.guard(
+        "harness switch, export, duplicate, plugin update, system move, default delete, concurrent draft and restart persistence all hold",
+        restored
+            && preserved_across_switch
+            && export_codex_ok
+            && plugin_ok
+            && dup_overlay_kept
+            && default_cleared_after_delete
+            && sys_move_minimal
+            && draft_survived
+            && editor_view(&d_draft)["effort"] == "low"
+            && both_saved
+            && reconnected2
+            && choice_survived_restart,
+        json!({
+            "preservedAcrossSwitch": preserved_across_switch,
+            "exportCodex": export_codex_ok,
+            "pluginUpdateKept": plugin_ok,
+            "duplicateOverlayKept": dup_overlay_kept,
+            "defaultCleared": default_cleared_after_delete,
+            "systemMoveMinimal": sys_move_minimal,
+            "draftSurvived": draft_survived,
+            "bothSaved": both_saved,
+            "choiceSurvivedRestart": choice_survived_restart,
+        }),
+    );
+
+    let mut rw_perms = std::fs::metadata(&ro_path)
+        .expect("readonly metadata")
+        .permissions();
+    rw_perms.set_readonly(false);
+    let _ = std::fs::set_permissions(&ro_path, rw_perms);
+    for p in [
+        &rich_path,
+        &custom_model_path,
+        &legacy_choice_path,
+        &proj_bypass_path,
+        &bad_effort_path,
+        &bad_list_path,
+        &bad_yaml_path,
+        &huge_path,
+        &ro_path,
+        &tools_path,
+        &dup_path,
+        &plugins_json,
+    ] {
+        let _ = std::fs::remove_file(p);
+    }
+    shell.click("workshop-section:skills");
+    shell.click("workshop-section:agents");
 }

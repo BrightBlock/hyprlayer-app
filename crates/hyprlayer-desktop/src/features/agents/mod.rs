@@ -25,7 +25,6 @@ use hyprlayer_core::agents::{
 use hyprlayer_core::antigravity::AntigravityProbe;
 use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::codex::CodexProbe;
-use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use hyprlayer_core::settings::{AgentLibrarySettings, AppSettings};
 use hyprlayer_models::Harness;
 use hyprlayer_proto::WireError;
@@ -159,7 +158,6 @@ pub struct AgentLibrary {
     reads: Reads,
     probe: Entity<Query<(), ClaudeProbe>>,
     codex_probe: Entity<Query<(), CodexProbe>>,
-    opencode_catalog: Entity<Query<(), OpencodeCatalog>>,
     antigravity_probe: Entity<Query<(), AntigravityProbe>>,
     saving: bool,
     menu: Option<Menu>,
@@ -197,7 +195,6 @@ impl AgentLibrary {
         let reads = Reads::new(&services, scope.project.clone(), cx);
         let probe = services.claude_probe(cx);
         let codex_probe = services.codex_probe(cx);
-        let opencode_catalog = services.opencode_catalog(cx);
         // server-compat: gated on antigravity_harness
         let antigravity_probe = services.antigravity_probe(cx);
         let subscriptions = vec![
@@ -205,7 +202,6 @@ impl AgentLibrary {
             cx.observe(&services.connection, |_, _, cx| cx.notify()),
             cx.observe(&probe, |_, _, cx| cx.notify()),
             cx.observe(&codex_probe, |_, _, cx| cx.notify()),
-            cx.observe(&opencode_catalog, |_, _, cx| cx.notify()),
             cx.observe(&antigravity_probe, |_, _, cx| cx.notify()),
             cx.subscribe(&search, |_, _, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::Change) {
@@ -227,7 +223,6 @@ impl AgentLibrary {
             reads,
             probe,
             codex_probe,
-            opencode_catalog,
             antigravity_probe,
             saving: false,
             menu: None,
@@ -319,61 +314,58 @@ impl AgentLibrary {
     pub(super) fn harness_model_choices(&self, harness: Harness, cx: &App) -> Vec<String> {
         let providers = self.services.app_settings(cx).map(|s| s.providers);
         let mut choices: Vec<String> = Vec::new();
-        let mut push = |id: String| {
+        fn push_unique(choices: &mut Vec<String>, id: &str) {
             let trimmed = id.trim();
             if !trimmed.is_empty() && !choices.iter().any(|c| c == trimmed) {
                 choices.push(trimmed.to_string());
             }
-        };
+        }
         match harness {
             Harness::Claude => {}
             Harness::Codex => {
                 if let Some(p) = providers.as_ref() {
                     if let Some(d) = &p.codex.default_model {
-                        push(d.clone());
+                        push_unique(&mut choices, d);
                     }
                     for m in &p.codex.selected_models {
-                        push(m.clone());
+                        push_unique(&mut choices, m);
                     }
                 }
-                if let Some(probe) = self.codex_probe.read(cx).last() {
+                if choices.is_empty()
+                    && let Some(probe) = self.codex_probe.read(cx).last()
+                {
                     for m in &probe.models {
-                        push(m.id.clone());
+                        push_unique(&mut choices, &m.id);
                     }
                 }
             }
             Harness::Opencode => {
                 if let Some(p) = providers.as_ref() {
                     if let Some(d) = &p.opencode.default_model {
-                        push(d.clone());
+                        push_unique(&mut choices, d);
                     }
                     for m in &p.opencode.selected_models {
-                        push(m.clone());
+                        push_unique(&mut choices, m);
                     }
                     for m in &p.ollama.selected_models {
-                        push(format!("ollama/{m}"));
-                    }
-                }
-                if let Some(cat) = self.opencode_catalog.read(cx).last() {
-                    for provider in &cat.providers {
-                        for m in &provider.models {
-                            push(m.id.clone());
-                        }
+                        push_unique(&mut choices, &format!("ollama/{m}"));
                     }
                 }
             }
             Harness::Antigravity => {
                 if let Some(p) = providers.as_ref() {
                     if let Some(d) = &p.antigravity.default_model {
-                        push(d.clone());
+                        push_unique(&mut choices, d);
                     }
                     for m in &p.antigravity.selected_models {
-                        push(m.clone());
+                        push_unique(&mut choices, m);
                     }
                 }
-                if let Some(probe) = self.antigravity_probe.read(cx).last() {
+                if choices.is_empty()
+                    && let Some(probe) = self.antigravity_probe.read(cx).last()
+                {
                     for m in &probe.models {
-                        push(m.id.clone());
+                        push_unique(&mut choices, &m.id);
                     }
                 }
             }

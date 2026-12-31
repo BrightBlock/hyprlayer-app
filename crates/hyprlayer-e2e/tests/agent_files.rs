@@ -63,20 +63,12 @@ async fn agent_files() {
     let agent = AgentFile {
         path: path.clone(),
         source: "project".into(),
-        plugin: None,
-        managed: false,
         name: "e2e-probe".into(),
         description: "probe agent".into(),
         tools: vec!["Read".into()],
-        skills: vec![],
-        model: None,
-        color: None,
-        memory: None,
-        category: None,
+        tools_explicit: true,
         prompt: "You are a probe.".into(),
-        updated_at: None,
-        shipped_path: None,
-        modified: false,
+        ..AgentFile::default()
     };
     let saved = j
         .call(
