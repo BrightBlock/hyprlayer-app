@@ -11,7 +11,9 @@ use hyprlayer_e2e::agent_stub::{
 };
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, server_binary, text};
+use hyprlayer_e2e::{
+    Journey, Request, Sandbox, Server, Value, eventually, json, server_binary, text,
+};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 
@@ -92,7 +94,9 @@ async fn helper_agent_settings() {
     );
     let _ = c.kill_session(plain_id).await;
 
-    j.step("rebuild from whole file, variables, context safety, skill restriction, and permissions");
+    j.step(
+        "rebuild from whole file, variables, context safety, skill restriction, and permissions",
+    );
     let skills_dir = sandbox.home.join(".claude").join("skills");
     write_file(
         &skills_dir.join("commit").join("SKILL.md"),
@@ -454,9 +458,7 @@ async fn helper_agent_settings() {
 
     let blocked_in_disallowed = ["guarded-rules", "guarded-net", "guarded-wt", "drafty"]
         .iter()
-        .all(|name| {
-            s1_argv.contains(&format!("Agent({name})")) && s1_agents.get(*name).is_none()
-        });
+        .all(|name| s1_argv.contains(&format!("Agent({name})")) && s1_agents.get(*name).is_none());
     j.guard(
         "drafts and helpers with rules or protections are denied by name and absent from --agents",
         blocked_in_disallowed,
@@ -608,25 +610,20 @@ async fn helper_agent_settings() {
         "Line1 \"quoted\" 'single' %PATH% ^caret &amp\nLine2 café — 日本語 {{branch}}";
     write_file(
         &user_agents_dir.join("special-term.md"),
-        &format!(
-            "---\nname: special-term\ndescription: Special chars\n---\n{special_prompt}\n"
-        ),
+        &format!("---\nname: special-term\ndescription: Special chars\n---\n{special_prompt}\n"),
     );
     let (launched_pty, _pty_rx) = launch_pty(&c, &ws1, "claude-code").await;
     let pty_log = launch_log(&sandbox, &launched_pty.terminal_id);
     let argv_json_path = pty_log.join("argv.json");
     appears(&argv_json_path).await;
-    let pty_args: Vec<String> = serde_json::from_slice(
-        &std::fs::read(&argv_json_path).expect("read terminal argv.json"),
-    )
-    .expect("parse terminal argv.json");
+    let pty_args: Vec<String> =
+        serde_json::from_slice(&std::fs::read(&argv_json_path).expect("read terminal argv.json"))
+            .expect("parse terminal argv.json");
     let pty_disallowed = arg_after(&pty_args, "--disallowedTools").unwrap_or_default();
     let pty_agents_raw = arg_after(&pty_args, "--agents").unwrap_or_default();
-    let pty_agents: Value =
-        serde_json::from_str(&pty_agents_raw).unwrap_or(Value::Null);
-    let expected_special = format!(
-        "Line1 \"quoted\" 'single' %PATH% ^caret &amp\nLine2 café — 日本語 {ws1_branch}"
-    );
+    let pty_agents: Value = serde_json::from_str(&pty_agents_raw).unwrap_or(Value::Null);
+    let expected_special =
+        format!("Line1 \"quoted\" 'single' %PATH% ^caret &amp\nLine2 café — 日本語 {ws1_branch}");
     let pty_special_prompt = pty_agents["special-term"]["prompt"]
         .as_str()
         .unwrap_or_default()
@@ -646,7 +643,9 @@ async fn helper_agent_settings() {
     let _ = c.terminal_close(launched_pty.terminal_id).await;
     let _ = std::fs::remove_file(user_agents_dir.join("special-term.md"));
 
-    j.step("edits while running apply on next launch, including resume, rewind, and server restart");
+    j.step(
+        "edits while running apply on next launch, including resume, rewind, and server restart",
+    );
     let launches_before_edit = goal_stub::launches(&sandbox, &s1).len();
     let rev_key_edit = reviewer_path.to_string_lossy().into_owned();
     update_settings(&mut j, &c, move |s| {
@@ -675,8 +674,10 @@ async fn helper_agent_settings() {
         )
         .await
         .expect("resume after restart");
-    let relaunched =
-        eventually(IO, || goal_stub::launches(&sandbox, &s1).len() > launches_after_edit).await;
+    let relaunched = eventually(IO, || {
+        goal_stub::launches(&sandbox, &s1).len() > launches_after_edit
+    })
+    .await;
     let restarted_agents = last_agents_json(&sandbox, &s1).await;
     j.guard(
         "resume after server restart picks up the updated helper settings",
@@ -738,7 +739,9 @@ async fn helper_agent_settings() {
     let huge_prompt = "X".repeat(70 * 1024);
     write_file(
         &user_agents_dir.join("huge-old.md"),
-        &format!("---\nname: huge-old\ndescription: Too large\n---\n{huge_prompt} {{{{branch}}}}\n"),
+        &format!(
+            "---\nname: huge-old\ndescription: Too large\n---\n{huge_prompt} {{{{branch}}}}\n"
+        ),
     );
     let _ = server.shutdown(&c).await;
     server = Server::start(&sandbox).await;
@@ -800,9 +803,14 @@ async fn start_chat(
         .expect("start_stage_session_stream");
     let id = session.id;
     j.alias(&id, format!("$S_{}", input.replace(' ', "_")));
-    j.call(c, Request::LaunchAndConverse { session_id: id.clone() })
-        .await
-        .expect("launch_and_converse");
+    j.call(
+        c,
+        Request::LaunchAndConverse {
+            session_id: id.clone(),
+        },
+    )
+    .await
+    .expect("launch_and_converse");
     while let Some(ev) = tokio::time::timeout(IO, rx.recv()).await.ok().flatten() {
         if matches!(ev, SessionEvent::TurnDone { .. }) {
             break;
@@ -852,7 +860,10 @@ fn flag_value(argv: &str, flag: &str) -> String {
         return String::new();
     };
     if flag == "--agents" && tokens.get(pos + 1).is_some_and(|t| t.starts_with('{')) {
-        let start = argv.find("--agents ").map(|i| i + "--agents ".len()).unwrap_or(0);
+        let start = argv
+            .find("--agents ")
+            .map(|i| i + "--agents ".len())
+            .unwrap_or(0);
         let rest = &argv[start..];
         let mut depth = 0usize;
         let mut in_str = false;
@@ -897,7 +908,10 @@ fn normalize_argv(argv: &str) -> Vec<String> {
     while i < tokens.len() {
         let tok = tokens[i];
         out.push(tok.to_string());
-        if matches!(tok, "--session-id" | "--mcp-config" | "--plugin-dir" | "--add-dir") {
+        if matches!(
+            tok,
+            "--session-id" | "--mcp-config" | "--plugin-dir" | "--add-dir"
+        ) {
             if i + 1 < tokens.len() {
                 out.push("<REDACTED>".into());
                 i += 2;
