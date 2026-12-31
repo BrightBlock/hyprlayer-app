@@ -752,7 +752,7 @@ impl LifecycleSteps {
             Block::Review(body) => checklist::render(body, cx),
             Block::Note(text) => vec![
                 track::tracked("lifecycle-text", div().relative())
-                    .typed(Type::Meta)
+                    .typed(Type::UiSm)
                     .text_color(t.ink_dim)
                     .child(text.clone())
                     .into_any_element(),
@@ -872,7 +872,7 @@ impl LifecycleSteps {
         };
         let gate = s.gate.as_ref().map(|gate| {
             track::tracked("lifecycle-gate", div().relative())
-                .typed(Type::Meta)
+                .typed(Type::UiSm)
                 .text_color(t.ink_dim)
                 .child(gate.clone())
                 .into_any_element()

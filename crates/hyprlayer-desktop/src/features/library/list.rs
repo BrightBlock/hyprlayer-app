@@ -102,7 +102,7 @@ impl Render for LibraryListView {
                 ListEntry::Empty(Some(name)) => div()
                     .px(zpx(16.0))
                     .py(zpx(24.0))
-                    .typed(Type::Meta)
+                    .typed(Type::UiSm)
                     .text_color(t.ink_dim)
                     .child(format!("no thoughts in {name} yet"))
                     .into_any_element(),

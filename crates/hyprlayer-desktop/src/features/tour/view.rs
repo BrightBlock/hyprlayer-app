@@ -374,7 +374,7 @@ impl Tour {
                 .child(
                     div()
                         .min_w_0()
-                        .typed(Type::Meta)
+                        .typed(Type::UiSm)
                         .text_color(t.ink_2)
                         .child(try_it.done),
                 )
@@ -399,7 +399,7 @@ impl Tour {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .typed(Type::Meta)
+                        .typed(Type::UiSm)
                         .text_color(t.ink_dim)
                         .child(try_it.waiting),
                 )
@@ -412,7 +412,7 @@ impl Tour {
                         .rounded(zpx(2.0))
                         .track_focus(&self.skip_step_focus)
                         .whitespace_nowrap()
-                        .typed(Type::Meta)
+                        .typed(Type::UiSm)
                         .text_color(t.ink_dim)
                         .underline()
                         .cursor_pointer()
@@ -723,7 +723,7 @@ impl Tour {
             .children(points(step, t))
             .children(
                 step.note
-                    .map(|n| div().typed(Type::Meta).text_color(t.ink_dim).child(n)),
+                    .map(|n| div().typed(Type::UiSm).text_color(t.ink_dim).child(n)),
             );
         let fix_row = fix.map(|fix| {
             div()
@@ -761,7 +761,7 @@ impl Tour {
                     .bg(t.surface)
                     .px(zpx(12.0))
                     .py(zpx(10.0))
-                    .typed(Type::Meta)
+                    .typed(Type::UiSm)
                     .text_color(t.ink_2)
                     .child(n)
             }))

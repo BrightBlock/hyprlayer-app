@@ -462,7 +462,7 @@ impl Composer {
                 .items_center()
                 .gap(zpx(6.))
                 .px(zpx(4.))
-                .typed(Type::Meta)
+                .typed(Type::UiSm)
                 .text_color(t.ink_dim)
         };
         let dot = |c| div().size(zpx(6.)).rounded_full().bg(c);
