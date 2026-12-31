@@ -133,9 +133,11 @@ pub fn radio_row(
             .typed(Type::Body)
             .map(|el| {
                 if disabled {
-                    el.opacity(0.7)
+                    el.opacity(0.55)
                 } else {
                     el.cursor_pointer()
+                        .tab_index(0)
+                        .focus_visible(move |s| s.bg(t.accent_soft))
                 }
             })
             .map(|el| {
@@ -290,8 +292,10 @@ impl FolderCombo {
                 cx.notify();
             }
             InputEvent::Focus => {
-                this.open = true;
-                cx.notify();
+                if !this.disabled {
+                    this.open = true;
+                    cx.notify();
+                }
             }
             _ => {}
         });
@@ -342,6 +346,9 @@ impl FolderCombo {
     }
 
     fn on_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.disabled {
+            return false;
+        }
         let suggestions = self.suggestions(cx);
         match key {
             "down" | "up" if !suggestions.is_empty() => {

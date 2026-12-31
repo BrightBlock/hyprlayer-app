@@ -5,6 +5,7 @@ pub(crate) mod model;
 mod parts;
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -17,9 +18,16 @@ use gpui::{
 use gpui_component::WindowExt as _;
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use hyprlayer_client::client::RpcClient;
-use hyprlayer_core::agents::{AgentContextFile, AgentFile, AgentMcpServer, AgentOverlay};
+use hyprlayer_core::agents::{
+    AgentContextFile, AgentFile, AgentMcpServer, AgentOverlay, AgentStatus, overlay_key,
+    remove_overlay_keys,
+};
+use hyprlayer_core::antigravity::AntigravityProbe;
 use hyprlayer_core::claude::ClaudeProbe;
+use hyprlayer_core::codex::CodexProbe;
+use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use hyprlayer_core::settings::{AgentLibrarySettings, AppSettings};
+use hyprlayer_models::Harness;
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::dialog::{Size, sized};
@@ -32,9 +40,9 @@ use serde_json::{Value, json};
 
 use self::model::{
     AgentRow, Draft, EditorTab, Folders, ModelOption, NEW_AGENT_PATH, Working, agent_meta,
-    agent_rows, claude_models, dirty, duplicate_agent, folder_list, is_complete, is_draft,
-    is_managed, new_agent, overlay_for, saved_library, short_description, stages_for_phase,
-    system_folder_of,
+    agent_rows, claude_models, dirty, duplicate_agent, effective_harness, folder_list, is_complete,
+    is_default_agent, is_draft, is_managed, new_agent, overlay_for_agent, removed_library,
+    saved_library, short_description, stages_for_phase, system_folder_of, working_from_stored,
 };
 pub use self::model::{AgentTab, is_system, visible_agents};
 use self::parts::{ComboEvent, FolderCombo, context_menu, folder_color};
@@ -150,6 +158,9 @@ pub struct AgentLibrary {
     search: Entity<InputState>,
     reads: Reads,
     probe: Entity<Query<(), ClaudeProbe>>,
+    codex_probe: Entity<Query<(), CodexProbe>>,
+    opencode_catalog: Entity<Query<(), OpencodeCatalog>>,
+    antigravity_probe: Entity<Query<(), AntigravityProbe>>,
     saving: bool,
     menu: Option<Menu>,
     fields: HashMap<Field, (FieldState, Subscription)>,
@@ -185,9 +196,17 @@ impl AgentLibrary {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter…"));
         let reads = Reads::new(&services, scope.project.clone(), cx);
         let probe = services.claude_probe(cx);
+        let codex_probe = services.codex_probe(cx);
+        let opencode_catalog = services.opencode_catalog(cx);
+        // server-compat: gated on antigravity_harness
+        let antigravity_probe = services.antigravity_probe(cx);
         let subscriptions = vec![
             cx.observe(&services.settings, |_, _, cx| cx.notify()),
+            cx.observe(&services.connection, |_, _, cx| cx.notify()),
             cx.observe(&probe, |_, _, cx| cx.notify()),
+            cx.observe(&codex_probe, |_, _, cx| cx.notify()),
+            cx.observe(&opencode_catalog, |_, _, cx| cx.notify()),
+            cx.observe(&antigravity_probe, |_, _, cx| cx.notify()),
             cx.subscribe(&search, |_, _, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::Change) {
                     cx.notify();
@@ -207,6 +226,9 @@ impl AgentLibrary {
             search,
             reads,
             probe,
+            codex_probe,
+            opencode_catalog,
+            antigravity_probe,
             saving: false,
             menu: None,
             fields: HashMap::new(),
@@ -290,6 +312,75 @@ impl AgentLibrary {
         claude_models(self.probe.read(cx).last().map(|p| p.models.as_slice()))
     }
 
+    pub(super) fn antigravity_supported(&self, cx: &App) -> bool {
+        self.services.connection.read(cx).antigravity_supported()
+    }
+
+    pub(super) fn harness_model_choices(&self, harness: Harness, cx: &App) -> Vec<String> {
+        let providers = self.services.app_settings(cx).map(|s| s.providers);
+        let mut choices: Vec<String> = Vec::new();
+        let mut push = |id: String| {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() && !choices.iter().any(|c| c == trimmed) {
+                choices.push(trimmed.to_string());
+            }
+        };
+        match harness {
+            Harness::Claude => {}
+            Harness::Codex => {
+                if let Some(p) = providers.as_ref() {
+                    if let Some(d) = &p.codex.default_model {
+                        push(d.clone());
+                    }
+                    for m in &p.codex.selected_models {
+                        push(m.clone());
+                    }
+                }
+                if let Some(probe) = self.codex_probe.read(cx).last() {
+                    for m in &probe.models {
+                        push(m.id.clone());
+                    }
+                }
+            }
+            Harness::Opencode => {
+                if let Some(p) = providers.as_ref() {
+                    if let Some(d) = &p.opencode.default_model {
+                        push(d.clone());
+                    }
+                    for m in &p.opencode.selected_models {
+                        push(m.clone());
+                    }
+                    for m in &p.ollama.selected_models {
+                        push(format!("ollama/{m}"));
+                    }
+                }
+                if let Some(cat) = self.opencode_catalog.read(cx).last() {
+                    for provider in &cat.providers {
+                        for m in &provider.models {
+                            push(m.id.clone());
+                        }
+                    }
+                }
+            }
+            Harness::Antigravity => {
+                if let Some(p) = providers.as_ref() {
+                    if let Some(d) = &p.antigravity.default_model {
+                        push(d.clone());
+                    }
+                    for m in &p.antigravity.selected_models {
+                        push(m.clone());
+                    }
+                }
+                if let Some(probe) = self.antigravity_probe.read(cx).last() {
+                    for m in &probe.models {
+                        push(m.id.clone());
+                    }
+                }
+            }
+        }
+        choices
+    }
+
     fn project_name(&self) -> Option<String> {
         self.scope
             .project
@@ -311,21 +402,19 @@ impl AgentLibrary {
             .or_else(|| {
                 let selected = self.selected.as_deref()?;
                 let stored = self.agents(cx).iter().find(|a| a.path == selected)?;
-                let working = Working {
-                    agent: stored.clone(),
-                    overlay: overlay_for(library, &stored.path),
-                };
+                let overlay = overlay_for_agent(library, stored, self.scope.project.as_deref());
+                let working = working_from_stored(stored, overlay);
                 Some((working.clone(), working))
             })
     }
 
     fn is_default(&self, agent: &AgentFile, library: &AgentLibrarySettings) -> bool {
         self.default_intent
-            .unwrap_or_else(|| library.default_agent.as_deref() == Some(agent.path.as_str()))
+            .unwrap_or_else(|| is_default_agent(library, agent, self.scope.project.as_deref()))
     }
 
     fn is_dirty(&self, now: &Working, base: &Working, library: &AgentLibrarySettings) -> bool {
-        let stored_default = library.default_agent.as_deref() == Some(now.agent.path.as_str());
+        let stored_default = is_default_agent(library, &base.agent, self.scope.project.as_deref());
         dirty(
             now,
             base,
@@ -436,7 +525,6 @@ impl AgentLibrary {
         cx.notify();
     }
 
-    /// `save`: a new or shipped agent gets a path first; a moved one leaves its old file.
     fn save(&mut self, cx: &mut Context<Self>) {
         let library = self.library(cx);
         let Some((now, base)) = self.working(&library, cx) else {
@@ -444,39 +532,119 @@ impl AgentLibrary {
         };
         if self.saving
             || is_managed(&now.agent)
+            || now.agent.parse_error.is_some()
             || !is_complete(&now.agent)
             || !self.is_dirty(&now, &base, &library)
         {
             return;
         }
         let is_default = self.is_default(&now.agent, &library);
+        let stored_default = is_default_agent(&library, &base.agent, self.scope.project.as_deref());
+        let stored_file = self
+            .agents(cx)
+            .iter()
+            .find(|a| a.path == base.agent.path)
+            .cloned();
+        let stored_overlay =
+            overlay_for_agent(&library, &base.agent, self.scope.project.as_deref());
         let project = self.scope.project.clone();
+        let is_new = base.agent.path.is_empty();
+        let first_plugin_edit = is_system(&base.agent) && !base.agent.modified;
+        let scope_changed =
+            !is_new && !is_system(&base.agent) && base.agent.source != now.agent.source;
+        let needs_new_path = is_new || first_plugin_edit || scope_changed;
+        let file_changed = needs_new_path
+            || now.agent != base.agent
+            || stored_file.as_ref().is_some_and(|raw| {
+                raw.effort != now.agent.effort || raw.permission_mode != now.agent.permission_mode
+            });
+        let mut cleaned_overlay = now.overlay.clone();
+        cleaned_overlay.effort = None;
+        cleaned_overlay.permission_mode = None;
+        let library_changed = needs_new_path
+            || cleaned_overlay != stored_overlay
+            || is_default != stored_default
+            || stored_overlay.effort.is_some()
+            || stored_overlay.permission_mode.is_some();
+
         self.saving = true;
         cx.notify();
         let next = now.clone();
-        self.services.call(
+        let original_base = base.clone();
+        crate::settings_store::write(
+            &self.services.settings.clone(),
             move |c| async move {
                 let agent = next.agent;
-                let path = if agent.path.is_empty() || (is_system(&agent) && !agent.modified) {
-                    let source = if agent.source == "project" {
-                        "project"
+                let saved = if file_changed {
+                    let path = if needs_new_path {
+                        let source = if agent.source == "project" {
+                            "project"
+                        } else {
+                            "user"
+                        };
+                        c.new_agent_file_path(agent.name.clone(), source.into(), project.clone())
+                            .await?
+                            .ok_or_else(no_agents_dir)?
                     } else {
-                        "user"
+                        agent.path.clone()
                     };
-                    c.new_agent_file_path(agent.name.clone(), source.into(), project)
-                        .await?
-                        .ok_or_else(no_agents_dir)?
-                } else {
-                    agent.path.clone()
-                };
-                let saved = c
-                    .save_agent_file(AgentFile {
+                    let mut to_save = AgentFile {
                         path: path.clone(),
                         ..agent.clone()
-                    })
-                    .await?;
-                if !agent.path.is_empty() && agent.path != path && !is_system(&agent) {
-                    c.delete_agent_file(agent.path.clone()).await?;
+                    };
+                    if needs_new_path {
+                        to_save.fingerprint = None;
+                        to_save.updated_at = None;
+                    }
+                    c.save_agent_file(to_save).await?
+                } else {
+                    agent.clone()
+                };
+                if library_changed {
+                    let mut settings = match c.get_app_settings().await {
+                        Ok(s) => s,
+                        Err(err) => {
+                            if file_changed {
+                                rollback_agent_file(
+                                    &c,
+                                    needs_new_path,
+                                    &saved,
+                                    &original_base.agent,
+                                    stored_file.as_ref(),
+                                )
+                                .await;
+                            }
+                            return Err(err);
+                        }
+                    };
+                    saved_library(
+                        &mut settings.agents,
+                        &original_base.agent,
+                        &saved,
+                        project.as_deref(),
+                        cleaned_overlay,
+                        is_default,
+                    );
+                    if let Err(err) = c.set_app_settings(settings).await {
+                        if file_changed {
+                            rollback_agent_file(
+                                &c,
+                                needs_new_path,
+                                &saved,
+                                &original_base.agent,
+                                stored_file.as_ref(),
+                            )
+                            .await;
+                        }
+                        return Err(err);
+                    }
+                }
+                if scope_changed
+                    && !original_base.agent.path.is_empty()
+                    && original_base.agent.path != saved.path
+                {
+                    c.delete_agent_file(original_base.agent.path.clone())
+                        .await?;
                 }
                 Ok(saved)
             },
@@ -484,12 +652,8 @@ impl AgentLibrary {
                 this.saving = false;
                 match result {
                     Ok(saved) => {
-                        let (from, to) = (now.agent.path.clone(), saved.path.clone());
-                        let overlay = now.overlay.clone();
-                        this.write_library(cx, move |library| {
-                            saved_library(library, &from, &to, overlay.clone(), is_default)
-                        });
                         this.draft = None;
+                        this.default_intent = None;
                         this.refetch(cx);
                         this.flash(format!("“{}” saved", saved.name), cx);
                         this.select(None, cx);
@@ -502,9 +666,9 @@ impl AgentLibrary {
         );
     }
 
-    /// `remove`: deletes each file; a modified system agent goes back to its shipped one.
     fn remove(&mut self, batch: Vec<AgentFile>, cx: &mut Context<Self>) {
         let paths: Vec<String> = batch.iter().map(|a| a.path.clone()).collect();
+        let project = self.scope.project.clone();
         let call_paths = paths.clone();
         self.services.call(
             move |c| async move {
@@ -515,9 +679,10 @@ impl AgentLibrary {
             },
             move |this, result, cx| match result {
                 Ok(()) => {
-                    let gone = paths.clone();
+                    let removed = batch.clone();
+                    let project = project.clone();
                     this.write_library(cx, move |library| {
-                        library.overlays.retain(|path, _| !gone.contains(path))
+                        removed_library(library, &removed, project.as_deref())
                     });
                     this.refetch(cx);
                     if this.selected.as_ref().is_some_and(|s| paths.contains(s)) {
@@ -534,14 +699,36 @@ impl AgentLibrary {
 
     fn duplicate(&mut self, agent: AgentFile, cx: &mut Context<Self>) {
         let project = self.scope.project.clone();
-        self.services.call(
+        let orig_overlay = overlay_for_agent(&self.library(cx), &agent, project.as_deref());
+        let mut copy_overlay = orig_overlay.clone();
+        copy_overlay.effort = None;
+        copy_overlay.permission_mode = None;
+        crate::settings_store::write(
+            &self.services.settings.clone(),
             move |c| async move {
-                let copy = duplicate_agent(&agent);
+                let copy = duplicate_agent(&agent, &orig_overlay);
                 let path = c
-                    .new_agent_file_path(copy.name.clone(), copy.source.clone(), project)
+                    .new_agent_file_path(copy.name.clone(), copy.source.clone(), project.clone())
                     .await?
                     .ok_or_else(no_agents_dir)?;
-                c.save_agent_file(AgentFile { path, ..copy }).await?;
+                let saved = c.save_agent_file(AgentFile { path, ..copy }).await?;
+                if !copy_overlay.is_empty() {
+                    let mut settings = match c.get_app_settings().await {
+                        Ok(s) => s,
+                        Err(err) => {
+                            let _ = c.delete_agent_file(saved.path.clone()).await;
+                            return Err(err);
+                        }
+                    };
+                    let key = overlay_key(&saved, project.as_deref().map(Path::new));
+                    if !key.is_empty() {
+                        settings.agents.overlays.insert(key, copy_overlay);
+                    }
+                    if let Err(err) = c.set_app_settings(settings).await {
+                        let _ = c.delete_agent_file(saved.path.clone()).await;
+                        return Err(err);
+                    }
+                }
                 Ok(1usize)
             },
             |this, result, cx| match result {
@@ -555,35 +742,54 @@ impl AgentLibrary {
         );
     }
 
-    /// `moveToFolder`: a system agent's folder is an overlay; yours travels in its file.
     fn move_to_folder(&mut self, agent: AgentFile, folder: String, cx: &mut Context<Self>) {
-        let label = match folder.trim() {
-            "" => "no folder".to_string(),
-            f => f.to_string(),
+        let trimmed = folder.trim().to_string();
+        let label = if trimmed.is_empty() {
+            "no folder".to_string()
+        } else {
+            trimmed.clone()
         };
+        let project = self.scope.project.clone();
         if is_system(&agent) {
-            let path = agent.path.clone();
+            let moved = agent.clone();
+            let folder_value = (!trimmed.is_empty()).then_some(trimmed);
             self.write_library(cx, move |library| {
-                let overlay = AgentOverlay {
-                    folder: folder.clone(),
-                    ..overlay_for(library, &path)
-                };
-                library.overlays.insert(path.clone(), overlay);
+                let root = project.as_deref().map(Path::new);
+                let mut overlay = overlay_for_agent(library, &moved, project.as_deref());
+                overlay.folder = folder_value.clone();
+                remove_overlay_keys(&mut library.overlays, &moved, root);
+                if !overlay.is_empty() {
+                    let key = overlay_key(&moved, root);
+                    if !key.is_empty() {
+                        library.overlays.insert(key, overlay);
+                    }
+                }
             });
             self.refetch(cx);
             self.flash(format!("Moved to {label}"), cx);
             return;
         }
-        let category = Some(folder.trim().to_string()).filter(|f| !f.is_empty());
-        let path = agent.path.clone();
+        let category = (!trimmed.is_empty()).then_some(trimmed);
+        let moved = agent.clone();
         self.services.call(
             move |c| async move { c.save_agent_file(AgentFile { category, ..agent }).await },
             move |this, result, cx| {
                 match result {
                     Ok(_) => {
+                        let moved = moved.clone();
+                        let project = project.clone();
                         this.write_library(cx, move |library| {
-                            if let Some(legacy) = library.overlays.get_mut(&path) {
-                                legacy.folder.clear();
+                            let root = project.as_deref().map(Path::new);
+                            let mut overlay =
+                                overlay_for_agent(library, &moved, project.as_deref());
+                            if overlay.folder.take().is_some() {
+                                remove_overlay_keys(&mut library.overlays, &moved, root);
+                                if !overlay.is_empty() {
+                                    let key = overlay_key(&moved, root);
+                                    if !key.is_empty() {
+                                        library.overlays.insert(key, overlay);
+                                    }
+                                }
                             }
                         });
                         this.flash(format!("Moved to {label}"), cx);
@@ -597,7 +803,7 @@ impl AgentLibrary {
     }
 
     fn export(&mut self, agent: AgentFile, cx: &mut Context<Self>) {
-        let overlay = overlay_for(&self.library(cx), &agent.path);
+        let overlay = overlay_for_agent(&self.library(cx), &agent, self.scope.project.as_deref());
         self.services.call(
             move |c| async move { c.export_agent_file(agent, overlay).await },
             |this, result, cx| match result {
@@ -617,9 +823,10 @@ impl AgentLibrary {
         }
     }
 
-    fn set_default(&mut self, path: String, cx: &mut Context<Self>) {
+    fn set_default(&mut self, agent: &AgentFile, cx: &mut Context<Self>) {
+        let key = overlay_key(agent, self.scope.project.as_deref().map(Path::new));
         self.write_library(cx, move |library| {
-            library.default_agent = Some(path.clone())
+            library.default_agent = (!key.is_empty()).then(|| key.clone());
         });
         self.flash("Default agent updated".into(), cx);
     }
@@ -669,7 +876,7 @@ impl AgentLibrary {
             },
             AgentTab::System => Folders::System,
         };
-        let folders = folder_list(&in_scope, &library, resolver);
+        let folders = folder_list(&in_scope, &library, self.scope.project.as_deref(), resolver);
         Listing {
             library,
             in_scope,
@@ -718,7 +925,11 @@ impl AgentLibrary {
         let filed: Vec<String> = listing
             .in_scope
             .iter()
-            .map(|a| listing.resolver.of(a, &listing.library))
+            .map(|a| {
+                listing
+                    .resolver
+                    .of(a, &listing.library, self.scope.project.as_deref())
+            })
             .filter(|f| !f.is_empty())
             .collect();
         let total = listing.in_scope.len();
@@ -798,8 +1009,11 @@ impl AgentLibrary {
     }
 
     fn dot_color(&self, agent: &AgentFile, listing: &Listing, cx: &App) -> gpui::Hsla {
-        let overlay = overlay_for(&listing.library, &agent.path);
-        if is_draft(agent, &overlay) {
+        let project = self.scope.project.as_deref();
+        let overlay = overlay_for_agent(&listing.library, agent, project);
+        if agent.parse_error.is_some() {
+            tokens(cx).bad
+        } else if is_draft(agent, &overlay) {
             tokens(cx).warn
         } else {
             let resolver = if is_system(agent) {
@@ -807,7 +1021,7 @@ impl AgentLibrary {
             } else {
                 listing.resolver
             };
-            folder_color(&resolver.of(agent, &listing.library), cx)
+            folder_color(&resolver.of(agent, &listing.library, project), cx)
         }
     }
 
@@ -821,19 +1035,18 @@ impl AgentLibrary {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let library = &listing.library;
+        let project = self.scope.project.as_deref();
+        let overlay = overlay_for_agent(library, agent, project);
         let system = is_system(agent);
-        let meta = agent_meta(agent, catalog);
+        let meta = agent_meta(agent, &overlay, catalog);
         let badges: Vec<_> = [
             (
-                library.default_agent.as_deref() == Some(agent.path.as_str()),
+                is_default_agent(library, agent, project),
                 "Default",
                 Tone::Accent,
             ),
-            (
-                is_draft(agent, &overlay_for(library, &agent.path)),
-                "Draft",
-                Tone::Warn,
-            ),
+            (agent.parse_error.is_some(), "Error", Tone::Bad),
+            (is_draft(agent, &overlay), "Draft", Tone::Warn),
             (system && self.tab != AgentTab::System, "System", Tone::Dim),
             (is_managed(agent), "Read-only", Tone::Dim),
         ]
@@ -973,12 +1186,13 @@ impl AgentLibrary {
         let search = self.search.read(cx).value().trim().to_string();
         let project_scope = self.scope.project.is_some();
         let folder = self.folder.clone();
+        let project = self.scope.project.as_deref();
         let flat: Vec<&AgentFile> = match &folder {
             Some(f) => listing
                 .visible
                 .iter()
                 .copied()
-                .filter(|a| listing.resolver.of(a, &listing.library) == *f)
+                .filter(|a| listing.resolver.of(a, &listing.library, project) == *f)
                 .collect(),
             None => Vec::new(),
         };
@@ -992,14 +1206,14 @@ impl AgentLibrary {
             &listing.visible,
             &listing.folders,
             &closed,
-            |a| listing.resolver.of(a, &listing.library),
+            |a| listing.resolver.of(a, &listing.library, project),
             &keep_empty,
         );
         let system_in_folder: Vec<&AgentFile> = match (&folder, self.tab) {
             (Some(f), AgentTab::Yours) => {
                 visible_agents(&all, AgentTab::System, project_scope, &search)
                     .into_iter()
-                    .filter(|a| system_folder_of(a, &listing.library) == *f)
+                    .filter(|a| system_folder_of(a, &listing.library, project) == *f)
                     .collect()
             }
             _ => Vec::new(),
@@ -1199,7 +1413,7 @@ impl AgentLibrary {
                 true,
                 |this, a, _, cx| {
                     this.close_menu(cx);
-                    this.set_default(a.path, cx)
+                    this.set_default(&a, cx)
                 },
             ),
             (
@@ -1272,7 +1486,7 @@ impl AgentLibrary {
             let occupied = self
                 .agents(cx)
                 .iter()
-                .any(|a| groups.of(a, &library) == folder);
+                .any(|a| groups.of(a, &library, self.scope.project.as_deref()) == folder);
             let f = folder.to_string();
             menu_item(
                 "folder-menu:delete",
@@ -1312,7 +1526,7 @@ impl AgentLibrary {
                 this.reset(a.clone(), cx)
             }))
         } else {
-            let draft = now.overlay.status == "draft";
+            let draft = now.overlay.status == Some(AgentStatus::Draft);
             menu_item(
                 "agent-editor-menu:status",
                 if draft { "Publish" } else { "Unpublish" },
@@ -1324,7 +1538,11 @@ impl AgentLibrary {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.close_menu(cx);
                 this.patch(cx, |w| {
-                    w.overlay.status = if draft { "published" } else { "draft" }.into()
+                    w.overlay.status = if draft {
+                        None
+                    } else {
+                        Some(AgentStatus::Draft)
+                    };
                 })
             }))
         };
@@ -1448,19 +1666,34 @@ impl AgentLibrary {
     pub fn dump(&self, cx: &App) -> Value {
         let library = self.library(cx);
         let editor = self.working(&library, cx).map(|(now, base)| {
+            let harness = effective_harness(&now.overlay);
+            let effective_model = match harness {
+                Harness::Claude => now.agent.model.clone(),
+                other => now.overlay.harness_model(other).map(str::to_string),
+            };
             json!({
                 "path": now.agent.path,
                 "name": now.agent.name,
                 "description": now.agent.description,
                 "model": now.agent.model,
+                "effectiveModel": effective_model,
+                "effort": now.agent.effort,
+                "permissionMode": now.agent.permission_mode,
+                "harness": now.overlay.harness,
                 "memory": now.agent.memory,
+                "tools": now.agent.tools,
+                "toolsExplicit": now.agent.tools_explicit,
+                "network": now.overlay.network,
+                "outsideWorktree": now.overlay.outside_worktree,
+                "parseError": now.agent.parse_error,
                 "tab": self.editor_tab.key(),
                 "dirty": self.is_dirty(&now, &base, &library),
                 "saving": self.saving,
-                "readOnly": is_managed(&now.agent),
+                "readOnly": is_managed(&now.agent) || now.agent.parse_error.is_some(),
                 "system": is_system(&now.agent),
                 "default": self.is_default(&now.agent, &library),
-                "status": now.overlay.status,
+                "status": now.overlay.status.unwrap_or(AgentStatus::Published).as_str(),
+                "antigravitySupported": self.antigravity_supported(cx),
             })
         });
         json!({
@@ -1542,14 +1775,36 @@ fn move_target(
 fn follow_combo(combo: &Entity<FolderCombo>, cx: &mut Context<AgentLibrary>) -> Subscription {
     cx.subscribe(combo, |this, _, e: &ComboEvent, cx| {
         let ComboEvent::Change(folder) = e;
-        let folder = folder.clone();
+        let trimmed = folder.trim().to_string();
+        let next = (!trimmed.is_empty()).then_some(trimmed);
         this.patch(cx, move |w| {
             if is_system(&w.agent) {
-                w.overlay.folder = folder;
+                w.overlay.folder = next;
             } else {
-                w.agent.category = Some(folder.trim().to_string()).filter(|f| !f.is_empty());
-                w.overlay.folder.clear();
+                w.agent.category = next;
+                w.overlay.folder = None;
             }
         });
     })
+}
+
+async fn rollback_agent_file(
+    client: &RpcClient,
+    created_new: bool,
+    saved: &AgentFile,
+    base: &AgentFile,
+    raw_stored: Option<&AgentFile>,
+) {
+    if created_new {
+        let _ = client.delete_agent_file(saved.path.clone()).await;
+    } else {
+        let restore = raw_stored.unwrap_or(base).clone();
+        let _ = client
+            .save_agent_file(AgentFile {
+                fingerprint: None,
+                updated_at: None,
+                ..restore
+            })
+            .await;
+    }
 }

@@ -1,12 +1,18 @@
 //! `agents.ts` and `models.ts`' catalog: the agent library's rules, with no view state.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::LazyLock;
 
-use hyprlayer_core::agents::{AgentFile, AgentOverlay, AgentRule};
+use hyprlayer_core::agents::{
+    AgentFile, AgentOverlay, AgentRule, AgentRuleAction, AgentStatus, canonical_claude_model,
+    effective_effort, effective_permission_mode, overlay_key, overlay_lookup_keys,
+    remove_overlay_keys, resolve_overlay,
+};
 use hyprlayer_core::claude::ClaudeModel;
 use hyprlayer_core::settings::AgentLibrarySettings;
 use hyprlayer_core::skills::AgentSkill;
+use hyprlayer_models::{Harness, PermissionMode};
 use regex::Regex;
 
 /// The selection that opens a blank agent rather than a file.
@@ -118,22 +124,8 @@ pub fn visible_agents<'a>(
 
 pub fn new_agent(source: &str) -> AgentFile {
     AgentFile {
-        path: String::new(),
         source: source.into(),
-        plugin: None,
-        managed: false,
-        name: String::new(),
-        description: String::new(),
-        tools: Vec::new(),
-        skills: Vec::new(),
-        model: None,
-        color: None,
-        memory: None,
-        category: None,
-        prompt: String::new(),
-        updated_at: None,
-        shipped_path: None,
-        modified: false,
+        ..AgentFile::default()
     }
 }
 
@@ -142,7 +134,7 @@ pub fn is_complete(agent: &AgentFile) -> bool {
     !agent.name.trim().is_empty() && !agent.description.trim().is_empty()
 }
 
-pub fn duplicate_agent(agent: &AgentFile) -> AgentFile {
+pub fn duplicate_agent(agent: &AgentFile, overlay: &AgentOverlay) -> AgentFile {
     AgentFile {
         path: String::new(),
         plugin: None,
@@ -153,17 +145,50 @@ pub fn duplicate_agent(agent: &AgentFile) -> AgentFile {
             agent.source.clone()
         },
         name: format!("{} copy", agent.name),
+        effort: effective_effort(agent, overlay),
+        permission_mode: effective_permission_mode(agent, overlay),
+        updated_at: None,
+        fingerprint: None,
+        parse_error: None,
+        shipped_path: None,
+        modified: false,
         ..agent.clone()
     }
 }
 
-pub fn overlay_for(library: &AgentLibrarySettings, path: &str) -> AgentOverlay {
-    library.overlays.get(path).cloned().unwrap_or_default()
+pub fn overlay_for_agent(
+    library: &AgentLibrarySettings,
+    agent: &AgentFile,
+    project: Option<&str>,
+) -> AgentOverlay {
+    resolve_overlay(&library.overlays, agent, project.map(Path::new))
 }
 
-/// `statusOf`'s tone: only a draft agent of yours warns.
+pub fn is_default_agent(
+    library: &AgentLibrarySettings,
+    agent: &AgentFile,
+    project: Option<&str>,
+) -> bool {
+    let Some(default) = library.default_agent.as_deref() else {
+        return false;
+    };
+    overlay_lookup_keys(agent, project.map(Path::new))
+        .iter()
+        .any(|key| key == default)
+}
+
+pub fn working_from_stored(agent: &AgentFile, overlay: AgentOverlay) -> Working {
+    let mut resolved = agent.clone();
+    resolved.effort = effective_effort(agent, &overlay);
+    resolved.permission_mode = effective_permission_mode(agent, &overlay);
+    Working {
+        agent: resolved,
+        overlay,
+    }
+}
+
 pub fn is_draft(agent: &AgentFile, overlay: &AgentOverlay) -> bool {
-    !is_system(agent) && overlay.status == "draft"
+    !is_system(agent) && overlay.status == Some(AgentStatus::Draft)
 }
 
 use crate::format::plural;
@@ -205,8 +230,8 @@ pub struct MemoryScope {
 pub const MEMORY_SCOPES: [MemoryScope; 3] = [
     MemoryScope {
         key: "local",
-        label: "Session",
-        hint: "Remembers within one session, forgotten after",
+        label: "Local",
+        hint: "Kept in .claude/agent-memory-local/<name>/ (not committed)",
     },
     MemoryScope {
         key: "project",
@@ -224,30 +249,26 @@ pub fn has_unknown_memory_scope(memory: Option<&str>) -> bool {
     memory.is_some_and(|m| !m.is_empty() && !MEMORY_SCOPES.iter().any(|s| s.key == m))
 }
 
-pub const AGENT_TOOLS: [(&str, &str); 13] = [
+pub const AGENT_TOOLS: [(&str, &str); 9] = [
     ("Read", "Read files in the worktree"),
     ("Write", "Create new files"),
     ("Edit", "Modify existing files"),
     ("Bash", "Run shell commands"),
-    ("Glob", "Find files by pattern"),
-    ("Grep", "Search file contents"),
     ("WebFetch", "Fetch a URL"),
     ("WebSearch", "Search the web"),
     ("Task", "Delegate to a sub-agent"),
-    ("TodoWrite", "Keep a visible task list"),
     ("NotebookEdit", "Edit Jupyter notebooks"),
-    ("SlashCommand", "Run a saved prompt"),
     ("Skill", "Invoke a skill"),
 ];
 
-const READ_ONLY_TOOLS: [&str; 3] = ["Read", "Glob", "Grep"];
+const READ_ONLY_TOOLS: [&str; 1] = ["Read"];
 
 fn known_tool(key: &str) -> bool {
     AGENT_TOOLS.iter().any(|(k, _)| *k == key)
 }
 
 pub fn inherits_all_tools(agent: &AgentFile) -> bool {
-    agent.tools.is_empty()
+    !agent.tools_explicit && agent.tools.is_empty()
 }
 
 pub fn tool_enabled(agent: &AgentFile, key: &str) -> bool {
@@ -271,21 +292,32 @@ fn toggled(list: Vec<String>, item: &str, on: bool) -> Vec<String> {
     }
 }
 
-pub fn set_tool(agent: &AgentFile, key: &str, on: bool) -> Vec<String> {
-    toggled(pinned_tools(agent), key, on)
+pub fn set_tool(agent: &AgentFile, key: &str, on: bool) -> (Vec<String>, bool) {
+    (toggled(pinned_tools(agent), key, on), true)
 }
 
-pub fn read_only_tools(agent: &AgentFile) -> Vec<String> {
-    READ_ONLY_TOOLS
+pub fn enable_all_tools() -> (Vec<String>, bool) {
+    (Vec::new(), false)
+}
+
+pub fn read_only_tools(agent: &AgentFile) -> (Vec<String>, bool) {
+    let list = READ_ONLY_TOOLS
         .iter()
         .map(|t| t.to_string())
         .chain(agent.tools.iter().filter(|t| !known_tool(t)).cloned())
-        .collect()
+        .collect();
+    (list, true)
 }
 
 pub fn tool_summary(agent: &AgentFile) -> String {
     if inherits_all_tools(agent) {
         return "Inherits every tool from the session that spawns it. Turn one off to pin an explicit list".into();
+    }
+    if agent.tools.is_empty() {
+        return format!(
+            "0 of {} enabled · no tools available to the model",
+            AGENT_TOOLS.len()
+        );
     }
     let known = agent.tools.iter().filter(|t| known_tool(t)).count();
     format!(
@@ -321,29 +353,29 @@ pub fn mcp_tools(agent: &AgentFile, server: &str) -> Vec<String> {
         .collect()
 }
 
-pub fn set_mcp(agent: &AgentFile, server: &str, on: bool) -> Vec<String> {
+pub fn set_mcp(agent: &AgentFile, server: &str, on: bool) -> (Vec<String>, bool) {
     let prefix = mcp_prefix(server);
     let wildcard = on.then(|| format!("{prefix}*"));
-    pinned_tools(agent)
+    let list = pinned_tools(agent)
         .into_iter()
         .filter(|t| !t.starts_with(&prefix))
         .chain(wildcard)
-        .collect()
+        .collect();
+    (list, true)
 }
 
 pub fn skill_enabled(agent: &AgentFile, name: &str) -> bool {
     agent.skills.iter().any(|s| s == name)
 }
 
-/// `setSkill`: enabling a skill on a pinned tool list also pins the Skill tool.
-pub fn set_skill(agent: &AgentFile, name: &str, on: bool) -> (Vec<String>, Vec<String>) {
+pub fn set_skill(agent: &AgentFile, name: &str, on: bool) -> (Vec<String>, Vec<String>, bool) {
     let skills = toggled(agent.skills.clone(), name, on);
-    let tools = if on && !inherits_all_tools(agent) {
+    let (tools, tools_explicit) = if on && !inherits_all_tools(agent) {
         set_tool(agent, "Skill", true)
     } else {
-        agent.tools.clone()
+        (agent.tools.clone(), agent.tools_explicit)
     };
-    (skills, tools)
+    (skills, tools, tools_explicit)
 }
 
 pub fn extra_skills(skills: &[String], known: &[AgentSkill]) -> Vec<String> {
@@ -372,10 +404,12 @@ pub fn skill_summary(agent: &AgentFile, known: &[AgentSkill]) -> String {
     )
 }
 
-pub fn skills_restricted(rules: &[AgentRule]) -> bool {
-    rules
-        .iter()
-        .any(|r| r.action == "deny" && r.pattern == "Skill")
+pub fn skills_restricted(overlay: &AgentOverlay) -> bool {
+    overlay.restrict_skills == Some(true)
+        || overlay
+            .rules
+            .iter()
+            .any(|r| r.action == AgentRuleAction::Deny && r.pattern == "Skill")
 }
 
 static SKILL_RULE: LazyLock<Regex> =
@@ -390,31 +424,16 @@ fn next_rule_number(rules: &[AgentRule]) -> u64 {
         + 1
 }
 
-/// `syncSkillRules`: one allow per preloaded skill, then a deny on the rest when restricted.
-pub fn sync_skill_rules(rules: &[AgentRule], skills: &[String], restrict: bool) -> Vec<AgentRule> {
-    let kept: Vec<AgentRule> = rules
-        .iter()
-        .filter(|r| !SKILL_RULE.is_match(&r.pattern))
-        .cloned()
-        .collect();
-    let first = next_rule_number(&kept);
-    let wanted = skills
-        .iter()
-        .map(|name| ("allow", format!("Skill({name})")))
-        .chain(restrict.then(|| ("deny", "Skill".to_string())));
-    let synced = wanted.zip(first..).map(|((action, pattern), n)| AgentRule {
-        id: format!("r{n}"),
-        action: action.into(),
-        pattern,
-    });
-    kept.into_iter().chain(synced).collect()
+pub fn set_skills_restricted(overlay: &mut AgentOverlay, restrict: bool) {
+    overlay.rules.retain(|r| !SKILL_RULE.is_match(&r.pattern));
+    overlay.restrict_skills = restrict.then_some(true);
 }
 
 pub fn new_rule(existing: &[AgentRule]) -> AgentRule {
     let next = next_rule_number(existing);
     AgentRule {
         id: format!("r{next}"),
-        action: "ask".into(),
+        action: AgentRuleAction::Ask,
         pattern: "Bash(:*)".into(),
     }
 }
@@ -490,7 +509,7 @@ pub fn stages_for_phase(folder: &str) -> Vec<&'static str> {
 }
 
 pub fn folder_of(agent: &AgentFile, overlay: &AgentOverlay, group_uncategorized: bool) -> String {
-    let overlay_folder = Some(&overlay.folder).filter(|f| !f.is_empty()).cloned();
+    let overlay_folder = overlay.folder.clone().filter(|f| !f.is_empty());
     if is_system(agent) {
         overlay_folder
             .or_else(|| agent.plugin.clone())
@@ -506,17 +525,17 @@ pub fn folder_of(agent: &AgentFile, overlay: &AgentOverlay, group_uncategorized:
     }
 }
 
-/// System agents file under SDLC phases like yours; the plugin name moves to the row meta.
-pub fn system_folder_of(agent: &AgentFile, library: &AgentLibrarySettings) -> String {
-    let folder = overlay_for(library, &agent.path).folder;
-    if folder.is_empty() {
-        phase_folder(agent)
-    } else {
-        folder
-    }
+pub fn system_folder_of(
+    agent: &AgentFile,
+    library: &AgentLibrarySettings,
+    project: Option<&str>,
+) -> String {
+    overlay_for_agent(library, agent, project)
+        .folder
+        .filter(|f| !f.is_empty())
+        .unwrap_or_else(|| phase_folder(agent))
 }
 
-/// Which folder resolver a list uses: `folderResolver` or `systemFolderResolver`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Folders {
     Yours { group_uncategorized: bool },
@@ -524,29 +543,34 @@ pub enum Folders {
 }
 
 impl Folders {
-    pub fn of(self, agent: &AgentFile, library: &AgentLibrarySettings) -> String {
+    pub fn of(
+        self,
+        agent: &AgentFile,
+        library: &AgentLibrarySettings,
+        project: Option<&str>,
+    ) -> String {
         match self {
             Self::Yours {
                 group_uncategorized,
             } => folder_of(
                 agent,
-                &overlay_for(library, &agent.path),
+                &overlay_for_agent(library, agent, project),
                 group_uncategorized,
             ),
-            Self::System => system_folder_of(agent, library),
+            Self::System => system_folder_of(agent, library, project),
         }
     }
 }
 
-/// `folderList`: occupied and named folders, phases first in lifecycle order, then by name.
 pub fn folder_list(
     agents: &[&AgentFile],
     library: &AgentLibrarySettings,
+    project: Option<&str>,
     folders: Folders,
 ) -> Vec<String> {
     let named: BTreeSet<String> = agents
         .iter()
-        .map(|a| folders.of(a, library))
+        .map(|a| folders.of(a, library, project))
         .filter(|f| !f.is_empty())
         .chain(library.folders.iter().cloned())
         .collect();
@@ -561,14 +585,16 @@ pub fn folder_list(
     sorted
 }
 
-/// `localeCompare` closely enough for folder names: case-insensitive, then by case.
 fn locale_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     a.to_lowercase()
         .cmp(&b.to_lowercase())
         .then_with(|| b.cmp(a))
 }
 
-pub fn agent_meta(agent: &AgentFile, catalog: &[ModelOption]) -> String {
+pub fn agent_meta(agent: &AgentFile, overlay: &AgentOverlay, catalog: &[ModelOption]) -> String {
+    if agent.parse_error.is_some() {
+        return "Unreadable agent file".into();
+    }
     let tools = if inherits_all_tools(agent) {
         "all tools".to_string()
     } else {
@@ -576,7 +602,7 @@ pub fn agent_meta(agent: &AgentFile, catalog: &[ModelOption]) -> String {
     };
     format!(
         "{} · {tools} · {}",
-        model_label(agent.model.as_deref(), catalog),
+        effective_model_label(agent, overlay, catalog),
         plural(agent.skills.len(), "skill")
     )
 }
@@ -844,6 +870,96 @@ pub fn claude_models(live: Option<&[ClaudeModel]>) -> Vec<ModelOption> {
     current.into_iter().chain(legacy).collect()
 }
 
+pub fn claude_file_model_value(option: &ModelOption) -> String {
+    option
+        .flag
+        .clone()
+        .unwrap_or_else(|| canonical_claude_model(&option.key))
+}
+
+pub fn claude_model_matches(stored: Option<&str>, option: &ModelOption) -> bool {
+    let Some(stored) = stored.filter(|m| !m.is_empty() && *m != INHERIT_MODEL) else {
+        return false;
+    };
+    let file_value = claude_file_model_value(option);
+    stored == option.key
+        || option.flag.as_deref() == Some(stored)
+        || canonical_claude_model(stored) == file_value
+}
+
+pub fn custom_claude_model(stored: Option<&str>, catalog: &[ModelOption]) -> Option<String> {
+    let stored = stored.filter(|m| !m.is_empty() && *m != INHERIT_MODEL)?;
+    (!catalog
+        .iter()
+        .any(|option| claude_model_matches(Some(stored), option)))
+    .then(|| stored.to_string())
+}
+
+pub fn effective_harness(overlay: &AgentOverlay) -> Harness {
+    overlay.harness.unwrap_or(Harness::Claude)
+}
+
+pub fn harness_label(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Claude => "Claude Code",
+        Harness::Codex => "Codex",
+        Harness::Opencode => "OpenCode",
+        Harness::Antigravity => "Antigravity",
+    }
+}
+
+pub fn available_harnesses(antigravity_supported: bool) -> Vec<Harness> {
+    let mut list = vec![Harness::Claude, Harness::Codex, Harness::Opencode];
+    if antigravity_supported {
+        list.push(Harness::Antigravity);
+    }
+    list
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HarnessCaps {
+    pub tools: Option<&'static str>,
+    pub mcp: Option<&'static str>,
+    pub skills_preload: Option<&'static str>,
+    pub skills_restrict: Option<&'static str>,
+    pub delegates: Option<&'static str>,
+    pub memory: Option<&'static str>,
+    pub auto_mode: Option<&'static str>,
+    pub network: Option<&'static str>,
+    pub outside_worktree: Option<&'static str>,
+}
+
+pub fn harness_caps(harness: Harness) -> HarnessCaps {
+    match harness {
+        Harness::Claude => HarnessCaps::default(),
+        Harness::Codex => HarnessCaps {
+            tools: Some("Not on Codex"),
+            skills_preload: Some("Not on Codex"),
+            skills_restrict: Some("Not on Codex"),
+            memory: Some("Not on Codex"),
+            ..HarnessCaps::default()
+        },
+        Harness::Opencode => HarnessCaps {
+            skills_preload: Some("Not on OpenCode"),
+            memory: Some("Not on OpenCode"),
+            auto_mode: Some("Not on OpenCode"),
+            network: Some("Not on OpenCode"),
+            outside_worktree: Some("Not on OpenCode"),
+            ..HarnessCaps::default()
+        },
+        Harness::Antigravity => HarnessCaps {
+            mcp: Some("Not on Antigravity"),
+            skills_preload: Some("Not on Antigravity"),
+            skills_restrict: Some("Not on Antigravity"),
+            delegates: Some("Not on Antigravity"),
+            memory: Some("Not on Antigravity"),
+            network: Some("Not on Antigravity"),
+            outside_worktree: Some("Not on Antigravity"),
+            ..HarnessCaps::default()
+        },
+    }
+}
+
 pub fn model_label(model: Option<&str>, catalog: &[ModelOption]) -> String {
     let Some(model) = model.filter(|m| !m.is_empty() && *m != INHERIT_MODEL) else {
         return "Inherit".into();
@@ -851,8 +967,8 @@ pub fn model_label(model: Option<&str>, catalog: &[ModelOption]) -> String {
     let models = all_models();
     match catalog
         .iter()
-        .find(|m| m.key == model)
-        .or_else(|| models.iter().find(|m| m.key == model))
+        .find(|m| claude_model_matches(Some(model), m))
+        .or_else(|| models.iter().find(|m| claude_model_matches(Some(model), m)))
     {
         Some(option) => match &option.hint {
             Some(hint) => format!("{} ({hint})", option.label),
@@ -862,7 +978,20 @@ pub fn model_label(model: Option<&str>, catalog: &[ModelOption]) -> String {
     }
 }
 
-/// `EFFORTS`.
+pub fn effective_model_label(
+    agent: &AgentFile,
+    overlay: &AgentOverlay,
+    catalog: &[ModelOption],
+) -> String {
+    match effective_harness(overlay) {
+        Harness::Claude => model_label(agent.model.as_deref(), catalog),
+        other => overlay
+            .harness_model(other)
+            .map(str::to_string)
+            .unwrap_or_else(|| "Inherit".into()),
+    }
+}
+
 pub const EFFORTS: [(&str, &str); 6] = [
     ("low", "Low"),
     ("medium", "Medium"),
@@ -872,51 +1001,38 @@ pub const EFFORTS: [(&str, &str); 6] = [
     ("ultracode", "Ultracode"),
 ];
 
-/// `HARNESSES`.
-pub const HARNESSES: [(&str, &str); 3] = [
-    ("claude", "Claude Code"),
-    ("codex", "Codex"),
-    ("opencode", "OpenCode"),
-];
-
-/// `PERMISSION_MODES` with `PERMISSION_DESCRIPTIONS`; the last one is the danger mode.
-pub const PERMISSION_MODES: [(&str, &str, &str); 6] = [
+pub const PERMISSION_MODES: [(PermissionMode, &str, &str); 6] = [
     (
-        "default",
+        PermissionMode::Default,
         "Ask each time",
         "Every tool call outside the allow rules waits for approval.",
     ),
     (
-        "acceptEdits",
+        PermissionMode::AcceptEdits,
         "Accept edits",
         "File edits apply straight away; commands still ask.",
     ),
     (
-        "plan",
+        PermissionMode::Plan,
         "Plan only",
         "Reads and reasons, but never writes files or runs commands.",
     ),
     (
-        "auto",
+        PermissionMode::Auto,
         "Auto",
         "A safety check approves safe actions and blocks risky ones. Nothing waits for your approval.",
     ),
     (
-        "dontAsk",
+        PermissionMode::DontAsk,
         "Don't ask",
         "Only actions your allow rules cover can run. Anything else is refused without asking you.",
     ),
     (
-        "bypassPermissions",
+        PermissionMode::BypassPermissions,
         "Bypass permissions",
         "No prompts at all. Worktree-only, for throwaway runs.",
     ),
 ];
-
-pub const BYPASS: &str = "bypassPermissions";
-
-/// `RULE_ACTIONS`.
-pub const RULE_ACTIONS: [&str; 3] = ["allow", "ask", "deny"];
 
 /// `PROMPT_VARS`: the tokens a prompt can insert, with what each expands to.
 pub const PROMPT_VARS: [(&str, &str); 5] = [
@@ -952,24 +1068,48 @@ pub fn folder_suggestions(value: &str, folders: &[String]) -> Vec<String> {
     }
 }
 
-/// The overlay map after `from` saved as `to`, and the default agent that follows it.
 pub fn saved_library(
     library: &mut AgentLibrarySettings,
-    from: &str,
-    to: &str,
-    overlay: AgentOverlay,
+    from: &AgentFile,
+    to: &AgentFile,
+    project: Option<&str>,
+    mut overlay: AgentOverlay,
     is_default: bool,
 ) {
-    if !from.is_empty() && from != to {
-        library.overlays.remove(from);
+    let root = project.map(Path::new);
+    overlay.effort = None;
+    overlay.permission_mode = None;
+    let from_keys = overlay_lookup_keys(from, root);
+    let to_keys = overlay_lookup_keys(to, root);
+    remove_overlay_keys(&mut library.overlays, from, root);
+    remove_overlay_keys(&mut library.overlays, to, root);
+    let to_key = overlay_key(to, root);
+    if !overlay.is_empty() && !to_key.is_empty() {
+        library.overlays.insert(to_key.clone(), overlay);
     }
-    library.overlays.insert(to.to_string(), overlay);
-    let was = library.default_agent.as_deref();
-    library.default_agent = if is_default {
-        Some(to.to_string())
-    } else if was == Some(from) || was == Some(to) {
+    let was_default = library
+        .default_agent
+        .as_deref()
+        .is_some_and(|d| from_keys.iter().any(|k| k == d) || to_keys.iter().any(|k| k == d));
+    library.default_agent = if is_default && !to_key.is_empty() {
+        Some(to_key)
+    } else if was_default {
         None
     } else {
         library.default_agent.clone()
     };
+}
+
+pub fn removed_library(
+    library: &mut AgentLibrarySettings,
+    removed: &[AgentFile],
+    project: Option<&str>,
+) {
+    let root = project.map(Path::new);
+    for agent in removed {
+        remove_overlay_keys(&mut library.overlays, agent, root);
+        if !agent.modified && is_default_agent(library, agent, project) {
+            library.default_agent = None;
+        }
+    }
 }
