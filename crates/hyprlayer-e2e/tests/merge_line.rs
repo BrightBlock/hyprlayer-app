@@ -3216,10 +3216,11 @@ archive = 'if [ -f "$HOME/hold-archive" ]; then : > "$HOME/archive-entered"; whi
     open_pr(&gh.state, "rebusy", ready(23));
     open_pr(&gh.state, "midscript", ready(25));
     open_pr(&gh.state, "fastrestart", ready(28));
-    open_pr(
+    fake_gh::set_pr(
         &gh.state,
-        "freshmerged",
-        FakePr {
+        "26",
+        &FakePr {
+            head: Some("freshmerged"),
             state: "MERGED",
             merged_at: Some("2099-01-01T00:00:00Z"),
             ..ready(26)
