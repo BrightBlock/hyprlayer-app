@@ -680,7 +680,7 @@ impl ChangesPanel {
             _ => None,
         };
         let pr_line = match (&lookup, &known) {
-            (None, _) => Some(match view.item.observed_pr {
+            (None | Some(PrLookup::NotGitHub), None) => Some(match view.item.observed_pr {
                 Some(pr) => div()
                     .flex()
                     .child(tracked("changes-pr", pr_face(pr.number, &t)))
@@ -718,7 +718,6 @@ impl ChangesPanel {
                     .into_any_element(),
             ),
             (_, Some(pr)) => Some(self.pr_bar(pr, failure.as_ref(), cx).into_any_element()),
-            (Some(PrLookup::NotGitHub), None) => None,
             (Some(lookup), None) => Some(pr_unknown(lookup, &t)),
         };
         let update =

@@ -10,6 +10,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use hyprlayer_core::pipeline::{self, ActionPromptBodies};
+use hyprlayer_core::pr::PrLookup;
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::features::session::tab::SessionTab;
 use hyprlayer_desktop::io::Io;
@@ -264,9 +265,52 @@ fn gpui_pr_status() {
         std::fs::write(Path::new(&worktree).join("EDITED.md"), "edited\n").expect("edit");
     };
     edit(&without);
+    let others: Vec<(String, String)> = [
+        ("No PR, never opened", "$QUIET_ONE"),
+        ("No PR either", "$QUIET_TWO"),
+        ("Has PR 8", "$WITH_EIGHT"),
+        ("Has PR 9", "$WITH_NINE"),
+    ]
+    .into_iter()
+    .map(|(title, alias)| {
+        let made = io
+            .handle()
+            .block_on(create_workstream(&mut j, &client, &project, title));
+        let id = text(&made, "/item/id");
+        j.alias(&id, alias);
+        (id, text(&made, "/item/branch"))
+    })
+    .collect();
+    let lookups = || {
+        (others.iter())
+            .map(|(_, branch)| fake_gh::calls(&gh, branch))
+            .collect::<Vec<_>>()
+    };
+    let found = |client: &RpcClient, (id, _): &(String, String)| {
+        let lookup = io
+            .handle()
+            .block_on(client.workstream_pr_status(id.clone()));
+        matches!(lookup, Ok(PrLookup::Found { .. }))
+    };
+    let (eight, nine) = (&others[2], &others[3]);
+    set_pr(&gh, &eight.1, &FakePr::new(8, "OPEN"));
+    set_pr(&gh, &nine.1, &FakePr::new(9, "OPEN"));
+    let seen = found(&client, eight) && found(&client, nine);
+    let unanswerable = gh.join(format!("{}.json", nine.1.replace('/', "_")));
+    std::fs::write(&unanswerable, "{").expect("break PR 9's answer");
+    let polled = lookups();
+    io.handle().block_on(server.shutdown(&client));
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let watched = io.handle().block_on(eventually(SETTLE, || {
+        lookups().iter().zip(&polled).all(|(now, then)| now > then)
+    }));
+    std::thread::sleep(Duration::from_secs(1));
+    let seen = seen && watched && found(&client, eight);
     // On before the shell reads its settings: another client's save sends no event.
     set_automerge(&io, &client, true);
 
+    let before = lookups();
     let mut shell = Shell::open(&io, &sandbox);
     shell.resize(1400.0, 860.0);
     let project_row = format!("projects:{project}");
@@ -274,6 +318,32 @@ fn gpui_pr_status() {
     shell.click(&project_row);
     let row = format!("workstreams:{ws}");
     shell.wait(SETTLE, |d| painted(d, &row));
+
+    j.step("a project with workstreams that have no PR is opened, and its connection drops and comes back");
+    let asked = |since: &[usize]| {
+        (lookups().iter().zip(since))
+            .map(|(now, then)| now - then)
+            .collect::<Vec<_>>()
+    };
+    shell.wait(Duration::from_secs(4), |_| false);
+    let opened = asked(&before);
+    shell.link().cut(true);
+    let (lost, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "lost");
+    shell.link().cut(false);
+    let (back, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "connected");
+    shell.wait(Duration::from_secs(4), |_| false);
+    let restored = asked(&before);
+    std::fs::remove_file(&unanswerable).expect("take PR 9 away");
+    // WHY: the board's own card reads PR 9 again on each connection.
+    let failed_again = restored[3] - opened[3] > 1;
+    j.guard(
+        "GitHub is asked for none without a PR or with one the server knows, and a PR it can't answer for is not asked about again for its sidebar",
+        seen && lost && back && opened[..3] == [0, 0, 0] && restored[..3] == [0, 0, 0] && !failed_again,
+        json!({
+            "seen": seen, "lost": lost, "back": back, "opened": opened[..3], "restored": restored[..3],
+            "failedAskedAgain": failed_again,
+        }),
+    );
     shell.click(&row);
 
     j.step("with no PR, the panel's Attach an existing PR… opens the attach dialog");

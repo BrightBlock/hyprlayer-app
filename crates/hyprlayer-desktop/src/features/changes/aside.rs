@@ -120,7 +120,7 @@ pub fn warm(nav: &Navigation, cx: &mut Context<Navigation>) {
         .map(|w| &w.item)
         .filter(|w| w.project_path == project && w.status == WorkstreamStatus::Active)
         .filter(|w| !w.is_folder() && !w.lead)
-        .map(|w| w.id.clone())
+        .map(|w| (w.id.clone(), w.observed_pr.is_some()))
         .collect();
     nav.kept_reads
         .update(cx, |kept, cx| kept.warm(workstreams, cx));

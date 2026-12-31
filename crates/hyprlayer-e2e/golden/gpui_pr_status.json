@@ -5,6 +5,31 @@
       "guards": [
         {
           "evidence": {
+            "back": true,
+            "failedAskedAgain": false,
+            "lost": true,
+            "opened": [
+              0,
+              0,
+              0
+            ],
+            "restored": [
+              0,
+              0,
+              0
+            ],
+            "seen": true
+          },
+          "guard": "GitHub is asked for none without a PR or with one the server knows, and a PR it can't answer for is not asked about again for its sidebar",
+          "ok": true
+        }
+      ],
+      "step": "a project with workstreams that have no PR is opened, and its connection drops and comes back"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "dialog": true,
             "linked": true
           },

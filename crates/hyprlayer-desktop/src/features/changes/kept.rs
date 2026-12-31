@@ -39,9 +39,12 @@ impl Reads {
     }
 }
 
-async fn read(client: Arc<RpcClient>, workstream: String) -> Reads {
+async fn read(client: Arc<RpcClient>, workstream: String, pr: bool) -> Reads {
     Reads {
-        pr: client.workstream_pr_status(workstream.clone()).await.ok(),
+        pr: match pr {
+            true => client.workstream_pr_status(workstream.clone()).await.ok(),
+            false => None,
+        },
         status: client.worktree_git_status(workstream.clone()).await.ok(),
         docs: client.list_workstream_docs(workstream).await.ok(),
     }
@@ -54,6 +57,8 @@ pub struct KeptReads {
     kept: HashMap<String, Reads>,
     wanted: VecDeque<String>,
     reading: Option<String>,
+    with_pr: HashSet<String>,
+    unanswered: HashSet<String>,
 }
 
 impl KeptReads {
@@ -67,7 +72,14 @@ impl KeptReads {
             kept: HashMap::new(),
             wanted: VecDeque::new(),
             reading: None,
+            with_pr: HashSet::new(),
+            unanswered: HashSet::new(),
         }
+    }
+
+    // WHY: the server answers only a PR it already found without a GitHub lookup.
+    fn reads_pr(&self, workstream: &str) -> bool {
+        self.with_pr.contains(workstream) && !self.unanswered.contains(workstream)
     }
 
     pub fn of(&self, workstream: &str) -> Reads {
@@ -75,6 +87,11 @@ impl KeptReads {
     }
 
     pub fn keep(&mut self, workstream: &str, reads: Reads) {
+        match &reads.pr {
+            Some(PrLookup::Found { .. }) => self.unanswered.remove(workstream),
+            Some(_) => self.unanswered.insert(workstream.to_string()),
+            None => false,
+        };
         let reads = reads.or(self.of(workstream)).bounded();
         self.kept.insert(workstream.to_string(), reads);
     }
@@ -82,12 +99,24 @@ impl KeptReads {
     pub fn retain(&mut self, live: &HashSet<String>) {
         self.kept.retain(|ws, _| live.contains(ws));
         self.wanted.retain(|ws| live.contains(ws));
+        self.with_pr.retain(|ws| live.contains(ws));
+        self.unanswered.retain(|ws| live.contains(ws));
         self.reading.take_if(|ws| !live.contains(ws));
     }
 
-    pub fn warm(&mut self, workstreams: Vec<String>, cx: &mut Context<Self>) {
+    pub fn warm(&mut self, workstreams: Vec<(String, bool)>, cx: &mut Context<Self>) {
+        for (ws, has_pr) in &workstreams {
+            match has_pr {
+                true => self.with_pr.insert(ws.clone()),
+                false => self.with_pr.remove(ws),
+            };
+        }
         let unread: Vec<String> = (workstreams.into_iter())
-            .filter(|ws| !self.kept.contains_key(ws) && self.reading.as_ref() != Some(ws))
+            .map(|(ws, _)| ws)
+            .filter(|ws| self.reading.as_ref() != Some(ws))
+            .filter(|ws| {
+                (self.kept.get(ws)).is_none_or(|kept| kept.pr.is_none() && self.reads_pr(ws))
+            })
             .collect();
         self.want(unread, cx);
     }
@@ -112,7 +141,7 @@ impl KeptReads {
             return;
         };
         self.reading = Some(ws.clone());
-        let landed = self.io.spawn(read(client, ws.clone()));
+        let landed = self.io.spawn(read(client, ws.clone(), self.reads_pr(&ws)));
         cx.spawn(async move |this, cx| {
             let reads = landed.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
@@ -125,14 +154,13 @@ impl KeptReads {
         .detach();
     }
 
-    fn reread(&mut self, stale: impl Fn(&str) -> bool, cx: &mut Context<Self>) {
+    fn reread(&mut self, cx: &mut Context<Self>) {
         let again: Vec<String> = (self.kept.iter_mut())
-            .filter(|(ws, _)| stale(ws))
             .map(|(ws, reads)| {
                 reads.pr = None;
                 ws.clone()
             })
-            .chain(self.reading.iter().filter(|ws| stale(ws)).cloned())
+            .chain(self.reading.clone())
             .collect();
         self.want(again, cx);
     }
@@ -144,14 +172,20 @@ impl KeptReads {
                 if std::mem::replace(&mut self.host, host) != self.host {
                     self.kept.clear();
                     self.wanted.clear();
+                    self.with_pr.clear();
+                    self.unanswered.clear();
                     self.reading = None;
                 }
-                self.reread(|_| true, cx);
+                self.reread(cx);
             }
-            Notice::EventsMissed => self.reread(|_| true, cx),
+            Notice::EventsMissed => self.reread(cx),
             Notice::Runtime(event) => {
                 if let RuntimeEvent::PrStatusChanged { workstream_id, .. } = event.as_ref() {
-                    self.reread(|ws| ws == workstream_id, cx);
+                    let again = self.reads_pr(workstream_id);
+                    let kept = (self.kept.get_mut(workstream_id)).map(|kept| kept.pr = None);
+                    if again && (kept.is_some() || self.reading.as_ref() == Some(workstream_id)) {
+                        self.want(vec![workstream_id.clone()], cx);
+                    }
                 }
             }
             Notice::Lost => {}
