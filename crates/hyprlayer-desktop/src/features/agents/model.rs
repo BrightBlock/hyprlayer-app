@@ -150,6 +150,7 @@ pub fn duplicate_agent(agent: &AgentFile, overlay: &AgentOverlay) -> AgentFile {
         updated_at: None,
         fingerprint: None,
         parse_error: None,
+        field_warnings: Default::default(),
         shipped_path: None,
         modified: false,
         ..agent.clone()

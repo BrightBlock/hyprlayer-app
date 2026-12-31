@@ -971,18 +971,33 @@ fn verify_truthful_agent_editor(
     )
     .expect("write pr1-proj-bypass.md");
 
+    let colon_desc_path = user_agents_dir.join("pr1-colon-desc.md");
+    let colon_desc_text = concat!(
+        "---\n",
+        "name: pr1-colon-desc\n",
+        "description: Use when: reviewing changes: returns `verdict: promote` or `verdict: block`.\n",
+        "tools: Read, Grep\n",
+        "model: sonnet\n",
+        "---\n",
+        "Prompt.\n",
+    );
+    std::fs::write(&colon_desc_path, colon_desc_text).expect("write pr1-colon-desc.md");
+
     let bad_effort_path = user_agents_dir.join("pr1-bad-effort.md");
-    let bad_effort_bytes =
-        b"---\nname: pr1-bad-effort\ndescription: Numeric effort.\neffort: 3\n---\nPrompt.\n";
+    let bad_effort_bytes = b"---\nname: pr1-bad-effort\ndescription: Numeric effort and unknown mode.\neffort: 3\npermissionMode: yolo\n---\nPrompt.\n";
     std::fs::write(&bad_effort_path, bad_effort_bytes).expect("write pr1-bad-effort.md");
 
     let bad_list_path = user_agents_dir.join("pr1-bad-list.md");
     let bad_list_bytes = b"---\nname: [a, b]\ndescription: List name.\n---\nPrompt.\n";
     std::fs::write(&bad_list_path, bad_list_bytes).expect("write pr1-bad-list.md");
 
-    let bad_yaml_path = user_agents_dir.join("pr1-bad-yaml.md");
-    let bad_yaml_bytes = b"---\nname: [unclosed\ndescription: Broken YAML.\n---\nPrompt.\n";
-    std::fs::write(&bad_yaml_path, bad_yaml_bytes).expect("write pr1-bad-yaml.md");
+    let unclosed_path = user_agents_dir.join("pr1-unclosed.md");
+    let unclosed_bytes = b"---\nname: pr1-unclosed\ndescription: Never closed.\nPrompt.\n";
+    std::fs::write(&unclosed_path, unclosed_bytes).expect("write pr1-unclosed.md");
+
+    let non_mapping_path = user_agents_dir.join("pr1-non-mapping.md");
+    let non_mapping_bytes = b"---\n- not a mapping\n---\nPrompt.\n";
+    std::fs::write(&non_mapping_path, non_mapping_bytes).expect("write pr1-non-mapping.md");
 
     let huge_path = user_agents_dir.join("pr1-huge.md");
     let mut huge_bytes = b"---\nname: pr1-huge\ndescription: Huge file.\n---\n".to_vec();
@@ -1028,7 +1043,9 @@ fn verify_truthful_agent_editor(
     let custom_model_str = custom_model_path.to_string_lossy().into_owned();
     let legacy_choice_str = legacy_choice_path.to_string_lossy().into_owned();
     let proj_bypass_str = proj_bypass_path.to_string_lossy().into_owned();
+    let colon_desc_str = colon_desc_path.to_string_lossy().into_owned();
     let bad_effort_str = bad_effort_path.to_string_lossy().into_owned();
+    let unclosed_str = unclosed_path.to_string_lossy().into_owned();
     let ro_str = ro_path.to_string_lossy().into_owned();
 
     let settings_path = sandbox.app_config.join("settings.json");
@@ -1264,17 +1281,85 @@ fn verify_truthful_agent_editor(
         json!({ "kept": custom_model_saved.contains("model: claude-custom-20990101\n") }),
     );
 
-    j.step("broken, huge, read-only and externally modified files fail safely and stay untouched");
+    j.step("loose colon descriptions and bad field values stay editable while unrecoverable files lock safely");
+    open_in_editor(shell, &colon_desc_str, AgentTab::Yours);
+    let (colon_opened, d_colon) = shell.wait(SETTLE, |d| {
+        editor_view(d)["path"] == colon_desc_str.as_str()
+    });
+    shell.click("agent-effort:low");
+    shell.click("agent-save");
+    shell.wait(SETTLE, |d| editor_view(d).is_null());
+    let colon_saved = std::fs::read_to_string(&colon_desc_path).expect("read saved colon file");
+    let colon_ok = colon_opened
+        && editor_view(&d_colon)["parseError"].is_null()
+        && editor_view(&d_colon)["readOnly"] == false
+        && editor_view(&d_colon)["description"]
+            == "Use when: reviewing changes: returns `verdict: promote` or `verdict: block`."
+        && colon_saved.contains(
+            "description: Use when: reviewing changes: returns `verdict: promote` or `verdict: block`.\n",
+        )
+        && colon_saved.contains("effort: low\n");
+
     open_in_editor(shell, &bad_effort_str, AgentTab::Yours);
-    let (bad_opened, d_bad) = shell.wait(SETTLE, |d| {
+    let (bad_field_opened, d_bad_field) = shell.wait(SETTLE, |d| {
         editor_view(d)["path"] == bad_effort_str.as_str()
     });
+    let effort_warn_painted = painted(&d_bad_field, "agent-warning:effort");
+    shell.click("agent-editor-tab:permissions");
+    shell.wait(SETTLE, |d| painted(d, "agent-warning:permissionMode"));
+    let d_bad_field_perm = shell.dump();
+    let perm_warn_painted = painted(&d_bad_field_perm, "agent-warning:permissionMode");
+    shell.click("agent-editor-tab:setup");
+    shell.wait(SETTLE, |d| painted(d, "agent-model:sonnet"));
+    shell.click("agent-model:sonnet");
+    shell.click("agent-save");
+    shell.wait(SETTLE, |d| editor_view(d).is_null());
+    let bad_field_saved =
+        std::fs::read_to_string(&bad_effort_path).expect("read saved bad-field file");
+    let bad_field_kept_on_other_edit = bad_field_saved.contains("effort: 3\n")
+        && bad_field_saved.contains("permissionMode: yolo\n")
+        && bad_field_saved.contains("model: sonnet\n");
+    open_in_editor(shell, &bad_effort_str, AgentTab::Yours);
+    shell.wait(SETTLE, |d| {
+        editor_view(d)["path"] == bad_effort_str.as_str()
+    });
+    shell.click("agent-effort:high");
+    shell.click("agent-save");
+    shell.wait(SETTLE, |d| editor_view(d).is_null());
+    let bad_field_replaced =
+        std::fs::read_to_string(&bad_effort_path).expect("read replaced bad-field file");
+    let bad_field_replaced_ok = bad_field_replaced.contains("effort: high\n")
+        && bad_field_replaced.contains("permissionMode: yolo\n");
+
+    let bad_list_ok = io.handle().block_on(async {
+        let listed: Vec<AgentFile> = serde_json::from_value(
+            j.call(&client, Request::ListAgentFiles { project_path: None })
+                .await
+                .expect("list agents for bad_list"),
+        )
+        .expect("decode agents");
+        listed
+            .iter()
+            .find(|a| a.path == bad_list_path.to_string_lossy())
+            .is_some_and(|a| {
+                a.parse_error.is_none()
+                    && a.name == "pr1-bad-list"
+                    && a.field_warnings.contains_key("name")
+            })
+    });
+
+    open_in_editor(shell, &unclosed_str, AgentTab::Yours);
+    let (unclosed_opened, d_unclosed) =
+        shell.wait(SETTLE, |d| editor_view(d)["path"] == unclosed_str.as_str());
     let rpc_refusals = io.handle().block_on(async {
         let mut results = Vec::new();
         for (label, path, orig) in [
-            ("bad_effort", &bad_effort_path, bad_effort_bytes.as_slice()),
-            ("bad_list", &bad_list_path, bad_list_bytes.as_slice()),
-            ("bad_yaml", &bad_yaml_path, bad_yaml_bytes.as_slice()),
+            ("unclosed", &unclosed_path, unclosed_bytes.as_slice()),
+            (
+                "non_mapping",
+                &non_mapping_path,
+                non_mapping_bytes.as_slice(),
+            ),
             ("huge", &huge_path, huge_bytes.as_slice()),
             ("readonly", &ro_path, ro_bytes.as_slice()),
         ] {
@@ -1295,14 +1380,31 @@ fn verify_truthful_agent_editor(
         results
     });
     j.guard(
-        "malformed, huge and read-only files show an error, disable Save, and refuse writes untouched",
-        bad_opened
-            && editor_view(&d_bad)["parseError"].is_string()
-            && editor_view(&d_bad)["readOnly"] == true
-            && !painted(&d_bad, "agent-save")
+        "loose colon files and single bad fields stay editable and preserved, while unrecoverable files lock untouched",
+        colon_ok
+            && bad_field_opened
+            && editor_view(&d_bad_field)["parseError"].is_null()
+            && editor_view(&d_bad_field)["readOnly"] == false
+            && editor_view(&d_bad_field)["effort"].is_null()
+            && editor_view(&d_bad_field)["permissionMode"].is_null()
+            && effort_warn_painted
+            && perm_warn_painted
+            && bad_field_kept_on_other_edit
+            && bad_field_replaced_ok
+            && bad_list_ok
+            && unclosed_opened
+            && editor_view(&d_unclosed)["parseError"].is_string()
+            && editor_view(&d_unclosed)["readOnly"] == true
+            && !painted(&d_unclosed, "agent-save")
             && rpc_refusals.iter().all(|(_, err, untouched)| *err && *untouched),
         json!({
-            "editorError": editor_view(&d_bad)["parseError"].is_string(),
+            "colonOk": colon_ok,
+            "badFieldKept": bad_field_kept_on_other_edit,
+            "badFieldReplaced": bad_field_replaced_ok,
+            "badListOk": bad_list_ok,
+            "effortWarnPainted": effort_warn_painted,
+            "permWarnPainted": perm_warn_painted,
+            "unclosedError": editor_view(&d_unclosed)["parseError"].is_string(),
             "refusals": rpc_refusals,
         }),
     );
@@ -1655,22 +1757,66 @@ fn verify_truthful_agent_editor(
     *server = io.handle().block_on(Server::start(sandbox));
     let client = server.client();
     let (reconnected2, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "connected");
-    let choice_survived_restart = io.handle().block_on(async {
+    let (choice_survived_restart, old_app_roundtrip_kept_choice) = io.handle().block_on(async {
         let s: AppSettings = serde_json::from_value(
             j.call(&client, Request::GetAppSettings {})
                 .await
                 .expect("get settings after restart"),
         )
         .expect("decode settings");
-        s.agents.overlay_version == 1
+        let survived = s.agents.overlay_version == 1
             && s.agents
                 .overlays
                 .get(&rich_str)
-                .is_some_and(|o| o.outside_worktree == Some(false))
+                .is_some_and(|o| o.outside_worktree == Some(false));
+
+        let mut old_app = s.clone();
+        old_app.agents.overlay_version = 0;
+        old_app.agents.overlays.insert(
+            rich_str.clone(),
+            AgentOverlay {
+                effort: Some("high".into()),
+                harness: Some(Harness::Claude),
+                permission_mode: Some(hyprlayer_core::PermissionMode::Default),
+                network: Some(true),
+                outside_worktree: Some(false),
+                ..AgentOverlay::default()
+            },
+        );
+        old_app.agents.overlays.insert(
+            custom_model_str.clone(),
+            AgentOverlay {
+                effort: Some("high".into()),
+                harness: Some(Harness::Claude),
+                permission_mode: Some(hyprlayer_core::PermissionMode::Default),
+                network: Some(true),
+                outside_worktree: Some(false),
+                ..AgentOverlay::default()
+            },
+        );
+        j.call(&client, Request::SetAppSettings { settings: old_app })
+            .await
+            .expect("simulate older app settings write");
+        let after_old: AppSettings = serde_json::from_value(
+            j.call(&client, Request::GetAppSettings {})
+                .await
+                .expect("get settings after old app write"),
+        )
+        .expect("decode settings after old app write");
+        let kept_deliberate = after_old.agents.overlay_version == 1
+            && after_old.agents.overlays.get(&rich_str).is_some_and(|o| {
+                o.outside_worktree == Some(false)
+                    && o.effort.is_none()
+                    && o.harness.is_none()
+                    && o.permission_mode.is_none()
+                    && o.network.is_none()
+            })
+            && !after_old.agents.overlays.contains_key(&custom_model_str);
+        (survived, kept_deliberate)
     });
 
     j.guard(
-        "harness switch, export, duplicate, plugin update, system move, default delete, concurrent draft and restart persistence all hold",
+        "harness switch, export, duplicate, plugin update, system move, default delete, concurrent draft, old-app write and restart persistence all hold",
         restored
             && preserved_across_switch
             && export_codex_ok
@@ -1682,7 +1828,8 @@ fn verify_truthful_agent_editor(
             && editor_view(&d_draft)["effort"] == "low"
             && both_saved
             && reconnected2
-            && choice_survived_restart,
+            && choice_survived_restart
+            && old_app_roundtrip_kept_choice,
         json!({
             "preservedAcrossSwitch": preserved_across_switch,
             "exportCodex": export_codex_ok,
@@ -1693,6 +1840,7 @@ fn verify_truthful_agent_editor(
             "draftSurvived": draft_survived,
             "bothSaved": both_saved,
             "choiceSurvivedRestart": choice_survived_restart,
+            "oldAppRoundtripKeptChoice": old_app_roundtrip_kept_choice,
         }),
     );
 
@@ -1706,9 +1854,11 @@ fn verify_truthful_agent_editor(
         &custom_model_path,
         &legacy_choice_path,
         &proj_bypass_path,
+        &colon_desc_path,
         &bad_effort_path,
         &bad_list_path,
-        &bad_yaml_path,
+        &unclosed_path,
+        &non_mapping_path,
         &huge_path,
         &ro_path,
         &tools_path,

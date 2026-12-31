@@ -330,9 +330,9 @@ impl AgentLibrary {
                 .children(tabs),
         );
         let body = match self.editor_tab {
-            EditorTab::Setup => self.setup_tab(&now, library, ro, window, cx),
+            EditorTab::Setup => self.setup_tab(&now, &base, library, ro, window, cx),
             EditorTab::Prompt => self.prompt_tab(&now, ro, window, cx),
-            EditorTab::Capabilities => self.capabilities_tab(&now, ro, cx),
+            EditorTab::Capabilities => self.capabilities_tab(&now, &base, ro, cx),
             EditorTab::Permissions => self.permissions_tab(&now, ro, window, cx),
         };
         tracked(
@@ -370,6 +370,7 @@ impl AgentLibrary {
     fn setup_tab(
         &mut self,
         now: &Working,
+        base: &Working,
         library: &AgentLibrarySettings,
         ro: bool,
         window: &mut Window,
@@ -385,7 +386,7 @@ impl AgentLibrary {
                 )
             } else {
                 format!(
-                    "{} — {err} Fix the file on disk before editing it here; the file has been left untouched.",
+                    "{err} Fix {} on disk before editing it here; the file has been left untouched.",
                     agent.path
                 )
             };
@@ -443,17 +444,21 @@ impl AgentLibrary {
             window,
             cx,
         );
+        let name_hint = (agent.name == base.agent.name)
+            .then(|| agent.field_warnings.get("name"))
+            .flatten()
+            .map(|msg| field_warning("name", msg, cx));
+        let desc_hint = if let Some(msg) = (agent.description == base.agent.description)
+            .then(|| agent.field_warnings.get("description"))
+            .flatten()
+        {
+            Some(field_warning("description", msg, cx))
+        } else {
+            Some("Required. Claude reads this to decide when to use the agent.".into_any_element())
+        };
         let identity = editor_section(notice.is_none(), Some("Identity"), None, None, cx)
-            .child(form_row("Name", name, None, cx))
-            .child(form_row(
-                "Description",
-                description,
-                Some(
-                    "Required. Claude reads this to decide when to use the agent."
-                        .into_any_element(),
-                ),
-                cx,
-            ))
+            .child(form_row("Name", name, name_hint, cx))
+            .child(form_row("Description", description, desc_hint, cx))
             .into_any_element();
 
         let catalog = self.catalog(cx);
@@ -648,6 +653,12 @@ impl AgentLibrary {
         let scopes: Vec<Segment> = std::iter::once(off).chain(picked).collect();
         let memory_hint = if let Some(reason) = caps.memory {
             reason.into_any_element()
+        } else if let Some(msg) = memory
+            .is_none()
+            .then(|| agent.field_warnings.get("memory"))
+            .flatten()
+        {
+            field_warning("memory", msg, cx)
         } else if has_unknown_memory_scope(memory.as_deref()) {
             div()
                 .text_color(t.warn_ink)
@@ -663,6 +674,21 @@ impl AgentLibrary {
                 .map_or("Starts fresh every invocation", |s| s.hint)
                 .into_any_element()
         };
+        let model_hint = if let Some(msg) = (active_harness == Harness::Claude
+            && agent.model.is_none())
+        .then(|| agent.field_warnings.get("model"))
+        .flatten()
+        {
+            Some(field_warning("model", msg, cx))
+        } else {
+            Some("Fixed when a session spawns.".into_any_element())
+        };
+        let effort_hint = agent
+            .effort
+            .is_none()
+            .then(|| agent.field_warnings.get("effort"))
+            .flatten()
+            .map(|msg| field_warning("effort", msg, cx));
         let runtime = editor_section(false, Some("Runtime"), None, None, cx)
             .child(form_row(
                 "Harness",
@@ -680,7 +706,7 @@ impl AgentLibrary {
                     .gap_x(zpx(16.0))
                     .gap_y(zpx(2.0))
                     .children(models),
-                Some("Fixed when a session spawns.".into_any_element()),
+                model_hint,
                 cx,
             ))
             .child(form_row(
@@ -688,7 +714,7 @@ impl AgentLibrary {
                 div()
                     .flex()
                     .child(segmented(efforts, false, Ground::Panel, cx)),
-                None,
+                effort_hint,
                 cx,
             ))
             .child(form_row(
@@ -963,6 +989,7 @@ impl AgentLibrary {
     fn capabilities_tab(
         &mut self,
         now: &Working,
+        base: &Working,
         ro: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -1081,6 +1108,11 @@ impl AgentLibrary {
         let tools_desc = caps
             .tools
             .map_or_else(|| tool_summary(&agent), str::to_string);
+        let tools_warning = (agent.tools == base.agent.tools
+            && agent.tools_explicit == base.agent.tools_explicit)
+            .then(|| agent.field_warnings.get("tools"))
+            .flatten()
+            .map(|msg| div().mt(zpx(8.0)).child(field_warning("tools", msg, cx)));
         let tools_section = editor_section(
             true,
             Some("Built-in tools"),
@@ -1090,6 +1122,7 @@ impl AgentLibrary {
         )
         .child(div().grid().grid_cols(2).gap_x(zpx(20.0)).children(tools))
         .children(also(extras, cx))
+        .children(tools_warning)
         .into_any_element();
 
         let servers = self.reads.mcp.read(cx).last().cloned().unwrap_or_default();
@@ -1314,6 +1347,10 @@ impl AgentLibrary {
                 skill_summary(&agent, &skills)
             ),
         };
+        let skills_warning = (agent.skills == base.agent.skills)
+            .then(|| agent.field_warnings.get("skills"))
+            .flatten()
+            .map(|msg| div().mt(zpx(8.0)).child(field_warning("skills", msg, cx)));
         let skills_section = editor_section(
             false,
             Some("Skills"),
@@ -1323,6 +1360,7 @@ impl AgentLibrary {
         )
         .child(skill_list)
         .children(also(extra_skill_names, cx))
+        .children(skills_warning)
         .child(
             div()
                 .mt(zpx(12.0))
@@ -1532,6 +1570,16 @@ impl AgentLibrary {
                     cx,
                 ))
             });
+        let perm_warning = agent
+            .permission_mode
+            .is_none()
+            .then(|| agent.field_warnings.get("permissionMode"))
+            .flatten()
+            .map(|msg| {
+                div()
+                    .mt(zpx(8.0))
+                    .child(field_warning("permissionMode", msg, cx))
+            });
         let mode_section = editor_section(
             true,
             Some("Permission mode"),
@@ -1552,6 +1600,7 @@ impl AgentLibrary {
                 })
                 .children(modes),
         )
+        .children(perm_warning)
         .children(bypass)
         .into_any_element();
 
@@ -1742,4 +1791,17 @@ impl AgentLibrary {
 
         vec![mode_section, rules_section, reach_section]
     }
+}
+
+fn field_warning(key: &str, message: &str, cx: &gpui::App) -> AnyElement {
+    let t = tokens(cx);
+    tracked(
+        format!("agent-warning:{key}"),
+        div()
+            .relative()
+            .typed(Type::UiSm)
+            .text_color(t.warn_ink)
+            .child(message.to_string()),
+    )
+    .into_any_element()
 }

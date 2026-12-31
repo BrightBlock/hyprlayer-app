@@ -1085,7 +1085,8 @@ impl AgentLibrary {
                             .children(badges)
                             .into_any_element()
                     }),
-                    description: Some(short_description(&agent.description).into()),
+                    description: (!agent.description.is_empty())
+                        .then(|| short_description(&agent.description).into()),
                     meta: Some(meta.into_any_element()),
                     leading: Some(
                         div()
@@ -1692,6 +1693,7 @@ impl AgentLibrary {
                 "network": now.overlay.network,
                 "outsideWorktree": now.overlay.outside_worktree,
                 "parseError": now.agent.parse_error,
+                "fieldWarnings": now.agent.field_warnings,
                 "tab": self.editor_tab.key(),
                 "dirty": self.is_dirty(&now, &base, &library),
                 "saving": self.saving,

@@ -450,20 +450,20 @@
       "guards": [
         {
           "evidence": {
-            "editorError": true,
+            "badFieldKept": true,
+            "badFieldReplaced": true,
+            "badListOk": true,
+            "colonOk": true,
+            "effortWarnPainted": true,
+            "permWarnPainted": true,
             "refusals": [
               [
-                "bad_effort",
+                "unclosed",
                 true,
                 true
               ],
               [
-                "bad_list",
-                true,
-                true
-              ],
-              [
-                "bad_yaml",
+                "non_mapping",
                 true,
                 true
               ],
@@ -477,9 +477,10 @@
                 true,
                 true
               ]
-            ]
+            ],
+            "unclosedError": true
           },
-          "guard": "malformed, huge and read-only files show an error, disable Save, and refuse writes untouched",
+          "guard": "loose colon files and single bad fields stay editable and preserved, while unrecoverable files lock untouched",
           "ok": true
         },
         {
@@ -493,7 +494,7 @@
           "ok": true
         }
       ],
-      "step": "broken, huge, read-only and externally modified files fail safely and stay untouched"
+      "step": "loose colon descriptions and bad field values stay editable while unrecoverable files lock safely"
     },
     {
       "guards": [
@@ -516,11 +517,12 @@
             "draftSurvived": true,
             "duplicateOverlayKept": true,
             "exportCodex": true,
+            "oldAppRoundtripKeptChoice": true,
             "pluginUpdateKept": true,
             "preservedAcrossSwitch": true,
             "systemMoveMinimal": true
           },
-          "guard": "harness switch, export, duplicate, plugin update, system move, default delete, concurrent draft and restart persistence all hold",
+          "guard": "harness switch, export, duplicate, plugin update, system move, default delete, concurrent draft, old-app write and restart persistence all hold",
           "ok": true
         }
       ],

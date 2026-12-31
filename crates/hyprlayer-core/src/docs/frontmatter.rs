@@ -61,7 +61,28 @@ pub fn parse(content: &str) -> ParsedDoc {
     }
 }
 
+pub(crate) fn loose_recover_mapping(block: &str) -> Option<serde_yaml::Mapping> {
+    if has_foreign_line(block) {
+        return None;
+    }
+    let mut warnings = Vec::new();
+    let map = loose_recover_entries(block, &mut warnings);
+    let has_content = block.lines().any(|raw| {
+        let trimmed = raw.trim();
+        !trimmed.is_empty() && !trimmed.starts_with('#')
+    });
+    if map.is_empty() && has_content {
+        return None;
+    }
+    Some(map)
+}
+
 fn loose_recover(block: &str, warnings: &mut Vec<String>) -> Frontmatter {
+    let map = loose_recover_entries(block, warnings);
+    from_yaml_value(&serde_yaml::Value::Mapping(map), warnings)
+}
+
+fn loose_recover_entries(block: &str, warnings: &mut Vec<String>) -> serde_yaml::Mapping {
     let mut entries: Vec<(String, serde_yaml::Value)> = Vec::new();
     let mut current: Option<usize> = None;
 
@@ -125,7 +146,7 @@ fn loose_recover(block: &str, warnings: &mut Vec<String>) -> Frontmatter {
     for (k, v) in entries {
         map.insert(serde_yaml::Value::String(k), v);
     }
-    from_yaml_value(&serde_yaml::Value::Mapping(map), warnings)
+    map
 }
 
 fn loose_scalar(s: &str) -> serde_yaml::Value {

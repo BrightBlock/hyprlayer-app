@@ -8,7 +8,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::docs::frontmatter::{
-    FmPatch, FmValue, bom_len, extract_block, first_eol, patch_frontmatter,
+    FmPatch, FmValue, bom_len, extract_block, first_eol, loose_recover_mapping, patch_frontmatter,
 };
 use crate::docs::parts::match_eol;
 use crate::error::{CoreError, Result};
@@ -61,6 +61,8 @@ pub struct AgentFile {
     pub fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parse_error: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub field_warnings: BTreeMap<String, String>,
     pub shipped_path: Option<String>,
     pub modified: bool,
 }
@@ -318,29 +320,53 @@ impl AgentOverlay {
     }
 
     pub fn strip_legacy_defaults(&mut self) {
-        if self.effort.as_deref() == Some("high") {
+        self.strip_legacy_defaults_keeping(None);
+    }
+
+    pub fn strip_legacy_defaults_keeping(&mut self, stored: Option<&AgentOverlay>) {
+        if self.effort.as_deref() == Some("high")
+            && stored.and_then(|s| s.effort.as_deref()) != Some("high")
+        {
             self.effort = None;
         }
-        if self.harness == Some(Harness::Claude) {
+        if self.harness == Some(Harness::Claude)
+            && stored.and_then(|s| s.harness) != Some(Harness::Claude)
+        {
             self.harness = None;
         }
         if self.folder.as_deref().is_some_and(str::is_empty) {
             self.folder = None;
         }
-        if self.status == Some(AgentStatus::Published) {
+        if self.status == Some(AgentStatus::Published)
+            && stored.and_then(|s| s.status) != Some(AgentStatus::Published)
+        {
             self.status = None;
         }
-        if self.permission_mode == Some(PermissionMode::Default) {
+        if self.permission_mode == Some(PermissionMode::Default)
+            && stored.and_then(|s| s.permission_mode) != Some(PermissionMode::Default)
+        {
             self.permission_mode = None;
         }
-        if self.network == Some(true) {
+        if self.network == Some(true) && stored.and_then(|s| s.network) != Some(true) {
             self.network = None;
         }
-        if self.outside_worktree == Some(false) {
+        if self.outside_worktree == Some(false)
+            && stored.and_then(|s| s.outside_worktree) != Some(false)
+        {
             self.outside_worktree = None;
         }
-        if self.visibility.as_deref() == Some("private") {
+        if self.visibility.as_deref() == Some("private")
+            && stored.and_then(|s| s.visibility.as_deref()) != Some("private")
+        {
             self.visibility = None;
+        }
+        if let Some(prev) = stored {
+            if self.restrict_skills.is_none() {
+                self.restrict_skills = prev.restrict_skills;
+            }
+            if self.harness_models.is_empty() && !prev.harness_models.is_empty() {
+                self.harness_models = prev.harness_models.clone();
+            }
         }
     }
 
@@ -515,37 +541,175 @@ fn yaml_get<'a>(map: &'a serde_yaml::Mapping, key: &str) -> Option<&'a serde_yam
     map.get(serde_yaml::Value::String(key.into()))
 }
 
-fn yaml_string_field(
+fn format_yaml_value(value: &serde_yaml::Value) -> String {
+    let raw = match value {
+        serde_yaml::Value::Null => "null".into(),
+        serde_yaml::Value::Bool(b) => b.to_string(),
+        serde_yaml::Value::Number(n) => n.to_string(),
+        serde_yaml::Value::String(s) => s.trim().to_string(),
+        serde_yaml::Value::Sequence(seq) => {
+            let items: Vec<String> = seq.iter().map(format_yaml_value).collect();
+            format!("[{}]", items.join(", "))
+        }
+        serde_yaml::Value::Mapping(_) => "{...}".into(),
+        serde_yaml::Value::Tagged(t) => format_yaml_value(&t.value),
+    };
+    let single = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if single.chars().count() > 64 {
+        let head: String = single.chars().take(61).collect();
+        format!("{head}...")
+    } else {
+        single
+    }
+}
+
+fn known_effort(value: &str) -> bool {
+    matches!(
+        value,
+        "low" | "medium" | "high" | "xhigh" | "max" | "ultracode"
+    )
+}
+
+fn yaml_text_field(
     map: &serde_yaml::Mapping,
     key: &str,
-) -> std::result::Result<Option<String>, String> {
+    warnings: &mut BTreeMap<String, String>,
+) -> Option<String> {
     match yaml_get(map, key) {
-        None | Some(serde_yaml::Value::Null) => Ok(None),
-        Some(serde_yaml::Value::String(s)) => {
-            Ok(Some(s.trim().to_string()).filter(|s| !s.is_empty()))
+        None | Some(serde_yaml::Value::Null) => None,
+        Some(serde_yaml::Value::String(s)) => Some(s.trim().to_string()).filter(|s| !s.is_empty()),
+        Some(other) => {
+            let shown = format_yaml_value(other);
+            warnings.insert(
+                key.into(),
+                format!(
+                    "File sets {key} to {shown}. Shown as not set and kept unless you change it."
+                ),
+            );
+            None
         }
-        Some(_) => Err(format!("{key} must be a string.")),
     }
 }
 
 fn yaml_list_field(
     map: &serde_yaml::Mapping,
     key: &str,
-) -> std::result::Result<(Vec<String>, bool), String> {
+    warnings: &mut BTreeMap<String, String>,
+) -> (Vec<String>, bool) {
     match yaml_get(map, key) {
-        None | Some(serde_yaml::Value::Null) => Ok((Vec::new(), false)),
-        Some(serde_yaml::Value::String(s)) => Ok((split_scalar(s), true)),
+        None | Some(serde_yaml::Value::Null) => (Vec::new(), false),
+        Some(serde_yaml::Value::String(s)) => (split_scalar(s), true),
         Some(serde_yaml::Value::Sequence(seq)) => {
             let mut out = Vec::new();
+            let mut bad = Vec::new();
             for item in seq {
                 match item {
                     serde_yaml::Value::String(s) => out.extend(split_scalar(s)),
-                    _ => return Err(format!("{key} entries must be strings.")),
+                    other => bad.push(format_yaml_value(other)),
                 }
             }
-            Ok((out, true))
+            if !bad.is_empty() {
+                warnings.insert(
+                    key.into(),
+                    format!(
+                        "File has non-text {key} entry {}. Kept unless you change {key}.",
+                        bad.join(", ")
+                    ),
+                );
+            }
+            (out, true)
         }
-        Some(_) => Err(format!("{key} must be a string or list of strings.")),
+        Some(other) => {
+            let shown = format_yaml_value(other);
+            warnings.insert(
+                key.into(),
+                format!(
+                    "File sets {key} to {shown}. Shown as not set and kept unless you change it."
+                ),
+            );
+            (Vec::new(), false)
+        }
+    }
+}
+
+fn yaml_effort_field(
+    map: &serde_yaml::Mapping,
+    warnings: &mut BTreeMap<String, String>,
+) -> Option<String> {
+    match yaml_get(map, KEY_EFFORT) {
+        None | Some(serde_yaml::Value::Null) => None,
+        Some(serde_yaml::Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else if known_effort(trimmed) {
+                Some(trimmed.to_string())
+            } else {
+                warnings.insert(
+                    KEY_EFFORT.into(),
+                    format!(
+                        "File sets effort to {trimmed}. Shown as not set and kept unless you pick one."
+                    ),
+                );
+                None
+            }
+        }
+        Some(serde_yaml::Value::Number(n)) => {
+            warnings.insert(
+                KEY_EFFORT.into(),
+                format!("File sets effort to {n}. Shown as not set and kept unless you pick one."),
+            );
+            None
+        }
+        Some(other) => {
+            let shown = format_yaml_value(other);
+            warnings.insert(
+                KEY_EFFORT.into(),
+                format!(
+                    "File sets effort to {shown}. Shown as not set and kept unless you pick one."
+                ),
+            );
+            None
+        }
+    }
+}
+
+fn yaml_permission_mode_field(
+    map: &serde_yaml::Mapping,
+    source: &str,
+    warnings: &mut BTreeMap<String, String>,
+) -> Option<PermissionMode> {
+    match yaml_get(map, KEY_PERMISSION_MODE) {
+        None | Some(serde_yaml::Value::Null) => None,
+        Some(serde_yaml::Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            match PermissionMode::try_parse(trimmed) {
+                Some(PermissionMode::BypassPermissions) if source != "user" => None,
+                Some(mode) => Some(mode),
+                None => {
+                    warnings.insert(
+                        KEY_PERMISSION_MODE.into(),
+                        format!(
+                            "File sets permissionMode to {trimmed}. Ignored and kept unless you pick one."
+                        ),
+                    );
+                    None
+                }
+            }
+        }
+        Some(other) => {
+            let shown = format_yaml_value(other);
+            warnings.insert(
+                KEY_PERMISSION_MODE.into(),
+                format!(
+                    "File sets permissionMode to {shown}. Ignored and kept unless you pick one."
+                ),
+            );
+            None
+        }
     }
 }
 
@@ -590,21 +754,26 @@ pub fn parse_agent(path: &Path, source: &str, text: &str) -> AgentFile {
                     Some(text),
                 );
             }
-            Err(e) => {
-                return error_agent(
-                    path,
-                    source,
-                    format!("Invalid frontmatter YAML: {e}"),
-                    Some(text),
-                );
-            }
+            Err(e) => match loose_recover_mapping(block) {
+                Some(map) => (Some(map), offset),
+                None => {
+                    let msg = e.to_string();
+                    let clean = msg.trim_end_matches('.');
+                    return error_agent(
+                        path,
+                        source,
+                        format!("Frontmatter could not be parsed as YAML: {clean}."),
+                        Some(text),
+                    );
+                }
+            },
         },
         None => {
             if unclosed_frontmatter(text) {
                 return error_agent(
                     path,
                     source,
-                    "Frontmatter is missing its closing `---`.".into(),
+                    "Frontmatter is missing its closing ---.".into(),
                     Some(text),
                 );
             }
@@ -614,56 +783,46 @@ pub fn parse_agent(path: &Path, source: &str, text: &str) -> AgentFile {
 
     let empty = serde_yaml::Mapping::new();
     let map = map.as_ref().unwrap_or(&empty);
-    let parse_fields = || -> std::result::Result<AgentFile, String> {
-        let name = yaml_string_field(map, KEY_NAME)?.unwrap_or(stem);
-        let description = yaml_string_field(map, KEY_DESCRIPTION)?.unwrap_or_default();
-        let (tools, tools_explicit) = yaml_list_field(map, KEY_TOOLS)?;
-        let (disallowed_tools, _) = yaml_list_field(map, KEY_DISALLOWED_TOOLS)?;
-        let (skills, _) = yaml_list_field(map, KEY_SKILLS)?;
-        let model = yaml_string_field(map, KEY_MODEL)?;
-        let color = yaml_string_field(map, KEY_COLOR)?;
-        let memory = yaml_string_field(map, KEY_MEMORY)?;
-        let category = yaml_string_field(map, KEY_CATEGORY)?;
-        let effort = yaml_string_field(map, KEY_EFFORT)?;
-        let permission_mode = match yaml_string_field(map, KEY_PERMISSION_MODE)? {
-            None => None,
-            Some(raw) => match PermissionMode::try_parse(&raw) {
-                Some(PermissionMode::BypassPermissions) if source != "user" => None,
-                Some(mode) => Some(mode),
-                None => return Err(format!("Unknown `permissionMode` value `{raw}`.")),
-            },
-        };
-        Ok(AgentFile {
-            path: path.to_string_lossy().into_owned(),
-            source: source.to_string(),
-            plugin: None,
-            managed: false,
-            name,
-            description,
-            tools,
-            tools_explicit,
-            disallowed_tools,
-            skills,
-            model,
-            color,
-            memory,
-            category,
-            effort,
-            permission_mode,
-            prompt: text[body_offset..]
-                .trim_start_matches(['\r', '\n'])
-                .to_string(),
-            updated_at: mtime_ms(path),
-            fingerprint,
-            parse_error: None,
-            shipped_path: None,
-            modified: false,
-        })
-    };
+    let mut field_warnings = BTreeMap::new();
+    let name = yaml_text_field(map, KEY_NAME, &mut field_warnings).unwrap_or(stem);
+    let description =
+        yaml_text_field(map, KEY_DESCRIPTION, &mut field_warnings).unwrap_or_default();
+    let (tools, tools_explicit) = yaml_list_field(map, KEY_TOOLS, &mut field_warnings);
+    let (disallowed_tools, _) = yaml_list_field(map, KEY_DISALLOWED_TOOLS, &mut field_warnings);
+    let (skills, _) = yaml_list_field(map, KEY_SKILLS, &mut field_warnings);
+    let model = yaml_text_field(map, KEY_MODEL, &mut field_warnings);
+    let color = yaml_text_field(map, KEY_COLOR, &mut field_warnings);
+    let memory = yaml_text_field(map, KEY_MEMORY, &mut field_warnings);
+    let category = yaml_text_field(map, KEY_CATEGORY, &mut field_warnings);
+    let effort = yaml_effort_field(map, &mut field_warnings);
+    let permission_mode = yaml_permission_mode_field(map, source, &mut field_warnings);
 
-    match parse_fields() {
-        Ok(agent) => agent,
-        Err(detail) => error_agent(path, source, detail, Some(text)),
+    AgentFile {
+        path: path.to_string_lossy().into_owned(),
+        source: source.to_string(),
+        plugin: None,
+        managed: false,
+        name,
+        description,
+        tools,
+        tools_explicit,
+        disallowed_tools,
+        skills,
+        model,
+        color,
+        memory,
+        category,
+        effort,
+        permission_mode,
+        prompt: text[body_offset..]
+            .trim_start_matches(['\r', '\n'])
+            .to_string(),
+        updated_at: mtime_ms(path),
+        fingerprint,
+        parse_error: None,
+        field_warnings,
+        shipped_path: None,
+        modified: false,
     }
 }
 
@@ -725,9 +884,25 @@ fn collect_with_store_root(
             }
             Ok(_) => match std::fs::read_to_string(&path) {
                 Ok(text) => parse_agent(&path, source, &text),
-                Err(e) => error_agent(&path, source, format!("Couldn't read file: {e}"), None),
+                Err(e) => error_agent(
+                    &path,
+                    source,
+                    format!(
+                        "Couldn't read file: {}.",
+                        e.to_string().trim_end_matches('.')
+                    ),
+                    None,
+                ),
             },
-            Err(e) => error_agent(&path, source, format!("Couldn't read file: {e}"), None),
+            Err(e) => error_agent(
+                &path,
+                source,
+                format!(
+                    "Couldn't read file: {}.",
+                    e.to_string().trim_end_matches('.')
+                ),
+                None,
+            ),
         };
         agent.plugin = plugin.map(|p| p.to_string());
         agent.managed = store_root.is_some_and(|root| link_targets_store(&path, root));
@@ -832,35 +1007,45 @@ pub fn render_agent(original: &str, agent: &AgentFile) -> Result<String> {
         (KEY_NAME, &current.name, &agent.name),
         (KEY_DESCRIPTION, &current.description, &agent.description),
     ] {
-        let missing = written.get(key).is_none_or(|v| v.trim().is_empty());
+        let has_warning = current.field_warnings.contains_key(key);
+        let missing = !has_warning && written.get(key).is_none_or(|v| v.trim().is_empty());
         if was != now || (missing && !now.is_empty()) {
             patch.set.push((key.into(), FmValue::Str(now.clone())));
         }
     }
+    let tools_unchanged = current.field_warnings.contains_key(KEY_TOOLS)
+        && agent.tools == current.tools
+        && agent.tools_explicit == current.tools_explicit;
     let wants_explicit_tools = agent.tools_explicit || !agent.tools.is_empty();
-    if wants_explicit_tools {
-        if agent.tools.is_empty() {
-            if !(current.tools_explicit && current.tools.is_empty()) {
+    if !tools_unchanged {
+        if wants_explicit_tools {
+            if agent.tools.is_empty() {
+                if !(current.tools_explicit && current.tools.is_empty()) {
+                    patch
+                        .set
+                        .push((KEY_TOOLS.into(), FmValue::List(Vec::new())));
+                }
+            } else if current.tools != agent.tools || !current.tools_explicit {
                 patch
                     .set
-                    .push((KEY_TOOLS.into(), FmValue::List(Vec::new())));
+                    .push((KEY_TOOLS.into(), FmValue::Str(agent.tools.join(", "))));
             }
-        } else if current.tools != agent.tools || !current.tools_explicit {
+        } else if current.tools_explicit || !current.tools.is_empty() {
+            patch.remove.push(KEY_TOOLS.into());
+        }
+    }
+    let skills_unchanged =
+        current.field_warnings.contains_key(KEY_SKILLS) && agent.skills == current.skills;
+    if !skills_unchanged {
+        if agent.skills.is_empty() {
+            if !current.skills.is_empty() {
+                patch.remove.push(KEY_SKILLS.into());
+            }
+        } else if current.skills != agent.skills {
             patch
                 .set
-                .push((KEY_TOOLS.into(), FmValue::Str(agent.tools.join(", "))));
+                .push((KEY_SKILLS.into(), FmValue::Str(agent.skills.join(", "))));
         }
-    } else if current.tools_explicit || !current.tools.is_empty() {
-        patch.remove.push(KEY_TOOLS.into());
-    }
-    if agent.skills.is_empty() {
-        if !current.skills.is_empty() {
-            patch.remove.push(KEY_SKILLS.into());
-        }
-    } else if current.skills != agent.skills {
-        patch
-            .set
-            .push((KEY_SKILLS.into(), FmValue::Str(agent.skills.join(", "))));
     }
     let normalized_model = agent
         .model

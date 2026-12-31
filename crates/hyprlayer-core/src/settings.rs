@@ -68,11 +68,17 @@ impl Default for AgentLibrarySettings {
 
 impl AgentLibrarySettings {
     pub fn migrate_overlays(&mut self) {
+        self.migrate_overlays_from(None);
+    }
+
+    pub fn migrate_overlays_from(&mut self, stored: Option<&AgentLibrarySettings>) {
         if self.overlay_version >= AGENT_OVERLAY_VERSION {
             return;
         }
-        for overlay in self.overlays.values_mut() {
-            overlay.strip_legacy_defaults();
+        let prior = stored.filter(|s| s.overlay_version >= AGENT_OVERLAY_VERSION);
+        for (key, overlay) in &mut self.overlays {
+            let kept = prior.and_then(|s| s.overlays.get(key));
+            overlay.strip_legacy_defaults_keeping(kept);
         }
         self.overlays.retain(|_, overlay| !overlay.is_empty());
         self.overlay_version = AGENT_OVERLAY_VERSION;
@@ -873,10 +879,11 @@ impl SettingsStore {
         F: FnOnce(&mut AppSettings),
     {
         let mut guard = self.cache.write().await;
+        let stored_agents = guard.agents.clone();
         let mut next = guard.clone();
         let previous_harness = next.providers.default_harness.clone();
         mutate(&mut next);
-        next.agents.migrate_overlays();
+        next.agents.migrate_overlays_from(Some(&stored_agents));
         next.refollow_title_model(previous_harness.as_deref());
         next.normalize();
         persist(&self.path, &next).await?;
