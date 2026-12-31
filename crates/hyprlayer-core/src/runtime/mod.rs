@@ -1,6 +1,7 @@
 pub mod account;
 pub mod agent_control;
 pub mod agents;
+mod archive_on_merge;
 pub mod attachments;
 mod attribution;
 pub mod avatars;
@@ -124,6 +125,7 @@ struct Watchers {
     pr_cache: PrCache,
     pr_kick: Arc<PrKick>,
     pr_budget: Arc<PrBudget>,
+    archive_wake: Arc<Notify>,
     notes: Arc<notes::NotesWatch>,
 }
 
@@ -430,6 +432,7 @@ impl HyprlayerRuntime {
                     pr_cache: Arc::default(),
                     pr_kick: Arc::default(),
                     pr_budget: Arc::default(),
+                    archive_wake: Arc::new(Notify::new()),
                     notes: Arc::default(),
                 },
                 focused: Arc::new(AtomicBool::new(true)),
@@ -541,6 +544,7 @@ impl HyprlayerRuntime {
         });
 
         let pr_watcher_task = pr_watcher::spawn(PrWatcherContext {
+            runtime: Arc::downgrade(self),
             binaries: self.binaries.clone(),
             db: self.db.clone(),
             config: self.config.clone(),
@@ -552,6 +556,7 @@ impl HyprlayerRuntime {
             pr_cache: self.watchers.pr_cache.clone(),
             kick: self.watchers.pr_kick.clone(),
             budget: self.watchers.pr_budget.clone(),
+            archive_wake: self.watchers.archive_wake.clone(),
         });
 
         // A `Weak` for the same reason as startup; a stop mid-sweep drops it

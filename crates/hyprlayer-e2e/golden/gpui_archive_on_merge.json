@@ -5,52 +5,88 @@
       "guards": [
         {
           "evidence": {
+            "archived": 0,
+            "listed": true,
+            "preObserved": true
+          },
+          "guard": "the workstream merged before the setting turned on stays active",
+          "ok": true
+        }
+      ],
+      "step": "turning Archive on merge on does not sweep a workstream already merged"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "draftTyped": true,
             "page": "workstream",
             "pr": "open"
           },
-          "guard": "the panel reads PR #7 open, and the workstream stays shown and listed",
+          "guard": "the panel reads PR #7 open, and the workstream stays shown and listed with its draft",
           "ok": true
         }
       ],
       "step": "an open PR on the shown workstream leaves it alone"
     },
     {
-      "guards": [],
-      "step": "a merged PR on a workstream not shown leaves it alone"
-    },
-    {
       "guards": [
         {
           "evidence": {
-            "page": "workstream",
-            "settled": true
+            "draftKept": true,
+            "otherArchived": 1,
+            "otherGone": true,
+            "shownPage": "workstream"
           },
-          "guard": "the failing archive stops trying, and the workstream stays listed and shown",
+          "guard": "the unshown workstream archives and leaves the sidebar, while the shown workstream and its draft stay",
           "ok": true
         }
       ],
-      "step": "the shown workstream's PR merges while its archive script fails"
+      "step": "a merged PR on a workstream not shown archives it while leaving the open workstream alone"
     },
     {
       "guards": [
         {
           "evidence": {
-            "listed": false,
+            "aheadListed": true,
+            "dirtyListed": true
+          },
+          "guard": "both dirty and unmerged-commit workstreams stay active",
+          "ok": true
+        }
+      ],
+      "step": "uncommitted changes or commits not in the merged PR prevent auto-archive"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "listed": true,
+            "noRetryLoop": true,
+            "tried": true
+          },
+          "guard": "the failing archive runs once, does not loop, and leaves the workstream active",
+          "ok": true
+        }
+      ],
+      "step": "a failing archive tries once and does not loop on subsequent polls"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "draftRestored": true,
+            "draftText": "keep this draft",
+            "listedBeforeRestore": false,
             "once": true,
-            "page": "board"
+            "page": "board",
+            "restored": true
           },
-          "guard": "one more archive runs, it leaves the list and the shell leaves its page for the project",
-          "ok": true
-        },
-        {
-          "evidence": {
-            "listed": true
-          },
-          "guard": "the workstream not shown stays listed",
+          "guard": "the shown workstream archives once, the window leaves for the board, and restoring preserves its draft",
           "ok": true
         }
       ],
-      "step": "the next read of the PR tries again, and it archives"
+      "step": "when the shown workstream merges, it archives, the window moves to the board, and restoring keeps its draft"
     },
     {
       "guards": [
@@ -63,7 +99,7 @@
           "ok": true
         }
       ],
-      "step": "another client archiving it again is harmless"
+      "step": "another client archiving an already-archived workstream is harmless"
     }
   ]
 }

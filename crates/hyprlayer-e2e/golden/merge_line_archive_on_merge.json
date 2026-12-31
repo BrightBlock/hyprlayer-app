@@ -1,0 +1,46 @@
+{
+  "scenario": "merge_line_archive_on_merge",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "archived": true,
+            "recordKept": true
+          },
+          "guard": "qmerge archives after the queue merges it and stays recorded merged in out",
+          "ok": true
+        }
+      ],
+      "step": "merge queue archives the merged workstream and keeps its merged record"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "archivedWhenIdle": true,
+            "stayedWhileBusy": true
+          },
+          "guard": "waiter stays active while mid-turn and archives once idle",
+          "ok": true
+        }
+      ],
+      "step": "a busy agent defers auto-archive until it finishes its turn"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "newoffArchivedAfterRestart": true,
+            "oldoffKept": true,
+            "rebusyArchivedAfterRestart": true,
+            "rebusyStayedBeforeRestart": true
+          },
+          "guard": "rebusy archives after restart from persisted pending state, newoff archives as merged while off, and oldoff merged before enabling stays active",
+          "ok": true
+        }
+      ],
+      "step": "pending busy archive and merges while the server is off survive a restart"
+    }
+  ]
+}

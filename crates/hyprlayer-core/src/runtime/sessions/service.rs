@@ -1355,7 +1355,7 @@ impl SessionService<'_> {
     }
 
     /// Read from the whole log, so only again once the log has grown.
-    async fn background_pending(&self, session_id: &str) -> Result<bool> {
+    pub(crate) async fn background_pending(&self, session_id: &str) -> Result<bool> {
         let (db, id) = (self.runtime.db.clone(), session_id.to_string());
         let seq = blocking(move || db.next_session_seq(&id)).await?;
         let registry = &self.runtime.session_registry;

@@ -992,12 +992,12 @@ impl WorkstreamService<'_> {
             } else {
                 false
             };
-            Ok(Some((changed, recorded)))
+            Ok(Some((pr_ref, changed, recorded)))
         })
         .await
         .ok()
         .flatten();
-        let Some((changed, recorded)) = outcome else {
+        let Some((pr_ref, changed, recorded)) = outcome else {
             self.runtime.watchers.pr_kick.kick(&item.id);
             return;
         };
@@ -1014,10 +1014,25 @@ impl WorkstreamService<'_> {
         }
         if changed || recorded {
             let _ = self.runtime.events.send(RuntimeEvent::PrStatusChanged {
-                workstream_id: item.id,
+                workstream_id: item.id.clone(),
                 observed_pr_changed: recorded,
             });
         }
+        let was_merged = item.observed_pr
+            == Some(ObservedPr {
+                number: status.number,
+                state: PrState::Merged,
+            })
+            && item.observed_ref.as_deref() == Some(pr_ref.as_str());
+        super::archive_on_merge::queue_observed_merge(
+            self.runtime,
+            &item,
+            &pr_ref,
+            &status,
+            was_merged,
+            true,
+        )
+        .await;
     }
 
     pub async fn pr_status(&self, req: WorkstreamPrStatusRequest) -> Result<WorkstreamPrStatus> {
@@ -1333,6 +1348,12 @@ impl WorkstreamService<'_> {
                     return Err(pr_not_found(pr_number, Some(e)));
                 }
             };
+        let was_merged = item.observed_pr
+            == Some(ObservedPr {
+                number: status.number,
+                state: PrState::Merged,
+            })
+            && item.observed_ref.as_deref() == Some(pr_ref.as_str());
         self.set_pr(id, Some(pr_number)).await?;
         self.runtime
             .merge_lines()
@@ -1351,6 +1372,17 @@ impl WorkstreamService<'_> {
             workstream_id: id.to_string(),
             observed_pr_changed: true,
         });
+        let mut updated = item;
+        updated.pr_number = Some(pr_number);
+        super::archive_on_merge::queue_observed_merge(
+            self.runtime,
+            &updated,
+            &pr_ref,
+            &status,
+            was_merged,
+            false,
+        )
+        .await;
         Ok(Some(status))
     }
 

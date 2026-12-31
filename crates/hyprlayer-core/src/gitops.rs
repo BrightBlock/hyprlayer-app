@@ -413,6 +413,54 @@ pub(crate) fn has_work_past(
     }
 }
 
+pub(crate) fn worktree_clean_and_merged(
+    dir: &Path,
+    expected_branch: Option<&str>,
+    base_branch: &str,
+    head_oid: &str,
+) -> bool {
+    let Ok(repo) = open_repo(dir) else {
+        return false;
+    };
+    let Ok(changes) = read_changes(&repo, git2::StatusShow::IndexAndWorkdir) else {
+        return false;
+    };
+    if !changes.is_empty() {
+        return false;
+    }
+    let Ok(head_ref) = repo.head() else {
+        return false;
+    };
+    if let Some(expected) = expected_branch
+        && (!head_ref.is_branch() || head_ref.shorthand() != Some(expected))
+    {
+        return false;
+    }
+    let Some(local_head) = head_ref.target() else {
+        return false;
+    };
+    let contained_in = |target: git2::Oid| {
+        local_head == target
+            || repo
+                .graph_descendant_of(target, local_head)
+                .unwrap_or(false)
+    };
+    match git2::Oid::from_str(head_oid)
+        .ok()
+        .filter(|h| has_object(&repo, *h))
+    {
+        Some(pr_head) => contained_in(pr_head),
+        None => [
+            format!("refs/remotes/{base_branch}"),
+            format!("refs/remotes/origin/{base_branch}"),
+            format!("refs/heads/{base_branch}"),
+        ]
+        .iter()
+        .find_map(|name| repo.refname_to_id(name).ok())
+        .is_some_and(contained_in),
+    }
+}
+
 pub fn list_branches(repo_path: &Path) -> Result<Vec<String>> {
     let repo = open_repo(repo_path)?;
     let branches = repo.branches(None).map_err(|e| CoreError::OutputParse {

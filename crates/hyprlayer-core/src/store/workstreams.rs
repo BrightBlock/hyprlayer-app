@@ -1,4 +1,5 @@
 use rusqlite::{OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
 
 use super::{Db, now_ms};
 use crate::error::Result;
@@ -8,6 +9,13 @@ use crate::worktree::ArchiveScan;
 pub use hyprlayer_models::workstream::{
     ObservedPr, PrState, Workstream, WorkstreamDoc, WorkstreamStatus, WorktreeMode,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingMergeArchive {
+    pub pr_ref: String,
+    pub number: u32,
+    pub head_ref_oid: String,
+}
 
 pub struct NewWorkstream {
     pub project_path: String,
@@ -480,7 +488,8 @@ impl Db {
     pub fn update_workstream_branch(&self, id: &str, branch: &str) -> Result<()> {
         self.with(|conn| {
             conn.execute(
-                "UPDATE workstreams SET branch = ?2, pr_number = NULL WHERE id = ?1",
+                "UPDATE workstreams SET branch = ?2, pr_number = NULL,
+                    archive_on_merge_pending = NULL WHERE id = ?1",
                 params![id, branch],
             )?;
             Ok(())
@@ -505,10 +514,65 @@ impl Db {
             conn.execute(
                 "UPDATE workstreams SET pr_number = ?2, observed_pr_number = NULL,
                     observed_pr_state = NULL, observed_ref = NULL, observed_pr_head = NULL,
-                    observed_pr_tip = NULL, updated_at = ?3 WHERE id = ?1",
+                    observed_pr_tip = NULL, archive_on_merge_pending = NULL, updated_at = ?3
+                 WHERE id = ?1",
                 params![id, pr_number, now_ms()],
             )?;
             Ok(())
+        })
+    }
+
+    pub fn set_archive_on_merge_pending(
+        &self,
+        id: &str,
+        pending: Option<&PendingMergeArchive>,
+    ) -> Result<()> {
+        let raw = pending
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| crate::error::CoreError::OutputParse {
+                program: "archive_on_merge_pending".into(),
+                detail: e.to_string(),
+            })?;
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE workstreams SET archive_on_merge_pending = ?2 WHERE id = ?1",
+                params![id, raw],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn clear_all_archive_on_merge_pending(&self) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE workstreams SET archive_on_merge_pending = NULL
+                 WHERE archive_on_merge_pending IS NOT NULL",
+                [],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn list_archive_on_merge_pending(&self) -> Result<Vec<(Workstream, PendingMergeArchive)>> {
+        self.with(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {COLS}, archive_on_merge_pending FROM workstreams
+                 WHERE status = 'active' AND archive_on_merge_pending IS NOT NULL"
+            ))?;
+            let rows = stmt.query_map([], |row| {
+                let item = row_to_item(row)?;
+                let raw: String = row.get("archive_on_merge_pending")?;
+                Ok((item, raw))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (item, raw) = row?;
+                if let Ok(pending) = serde_json::from_str::<PendingMergeArchive>(&raw) {
+                    out.push((item, pending));
+                }
+            }
+            Ok(out)
         })
     }
 
@@ -571,7 +635,8 @@ impl Db {
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
             tx.execute(
-                "UPDATE workstreams SET status = 'archived', archived_at = ?2, updated_at = ?2
+                "UPDATE workstreams SET status = 'archived', archived_at = ?2, updated_at = ?2,
+                    archive_on_merge_pending = NULL
                  WHERE id = ?1",
                 params![id, now],
             )?;
@@ -602,7 +667,8 @@ impl Db {
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
             tx.execute(
-                "UPDATE workstreams SET status = 'active', archived_at = NULL, updated_at = ?2
+                "UPDATE workstreams SET status = 'active', archived_at = NULL, updated_at = ?2,
+                    archive_on_merge_pending = NULL
                  WHERE id = ?1",
                 params![id, now_ms()],
             )?;

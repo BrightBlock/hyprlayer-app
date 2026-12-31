@@ -671,6 +671,8 @@ pub struct GitSettings {
     pub prefixes: Option<Vec<BranchPrefix>>,
     pub delete_branch_on_archive: bool,
     pub archive_on_merge: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_on_merge_since: Option<f64>,
     pub automerge: bool,
     pub prune_ignored_on_archive: bool,
 }
@@ -695,6 +697,7 @@ impl Default for GitSettings {
             prefixes: None,
             delete_branch_on_archive: true,
             archive_on_merge: false,
+            archive_on_merge_since: None,
             automerge: false,
             prune_ignored_on_archive: true,
         }
@@ -851,7 +854,13 @@ impl SettingsStore {
         let mut guard = self.cache.write().await;
         let mut next = guard.clone();
         let previous_harness = next.providers.default_harness.clone();
+        let was_archive_on_merge = next.git.archive_on_merge;
         mutate(&mut next);
+        if !was_archive_on_merge && next.git.archive_on_merge {
+            next.git.archive_on_merge_since = Some(crate::store::now_ms());
+        } else if !next.git.archive_on_merge {
+            next.git.archive_on_merge_since = None;
+        }
         next.refollow_title_model(previous_harness.as_deref());
         next.normalize();
         persist(&self.path, &next).await?;
@@ -878,6 +887,9 @@ impl SettingsStore {
                     lead.permission_mode = stored.map(|l| l.permission_mode).unwrap_or_default();
                 }
                 Some(_) => {}
+            }
+            if s.git.archive_on_merge && settings.git.archive_on_merge {
+                settings.git.archive_on_merge_since = s.git.archive_on_merge_since;
             }
             *s = settings;
         })

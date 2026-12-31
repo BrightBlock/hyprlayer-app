@@ -446,6 +446,7 @@ impl PracticeBoard {
             },
             review_decision: Some(ReviewDecision::Approved),
             reviews: Vec::new(),
+            merged_at: None,
         })
     }
 
