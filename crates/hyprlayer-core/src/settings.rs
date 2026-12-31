@@ -35,9 +35,17 @@ pub struct CustomPrompt {
     pub pinned: bool,
 }
 
+pub const AGENT_OVERLAY_VERSION: u32 = 1;
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AgentLibrarySettings {
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub overlay_version: u32,
     pub folders: Vec<String>,
     pub overlays: HashMap<String, AgentOverlay>,
     pub default_agent: Option<String>,
@@ -48,12 +56,32 @@ pub struct AgentLibrarySettings {
 impl Default for AgentLibrarySettings {
     fn default() -> Self {
         Self {
+            overlay_version: 0,
             folders: Vec::new(),
             overlays: HashMap::new(),
             default_agent: None,
             group_uncategorized: true,
             closed_folders: Vec::new(),
         }
+    }
+}
+
+impl AgentLibrarySettings {
+    pub fn migrate_overlays(&mut self) {
+        self.migrate_overlays_from(None);
+    }
+
+    pub fn migrate_overlays_from(&mut self, stored: Option<&AgentLibrarySettings>) {
+        if self.overlay_version >= AGENT_OVERLAY_VERSION {
+            return;
+        }
+        let prior = stored.filter(|s| s.overlay_version >= AGENT_OVERLAY_VERSION);
+        for (key, overlay) in &mut self.overlays {
+            let kept = prior.and_then(|s| s.overlays.get(key));
+            overlay.strip_legacy_defaults_keeping(kept);
+        }
+        self.overlays.retain(|_, overlay| !overlay.is_empty());
+        self.overlay_version = AGENT_OVERLAY_VERSION;
     }
 }
 
@@ -671,6 +699,8 @@ pub struct GitSettings {
     pub prefixes: Option<Vec<BranchPrefix>>,
     pub delete_branch_on_archive: bool,
     pub archive_on_merge: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_on_merge_since: Option<f64>,
     pub automerge: bool,
     pub prune_ignored_on_archive: bool,
 }
@@ -695,6 +725,7 @@ impl Default for GitSettings {
             prefixes: None,
             delete_branch_on_archive: true,
             archive_on_merge: false,
+            archive_on_merge_since: None,
             automerge: false,
             prune_ignored_on_archive: true,
         }
@@ -823,6 +854,8 @@ impl SettingsStore {
     pub fn load(dir: PathBuf) -> Self {
         let path = dir.join("settings.json");
         let mut settings = read_or_move_aside(&path);
+        // WHY: migrate old default overlays in memory without writing settings.json until an explicit Save.
+        settings.agents.migrate_overlays();
         if settings.normalize()
             && let Err(error) = persist_sync(&path, &settings)
         {
@@ -849,9 +882,17 @@ impl SettingsStore {
         F: FnOnce(&mut AppSettings),
     {
         let mut guard = self.cache.write().await;
+        let stored_agents = guard.agents.clone();
         let mut next = guard.clone();
         let previous_harness = next.providers.default_harness.clone();
+        let was_archive_on_merge = next.git.archive_on_merge;
         mutate(&mut next);
+        if !was_archive_on_merge && next.git.archive_on_merge {
+            next.git.archive_on_merge_since = Some(crate::store::now_ms());
+        } else if !next.git.archive_on_merge {
+            next.git.archive_on_merge_since = None;
+        }
+        next.agents.migrate_overlays_from(Some(&stored_agents));
         next.refollow_title_model(previous_harness.as_deref());
         next.normalize();
         persist(&self.path, &next).await?;
@@ -878,6 +919,9 @@ impl SettingsStore {
                     lead.permission_mode = stored.map(|l| l.permission_mode).unwrap_or_default();
                 }
                 Some(_) => {}
+            }
+            if s.git.archive_on_merge && settings.git.archive_on_merge {
+                settings.git.archive_on_merge_since = s.git.archive_on_merge_since;
             }
             *s = settings;
         })

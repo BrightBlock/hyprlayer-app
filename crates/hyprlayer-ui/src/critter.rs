@@ -1,18 +1,63 @@
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Bounds, Div, ElementId, Hsla, IntoElement as _,
-    ParentElement as _, Pixels, SharedString, Styled as _, Window, canvas, div, fill, point, px,
-    size,
+    Animation, AnimationExt as _, AnyElement, App, Bounds, Corners, Div, ElementId, Global, Hsla,
+    IntoElement, ParentElement as _, Pixels, RenderImage, RenderOnce, SharedString, Styled as _,
+    Window, canvas, div, fill, point, px, size,
 };
+use image::imageops::{self, FilterType};
+use image::{Frame, GrayImage, ImageFormat, RgbaImage};
 
-use crate::scale::zpx;
-use crate::theme::{Critters, Tokens};
+use crate::scale::{device_pixels, zpx};
+use crate::theme::{self, Critters, Tokens};
 
 pub const SIZE: f32 = 24.0;
+pub const SCIFI_SIZE: f32 = 32.0;
+pub const FULL_SIZE: f32 = 112.0;
 const GRID: f32 = 12.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+const CYCLE: Duration = Duration::from_secs(9);
+const STEPS: usize = 45;
+const BEAM_OPACITY: [f32; 4] = [0.88, 0.62, 0.38, 0.18];
+const BEAM_HALF_AT_EYE: f32 = 1.0;
+const BEAM_HALF_GROW: f32 = 0.5;
+const BEAM_SUBSAMPLES: u32 = 8;
+const GLANCE_BEAM_SHIFT_PX: f32 = -1.32;
+const BLINK_BEAM_DIM: f32 = 0.25;
+const MAX_CACHED: usize = 512;
+const MAX_BASE_CACHED: usize = 128;
+
+const BUSY_TILT_HALF: [i8; STEPS] = [
+    0, 0, 0, 0, 0, 0, 0, 0, -1, -2, -3, -4, -5, -6, -6, -6, -6, -6, -6, -4, -2, 0, 0, 0, 0, 0, 0,
+    2, 4, 6, 6, 6, 6, 6, 6, 6, 5, 4, 3, 2, 1, 0, 0, 0, 0,
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Set {
+    #[default]
+    Classic,
+    SciFi,
+}
+
+impl Set {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::SciFi => "sci-fi",
+        }
+    }
+
+    pub fn box_size(self) -> f32 {
+        match self {
+            Self::Classic => SIZE,
+            Self::SciFi => SCIFI_SIZE,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Role {
     Implementer,
     Validator,
@@ -20,7 +65,15 @@ pub enum Role {
     Explorer,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Pose {
+    Rest,
+    Busy,
+    NeedsYou,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Eyes {
     Rest,
     Glance,
@@ -99,6 +152,15 @@ impl Role {
             Self::Validator => &VALIDATOR,
             Self::Reviewer => &REVIEWER,
             Self::Explorer => &EXPLORER,
+        }
+    }
+
+    fn beam_from(self) -> (f32, f32) {
+        match self {
+            Self::Implementer => (22.14, 13.81),
+            Self::Validator => (23.23, 10.96),
+            Self::Reviewer => (21.92, 10.96),
+            Self::Explorer => (23.23, 11.18),
         }
     }
 }
@@ -185,9 +247,6 @@ pub fn critter(role: Role, hue: Hsla, t: &Tokens) -> AnyElement {
     sprite(role, hue, t, Eyes::Rest).into_any_element()
 }
 
-const CYCLE: Duration = Duration::from_secs(9);
-const STEPS: usize = 45;
-
 fn eyes_at(step: usize) -> Eyes {
     match step % STEPS {
         26..=30 => Eyes::Glance,
@@ -218,4 +277,774 @@ pub fn busy(
             el.child(sprite(role, hue, &t, eyes_at(step + offset)))
         })
         .into_any_element()
+}
+
+pub fn preview(set: Set, role: Role, hue: Hsla, t: &Tokens) -> AnyElement {
+    match set {
+        Set::Classic => critter(role, hue, t),
+        Set::SciFi => {
+            SciFiCritter::new(role, Variant::Rest, hue, t.is_light(), SCIFI_SIZE).into_any_element()
+        }
+    }
+}
+
+pub fn full(role: Role, hue: Hsla, t: &Tokens) -> AnyElement {
+    SciFiCritter::new(role, Variant::Full, hue, t.is_light(), FULL_SIZE).into_any_element()
+}
+
+pub struct SidebarSpec<'a> {
+    pub set: Set,
+    pub id: SharedString,
+    pub role: Role,
+    pub pose: Pose,
+    pub hue: Hsla,
+    pub seed: usize,
+    pub tokens: &'a Tokens,
+}
+
+pub fn sidebar(spec: SidebarSpec<'_>, cx: &App) -> AnyElement {
+    match spec.set {
+        Set::Classic => match spec.pose {
+            Pose::Busy => busy(spec.id, spec.role, spec.hue, spec.seed, spec.tokens, cx),
+            Pose::Rest | Pose::NeedsYou | Pose::Failed => critter(spec.role, spec.hue, spec.tokens),
+        },
+        Set::SciFi => scifi_sidebar(spec, cx),
+    }
+}
+
+fn scifi_sidebar(spec: SidebarSpec<'_>, cx: &App) -> AnyElement {
+    let light = spec.tokens.is_light();
+    let (role, hue) = (spec.role, spec.hue);
+    let still =
+        |variant| SciFiCritter::new(role, variant, hue, light, SCIFI_SIZE).into_any_element();
+    match spec.pose {
+        Pose::Rest => still(Variant::Rest),
+        Pose::Failed => still(Variant::Failed),
+        Pose::NeedsYou => still(Variant::NeedsYou(rgb_bytes(spec.tokens.bad))),
+        Pose::Busy if cx.reduce_motion() => still(Variant::Busy(0, Eyes::Rest)),
+        Pose::Busy => {
+            let offset = spec.seed / 8;
+            // WHY: steps redraw only when the shared clock ticks, so all busy rows share five a second.
+            let clock = Animation::new(CYCLE).repeat_synced().with_steps(STEPS);
+            div()
+                .flex_none()
+                .with_animation(ElementId::Name(spec.id), clock, move |el, at| {
+                    let step = (at * STEPS as f32).round() as usize;
+                    let at_step = (step + offset) % STEPS;
+                    let tilt = BUSY_TILT_HALF[at_step];
+                    let eyes = match (role, eyes_at(at_step)) {
+                        (Role::Implementer, Eyes::Glance) => Eyes::Rest,
+                        (_, eyes) => eyes,
+                    };
+                    el.child(SciFiCritter::new(
+                        role,
+                        Variant::Busy(tilt, eyes),
+                        hue,
+                        light,
+                        SCIFI_SIZE,
+                    ))
+                })
+                .into_any_element()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Part {
+    Rest,
+    Busy,
+    Failed,
+    Full,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Variant {
+    Rest,
+    Failed,
+    Busy(i8, Eyes),
+    NeedsYou([u8; 3]),
+    Full,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct CacheKey {
+    role: Role,
+    variant: Variant,
+    hue: [u8; 3],
+    light: bool,
+    device_px: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct BaseKey {
+    role: Role,
+    part: Part,
+    eyes: Eyes,
+    hue: [u8; 3],
+    light: bool,
+    device_px: u32,
+}
+
+struct BusyEyes {
+    open: GrayImage,
+    closed: GrayImage,
+    glance: Option<GrayImage>,
+}
+
+impl BusyEyes {
+    fn for_eyes(&self, eyes: Eyes) -> &GrayImage {
+        match eyes {
+            Eyes::Rest => &self.open,
+            Eyes::Blink => &self.closed,
+            Eyes::Glance => self.glance.as_ref().unwrap_or(&self.open),
+        }
+    }
+}
+
+struct DecodedPart {
+    armour: RgbaImage,
+    light: GrayImage,
+    face: Option<GrayImage>,
+    busy_eyes: Option<BusyEyes>,
+}
+
+#[derive(Default)]
+struct CritterCache {
+    theme_gen: u64,
+    scale_bits: u32,
+    rem_bits: u32,
+    images: HashMap<CacheKey, Arc<RenderImage>>,
+    order: VecDeque<CacheKey>,
+    bases: HashMap<BaseKey, RgbaImage>,
+    base_order: VecDeque<BaseKey>,
+    sources_light: Option<bool>,
+    sources: HashMap<(Role, Part), DecodedPart>,
+    #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+    hits: u64,
+    #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+    misses: u64,
+    #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+    drops: u64,
+}
+
+impl Global for CritterCache {}
+
+impl CritterCache {
+    fn clear_images(&mut self, window: &mut Window) {
+        if self.images.is_empty() && self.bases.is_empty() {
+            return;
+        }
+        #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+        {
+            self.drops += self.images.len() as u64;
+        }
+        for (_, image) in self.images.drain() {
+            let _ = window.drop_image(image);
+        }
+        self.order.clear();
+        self.bases.clear();
+        self.base_order.clear();
+    }
+
+    fn sync_env(&mut self, theme_gen: u64, scale_bits: u32, rem_bits: u32, window: &mut Window) {
+        if self.theme_gen != theme_gen || self.scale_bits != scale_bits || self.rem_bits != rem_bits
+        {
+            self.clear_images(window);
+            self.theme_gen = theme_gen;
+            self.scale_bits = scale_bits;
+            self.rem_bits = rem_bits;
+        }
+    }
+
+    fn source(&mut self, light: bool, role: Role, part: Part) -> &DecodedPart {
+        if self.sources_light != Some(light) {
+            self.sources.clear();
+            self.sources_light = Some(light);
+        }
+        self.sources.entry((role, part)).or_insert_with(|| {
+            let decode_luma = |bytes: &'static [u8]| {
+                image::load_from_memory_with_format(bytes, ImageFormat::Png)
+                    .expect("embedded critter light PNG")
+                    .into_luma8()
+            };
+            let embedded = embedded_part(light, role, part);
+            let armour = image::load_from_memory_with_format(embedded.armour, ImageFormat::Png)
+                .expect("embedded critter armour PNG")
+                .into_rgba8();
+            let light = decode_luma(embedded.light);
+            let face = embedded.face.map(decode_luma);
+            let busy_eyes = embedded.busy_eyes.map(|eyes| BusyEyes {
+                open: decode_luma(eyes.open),
+                closed: decode_luma(eyes.closed),
+                glance: eyes.glance.map(decode_luma),
+            });
+            DecodedPart {
+                armour,
+                light,
+                face,
+                busy_eyes,
+            }
+        })
+    }
+
+    fn resized_base(&mut self, key: BaseKey, tint: [u8; 3]) -> RgbaImage {
+        if let Some(found) = self.bases.get(&key) {
+            return found.clone();
+        }
+        let lit = {
+            let part = self.source(key.light, key.role, key.part);
+            let mut out = apply_light(&part.armour, &part.light, tint);
+            if let Some(eyes) = &part.busy_eyes {
+                add_light(&mut out, eyes.for_eyes(key.eyes), tint);
+            }
+            out
+        };
+        let fitted = fit_premultiplied(lit, key.device_px);
+        while self.bases.len() >= MAX_BASE_CACHED {
+            let Some(old) = self.base_order.pop_front() else {
+                break;
+            };
+            self.bases.remove(&old);
+        }
+        self.base_order.push_back(key);
+        self.bases.insert(key, fitted.clone());
+        fitted
+    }
+
+    fn get_or_build(
+        &mut self,
+        key: CacheKey,
+        theme_gen: u64,
+        scale_bits: u32,
+        rem_bits: u32,
+        window: &mut Window,
+    ) -> Arc<RenderImage> {
+        self.sync_env(theme_gen, scale_bits, rem_bits, window);
+        if let Some(found) = self.images.get(&key) {
+            #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+            {
+                self.hits += 1;
+            }
+            return found.clone();
+        }
+        #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+        {
+            self.misses += 1;
+        }
+        let tint = tint_rgb(key.hue, key.light);
+        let rgba = match key.variant {
+            Variant::Rest => {
+                let lit = {
+                    let part = self.source(key.light, key.role, Part::Rest);
+                    let mut out = apply_light(&part.armour, &part.light, tint);
+                    if let Some(face) = &part.face {
+                        add_light(&mut out, face, tint);
+                    }
+                    out
+                };
+                fit_premultiplied(lit, key.device_px)
+            }
+            Variant::NeedsYou(alert) => {
+                let face_tint = tint_rgb(alert, key.light);
+                let lit = {
+                    let part = self.source(key.light, key.role, Part::Rest);
+                    let mut out = apply_light(&part.armour, &part.light, tint);
+                    if let Some(face) = &part.face {
+                        add_light(&mut out, face, face_tint);
+                    }
+                    out
+                };
+                fit_premultiplied(lit, key.device_px)
+            }
+            Variant::Failed => {
+                let lit = {
+                    let part = self.source(key.light, key.role, Part::Failed);
+                    apply_light(&part.armour, &part.light, tint)
+                };
+                fit_premultiplied(lit, key.device_px)
+            }
+            Variant::Full => {
+                let lit = {
+                    let part = self.source(key.light, key.role, Part::Full);
+                    apply_light(&part.armour, &part.light, tint)
+                };
+                fit_premultiplied(lit, key.device_px)
+            }
+            Variant::Busy(tilt_half, eyes) => {
+                let base_key = BaseKey {
+                    role: key.role,
+                    part: Part::Busy,
+                    eyes,
+                    hue: key.hue,
+                    light: key.light,
+                    device_px: key.device_px,
+                };
+                let mut out = self.resized_base(base_key, tint);
+                composite_beam(&mut out, key.role, tint, f32::from(tilt_half) * 0.5, eyes);
+                out
+            }
+        };
+        let image = to_render_image(rgba);
+        while self.images.len() >= MAX_CACHED {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(evicted) = self.images.remove(&oldest) {
+                #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+                {
+                    self.drops += 1;
+                }
+                let _ = window.drop_image(evicted);
+            }
+        }
+        self.order.push_back(key);
+        self.images.insert(key, image.clone());
+        image
+    }
+}
+
+pub fn sync_cache(keep_scifi: bool, window: &mut Window, cx: &mut App) {
+    if !cx.has_global::<CritterCache>() {
+        return;
+    }
+    let theme_gen = theme::generation(cx);
+    let scale_bits = window.scale_factor().to_bits();
+    let rem_bits = f32::from(window.rem_size()).to_bits();
+    let cache = cx.global_mut::<CritterCache>();
+    if !keep_scifi {
+        cache.clear_images(window);
+        cache.sources.clear();
+        cache.sources_light = None;
+        return;
+    }
+    cache.sync_env(theme_gen, scale_bits, rem_bits, window);
+}
+
+pub fn cache_dump(cx: &App) -> serde_json::Value {
+    #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+    {
+        let Some(cache) = cx.try_global::<CritterCache>() else {
+            return serde_json::json!({
+                "entries": 0,
+                "bases": 0,
+                "hits": 0,
+                "misses": 0,
+                "drops": 0,
+            });
+        };
+        serde_json::json!({
+            "entries": cache.images.len(),
+            "bases": cache.bases.len(),
+            "hits": cache.hits,
+            "misses": cache.misses,
+            "drops": cache.drops,
+        })
+    }
+    #[cfg(not(any(debug_assertions, feature = "drive-bridge")))]
+    {
+        let _ = cx;
+        serde_json::Value::Null
+    }
+}
+
+#[derive(IntoElement)]
+struct SciFiCritter {
+    role: Role,
+    variant: Variant,
+    hue: [u8; 3],
+    light: bool,
+    box_px: f32,
+}
+
+fn rgb_bytes(color: Hsla) -> [u8; 3] {
+    let rgb = color.to_rgb();
+    let byte = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
+    [byte(rgb.r), byte(rgb.g), byte(rgb.b)]
+}
+
+impl SciFiCritter {
+    fn new(role: Role, variant: Variant, hue: Hsla, light: bool, box_px: f32) -> Self {
+        Self {
+            role,
+            variant,
+            hue: rgb_bytes(hue),
+            light,
+            box_px,
+        }
+    }
+}
+
+impl RenderOnce for SciFiCritter {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl gpui::IntoElement {
+        let scale = window.scale_factor();
+        let rem = window.rem_size();
+        let device = device_pixels(zpx(self.box_px).to_pixels(rem), window) as u32;
+        let theme_gen = theme::generation(cx);
+        let key = CacheKey {
+            role: self.role,
+            variant: self.variant,
+            hue: self.hue,
+            light: self.light,
+            device_px: device,
+        };
+        let image = cx.default_global::<CritterCache>().get_or_build(
+            key,
+            theme_gen,
+            scale.to_bits(),
+            f32::from(rem).to_bits(),
+            window,
+        );
+        let side = px(device as f32 / scale);
+        let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+            // WHY: snap to whole device pixels so 1:1 device-sized robot images never bilinear-blur.
+            let snapped = point(
+                px((f32::from(bounds.origin.x) * scale).round() / scale),
+                px((f32::from(bounds.origin.y) * scale).round() / scale),
+            );
+            let rect = Bounds::new(snapped, size(side, side));
+            let _ = window.paint_image(rect, rect, Corners::default(), image, 0, false);
+        };
+        div()
+            .flex_none()
+            .size(side)
+            .child(canvas(|_, _, _| (), paint).size_full())
+    }
+}
+
+fn tint_rgb(hue: [u8; 3], light_mode: bool) -> [u8; 3] {
+    let (r, g, b) = (
+        f32::from(hue[0]) / 255.0,
+        f32::from(hue[1]) / 255.0,
+        f32::from(hue[2]) / 255.0,
+    );
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+    let s = if max == 0.0 { 0.0 } else { delta / max };
+    let h = if delta == 0.0 {
+        0.0
+    } else if max == r {
+        ((g - b) / delta).rem_euclid(6.0) / 6.0
+    } else if max == g {
+        ((b - r) / delta + 2.0) / 6.0
+    } else {
+        ((r - g) / delta + 4.0) / 6.0
+    };
+    let (s2, v2) = match light_mode {
+        false => ((s * 1.55).min(1.0), 1.0),
+        true => ((s * 1.45).min(1.0), max * 0.95),
+    };
+    let (r2, g2, b2) = hsv_to_rgb(h, s2, v2);
+    [
+        (r2 * 255.0).round().clamp(0.0, 255.0) as u8,
+        (g2 * 255.0).round().clamp(0.0, 255.0) as u8,
+        (b2 * 255.0).round().clamp(0.0, 255.0) as u8,
+    ]
+}
+
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
+    if s == 0.0 {
+        return (v, v, v);
+    }
+    let sector = (h * 6.0).floor();
+    let f = h * 6.0 - sector;
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - s * f);
+    let t = v * (1.0 - s * (1.0 - f));
+    match (sector as i32).rem_euclid(6) {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    }
+}
+
+fn apply_light(armour: &RgbaImage, light: &GrayImage, tint: [u8; 3]) -> RgbaImage {
+    let mut out = armour.clone();
+    add_light(&mut out, light, tint);
+    out
+}
+
+fn add_light(out: &mut RgbaImage, light: &GrayImage, tint: [u8; 3]) {
+    for (pixel, luma) in out.pixels_mut().zip(light.pixels()) {
+        let v = u32::from(luma.0[0]);
+        if v == 0 {
+            continue;
+        }
+        for ch in 0..3 {
+            let add = ((v * u32::from(tint[ch]) + 127) / 255) as u8;
+            pixel.0[ch] = pixel.0[ch].saturating_add(add);
+        }
+    }
+}
+
+fn fit_premultiplied(mut source: RgbaImage, side: u32) -> RgbaImage {
+    let side = side.max(1);
+    for pixel in source.pixels_mut() {
+        let alpha = u16::from(pixel.0[3]);
+        for ch in &mut pixel.0[..3] {
+            *ch = ((u16::from(*ch) * alpha + 127) / 255) as u8;
+        }
+    }
+    let mut scaled = imageops::resize(&source, side, side, FilterType::Lanczos3);
+    for pixel in scaled.pixels_mut() {
+        let alpha = u32::from(pixel.0[3]);
+        for ch in &mut pixel.0[..3] {
+            *ch = (u32::from(*ch) * 255 + alpha / 2)
+                .checked_div(alpha)
+                .map_or(0, |v| v.min(255) as u8);
+        }
+    }
+    scaled
+}
+
+fn composite_beam(dst: &mut RgbaImage, role: Role, colour: [u8; 3], tilt: f32, eyes: Eyes) {
+    let side = dst.width();
+    let (base_x0, y0) = role.beam_from();
+    let x0 = match (role, eyes) {
+        (Role::Implementer, _) | (_, Eyes::Rest | Eyes::Blink) => base_x0,
+        (_, Eyes::Glance) => base_x0 + GLANCE_BEAM_SHIFT_PX,
+    };
+    let dim = if eyes == Eyes::Blink {
+        BLINK_BEAM_DIM
+    } else {
+        1.0
+    };
+    let length = SCIFI_SIZE - x0;
+    let inv_side = SCIFI_SIZE / side as f32;
+    let inv_sub = 1.0 / BEAM_SUBSAMPLES as f32;
+    let sub_area = (BEAM_SUBSAMPLES * BEAM_SUBSAMPLES) as f32;
+    let start_x = ((x0 * side as f32 / SCIFI_SIZE).floor().max(0.0) as u32).min(side);
+    let max_reach = BEAM_HALF_AT_EYE + BEAM_HALF_GROW * length + tilt.abs() + inv_side;
+    for py in 0..side {
+        let ly_mid = (py as f32 + 0.5) * inv_side;
+        if (ly_mid - y0).abs() > max_reach {
+            continue;
+        }
+        for px_x in start_x..side {
+            let mut sum_alpha = 0.0f32;
+            for sub_y in 0..BEAM_SUBSAMPLES {
+                let ly = (py as f32 + (sub_y as f32 + 0.5) * inv_sub) * inv_side;
+                for sub_x in 0..BEAM_SUBSAMPLES {
+                    let lx = (px_x as f32 + (sub_x as f32 + 0.5) * inv_sub) * inv_side;
+                    let d = lx - x0;
+                    if d < 0.0 || d >= length {
+                        continue;
+                    }
+                    let middle = y0 + tilt * d / length;
+                    let half = BEAM_HALF_AT_EYE + BEAM_HALF_GROW * d;
+                    if (ly - middle).abs() <= half {
+                        let band = ((d * 4.0 / length) as usize).min(3);
+                        sum_alpha += BEAM_OPACITY[band] * dim;
+                    }
+                }
+            }
+            if sum_alpha <= 0.0 {
+                continue;
+            }
+            let sa = sum_alpha / sub_area;
+            let dp = dst.get_pixel_mut(px_x, py);
+            let da = f32::from(dp.0[3]) / 255.0;
+            let out_a = sa + da * (1.0 - sa);
+            if out_a <= 0.0 {
+                continue;
+            }
+            let inv = 1.0 - sa;
+            for ch in 0..3 {
+                let num = f32::from(colour[ch]) * sa + f32::from(dp.0[ch]) * da * inv;
+                dp.0[ch] = (num / out_a).round().clamp(0.0, 255.0) as u8;
+            }
+            dp.0[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
+fn to_render_image(mut rgba: RgbaImage) -> Arc<RenderImage> {
+    // WHY: gpui::RenderImage reads BGRA pixels while the image crate produces RGBA.
+    for pixel in rgba.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Arc::new(RenderImage::new(vec![Frame::new(rgba)]))
+}
+
+struct BusyEyeBytes {
+    open: &'static [u8],
+    closed: &'static [u8],
+    glance: Option<&'static [u8]>,
+}
+
+struct EmbeddedPart {
+    armour: &'static [u8],
+    light: &'static [u8],
+    face: Option<&'static [u8]>,
+    busy_eyes: Option<BusyEyeBytes>,
+}
+
+macro_rules! pair {
+    ($mode:literal, $name:literal) => {
+        EmbeddedPart {
+            armour: include_bytes!(concat!("../assets/critters/", $mode, "/", $name, ".png")),
+            light: include_bytes!(concat!(
+                "../assets/critters/",
+                $mode,
+                "/",
+                $name,
+                ".light.png"
+            )),
+            face: None,
+            busy_eyes: None,
+        }
+    };
+}
+
+macro_rules! rest_triple {
+    ($mode:literal, $role:literal) => {
+        EmbeddedPart {
+            armour: include_bytes!(concat!(
+                "../assets/critters/",
+                $mode,
+                "/",
+                $role,
+                "-rest.png"
+            )),
+            light: include_bytes!(concat!(
+                "../assets/critters/",
+                $mode,
+                "/",
+                $role,
+                "-rest.light.png"
+            )),
+            face: Some(include_bytes!(concat!(
+                "../assets/critters/",
+                $mode,
+                "/",
+                $role,
+                "-face.light.png"
+            ))),
+            busy_eyes: None,
+        }
+    };
+}
+
+macro_rules! busy_with_glance {
+    ($mode:literal, $role:literal) => {
+        EmbeddedPart {
+            armour: include_bytes!(concat!(
+                "../assets/critters/",
+                $mode,
+                "/",
+                $role,
+                "-busy.png"
+            )),
+            light: include_bytes!(concat!(
+                "../assets/critters/",
+                $mode,
+                "/",
+                $role,
+                "-busy.light.png"
+            )),
+            face: None,
+            busy_eyes: Some(BusyEyeBytes {
+                open: include_bytes!(concat!(
+                    "../assets/critters/",
+                    $mode,
+                    "/",
+                    $role,
+                    "-busy-eyes.light.png"
+                )),
+                closed: include_bytes!(concat!(
+                    "../assets/critters/",
+                    $mode,
+                    "/",
+                    $role,
+                    "-busy-closed.light.png"
+                )),
+                glance: Some(include_bytes!(concat!(
+                    "../assets/critters/",
+                    $mode,
+                    "/",
+                    $role,
+                    "-busy-glance.light.png"
+                ))),
+            }),
+        }
+    };
+}
+
+macro_rules! busy_no_glance {
+    ($mode:literal, $role:literal) => {
+        EmbeddedPart {
+            armour: include_bytes!(concat!(
+                "../assets/critters/",
+                $mode,
+                "/",
+                $role,
+                "-busy.png"
+            )),
+            light: include_bytes!(concat!(
+                "../assets/critters/",
+                $mode,
+                "/",
+                $role,
+                "-busy.light.png"
+            )),
+            face: None,
+            busy_eyes: Some(BusyEyeBytes {
+                open: include_bytes!(concat!(
+                    "../assets/critters/",
+                    $mode,
+                    "/",
+                    $role,
+                    "-busy-eyes.light.png"
+                )),
+                closed: include_bytes!(concat!(
+                    "../assets/critters/",
+                    $mode,
+                    "/",
+                    $role,
+                    "-busy-closed.light.png"
+                )),
+                glance: None,
+            }),
+        }
+    };
+}
+
+fn embedded_part(light: bool, role: Role, part: Part) -> EmbeddedPart {
+    match (light, role, part) {
+        (false, Role::Implementer, Part::Rest) => rest_triple!("dark", "implementer"),
+        (false, Role::Implementer, Part::Busy) => busy_no_glance!("dark", "implementer"),
+        (false, Role::Implementer, Part::Failed) => pair!("dark", "implementer-failed"),
+        (false, Role::Implementer, Part::Full) => pair!("dark", "implementer-full"),
+        (false, Role::Validator, Part::Rest) => rest_triple!("dark", "validator"),
+        (false, Role::Validator, Part::Busy) => busy_with_glance!("dark", "validator"),
+        (false, Role::Validator, Part::Failed) => pair!("dark", "validator-failed"),
+        (false, Role::Validator, Part::Full) => pair!("dark", "validator-full"),
+        (false, Role::Reviewer, Part::Rest) => rest_triple!("dark", "reviewer"),
+        (false, Role::Reviewer, Part::Busy) => busy_with_glance!("dark", "reviewer"),
+        (false, Role::Reviewer, Part::Failed) => pair!("dark", "reviewer-failed"),
+        (false, Role::Reviewer, Part::Full) => pair!("dark", "reviewer-full"),
+        (false, Role::Explorer, Part::Rest) => rest_triple!("dark", "explorer"),
+        (false, Role::Explorer, Part::Busy) => busy_with_glance!("dark", "explorer"),
+        (false, Role::Explorer, Part::Failed) => pair!("dark", "explorer-failed"),
+        (false, Role::Explorer, Part::Full) => pair!("dark", "explorer-full"),
+        (true, Role::Implementer, Part::Rest) => rest_triple!("light", "implementer"),
+        (true, Role::Implementer, Part::Busy) => busy_no_glance!("light", "implementer"),
+        (true, Role::Implementer, Part::Failed) => pair!("light", "implementer-failed"),
+        (true, Role::Implementer, Part::Full) => pair!("light", "implementer-full"),
+        (true, Role::Validator, Part::Rest) => rest_triple!("light", "validator"),
+        (true, Role::Validator, Part::Busy) => busy_with_glance!("light", "validator"),
+        (true, Role::Validator, Part::Failed) => pair!("light", "validator-failed"),
+        (true, Role::Validator, Part::Full) => pair!("light", "validator-full"),
+        (true, Role::Reviewer, Part::Rest) => rest_triple!("light", "reviewer"),
+        (true, Role::Reviewer, Part::Busy) => busy_with_glance!("light", "reviewer"),
+        (true, Role::Reviewer, Part::Failed) => pair!("light", "reviewer-failed"),
+        (true, Role::Reviewer, Part::Full) => pair!("light", "reviewer-full"),
+        (true, Role::Explorer, Part::Rest) => rest_triple!("light", "explorer"),
+        (true, Role::Explorer, Part::Busy) => busy_with_glance!("light", "explorer"),
+        (true, Role::Explorer, Part::Failed) => pair!("light", "explorer-failed"),
+        (true, Role::Explorer, Part::Full) => pair!("light", "explorer-full"),
+    }
 }

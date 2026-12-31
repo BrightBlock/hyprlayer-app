@@ -304,6 +304,31 @@ fn clear(conn: &Connection, id: &str, by: ClearedBy) -> rusqlite::Result<()> {
     .map(|_| ())
 }
 
+pub(super) fn record_lead_message_read(
+    conn: &Connection,
+    id: &str,
+    by: &str,
+    lead_enabled: bool,
+) -> rusqlite::Result<Option<(String, String, String)>> {
+    let Some(message) = sending(conn, id)? else {
+        return Ok(None);
+    };
+    let sits = lead_enabled
+        && super::lead_handoffs::project_sitting_lead(conn, &message.to_project)?.as_deref()
+            == Some(by);
+    conn.execute(
+        "UPDATE lead_messages
+            SET read_by = ?2, state = CASE WHEN ?3 THEN 'delivered' ELSE state END
+          WHERE id = ?1 AND state = 'sending'",
+        params![id, by, sits],
+    )?;
+    Ok(Some((
+        message.thread_id,
+        message.from_project,
+        message.to_project,
+    )))
+}
+
 fn forget_held(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM held_messages WHERE nonce = ?1", [id])
         .map(|_| ())
@@ -1026,16 +1051,13 @@ impl Db {
         })
     }
 
-    pub(crate) fn lead_message_read(&self, id: &str, by: &str, sits: bool) -> Result<()> {
-        self.with(|conn| {
-            conn.execute(
-                "UPDATE lead_messages
-                    SET read_by = ?2, state = CASE WHEN ?3 THEN 'delivered' ELSE state END
-                  WHERE id = ?1 AND state = 'sending'",
-                params![id, by, sits],
-            )
-            .map(|_| ())
-        })
+    pub(crate) fn lead_message_read(
+        &self,
+        id: &str,
+        by: &str,
+        lead_enabled: bool,
+    ) -> Result<Option<(String, String, String)>> {
+        self.with(|conn| record_lead_message_read(conn, id, by, lead_enabled))
     }
 
     pub(crate) fn return_lead_message(&self, id: &str, why: &str) -> Result<()> {

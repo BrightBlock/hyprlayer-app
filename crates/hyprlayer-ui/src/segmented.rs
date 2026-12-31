@@ -177,6 +177,9 @@ pub fn pill_row(segments: Vec<Segment>, fill: bool, ground: Ground, cx: &App) ->
                 .map(|el| match (s.disabled, s.on_click) {
                     (false, Some(on_click)) => el
                         .cursor_pointer()
+                        .tab_index(0)
+                        .focus_visible(move |st| st.bg(t.accent_soft))
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .hover(move |st| st.text_color(t.ink))
                         .on_click(on_click),
                     _ => el,

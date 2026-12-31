@@ -47,6 +47,7 @@ pub struct FakePr {
     pub head: Option<&'static str>,
     pub author: &'static str,
     pub github_queue: bool,
+    pub merged_at: Option<&'static str>,
 }
 
 impl FakePr {
@@ -65,6 +66,7 @@ impl FakePr {
             head: None,
             author: OWNER,
             github_queue: false,
+            merged_at: None,
         }
     }
 }
@@ -88,6 +90,7 @@ pub fn set_pr(dir: &Path, reference: &str, pr: &FakePr) {
         "headRefName": head_ref_name,
         "headRefOid": pr.head_oid.as_deref().unwrap_or("@HEAD_OID@"),
         "mergeStateStatus": pr.merge_state,
+        "mergedAt": pr.merged_at,
         "isCrossRepository": pr.head_owner.is_some(),
         "headRepositoryOwner": pr.head_owner.map(|login| json!({ "login": login })),
         "author": { "login": pr.author },

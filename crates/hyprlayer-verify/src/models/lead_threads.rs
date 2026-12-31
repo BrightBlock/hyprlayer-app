@@ -29,6 +29,7 @@ enum Design {
     BusyCountsAsFailure,
     HandsSameIdTwice,
     GivesReadMessageAgain,
+    SettlesHeldOnly,
     PicksAnyMessage,
     CountsNothing,
 }
@@ -37,6 +38,7 @@ enum Design {
 enum Fault {
     Crash,
     ReadGap,
+    ReadRecovered,
     Drop,
     Busy,
     SeatChange,
@@ -838,7 +840,12 @@ impl LeadThreads {
         Some(())
     }
 
-    fn read_as_server_dies(&mut self, project: Project, found_later: bool) -> Option<()> {
+    fn read_as_server_dies(
+        &mut self,
+        consts: &Consts,
+        project: Project,
+        found_later: bool,
+    ) -> Option<()> {
         let id = self.read_next(project, Hearer::Nobody)?;
         self.server_dies();
         let lead = self.lead_mut(project);
@@ -847,6 +854,12 @@ impl LeadThreads {
                 return None;
             }
             lead.forget(id);
+            if !consts.is(Design::SettlesHeldOnly) {
+                let message = self.message_mut(id);
+                if message.is_sending() {
+                    message.progress = Progress::Delivered;
+                }
+            }
         }
         Some(())
     }
@@ -1030,7 +1043,7 @@ impl LeadThreads {
             Action::ReadAsServerDies {
                 project,
                 found_later,
-            } => self.read_as_server_dies(project, found_later),
+            } => self.read_as_server_dies(consts, project, found_later),
             Action::Drop {
                 project,
                 forgets_held,
@@ -1165,10 +1178,16 @@ impl LeadThreads {
                 }
                 Fault::ReadGap => {
                     out.push(Action::ReadAndDie(project));
-                    out.extend([false, true].map(|found_later| Action::ReadAsServerDies {
+                    out.push(Action::ReadAsServerDies {
                         project,
-                        found_later,
-                    }));
+                        found_later: false,
+                    });
+                }
+                Fault::ReadRecovered => {
+                    out.push(Action::ReadAsServerDies {
+                        project,
+                        found_later: true,
+                    });
                 }
                 Fault::Drop => out.extend([false, true].map(|forgets_held| Action::Drop {
                     project,
@@ -1826,9 +1845,25 @@ fn checks_of_the_code() -> Vec<Box<dyn Check>> {
 }
 
 fn checks_of_the_read_gap() -> Vec<Box<dyn Check>> {
-    use Fault::{Busy, Crash, Drop, ReadGap, SeatChange};
-    const EVERY_FAULT: &[Fault] = &[Crash, ReadGap, Drop, Busy, SeatChange];
+    use Fault::{Busy, Crash, Drop, ReadGap, ReadRecovered, SeatChange};
+    const RECOVERED_FAULTS: &[Fault] = &[Crash, ReadRecovered, Drop, Busy, SeatChange];
+    const EVERY_FAULT: &[Fault] = &[Crash, ReadGap, ReadRecovered, Drop, Busy, SeatChange];
     vec![
+        check(
+            "current-recovered",
+            code(2, true, &[ReadRecovered], 1, 1),
+            RULES_BELOW_THE_CAP_AND_NEVER_LOST,
+        ),
+        check(
+            "current-recovered_everything",
+            code(3, true, RECOVERED_FAULTS, 1, 1),
+            SAFETY_RULES,
+        ),
+        check(
+            "current-recovered_twice",
+            code(2, true, RECOVERED_FAULTS, 2, 1),
+            RULES_BELOW_THE_CAP_AND_NEVER_LOST,
+        ),
         check(
             "current-gap",
             code(2, true, &[ReadGap], 1, 0),
@@ -1906,7 +1941,7 @@ fn checks_of_broken_gates() -> Vec<Box<dyn Check>> {
 }
 
 fn checks_of_broken_deliveries() -> Vec<Box<dyn Check>> {
-    use Fault::{Busy, Crash, Drop, SeatChange};
+    use Fault::{Busy, Crash, Drop, ReadRecovered, SeatChange};
     vec![
         check(
             "pulled_from_live-crash",
@@ -1957,6 +1992,11 @@ fn checks_of_broken_deliveries() -> Vec<Box<dyn Check>> {
             "read_again-seat",
             faults(Design::GivesReadMessageAgain, &[Crash, SeatChange], 3, 0),
             &["ReadOnce"],
+        ),
+        check(
+            "settle_held_only-recovered",
+            faults(Design::SettlesHeldOnly, &[ReadRecovered], 1, 1),
+            &["ReadOnce", "WaitsUnread"],
         ),
         check(
             "any_order-talk",

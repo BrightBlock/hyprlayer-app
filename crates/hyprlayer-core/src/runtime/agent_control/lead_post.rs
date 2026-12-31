@@ -457,24 +457,50 @@ impl AgentControlService<'_> {
     }
 
     pub(crate) async fn note_letter_read(&self, session_id: &str, id: &str) -> Result<()> {
-        let Some(message) = self.lead_message(id).await? else {
-            return Ok(());
-        };
-        {
+        let announced = {
             let _seat = self.runtime.lead_clearance.read().await;
-            let sits = (self.seated(&message.to_project).await?)
-                .is_some_and(|(_, lead)| lead.id == session_id);
+            let lead_enabled = self
+                .runtime
+                .settings
+                .get()
+                .await
+                .agent_control
+                .lead()
+                .enabled;
             let (db, id, by) = (
                 self.runtime.db.clone(),
                 id.to_string(),
                 session_id.to_string(),
             );
-            blocking(move || db.lead_message_read(&id, &by, sits)).await?;
+            blocking(move || db.lead_message_read(&id, &by, lead_enabled)).await?
+        };
+        if let Some((thread_id, from_project, to_project)) = announced {
+            self.announce_thread(&thread_id, vec![from_project, to_project]);
         }
-        self.announce_thread(
-            &message.thread_id,
-            vec![message.from_project, message.to_project],
-        );
+        Ok(())
+    }
+
+    pub(crate) async fn note_held_read(&self, session_id: &str, id: &str) -> Result<()> {
+        let announced = {
+            let _seat = self.runtime.lead_clearance.read().await;
+            let lead_enabled = self
+                .runtime
+                .settings
+                .get()
+                .await
+                .agent_control
+                .lead()
+                .enabled;
+            let (db, id, by) = (
+                self.runtime.db.clone(),
+                id.to_string(),
+                session_id.to_string(),
+            );
+            blocking(move || db.mark_held_read(&by, &id, lead_enabled)).await?
+        };
+        if let Some((thread_id, from_project, to_project)) = announced {
+            self.announce_thread(&thread_id, vec![from_project, to_project]);
+        }
         Ok(())
     }
 

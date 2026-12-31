@@ -391,6 +391,11 @@ async fn mid_turn_messages() {
         .expect("interrupt_session");
     let heard = hear(&mut events, "gap-queued").await;
     let running = background_pending(&client, &session.id).await;
+    let archive_refused_with_bg = client
+        .set_session_archived(session.id.clone(), true)
+        .await
+        .err()
+        .is_some_and(|e| e.code == "session_busy");
     enter(
         &mut j,
         &client,
@@ -403,9 +408,13 @@ async fn mid_turn_messages() {
     let ended = background_pending(&client, &session.id).await;
     j.guard(
         "claude's error result for the moved command does not end it, only its own finish does",
-        heard.answered_after_a_stop() && running == Some(true) && ended == Some(false),
+        heard.answered_after_a_stop()
+            && running == Some(true)
+            && archive_refused_with_bg
+            && ended == Some(false),
         json!({
             "whileItRuns": running,
+            "archiveRefusedWithBg": archive_refused_with_bg,
             "onceItEnds": ended,
             "heard": heard.report(),
         }),

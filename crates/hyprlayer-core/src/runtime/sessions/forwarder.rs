@@ -18,8 +18,8 @@ use crate::runtime::agent_control::spawn::agent_label;
 use crate::runtime::attribution::{self, DocAttribution};
 use crate::store::session_event_codec::{decode_raw_event, encode_raw_event};
 use crate::store::{
-    ApplySessionEventOutcome, AskedRewind, Db, FieldOp, LogCursor, MeasuredContext, PageFrom,
-    Rewind, SessionLogEntry, SessionRowMutation, SessionStop, StoredEvent,
+    ApplySessionEventOutcome, AskedRewind, Db, FieldOp, HeldRelease, LogCursor, MeasuredContext,
+    PageFrom, Rewind, SessionLogEntry, SessionRowMutation, SessionStop, StoredEvent,
 };
 
 use super::context::{ContextMeter, LaunchId};
@@ -1500,11 +1500,12 @@ impl ActorState {
                 mutation.state = FieldOp::Set(SessionState::Running);
             }
             if let SessionEvent::UserMessage {
-                client_message_id, ..
+                client_message_id: Some(id),
+                ..
             } = &event
                 && self.echo_is_read
             {
-                mutation.reads.clone_from(client_message_id);
+                mutation.reads = Some(HeldRelease::NonLetter(id.clone()));
             }
             let db = self.db.clone();
             let session_id = self.session_id.clone();
@@ -2348,7 +2349,7 @@ fn row_mutation_for(event: &SessionEvent) -> SessionRowMutation {
             state,
             ..
         } if state == WITHDRAWN => SessionRowMutation {
-            reads: Some(command_uuid.clone()),
+            reads: Some(HeldRelease::Any(command_uuid.clone())),
             ..Default::default()
         },
         SessionEvent::AssistantText {

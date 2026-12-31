@@ -114,6 +114,10 @@ pub fn run(config: Config, io: Io, instance: Guard, relaunch_args: Vec<String>) 
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             init(cx);
+            #[cfg(any(debug_assertions, feature = "drive-bridge"))]
+            if std::env::var_os("HYPRLAYER_REDUCE_MOTION").is_some_and(|v| v == "1") {
+                cx.set_reduce_motion(true);
+            }
             crate::effects::install(&config.identifier, cx);
             cx.set_global(crate::relaunch::Relaunch {
                 args: relaunch_args.clone(),

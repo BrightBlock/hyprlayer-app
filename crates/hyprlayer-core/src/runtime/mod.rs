@@ -1,6 +1,7 @@
 pub mod account;
 pub mod agent_control;
 pub mod agents;
+mod archive_on_merge;
 pub mod attachments;
 mod attribution;
 pub mod avatars;
@@ -125,6 +126,7 @@ struct Watchers {
     pr_cache: PrCache,
     pr_kick: Arc<PrKick>,
     pr_budget: Arc<PrBudget>,
+    archive_wake: Arc<Notify>,
     notes: Arc<notes::NotesWatch>,
 }
 
@@ -144,6 +146,7 @@ pub struct HyprlayerRuntime {
     session_actors: Arc<SessionActors>,
     goal_runners: Arc<goals::GoalRunners>,
     merge_runners: Arc<merge_line::runner::MergeRunners>,
+    pub(crate) archive_runners: Arc<archive_on_merge::ArchiveRunners>,
     attribution: Arc<DocAttribution>,
     session_titler: Arc<sessions::titles::SessionTitler>,
     lead_summaries: Arc<sessions::lead_summary::LeadSummaries>,
@@ -311,7 +314,11 @@ impl HyprlayerRuntime {
             Err(e) => tracing::warn!("could not keep the replies a previous run cut off: {e}"),
         }
         // WHY: claude outlives a killed server, and reads what it was given with nobody to say so.
-        match sessions::held::settle_read(&db, &paths.claude_config_dir) {
+        match sessions::held::settle_read(
+            &db,
+            &paths.claude_config_dir,
+            loaded_settings.agent_control.lead().enabled,
+        ) {
             Ok(0) => {}
             Ok(n) => tracing::info!("{n} message(s) were read after a previous run was cut off"),
             Err(e) => tracing::warn!("could not check what a previous run's agents read: {e}"),
@@ -418,6 +425,7 @@ impl HyprlayerRuntime {
                 session_actors,
                 goal_runners: Arc::default(),
                 merge_runners: Arc::default(),
+                archive_runners: Arc::default(),
                 attribution,
                 session_titler: Arc::default(),
                 lead_summaries: Arc::default(),
@@ -431,6 +439,7 @@ impl HyprlayerRuntime {
                     pr_cache: Arc::default(),
                     pr_kick: Arc::default(),
                     pr_budget: Arc::default(),
+                    archive_wake: Arc::new(Notify::new()),
                     notes: Arc::default(),
                 },
                 focused: Arc::new(AtomicBool::new(true)),
@@ -542,6 +551,7 @@ impl HyprlayerRuntime {
         });
 
         let pr_watcher_task = pr_watcher::spawn(PrWatcherContext {
+            runtime: Arc::downgrade(self),
             binaries: self.binaries.clone(),
             db: self.db.clone(),
             config: self.config.clone(),
@@ -553,6 +563,7 @@ impl HyprlayerRuntime {
             pr_cache: self.watchers.pr_cache.clone(),
             kick: self.watchers.pr_kick.clone(),
             budget: self.watchers.pr_budget.clone(),
+            archive_wake: self.watchers.archive_wake.clone(),
         });
 
         // A `Weak` for the same reason as startup; a stop mid-sweep drops it
@@ -858,6 +869,7 @@ impl HyprlayerRuntime {
                 let mut tasks = std::mem::take(&mut *self.tasks.lock().await);
                 tasks.extend(self.goal_runners.take_all());
                 tasks.extend(self.merge_runners.take_all());
+                tasks.extend(self.archive_runners.take_all());
                 let (forced, forced_notices) = tokio::join!(
                     shutdown::stop_tasks(tasks, deadline),
                     self.land_stops(start + shutdown::STOP_LANDS, deadline),

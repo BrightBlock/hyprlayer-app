@@ -31,6 +31,18 @@ without the open handle on each folder, and `unchecked`
 (`Design::AppDeletesWithoutAskingGit`) is the code now without
 asking first whether git would refuse the worktree.
 
+`AutoRecheck` (`auto_recheck.rs` beside it) models automatic archive-on-merge in `archive_inner`:
+after the archive script finishes and while holding `workstream_locks.lock_pair`, it acquires
+every session's `op_lock` via `try_lock_owned`, rechecks busy state and clean-and-merged checkout,
+holds `op_lock` through `end_quietly_and_await_exit`, then releases `op_lock` while keeping
+`workstream_locks` through `git worktree move` and `db.archive_workstream`. `auto_recheck`
+(`Design::RechecksWithTryLock`) is the code now; `auto_no_recheck` skips the post-script recheck
+(failing `NoWorkCutOff` and `NoDirtyArchive`), `auto_blocking_lock` blocks on `op_lock` under
+`workstream_locks` (failing `NoDeadlock` against a sender holding `op_lock` and waiting in
+`hold_unarchived`), `auto_no_op_lock` rechecks without holding `op_lock` through harness shutdown
+(failing `NoWorkCutOff`), and `auto_loses_intent` clears the pending row before the archive runs
+(failing `IntentSurvives` on shutdown mid-script).
+
 ## The rules
 
 | Rule | In one sentence | The harm when it breaks |
@@ -42,6 +54,10 @@ asking first whether git would refuse the worktree.
 | `GitMeetsNoLink` | Git never deletes in a worktree that still holds a link. | The same, on Git for Windows before 2.54; on later ones the folder stays behind. |
 | `PruneKeepsLinks` | A link outside every ignored folder is still there after a prune. | A restored workstream has lost its links. |
 | `RefusedKeepsLinks` | A worktree git refuses to remove keeps its links. | A locked worktree, claude's own among them, stays behind without its links. |
+| `NoWorkCutOff` | Automatic archive never stops a harness while a session has active work. | A message sent while the archive script runs is lost when the harness is killed. |
+| `NoDirtyArchive` | Automatic archive never archives a worktree that became dirty or unmerged before teardown starts. | Local edits made during the archive script are archived away automatically. |
+| `NoDeadlock` | Automatic archive and a session send never deadlock on `workstream_locks` vs `op_lock`. | The server hangs when a send races an automatic archive. |
+| `IntentSurvives` | A deferred or shutdown-interrupted auto-archive keeps its persisted pending row. | A restart or busy deferral drops the merge archive permanently. |
 | `TypeOK` | The variables stay in their domains. | None, it only guards the model. |
 
 ## Run it
@@ -98,6 +114,7 @@ one goes in it (and in `Holder`) and in this table, with how archive confirms it
 | `Look`, `Prune` | `prune_listed`, `prune` and `hold`, worktree/manager.rs:682, 711 and 787; git only lists (`clean_ignored`, manager.rs:549), with the worktree's own folder held (`hold_root`, manager.rs:761) |
 | `Refuse` | `ensure_git_removes`, manager.rs:654 |
 | `TakeOut`, `Remove` | `take_out_links` (manager.rs:633), then `git worktree remove`: `WorktreeManager::remove` (manager.rs:421) and `remove_claude_layout` (hook.rs:298) |
+| `StartAuto`, `ScriptDone`, `RecheckAndLock`, `EndHarness`, `CommitArchive` | `archive_auto` / `archive_inner` auto mode (`workstreams.rs`), `workstream_busy_for_sessions` and `check_checkout_local` (`archive_on_merge.rs`) |
 
 What the steps assume, where the names don't say it:
 
@@ -130,6 +147,8 @@ What the steps assume, where the names don't say it:
   if a trace ever names it.
 - A process that makes a link in a worktree, or locks it, between `take_out_links` and git's
   delete. Both callers remove a worktree nothing runs in.
+- An external editor writing to the worktree after `AutoRecheck`'s post-script recheck has already
+  passed and teardown/move has started (external tools do not take the server's locks).
 - A worktree folder that is itself a link. `hold_root` refuses it, so neither route deletes there.
 - Deletes that never go through git: `remove_dir_all` (purge, a husk, the original after a
   move to another drive) takes a link away without following it.

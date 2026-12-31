@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock, Weak};
 use std::time::{Duration, Instant};
 
+use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{Mutex as AsyncMutex, Notify, broadcast};
 
 use crate::config::ConfigService;
@@ -12,9 +13,11 @@ use crate::gitops;
 use crate::index::watcher::WatchHandle;
 use crate::pr::{self, PrLookup, PrLookupFailure, PrState, PrStatus, Quota};
 use crate::process::binaries::{BinaryKind, BinaryResolver};
-use crate::store::{Db, ObservedPr, Workstream, now_ms};
+use crate::store::{Db, ObservedPr, PendingMergeArchive, Workstream, now_ms};
 use hyprlayer_models::RuntimeEvent;
 
+use super::HyprlayerRuntime;
+use super::archive_on_merge::MergeArchiver;
 use super::doc_status;
 use super::shutdown::TrackedTask;
 use super::workstreams::{current_pr_ref, has_own_pr, pr_dir, workstream_pr};
@@ -257,6 +260,7 @@ impl PrKick {
 }
 
 pub struct PrWatcherContext {
+    pub(crate) runtime: Weak<HyprlayerRuntime>,
     pub binaries: Arc<BinaryResolver>,
     pub db: Arc<Db>,
     pub config: Arc<ConfigService>,
@@ -268,15 +272,28 @@ pub struct PrWatcherContext {
     pub(crate) pr_cache: PrCache,
     pub(crate) kick: Arc<PrKick>,
     pub(crate) budget: Arc<PrBudget>,
+    pub(crate) archive_wake: Arc<Notify>,
 }
 
-struct Tracked {
+pub(crate) struct Tracked {
     status: Option<PrStatus>,
     due: Instant,
     pr_ref: String,
     /// A moved-to ref whose lookup failed: it waits out `due` instead of retrying every tick.
     failed_ref: Option<String>,
     settled: Option<Settled>,
+}
+
+impl Tracked {
+    pub(crate) fn is_merged(&self) -> bool {
+        self.settled
+            .as_ref()
+            .is_some_and(|s| s.state == PrState::Merged)
+            || self
+                .status
+                .as_ref()
+                .is_some_and(|s| s.state == PrState::Merged)
+    }
 }
 
 struct Settled {
@@ -309,26 +326,111 @@ struct WatchState {
 pub fn spawn(ctx: PrWatcherContext) -> TrackedTask {
     TrackedTask::spawn(async move |stop| {
         let mut state = WatchState::default();
+        let mut events = ctx.events.subscribe();
+        let mut events_open = true;
+        let mut archiver = MergeArchiver::default();
+        if let Some(rt) = ctx.runtime.upgrade() {
+            archiver.sync_setting(&rt, &state.tracked).await;
+            archiver.schedule_pending(&rt).await;
+        }
         loop {
-            if !ctx.focused.load(Ordering::Relaxed) {
+            let focused = ctx.focused.load(Ordering::Relaxed);
+            if !focused && !archiver.enabled() {
+                let wait = archiver
+                    .next_wake()
+                    .map(|at| at.saturating_duration_since(Instant::now()))
+                    .map_or(SLOW, |d| d.min(SLOW));
                 tokio::select! {
                     _ = ctx.focus_changed.notified() => {}
                     _ = ctx.kick.notify.notified() => {}
-                    _ = tokio::time::sleep(SLOW) => {}
+                    _ = ctx.archive_wake.notified() => {
+                        archiver.note_wake();
+                        if let Some(rt) = ctx.runtime.upgrade() {
+                            archiver.sync_setting(&rt, &state.tracked).await;
+                            archiver.schedule_pending(&rt).await;
+                        }
+                    }
+                    Some(done) = archiver.recv_done() => {
+                        if let Some(rt) = ctx.runtime.upgrade() {
+                            archiver.on_task_done(&rt, done).await;
+                            archiver.schedule_pending(&rt).await;
+                        }
+                    }
+                    ev = events.recv(), if events_open => {
+                        handle_event(ev, &ctx, &state.tracked, &mut archiver, &mut events_open).await;
+                    }
+                    _ = tokio::time::sleep(wait) => {
+                        if archiver.has_pending()
+                            && let Some(rt) = ctx.runtime.upgrade()
+                        {
+                            archiver.schedule_pending(&rt).await;
+                        }
+                    }
                     _ = stop.notified() => return,
                 }
                 continue;
             }
 
-            let delay = tick(&ctx, &mut state).await;
+            let delay = tick(&ctx, &mut state, &mut archiver, focused).await;
+            let wait = archiver
+                .next_wake()
+                .map(|at| at.saturating_duration_since(Instant::now()))
+                .map_or(delay, |d| d.min(delay));
             tokio::select! {
-                _ = tokio::time::sleep(delay) => {}
+                _ = tokio::time::sleep(wait) => {}
                 _ = ctx.focus_changed.notified() => {}
                 _ = ctx.kick.notify.notified() => {}
+                _ = ctx.archive_wake.notified() => {
+                    archiver.note_wake();
+                    if let Some(rt) = ctx.runtime.upgrade() {
+                        archiver.sync_setting(&rt, &state.tracked).await;
+                        archiver.schedule_pending(&rt).await;
+                    }
+                }
+                Some(done) = archiver.recv_done() => {
+                    if let Some(rt) = ctx.runtime.upgrade() {
+                        archiver.on_task_done(&rt, done).await;
+                        archiver.schedule_pending(&rt).await;
+                    }
+                }
+                ev = events.recv(), if events_open => {
+                    handle_event(ev, &ctx, &state.tracked, &mut archiver, &mut events_open).await;
+                }
                 _ = stop.notified() => return,
             }
         }
     })
+}
+
+async fn handle_event(
+    event: Result<RuntimeEvent, RecvError>,
+    ctx: &PrWatcherContext,
+    tracked: &HashMap<String, Tracked>,
+    archiver: &mut MergeArchiver,
+    events_open: &mut bool,
+) {
+    match event {
+        Ok(RuntimeEvent::SettingsChanged) => {
+            if let Some(rt) = ctx.runtime.upgrade() {
+                archiver.sync_setting(&rt, tracked).await;
+            }
+        }
+        Ok(
+            RuntimeEvent::SessionLifecycle { .. }
+            | RuntimeEvent::SessionWorking { working: false, .. }
+            | RuntimeEvent::PtyAgentChanged { .. }
+            | RuntimeEvent::GoalChanged { .. },
+        )
+        | Err(RecvError::Lagged(_)) => {
+            if archiver.has_pending()
+                && let Some(rt) = ctx.runtime.upgrade()
+            {
+                archiver.schedule_pending(&rt).await;
+            }
+        }
+        Err(RecvError::Closed) => *events_open = false,
+        Ok(_) => {}
+    }
 }
 
 fn settled_from_row(item: &Workstream, now: Instant) -> Option<Tracked> {
@@ -390,8 +492,16 @@ fn until(epoch_ms: f64) -> Duration {
     Duration::from_millis((epoch_ms - now_ms()).max(0.0) as u64)
 }
 
-async fn tick(ctx: &PrWatcherContext, st: &mut WatchState) -> Duration {
+async fn tick(
+    ctx: &PrWatcherContext,
+    st: &mut WatchState,
+    archiver: &mut MergeArchiver,
+    focused: bool,
+) -> Duration {
     let now = Instant::now();
+    if let Some(rt) = ctx.runtime.upgrade() {
+        archiver.sync_setting(&rt, &st.tracked).await;
+    }
 
     if let Some(resumes) = hold(ctx) {
         return until(resumes).clamp(MIN_TICK, SLOW);
@@ -420,7 +530,11 @@ async fn tick(ctx: &PrWatcherContext, st: &mut WatchState) -> Duration {
         }
     };
 
-    let active: HashSet<String> = ctx.worktree_watch.lock().await.keys().cloned().collect();
+    let active: HashSet<String> = if focused {
+        ctx.worktree_watch.lock().await.keys().cloned().collect()
+    } else {
+        HashSet::new()
+    };
 
     let alive: HashSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
     st.tracked.retain(|id, _| alive.contains(id.as_str()));
@@ -589,7 +703,45 @@ async fn tick(ctx: &PrWatcherContext, st: &mut WatchState) -> Duration {
         });
         let head = own.map(|s| s.head_ref_oid.clone());
         let tip = own.and(settled.as_ref()).and_then(|s| s.tip_then.clone());
-        let recorded = record_observed(ctx.db.clone(), &id, observed, &pr_ref, head, tip).await;
+        let merged_status = status
+            .as_ref()
+            .filter(|s| s.state == PrState::Merged)
+            .cloned();
+        let was_merged = merged_status.as_ref().is_some_and(|s| {
+            item.observed_pr
+                == Some(ObservedPr {
+                    number: s.number,
+                    state: PrState::Merged,
+                })
+                && item.observed_ref.as_deref() == Some(pr_ref.as_str())
+        });
+        let pending_archive = match &merged_status {
+            Some(s) => match ctx.runtime.upgrade() {
+                Some(rt) => {
+                    archiver
+                        .pending_for_poll(&rt, &item, &pr_ref, s, was_merged)
+                        .await
+                }
+                None => None,
+            },
+            None => {
+                archiver.note_not_merged(&id);
+                None
+            }
+        };
+        let recorded = record_observed(
+            ctx.db.clone(),
+            &id,
+            observed,
+            &pr_ref,
+            head,
+            tip,
+            pending_archive.clone(),
+        )
+        .await;
+        if pending_archive.is_some() {
+            archiver.note_wake();
+        }
         let due = polled_at + cadence(&status, active.contains(&id));
         st.tracked.insert(
             id.clone(),
@@ -603,10 +755,14 @@ async fn tick(ctx: &PrWatcherContext, st: &mut WatchState) -> Duration {
         );
         if changed || recorded || entry_changed {
             let _ = ctx.events.send(RuntimeEvent::PrStatusChanged {
-                workstream_id: id,
+                workstream_id: id.clone(),
                 observed_pr_changed: recorded,
             });
         }
+    }
+
+    if let Some(rt) = ctx.runtime.upgrade() {
+        archiver.schedule_pending(&rt).await;
     }
 
     let sweep_due = st
@@ -677,10 +833,18 @@ async fn record_observed(
     pr_ref: &str,
     head: Option<String>,
     tip: Option<String>,
+    pending_archive: Option<PendingMergeArchive>,
 ) -> bool {
     let (wid, reference) = (id.to_string(), pr_ref.to_string());
     let written = tokio::task::spawn_blocking(move || {
-        db.record_pr_observation(&wid, observed, &reference, head.as_deref(), tip.as_deref())
+        db.record_pr_observation_with_pending(
+            &wid,
+            observed,
+            &reference,
+            head.as_deref(),
+            tip.as_deref(),
+            pending_archive.as_ref(),
+        )
     })
     .await;
     match written {
