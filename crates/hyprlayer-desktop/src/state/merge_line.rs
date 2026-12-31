@@ -6,6 +6,8 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::error::AppError;
 use hyprlayer_core::pr::MergeMethod;
 use hyprlayer_core::runtime::projects::BootstrapResult;
+pub use hyprlayer_core::watch::entry_needs_ok;
+use hyprlayer_core::watch::{MergeUserNeed, merge_entry_needs_user};
 use hyprlayer_models::{
     MergeApproval, MergeBlock, MergeEntry, MergeEntryState, MergeHold, MergeJoinPreview, MergeLine,
     MergeLineState, MergePlace, MergeStop, ProjectSource,
@@ -207,10 +209,6 @@ pub fn entry_takes_bar(entry: &MergeEntry, in_line: bool) -> bool {
                 | MergeEntryState::Merged { .. }
                 | MergeEntryState::Blocked { .. }
         )
-}
-
-pub fn entry_needs_ok(entry: &MergeEntry) -> bool {
-    matches!(entry.state, MergeEntryState::NeedsOk { .. })
 }
 
 pub fn line_segments(
@@ -659,16 +657,16 @@ impl SidebarBadge {
 }
 
 pub fn entry_needs_user(matched: EntryMatch<'_>) -> Option<&'static str> {
-    if !matched.in_line {
-        return None;
+    match merge_entry_needs_user(
+        matched.line,
+        matched.entry,
+        matched.in_line,
+        matched.entry_idx,
+    ) {
+        Some(MergeUserNeed::Ok) => Some("Merge"),
+        Some(MergeUserNeed::Stopped) => Some("Resume"),
+        None => None,
     }
-    if entry_needs_ok(matched.entry) {
-        return Some("Merge");
-    }
-    if matched.entry_idx == 0 && matches!(matched.line.state, MergeLineState::Stopped { .. }) {
-        return Some("Resume");
-    }
-    None
 }
 
 pub fn resolve_sidebar_status(

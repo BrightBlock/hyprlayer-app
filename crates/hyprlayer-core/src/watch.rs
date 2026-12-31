@@ -1,0 +1,616 @@
+use std::cmp::Ordering;
+use std::collections::HashMap;
+
+use hyprlayer_models::{
+    GoalBrief, GoalPauseReason, GoalStatus, GoalStep, LeadQueueState, MergeEntry, MergeEntryState,
+    MergeLine, MergeLineState, NoticeAbout, PtyAgent, PtyAgentState, Session, SessionState,
+    WATCH_FORMAT, WatchNeed, WatchNeedKind, WatchProject, WatchQueue, WatchQueueFront,
+    WatchQueueState, WatchRun, WatchSnapshot,
+};
+use serde::Serialize;
+
+pub const ACTIVE_WINDOW_MS: f64 = 48.0 * 60.0 * 60.0 * 1000.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Activity {
+    Review,
+    Background,
+    Error,
+    Working,
+    NeedsYou,
+}
+
+impl Activity {
+    pub fn running(self) -> bool {
+        matches!(self, Self::Working | Self::Background)
+    }
+
+    pub fn priority(self) -> u8 {
+        match self {
+            Self::Review => 1,
+            Self::Background => 2,
+            Self::Working => 3,
+            Self::Error => 4,
+            Self::NeedsYou => 5,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Review => "review",
+            Self::Background => "background",
+            Self::Error => "error",
+            Self::Working => "working",
+            Self::NeedsYou => "needs-you",
+        }
+    }
+}
+
+pub fn goal_activity(brief: Option<&GoalBrief>) -> Option<Activity> {
+    let brief = brief?;
+    match brief.status {
+        GoalStatus::Running if brief.step == Some(GoalStep::Waiting) => Some(Activity::NeedsYou),
+        GoalStatus::Running => Some(Activity::Working),
+        GoalStatus::Paused => brief
+            .pause_reason
+            .filter(|r| *r != GoalPauseReason::User)
+            .map(|_| Activity::NeedsYou),
+        GoalStatus::Met => Some(Activity::Review),
+        _ => None,
+    }
+}
+
+pub fn registry_activity(session: &Session) -> Option<Activity> {
+    goal_activity(session.goal.as_ref()).or(match session.state {
+        SessionState::AwaitingPermission | SessionState::AwaitingQuestion => {
+            Some(Activity::NeedsYou)
+        }
+        SessionState::Starting => Some(Activity::Working),
+        _ if session.working => Some(Activity::Working),
+        _ => None,
+    })
+}
+
+pub fn pty_activity(state: PtyAgentState) -> Option<Activity> {
+    match state {
+        PtyAgentState::Working => Some(Activity::Working),
+        PtyAgentState::AwaitingPermission | PtyAgentState::AwaitingQuestion => {
+            Some(Activity::NeedsYou)
+        }
+        PtyAgentState::Idle | PtyAgentState::Starting | PtyAgentState::Exited => None,
+    }
+}
+
+pub fn stale_lead(sitting: Option<&str>, is_lead: bool, id: &str) -> bool {
+    is_lead && sitting.is_some_and(|seat| seat != id)
+}
+
+pub fn server_activity<'a>(
+    sessions: impl IntoIterator<Item = &'a Session>,
+    pty: &[PtyAgent],
+    workstream: &str,
+    sitting_lead: Option<&str>,
+) -> Option<Activity> {
+    let registry = sessions
+        .into_iter()
+        .filter(|s| s.workstream_id == workstream && !stale_lead(sitting_lead, s.lead, &s.id))
+        .filter_map(registry_activity)
+        .max();
+    let pty = pty
+        .iter()
+        .filter(|a| a.hooked && a.workstream_id == workstream)
+        .filter_map(|a| pty_activity(a.state))
+        .max();
+    registry.max(pty)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergeUserNeed {
+    Ok,
+    Stopped,
+}
+
+pub fn entry_needs_ok(entry: &MergeEntry) -> bool {
+    matches!(entry.state, MergeEntryState::NeedsOk { .. })
+}
+
+pub fn merge_entry_needs_user(
+    line: &MergeLine,
+    entry: &MergeEntry,
+    in_line: bool,
+    entry_idx: usize,
+) -> Option<MergeUserNeed> {
+    if !in_line {
+        return None;
+    }
+    if entry_needs_ok(entry) {
+        return Some(MergeUserNeed::Ok);
+    }
+    if entry_idx == 0 && matches!(line.state, MergeLineState::Stopped { .. }) {
+        return Some(MergeUserNeed::Stopped);
+    }
+    None
+}
+
+#[derive(Debug, Clone)]
+pub struct WatchQueueItem {
+    pub title: String,
+    pub state: LeadQueueState,
+}
+
+#[derive(Debug, Clone)]
+pub struct WatchProjectInput {
+    pub path: String,
+    pub name: String,
+    pub last_active_at: Option<f64>,
+    pub sitting_lead: Option<String>,
+    pub queue: Vec<WatchQueueItem>,
+    pub merge_lines: Vec<MergeLine>,
+}
+
+#[derive(Debug, Clone)]
+pub struct WatchWorkstreamMeta {
+    pub project_path: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchAskKind {
+    Permission,
+    Question,
+}
+
+#[derive(Debug, Clone)]
+pub struct WatchOpenAsk {
+    pub seq: i64,
+    pub kind: WatchAskKind,
+    pub request_id: String,
+    pub created_at: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct WatchSessionInput {
+    pub session: Session,
+    pub workstream_title: String,
+    pub project_path: String,
+    pub turn_started_at: Option<f64>,
+    pub open_ask: Option<WatchOpenAsk>,
+}
+
+#[derive(Debug, Clone)]
+pub struct WatchPtyInput {
+    pub agent: PtyAgent,
+    pub ask_seq: u64,
+    pub last_turn_at: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct WatchInput {
+    pub server_version: String,
+    pub server_now: f64,
+    pub started_at: f64,
+    pub attended: bool,
+    pub notify: bool,
+    pub projects: Vec<WatchProjectInput>,
+    pub workstreams: HashMap<String, WatchWorkstreamMeta>,
+    pub sessions: Vec<WatchSessionInput>,
+    pub pty_agents: Vec<WatchPtyInput>,
+}
+
+#[derive(Debug, Clone)]
+pub struct WatchBuild {
+    pub snapshot: WatchSnapshot,
+    pub next_expiry_ms: Option<f64>,
+}
+
+fn non_empty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn max_time(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.max(y)),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
+    }
+}
+
+fn cmp_opt_f64(a: Option<f64>, b: Option<f64>) -> Ordering {
+    match (a, b) {
+        (Some(x), Some(y)) => x.total_cmp(&y),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+fn session_need_or_run(
+    item: &WatchSessionInput,
+    sitting_lead: Option<&str>,
+) -> (Option<WatchNeed>, Option<WatchRun>) {
+    let session = &item.session;
+    if stale_lead(sitting_lead, session.lead, &session.id) {
+        return (None, None);
+    }
+    let title = non_empty(session.title.as_deref())
+        .unwrap_or(&item.workstream_title)
+        .to_string();
+    let target = NoticeAbout::Session {
+        session_id: session.id.clone(),
+    };
+    match registry_activity(session) {
+        Some(Activity::NeedsYou) => {
+            let (kind, id, since) = match session
+                .goal
+                .as_ref()
+                .filter(|g| goal_activity(Some(g)) == Some(Activity::NeedsYou))
+            {
+                Some(goal) if goal.status == GoalStatus::Running => {
+                    let key = item
+                        .open_ask
+                        .as_ref()
+                        .map(|a| format!("{}:{}", a.seq, a.request_id))
+                        .unwrap_or_else(|| goal.iteration.to_string());
+                    let since = item
+                        .open_ask
+                        .as_ref()
+                        .map(|a| a.created_at)
+                        .or(session.last_active_at);
+                    (
+                        WatchNeedKind::GoalWaiting,
+                        format!("goal_waiting:{}:{}:{key}", session.id, goal.id),
+                        since,
+                    )
+                }
+                Some(goal) => {
+                    let reason = goal
+                        .pause_reason
+                        .map(GoalPauseReason::as_str)
+                        .unwrap_or("paused");
+                    (
+                        WatchNeedKind::GoalPaused,
+                        format!(
+                            "goal_paused:{}:{}:{}:{reason}",
+                            session.id, goal.id, goal.iteration
+                        ),
+                        session.last_active_at,
+                    )
+                }
+                None => {
+                    let (kind, tag) = match item.open_ask.as_ref().map(|a| a.kind) {
+                        Some(WatchAskKind::Permission) => (WatchNeedKind::Permission, "permission"),
+                        Some(WatchAskKind::Question) => (WatchNeedKind::Question, "question"),
+                        None => match session.state {
+                            SessionState::AwaitingQuestion => (WatchNeedKind::Question, "question"),
+                            _ => (WatchNeedKind::Permission, "permission"),
+                        },
+                    };
+                    let since = item
+                        .open_ask
+                        .as_ref()
+                        .map(|a| a.created_at)
+                        .or(session.last_active_at);
+                    let key = item
+                        .open_ask
+                        .as_ref()
+                        .map(|a| format!("{}:{}", a.seq, a.request_id))
+                        .unwrap_or_else(|| {
+                            since.map(|t| (t as i64).to_string()).unwrap_or_default()
+                        });
+                    (kind, format!("{tag}:session:{}:{key}", session.id), since)
+                }
+            };
+            (
+                Some(WatchNeed {
+                    id,
+                    kind,
+                    title,
+                    since,
+                    workstream_id: Some(session.workstream_id.clone()),
+                    target,
+                }),
+                None,
+            )
+        }
+        Some(Activity::Working) => (
+            None,
+            Some(WatchRun {
+                id: format!("session:{}", session.id),
+                title,
+                stage: Some(session.stage),
+                lead: session.lead,
+                since: item.turn_started_at.or(Some(session.started_at)),
+                workstream_id: Some(session.workstream_id.clone()),
+                target,
+            }),
+        ),
+        _ => (None, None),
+    }
+}
+
+fn pty_need_or_run(
+    item: &WatchPtyInput,
+    ws: &WatchWorkstreamMeta,
+) -> (Option<WatchNeed>, Option<WatchRun>) {
+    let agent = &item.agent;
+    if !agent.hooked {
+        return (None, None);
+    }
+    let title = non_empty(agent.title.as_deref())
+        .unwrap_or(&ws.title)
+        .to_string();
+    let target = NoticeAbout::Terminal {
+        terminal_id: agent.terminal_id.clone(),
+    };
+    match pty_activity(agent.state) {
+        Some(Activity::NeedsYou) => {
+            let (kind, tag) = match agent.state {
+                PtyAgentState::AwaitingQuestion => (WatchNeedKind::Question, "question"),
+                _ => (WatchNeedKind::Permission, "permission"),
+            };
+            (
+                Some(WatchNeed {
+                    id: format!("{tag}:terminal:{}:{}", agent.terminal_id, item.ask_seq),
+                    kind,
+                    title,
+                    since: None,
+                    workstream_id: Some(agent.workstream_id.clone()),
+                    target,
+                }),
+                None,
+            )
+        }
+        Some(Activity::Working) => (
+            None,
+            Some(WatchRun {
+                id: format!("terminal:{}", agent.terminal_id),
+                title,
+                stage: agent.stage,
+                lead: false,
+                since: agent.turn_started_at,
+                workstream_id: Some(agent.workstream_id.clone()),
+                target,
+            }),
+        ),
+        _ => (None, None),
+    }
+}
+
+fn merge_line_summary(lines: &[MergeLine]) -> (Vec<WatchNeed>, u32, bool) {
+    let mut needs = Vec::new();
+    let mut merging = 0u32;
+    let mut active = false;
+
+    for line in lines {
+        if matches!(line.state, MergeLineState::CheckingTarget { .. }) {
+            active = true;
+        }
+        let target = NoticeAbout::MergeQueue {
+            project_path: line.project_path.clone(),
+        };
+        for (idx, entry) in line.in_line.iter().enumerate() {
+            if matches!(
+                entry.state,
+                MergeEntryState::Waiting { .. }
+                    | MergeEntryState::Checking { .. }
+                    | MergeEntryState::NeedsOk { .. }
+                    | MergeEntryState::Merging { .. }
+                    | MergeEntryState::WaitsForBase { .. }
+            ) {
+                merging += 1;
+            }
+            if matches!(
+                entry.state,
+                MergeEntryState::Checking { .. } | MergeEntryState::Merging { .. }
+            ) {
+                active = true;
+            }
+            match merge_entry_needs_user(line, entry, true, idx) {
+                Some(MergeUserNeed::Ok) => {
+                    let since = match entry.state {
+                        MergeEntryState::NeedsOk { since } => Some(since),
+                        _ => None,
+                    };
+                    let stamp = since.map(|t| t as i64).unwrap_or(0);
+                    needs.push(WatchNeed {
+                        id: format!(
+                            "merge_ok:{}:{}:{stamp}",
+                            line.project_path, entry.workstream_id
+                        ),
+                        kind: WatchNeedKind::MergeOk,
+                        title: entry.title.clone(),
+                        since,
+                        workstream_id: Some(entry.workstream_id.clone()),
+                        target: target.clone(),
+                    });
+                }
+                Some(MergeUserNeed::Stopped) => {
+                    let since = match line.state {
+                        MergeLineState::Stopped { since, .. } => Some(since),
+                        _ => None,
+                    };
+                    let stamp = since.map(|t| t as i64).unwrap_or(0);
+                    needs.push(WatchNeed {
+                        id: format!(
+                            "merge_stopped:{}:{}:{stamp}",
+                            line.project_path, line.target
+                        ),
+                        kind: WatchNeedKind::MergeStopped,
+                        title: entry.title.clone(),
+                        since,
+                        workstream_id: Some(entry.workstream_id.clone()),
+                        target: target.clone(),
+                    });
+                }
+                None => {}
+            }
+        }
+        for entry in line.in_line.iter().chain(line.out.iter()) {
+            if entry.agent_fixing_since.is_some() {
+                continue;
+            }
+            match entry.state {
+                MergeEntryState::Failed { since, .. } => needs.push(WatchNeed {
+                    id: format!(
+                        "merge_failed:{}:{}:{}",
+                        line.project_path, entry.workstream_id, since as i64
+                    ),
+                    kind: WatchNeedKind::MergeFailed,
+                    title: entry.title.clone(),
+                    since: Some(since),
+                    workstream_id: Some(entry.workstream_id.clone()),
+                    target: target.clone(),
+                }),
+                MergeEntryState::Conflict { since, .. } => needs.push(WatchNeed {
+                    id: format!(
+                        "merge_conflict:{}:{}:{}",
+                        line.project_path, entry.workstream_id, since as i64
+                    ),
+                    kind: WatchNeedKind::MergeConflict,
+                    title: entry.title.clone(),
+                    since: Some(since),
+                    workstream_id: Some(entry.workstream_id.clone()),
+                    target: target.clone(),
+                }),
+                _ => {}
+            }
+        }
+    }
+
+    (needs, merging, active)
+}
+
+fn build_queue(items: &[WatchQueueItem], merging: u32) -> WatchQueue {
+    let planned = items
+        .iter()
+        .filter(|i| i.state == LeadQueueState::Queued)
+        .count() as u32;
+    let front = items
+        .iter()
+        .find(|i| i.state == LeadQueueState::Running)
+        .or_else(|| items.iter().find(|i| i.state == LeadQueueState::Queued))
+        .map(|i| WatchQueueFront {
+            title: i.title.clone(),
+            state: match i.state {
+                LeadQueueState::Running => WatchQueueState::Running,
+                LeadQueueState::Queued => WatchQueueState::Queued,
+                LeadQueueState::Done => WatchQueueState::Unknown,
+            },
+        });
+    WatchQueue {
+        planned,
+        merging,
+        front,
+    }
+}
+
+pub fn build_snapshot(input: WatchInput) -> WatchBuild {
+    let mut sessions_by_project: HashMap<&str, Vec<&WatchSessionInput>> = HashMap::new();
+    for session in &input.sessions {
+        sessions_by_project
+            .entry(session.project_path.as_str())
+            .or_default()
+            .push(session);
+    }
+
+    let mut ptys_by_project: HashMap<&str, Vec<(&WatchPtyInput, &WatchWorkstreamMeta)>> =
+        HashMap::new();
+    let mut pty_last_active: HashMap<&str, f64> = HashMap::new();
+    for pty in &input.pty_agents {
+        if !pty.agent.hooked {
+            continue;
+        }
+        let Some(ws) = input.workstreams.get(&pty.agent.workstream_id) else {
+            continue;
+        };
+        if let Some(at) = max_time(pty.last_turn_at, pty.agent.turn_started_at) {
+            pty_last_active
+                .entry(ws.project_path.as_str())
+                .and_modify(|cur| *cur = cur.max(at))
+                .or_insert(at);
+        }
+        ptys_by_project
+            .entry(ws.project_path.as_str())
+            .or_default()
+            .push((pty, ws));
+    }
+
+    let mut projects = Vec::new();
+    let mut next_expiry_ms: Option<f64> = None;
+
+    for project in &input.projects {
+        let path = project.path.as_str();
+        let (mut needs, merging, has_active_merge) = merge_line_summary(&project.merge_lines);
+        let mut running = Vec::new();
+
+        if let Some(items) = sessions_by_project.get(path) {
+            for item in items {
+                let (need, run) = session_need_or_run(item, project.sitting_lead.as_deref());
+                if let Some(need) = need {
+                    needs.push(need);
+                }
+                if let Some(run) = run {
+                    running.push(run);
+                }
+            }
+        }
+        if let Some(items) = ptys_by_project.get(path) {
+            for (pty, ws) in items {
+                let (need, run) = pty_need_or_run(pty, ws);
+                if let Some(need) = need {
+                    needs.push(need);
+                }
+                if let Some(run) = run {
+                    running.push(run);
+                }
+            }
+        }
+
+        let last_active_at = max_time(project.last_active_at, pty_last_active.get(path).copied());
+        let pinned = !needs.is_empty() || !running.is_empty() || has_active_merge;
+        let recent = last_active_at.is_some_and(|at| input.server_now - at < ACTIVE_WINDOW_MS);
+        if !pinned && !recent {
+            continue;
+        }
+        if !pinned && let Some(at) = last_active_at {
+            let expires_at = at + ACTIVE_WINDOW_MS;
+            next_expiry_ms = Some(next_expiry_ms.map_or(expires_at, |cur| cur.min(expires_at)));
+        }
+
+        needs.sort_by(|a, b| {
+            a.kind
+                .cmp(&b.kind)
+                .then_with(|| cmp_opt_f64(a.since, b.since))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        running.sort_by(|a, b| {
+            b.lead
+                .cmp(&a.lead)
+                .then_with(|| cmp_opt_f64(a.since, b.since))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        projects.push(WatchProject {
+            path: project.path.clone(),
+            name: project.name.clone(),
+            last_active_at,
+            needs,
+            running,
+            queue: build_queue(&project.queue, merging),
+        });
+    }
+
+    WatchBuild {
+        snapshot: WatchSnapshot {
+            format: WATCH_FORMAT,
+            server_version: input.server_version,
+            server_now: input.server_now,
+            started_at: input.started_at,
+            attended: input.attended,
+            notify: input.notify,
+            projects,
+        },
+        next_expiry_ms,
+    }
+}

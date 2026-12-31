@@ -12,6 +12,7 @@ mod reviews;
 mod session_context;
 pub mod session_event_codec;
 mod sessions;
+mod watch;
 mod workstreams;
 
 pub use goals::*;

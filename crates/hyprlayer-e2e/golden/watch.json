@@ -1,0 +1,173 @@
+{
+  "scenario": "watch",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "code": 2,
+            "stdoutEmpty": true
+          },
+          "guard": "agent token exits 2 with no stdout",
+          "ok": true
+        }
+      ],
+      "step": "refuse watch --json when HYPRLAYER_AGENT_TOKEN is set"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "extraLines": 0,
+            "firstIsNotRunning": true,
+            "serverStarted": false
+          },
+          "guard": "one NotRunning line and no server started",
+          "ok": true
+        }
+      ],
+      "step": "watch with no server prints NotRunning once and starts nothing"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exit": 0,
+            "extraLines": 0,
+            "requests": 1,
+            "tooOld": true
+          },
+          "guard": "one TooOld line and one request",
+          "ok": true
+        }
+      ],
+      "step": "an older server without watch emits TooOld once with no retry storm"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "attended": false,
+            "gotInitial": true,
+            "quietLines": 0
+          },
+          "guard": "same watcher gets snapshot with attended false and stays quiet when idle",
+          "ok": true
+        }
+      ],
+      "step": "server starts and watcher reconnects with an unattended snapshot"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "off": true,
+            "on": true
+          },
+          "guard": "attended tracks announced desktop connections",
+          "ok": true
+        }
+      ],
+      "step": "announced client flips attended true and back to false on disconnect"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "askNotRun": true,
+            "hasPermNeed": true,
+            "queueOk": true
+          },
+          "guard": "permission ask appears as a need and not also a run",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "cleared": true
+          },
+          "guard": "answered permission clears at the next snapshot",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "distinctFromQuestion": true,
+            "distinctReusedRequestId": true,
+            "remainingIsPermission": true,
+            "stateStillQuestion": true
+          },
+          "guard": "remaining ask keeps its own kind despite stale state and reused request id gets a new need id",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "cleared": true
+          },
+          "guard": "answered remaining permission clears too",
+          "ok": true
+        }
+      ],
+      "step": "agent asks twice, is answered, and leaks no prompt or queue summary text"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "open": "agent_control_denied",
+            "stream": "agent_control_denied"
+          },
+          "guard": "agent connection cannot open watch stream or toggle panel state",
+          "ok": true
+        }
+      ],
+      "step": "an agent connection is refused the watch stream and set_watch_open"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "burstCoalesced": true,
+            "sawAll11": true,
+            "statsOk": true,
+            "watcher1StillWorks": true,
+            "watcher2Exit": 0,
+            "watcher2Initial": true,
+            "watcher2NoStats": true
+          },
+          "guard": "stats follow open, burst coalesces, and ending reader 2 leaves reader 1 running",
+          "ok": true
+        }
+      ],
+      "step": "two readers stay independent, open emits stats, and a burst coalesces"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "clearedMerge": true,
+            "idleStop": true,
+            "sameMergeNeedId": true,
+            "sawNotRunning": true,
+            "serverExited": true
+          },
+          "guard": "shutdown_when_idle succeeds with watcher attached and merge need keeps its id across restart",
+          "ok": true
+        }
+      ],
+      "step": "merge failure persists across shutdown_when_idle and restart with the same need id"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exit": 0,
+            "forwardOk": true,
+            "leaked": []
+          },
+          "guard": "zero leaks, forward-compatible decoding, and clean exit on stdin EOF",
+          "ok": true
+        }
+      ],
+      "step": "no secret or message text leaked and unknown future fields decode cleanly"
+    }
+  ]
+}

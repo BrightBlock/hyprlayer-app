@@ -470,10 +470,21 @@ pub enum LeadMemoryRequest {
     rename_all_fields = "camelCase"
 )]
 pub enum NoticeAbout {
-    Session { session_id: String },
-    Terminal { terminal_id: String },
-    Review { message_id: String },
-    MergeQueue { project_path: String },
+    Session {
+        session_id: String,
+    },
+    Terminal {
+        terminal_id: String,
+    },
+    Review {
+        message_id: String,
+    },
+    MergeQueue {
+        project_path: String,
+    },
+    // WHY: a newer server may emit a click target this reader does not know yet.
+    #[serde(other)]
+    Unknown,
 }
 
 /// WHY: set only on a notice of an agent's ask, which only the desktop driving it hears while that one is connected.

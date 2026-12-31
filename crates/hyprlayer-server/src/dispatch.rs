@@ -139,6 +139,7 @@ pub struct Server {
     runtime: Arc<HyprlayerRuntime>,
     streams: StreamState,
     clients: Clients,
+    started_at: f64,
     /// Requests run concurrently; without this a stale union of watches could land last.
     worktree_watch: tokio::sync::Mutex<()>,
     admission: Admission,
@@ -154,10 +155,15 @@ impl Server {
             runtime,
             streams: StreamState::default(),
             clients,
+            started_at: hyprlayer_core::store::now_ms(),
             worktree_watch: tokio::sync::Mutex::new(()),
             admission: Admission::default(),
             running: Arc::default(),
         }
+    }
+
+    pub(crate) fn started_at(&self) -> f64 {
+        self.started_at
     }
 
     pub(crate) fn admission(&self) -> &Admission {
@@ -4061,6 +4067,13 @@ impl Dispatch for Server {
             .host_stats()
             .await
             .ok_or_else(|| WireError::internal("host stats are not available on this host"))
+    }
+
+    async fn set_watch_open(&self, stream_id: u64, open: bool) -> Result<(), WireError> {
+        if let Ok(conn) = crate::CONN.try_with(|conn| *conn) {
+            self.streams.watch().set_open(conn, stream_id, open);
+        }
+        Ok(())
     }
 }
 
