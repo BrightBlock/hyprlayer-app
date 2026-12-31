@@ -1819,6 +1819,38 @@ async fn codex_auto_review_asks() {
         json!({ "review": review_states, "handover": handover_states, "cleared": cleared_states }),
     );
 
+    let asking = |c: &Change| c.state == PtyAgentState::AwaitingPermission;
+    let working = |c: &Change| c.state == PtyAgentState::Working;
+    let quiet = Duration::from_secs(1);
+
+    j.step("embedded codex: of three calls under review, each one handed to the person asks");
+    let asked = count(&hooks, "PermissionRequest");
+    type_line(&c, &term, "three-reviewed").await;
+    let reviewed = eventually(IO, || count(&hooks, "PermissionRequest") == asked + 3).await;
+    type_line(&c, &term, "dialog-two").await;
+    let first = states(&changes_until(&mut rx, &term, asking).await);
+    type_line(&c, &term, "one-ends").await;
+    let another_ended = states(&changes_within(&mut rx, &term, quiet).await);
+    type_line(&c, &term, "allow-two").await;
+    let allowed = states(&changes_until(&mut rx, &term, working).await);
+    type_line(&c, &term, "dialog-three").await;
+    let second = states(&changes_until(&mut rx, &term, asking).await);
+    type_line(&c, &term, "allow-three").await;
+    let ended = states(&changes_until(&mut rx, &term, |c| c.state == PtyAgentState::Idle).await);
+    j.guard(
+        "asks for each dialog, once, and goes back to working when it is answered",
+        reviewed
+            && first == ["working", "awaiting_permission"]
+            && another_ended.is_empty()
+            && allowed == ["working"]
+            && second == ["awaiting_permission"]
+            && ended == ["working", "idle"],
+        json!({
+            "first": first, "anotherEnded": another_ended, "allowed": allowed,
+            "second": second, "ended": ended,
+        }),
+    );
+
     j.step("embedded codex: switching reviewer to user raises awaiting_permission on the hook");
     type_line(&c, &term, "reviewer-user").await;
     let seen = changes_until(&mut rx, &term, |c| {
@@ -1828,6 +1860,21 @@ async fn codex_auto_review_asks() {
     let user_states = states(&seen);
     type_line(&c, &term, "esc").await;
     changes_until(&mut rx, &term, |c| c.state == PtyAgentState::Idle).await;
+    type_line(&c, &term, "person-ask").await;
+    let asks = states(&changes_until(&mut rx, &term, asking).await);
+    type_line(&c, &term, "allow-as-another-asks").await;
+    let another_asks = states(&changes_within(&mut rx, &term, quiet).await);
+    type_line(&c, &term, "allow-as-another-starts").await;
+    let another_starts = states(&changes_until(&mut rx, &term, working).await);
+    type_line(&c, &term, "esc").await;
+    changes_until(&mut rx, &term, |c| c.state == PtyAgentState::Idle).await;
+    j.guard(
+        "an answer clears the ask though another call reported before the redraw, unless that call asks too",
+        asks == ["working", "awaiting_permission"]
+            && another_asks == ["awaiting_permission"]
+            && another_starts == ["working"],
+        json!({ "asks": asks, "anotherAsks": another_asks, "anotherStarts": another_starts }),
+    );
     type_line(&c, &term, "exit").await;
     changes_until(&mut rx, &term, |c| c.state == PtyAgentState::Exited).await;
     wait_for_exit(&mut codex_events, IO).await;

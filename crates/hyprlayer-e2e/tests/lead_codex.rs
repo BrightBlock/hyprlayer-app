@@ -2959,3 +2959,130 @@ fn outcome(result: &Value) -> String {
         true => tool_text(result),
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lead_guard_git_searches() {
+    let sandbox = Sandbox::new();
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    let repo = sandbox.fixture_repo("repo", &[("README.md", "# repo\n")]);
+    let mut j = Journey::new("lead_guard_git_searches", &sandbox);
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let project = onboard_and_import(&mut j, &c, &sandbox, &repo).await;
+    set_level(&mut j, &c, AgentControlLevel::Full).await;
+    let claude = message_lead(&mut j, &c, &project, "E2E_LEAD")
+        .await
+        .expect("a claude Lead");
+    j.alias(&claude, "$CLAUDE_LEAD");
+    turns_done(&c, &claude, 1).await;
+    let env = in_sandbox_home(agent_env(&sandbox, &claude), &sandbox);
+    let bin = hyprlayer_e2e::server_binary();
+
+    let run = |input: &str| {
+        let payload = json!({
+            "tool_name": "Bash",
+            "cwd": repo,
+            "tool_input": { "command": input },
+        });
+        let env = env.clone();
+        let repo = repo.clone();
+        async move {
+            let mut child = tokio::process::Command::new(bin)
+                .arg("lead-guard")
+                .arg(&repo)
+                .env_clear()
+                .envs(env)
+                .current_dir(&repo)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .expect("run lead-guard");
+            let mut stdin = child.stdin.take().expect("stdin");
+            let _ = stdin.write_all(payload.to_string().as_bytes()).await;
+            drop(stdin);
+            let output = tokio::time::timeout(IO, child.wait_with_output())
+                .await
+                .expect("guard exits")
+                .expect("guard output");
+            assert!(
+                output.status.success(),
+                "guard exited with {}",
+                output.status
+            );
+            if output.stdout.is_empty() {
+                return "allow".to_string();
+            }
+            let answer: Value = serde_json::from_slice(&output.stdout).expect("guard JSON");
+            answer["hookSpecificOutput"]["permissionDecision"]
+                .as_str()
+                .map_or_else(|| format!("unexpected: {answer}"), str::to_string)
+        }
+    };
+
+    j.step("read-only git -S and -G searches are allowed across log, show, diff, diff-tree and whatchanged");
+    let allowed_forms = [
+        ("logRegexWithO", "git log -G'x.*o'"),
+        ("showPickaxeO", "git show -So"),
+        ("logPickaxeFoo", "git log -S'foo'"),
+        ("logPickaxeSeparate", "git log -S o"),
+        ("showRegexSeparate", "git show -G 'x.*o'"),
+        ("diffRegexWithO", "git diff -G'foo.*o'"),
+        ("diffPickaxeO", "git diff -So"),
+        ("diffTreePickaxeO", "git diff-tree -So"),
+        ("diffTreeRegexWithO", "git diff-tree -G'a.*o'"),
+        ("whatchangedPickaxeO", "git whatchanged -So"),
+        ("whatchangedRegexWithO", "git whatchanged -G'x.*o'"),
+        ("dashCLogRegexWithO", "git -C . log -G'x.*o'"),
+        ("logPickaxeDashO", "git log -S-o"),
+        ("logPickaxeBraces", "git log -S{a,o}"),
+    ];
+    let mut allowed = serde_json::Map::new();
+    for (case, cmd) in allowed_forms {
+        allowed.insert(case.into(), run(cmd).await.into());
+    }
+    let all_allowed = allowed.values().all(|v| v == "allow");
+    j.guard(
+        "every read-only -S/-G search on log, show, diff, diff-tree and whatchanged is allowed",
+        all_allowed,
+        Value::Object(allowed),
+    );
+
+    j.step("output-writing and grep -O forms stay refused");
+    let refused_forms = [
+        ("logDashOX", "git log -oX"),
+        ("logDashOPath", "git log -o/tmp/out"),
+        ("logDashPOX", "git log -poX"),
+        ("logDashOS", "git log -oS"),
+        ("logDashPOS", "git log -poS"),
+        ("logOutputEq", "git log --output=/tmp/out"),
+        ("logOutputSep", "git log --output /tmp/out"),
+        ("logPickaxeThenDashO", "git log -Sfoo -o/tmp/out"),
+        ("logPickaxeThenOutput", "git log -Sfoo --output=/tmp/out"),
+        ("logPickaxeSpaceDashO", "git log -S -o /tmp/out"),
+        ("logRegexThenDashOX", "git log -G'x.*o' -oX"),
+        ("showDashOX", "git show -oX"),
+        ("diffDashOX", "git diff -oX"),
+        ("diffTreeDashOX", "git diff-tree -oX"),
+        ("whatchangedDashOX", "git whatchanged -oX"),
+        ("grepDashGO", "git grep -GO"),
+        ("grepDashSO", "git grep -SO"),
+        ("grepDashOCat", "git grep -Ocat"),
+        ("grepDashNO", "git grep -nO"),
+        ("archiveDashSO", "git archive -So"),
+        ("archiveDashGO", "git archive -Go"),
+    ];
+    let mut refused = serde_json::Map::new();
+    for (case, cmd) in refused_forms {
+        refused.insert(case.into(), run(cmd).await.into());
+    }
+    let all_refused = refused.values().all(|v| v == "deny");
+    j.guard(
+        "every -oX, -poX, --output, git grep -O and git archive -o form is refused",
+        all_refused,
+        Value::Object(refused),
+    );
+
+    let _ = server.shutdown(&c).await;
+    j.finish();
+}

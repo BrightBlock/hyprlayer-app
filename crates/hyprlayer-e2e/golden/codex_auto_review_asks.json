@@ -42,6 +42,48 @@
       "guards": [
         {
           "evidence": {
+            "allowed": [
+              "working"
+            ],
+            "anotherEnded": [],
+            "ended": [
+              "working",
+              "idle"
+            ],
+            "first": [
+              "working",
+              "awaiting_permission"
+            ],
+            "second": [
+              "awaiting_permission"
+            ]
+          },
+          "guard": "asks for each dialog, once, and goes back to working when it is answered",
+          "ok": true
+        }
+      ],
+      "step": "embedded codex: of three calls under review, each one handed to the person asks"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "anotherAsks": [
+              "awaiting_permission"
+            ],
+            "anotherStarts": [
+              "working"
+            ],
+            "asks": [
+              "working",
+              "awaiting_permission"
+            ]
+          },
+          "guard": "an answer clears the ask though another call reported before the redraw, unless that call asks too",
+          "ok": true
+        },
+        {
+          "evidence": {
             "states": [
               "working",
               "awaiting_permission"
