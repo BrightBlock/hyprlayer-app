@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -115,6 +116,8 @@ pub(crate) struct SidebarProps {
     pub practice: bool,
     pub pins: Vec<String>,
     pub critter_slots: BTreeMap<String, u8>,
+    pub critter_set: critter::Set,
+    pub reduce_motion: bool,
     pub collapsed_parents: BTreeSet<String>,
     pub archiving: BTreeSet<String>,
     pub tab_activity_rev: u64,
@@ -134,6 +137,8 @@ impl Default for SidebarProps {
             practice: false,
             pins: Vec::new(),
             critter_slots: BTreeMap::new(),
+            critter_set: critter::Set::Classic,
+            reduce_motion: false,
             collapsed_parents: BTreeSet::new(),
             archiving: BTreeSet::new(),
             tab_activity_rev: 0,
@@ -141,6 +146,13 @@ impl Default for SidebarProps {
             thoughts: None,
         }
     }
+}
+
+#[derive(Default)]
+struct NeedsYouTrack {
+    active: bool,
+    seq: u64,
+    started_at: Option<Instant>,
 }
 
 pub struct Sidebar {
@@ -155,6 +167,8 @@ pub struct Sidebar {
     filter: Option<filter::Filter>,
     renders: u64,
     rendered_hues: HashMap<String, String>,
+    needs_you: HashMap<String, NeedsYouTrack>,
+    needs_you_seeded: bool,
     hovered_tile: Option<SharedString>,
     rail_scroll: ScrollHandle,
     rail_press: Option<(String, gpui::Point<gpui::Pixels>)>,
@@ -501,17 +515,36 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscriptions = vec![
+            cx.observe(&services.connection, |this, _, cx| {
+                this.sync_needs_you(cx);
+                cx.notify();
+            }),
             cx.observe(&services.bootstrap, |this, _, cx| {
                 this.reconcile_pending_order(cx);
                 this.sync_pictures(cx);
                 cx.notify();
             }),
-            cx.observe(&services.workstreams, |_, _, cx| cx.notify()),
-            cx.observe(&services.sessions, |_, _, cx| cx.notify()),
-            cx.observe(&services.ptys, |_, _, cx| cx.notify()),
+            cx.observe(&services.workstreams, |this, _, cx| {
+                this.sync_needs_you(cx);
+                cx.notify();
+            }),
+            cx.observe(&services.sessions, |this, _, cx| {
+                this.sync_needs_you(cx);
+                cx.notify();
+            }),
+            cx.observe(&services.ptys, |this, _, cx| {
+                this.sync_needs_you(cx);
+                cx.notify();
+            }),
             cx.observe(&services.settings, |_, _, cx| cx.notify()),
-            cx.observe(&services.merge_lines, |_, _, cx| cx.notify()),
-            cx.observe(&leads, |_, _, cx| cx.notify()),
+            cx.observe(&services.merge_lines, |this, _, cx| {
+                this.sync_needs_you(cx);
+                cx.notify();
+            }),
+            cx.observe(&leads, |this, _, cx| {
+                this.sync_needs_you(cx);
+                cx.notify();
+            }),
         ];
         let mut this = Self {
             nav,
@@ -525,6 +558,8 @@ impl Sidebar {
             filter: None,
             renders: 0,
             rendered_hues: HashMap::new(),
+            needs_you: HashMap::new(),
+            needs_you_seeded: false,
             hovered_tile: None,
             rail_scroll: ScrollHandle::new(),
             rail_press: None,
@@ -548,8 +583,63 @@ impl Sidebar {
             }
             self.leave_filtered_project(props.route.project_path());
             self.props = props;
+            self.sync_needs_you(cx);
             cx.notify();
         }
+    }
+
+    fn sync_needs_you(&mut self, cx: &App) {
+        if !matches!(
+            self.services.connection.read(cx).status(),
+            Status::Connected { .. }
+        ) {
+            self.needs_you_seeded = false;
+            return;
+        }
+        let Some(all) = self.services.workstreams.read(cx).current(cx) else {
+            return;
+        };
+        let ready = self.services.sessions.read(cx).current(cx).is_some()
+            && self.services.ptys.read(cx).current(cx).is_some()
+            && self.leads.read(cx).current(cx).is_some();
+        if !self.needs_you_seeded && !ready {
+            return;
+        }
+        let now = Instant::now();
+        let own_needs_you: HashSet<&str> = all
+            .iter()
+            .filter(|w| {
+                !self.props.archiving.contains(&w.item.id)
+                    && self.badge(&w.item.project_path, &w.item.id, cx)
+                        == Some(SidebarBadge::NeedsYou)
+            })
+            .map(|w| w.item.id.as_str())
+            .collect();
+        let live: HashSet<&str> = all.iter().map(|w| w.item.id.as_str()).collect();
+        self.needs_you.retain(|id, _| live.contains(id.as_str()));
+        for w in all {
+            let id = &w.item.id;
+            let collapsed = self.props.collapsed_parents.contains(id);
+            let hidden_needy = collapsed
+                && all.iter().any(|d| {
+                    own_needs_you.contains(d.item.id.as_str()) && descends_from(d, id, all)
+                });
+            let active = !self.props.archiving.contains(id)
+                && (own_needs_you.contains(id.as_str()) || hidden_needy);
+            let track = self.needs_you.entry(id.clone()).or_default();
+            if !self.needs_you_seeded {
+                track.active = active;
+                track.started_at = None;
+            } else if active && !track.active {
+                track.active = true;
+                track.seq += 1;
+                track.started_at = Some(now);
+            } else if !active && track.active {
+                track.active = false;
+                track.started_at = None;
+            }
+        }
+        self.needs_you_seeded = true;
     }
 
     pub fn renders(&self) -> u64 {
@@ -736,6 +826,7 @@ impl Sidebar {
         docked: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.sync_needs_you(cx);
         let t = tokens(cx);
         let projects = self.projects(cx).map(<[_]>::to_vec);
         // Until the first list arrives, which waits on the server.
@@ -1130,7 +1221,16 @@ impl Sidebar {
             t,
         );
         let id = SharedString::from(key.clone());
-        let el = row::row(id, t.accent, active, lambda, lines, t).on_click(move |_, window, cx| {
+        let el = row::row(
+            id,
+            t.accent,
+            active,
+            self.props.critter_set,
+            lambda,
+            lines,
+            t,
+        )
+        .on_click(move |_, window, cx| {
             let _ = nav.update(cx, |this, cx| this.open_lead(&path, window, cx));
         });
         tracked(key.clone(), anchor(key, el, cx)).into_any_element()
@@ -1144,6 +1244,7 @@ impl Sidebar {
         needy: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.sync_needs_you(cx);
         let t = tokens(cx);
         let id = w.item.id.clone();
         let key = format!("workstreams:{id}");
@@ -1214,12 +1315,34 @@ impl Sidebar {
             }),
             own => own,
         };
-        let figure = match status.as_ref().map(|s| s.badge) {
-            _ if archiving => Navigation::archiving_mark(format!("archiving:{id}"), Size::Rail, &t),
-            Some(badge) if badge.running() => {
-                critter::busy(format!("workstreams-critter:{id}"), role, hue, seed, &t, cx)
-            }
-            _ => critter::critter(role, hue, &t),
+        let pose = match status.as_ref().map(|s| s.badge) {
+            Some(badge) if badge.running() => critter::Pose::Busy,
+            Some(SidebarBadge::NeedsYou) => critter::Pose::NeedsYou,
+            Some(SidebarBadge::Failed) => critter::Pose::Failed,
+            _ => critter::Pose::Rest,
+        };
+        let rise = self.needs_you.get(&id).and_then(|track| {
+            track.started_at.map(|started_at| critter::HandsRise {
+                seq: track.seq,
+                started_at,
+            })
+        });
+        let figure = if archiving {
+            Navigation::archiving_mark(format!("archiving:{id}"), Size::Rail, &t)
+        } else {
+            critter::sidebar(
+                critter::SidebarSpec {
+                    set: self.props.critter_set,
+                    id: format!("workstreams-critter:{id}").into(),
+                    role,
+                    pose,
+                    hue,
+                    seed,
+                    rise,
+                    tokens: &t,
+                },
+                cx,
+            )
         };
         let count = (collapsed && children > 0).then(|| {
             div()
@@ -1257,6 +1380,7 @@ impl Sidebar {
                 SharedString::from(key.clone()),
                 hue,
                 active,
+                self.props.critter_set,
                 figure,
                 lines,
                 t,

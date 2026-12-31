@@ -39,7 +39,7 @@ pub(super) struct Marks {
     pub(super) fold: Option<AnyElement>,
 }
 
-pub(super) fn role_of(stage: Stage) -> Role {
+pub(crate) fn role_of(stage: Stage) -> Role {
     match stage {
         Stage::Research => Role::Explorer,
         Stage::Validate => Role::Validator,
@@ -54,10 +54,15 @@ pub(super) fn row(
     id: SharedString,
     tint: Hsla,
     selected: bool,
+    set: critter::Set,
     figure: AnyElement,
     lines: Div,
     t: Tokens,
 ) -> Stateful<Div> {
+    let (pad_left, figure_box, gap) = match set {
+        critter::Set::Classic => (10.0, critter::SIZE, 10.0),
+        critter::Set::SciFi => (6.0, critter::SCIFI_SIZE, 6.0),
+    };
     div()
         .id(id)
         // WHY: a press would hand the shell the keyboard until the row's page takes it.
@@ -69,8 +74,9 @@ pub(super) fn row(
         .overflow_hidden()
         .flex()
         .items_center()
-        .gap(zpx(10.0))
-        .px(zpx(10.0))
+        .gap(zpx(gap))
+        .pl(zpx(pad_left))
+        .pr(zpx(10.0))
         .when_else(
             selected,
             |el| {
@@ -88,7 +94,7 @@ pub(super) fn row(
         .child(
             div()
                 .flex_none()
-                .size(zpx(critter::SIZE))
+                .size(zpx(figure_box))
                 .flex()
                 .items_center()
                 .justify_center()

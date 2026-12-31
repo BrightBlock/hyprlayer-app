@@ -1,11 +1,12 @@
-# Sci-fi critters: what to build
+# Sci-fi critters
 
-A second set of sidebar robots, with a setting to choose between the two. Nothing here is built yet. The owner has confirmed the
-32 px size, pale armour in light mode, hands that rise once and hold, the setting, the look of failed, and one figure in the empty
-chat. He has not yet seen the finished pictures in the sidebar.
+A second set of sidebar robots, built into `hyprlayer-ui` (`crates/hyprlayer-ui/src/critter.rs`) and
+`hyprlayer-desktop`, with a `Critters` setting to choose between them and the classic set.
 
-`critters.json` holds the numbers and `dark/` and `light/` the pictures. `render.py OUT.png [dark|light] [size]` draws every robot,
-state and colour as the app should (needs Pillow), so a build can be compared with it. `render.py check` checks the files.
+`critters.json` holds the numbers and `crates/hyprlayer-ui/assets/critters/{dark,light}/` holds the
+embedded pictures. `render.py OUT.png [dark|light] [size]` draws every robot, state and colour as
+the app does (needs Pillow), so builds can be compared against it. `render.py check` verifies the
+embedded assets.
 
 ## The setting
 
@@ -19,7 +20,8 @@ state and colour as the app should (needs Pillow), so a build can be compared wi
 
 ## Files
 
-For each of `dark/` and `light/`, and each robot (`implementer`, `validator`, `reviewer`, `explorer`):
+Embedded in `crates/hyprlayer-ui/assets/critters/` under `dark/` and `light/`, for each robot
+(`implementer`, `validator`, `reviewer`, `explorer`):
 
 | File | Holds |
 |---|---|
@@ -75,9 +77,11 @@ same per-workstream offset. No second clock.
 
 ## Cost
 
-Do not tint or shrink while painting. Make each picture once at device pixels, cache it by set, kind, state, step, hue, theme and
-scale, and paint one image per robot. A workstream needs at most 19: rest, failed, 4 of needs you and 13 beam tilts, 16 KB each at
-2x. Drop the cache when theme or scale changes. That this costs no more than today's rectangles is expected, not measured. Measure it.
+The app never tints or shrinks while painting. Each picture is built once at exact device pixels
+from the embedded sources, cached in a bounded GPUI global (`CritterCache`, 512 entries) keyed by
+kind, state/step, hue, light flag and device pixel size, and painted as one image per robot. A
+workstream needs at most 19 entries: rest, failed, 4 of needs you and 13 beam tilts (~16 KB each at
+2x). The cache drops its GPU images whenever the theme, display scale, zoom or active set changes.
 
 ## Ways the build can fail
 

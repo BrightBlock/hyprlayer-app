@@ -9,6 +9,7 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw
 
 HERE = Path(__file__).parent
+ASSETS = HERE.parents[2] / "crates" / "hyprlayer-ui" / "assets" / "critters"
 DATA = json.loads((HERE / "critters.json").read_text())
 SCALE = 8
 
@@ -22,8 +23,8 @@ def tint(hue, mode):
 
 def lit(mode, name, colour):
     """Armour plus light: each channel is armour + light * colour."""
-    armour = Image.open(HERE / mode / f"{name}.png").convert("RGBA")
-    light = Image.open(HERE / mode / f"{name}.light.png").convert("L")
+    armour = Image.open(ASSETS / mode / f"{name}.png").convert("RGBA")
+    light = Image.open(ASSETS / mode / f"{name}.light.png").convert("L")
     channels = [ImageChops.add(a, light.point(lambda v, c=c: round(v * c / 255))) for a, c in zip(armour.split(), colour)]
     return Image.merge("RGBA", (*channels, armour.getchannel("A")))
 
@@ -70,9 +71,9 @@ def check():
     assert len(DATA["busy_tilt"]) == 45
     for mode in ("dark", "light"):
         names = [f"{r}-{s}" for r in DATA["robots"] for s in (*DATA["states"], "hands", "full")]
-        assert {p.name for p in (HERE / mode).iterdir()} == {f"{n}{e}" for n in names for e in (".png", ".light.png")}
+        assert {p.name for p in (ASSETS / mode).iterdir()} == {f"{n}{e}" for n in names for e in (".png", ".light.png")}
         for name in names:
-            armour, light = (Image.open(HERE / mode / f"{name}{e}") for e in (".png", ".light.png"))
+            armour, light = (Image.open(ASSETS / mode / f"{name}{e}") for e in (".png", ".light.png"))
             want = DATA["full_px"]["picture"] if name.endswith("full") else size
             assert armour.size == light.size == (want, want) and (armour.mode, light.mode) == ("RGBA", "L"), name
             outside = ImageChops.multiply(light, armour.getchannel("A").point(lambda v: 255 * (v == 0)))

@@ -16,7 +16,8 @@ amended 2026-10-08 (keyboard focus is a soft fill, never a ring; see "Focus") ·
 amended 2026-10-16 (no native alerts, and `useConfirm`; see "Native alerts") ·
 amended 2026-11-12 (a PTY tab has only the status bar; its Restart ends the session controls) ·
 amended 2026-12-26 (two-line sidebar rows with critters; see "Sidebar workstream rows") ·
-amended 2026-12-26 (the keyboard cursor in a code review; see "Keyboard cursor")
+amended 2026-12-26 (the keyboard cursor in a code review; see "Keyboard cursor") ·
+amended 2026-12-31 (sci-fi critter set, 32px size and Critters setting; see "Sidebar workstream rows")
 
 ## Decision
 
@@ -788,6 +789,15 @@ other animated property still repaints on the main thread each frame.
   it does, and its number counts every workstream under it, as its "2 children" does.
 - **Selected.** The row hue at 16% fill with a 1.5px ring in that hue, and no accent bar. The Lead
   row uses `accent` as its hue. **Hover** is `accent_soft`.
+- **Critter sets and size.** Two sets exist in `crates/hyprlayer-ui/src/critter.rs`: Classic (24px
+  pixel sprites, 10px left padding, 10px gap) and Sci-fi (32px pre-tinted raster figures from
+  `crates/hyprlayer-ui/assets/critters/{dark,light}/`, 6px left padding, 6px gap). Both keep the
+  title at 44px, the right padding at 10px and the row height at 50px. Settings > Appearance adds a
+  `Critters` row at the bottom of the Theme card (`Match theme` default, `Classic`, `Sci-fi`) with a
+  four-robot preview (32px boxes, 6px gap, colour slots 0, 2, 5, 6). `Match theme` chooses Sci-fi on
+  Volt (dark or light) and Classic on every other theme. While Sci-fi is in use, an unstarted
+  workstream chat shows the workstream's full resting figure in a 112px box in the centre; Classic
+  keeps an empty chat.
 - **Critter hues** are `Critters` in `crates/hyprlayer-ui/src/theme.rs`, handed out in turn per
   project and stored in client state (least-used slot among active workstreams, preferring one
   different from the rows above and below, kept for the workstream's life across restarts, reorders
@@ -795,9 +805,12 @@ other animated property still repaints on the main thread each frame.
   list theirs (Volt uses a muted eight-hue family); every other theme
   derives them from its palette, moving lightness until each is 3:1 on the panel and the selected
   fill.
-- **Motion.** A busy critter glances and blinks by swapping pixels, in hard steps on one shared
-  clock, so the window redraws five times a second however many are busy. It does not pause in a
-  background window, and is still under reduced motion.
+- **Motion.** A busy critter animates in hard steps on one shared 9s / 45-step clock (Classic
+  glances and blinks; Sci-fi sweeps a four-band beam), so the window redraws five times a second
+  however many are busy. It does not pause in a background window, and holds still under reduced
+  motion. In Sci-fi, a `Needs you` arrival raises the robot's hands in four steps and holds with no
+  further redraws (and shows the final pose immediately at start or under reduced motion); `Failed`
+  and resting rows never move.
 - **Filter.** A 28px filter button before the header's + opens a menu of the five states with live
   counts. One state is on at a time; choosing it again clears it. While it is on, the button takes
   that chip's colours and a 32px bar under the header shows the chip, "3 of 11" and an ×. Matches

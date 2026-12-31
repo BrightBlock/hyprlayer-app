@@ -155,6 +155,25 @@ fn answer(
             });
             json!({ "ok": true, "on": on, "rows": specimen_rows() })
         }
+        "os-appearance" => {
+            let mode = match text(request, "mode") {
+                Some("dark") => Some(hyprlayer_ui::theme::Mode::Dark),
+                Some("light") => Some(hyprlayer_ui::theme::Mode::Light),
+                _ => None,
+            };
+            match mode {
+                Some(mode) => {
+                    desktop.update(cx, |d, cx| d.set_os_appearance(mode, cx));
+                    json!({ "ok": true, "mode": text(request, "mode") })
+                }
+                None => failed("os-appearance needs mode: dark|light"),
+            }
+        }
+        "reduce-motion" => {
+            let on = request.get("on").and_then(Value::as_bool).unwrap_or(true);
+            cx.set_reduce_motion(on);
+            json!({ "ok": true, "on": cx.reduce_motion() })
+        }
         "find" => match Tracker::find(cx, id) {
             Some(b) => json!({ "ok": true, "id": id, "bounds": bounds(b) }),
             None => failed(&format!("{id} is not painted")),
