@@ -14,6 +14,7 @@ use hyprlayer_server::streams::StreamStartOpts;
 const SETTLE: Duration = Duration::from_secs(30);
 const PAST_THE_STOP_CHECK: Duration = Duration::from_secs(5);
 const QUIET: Duration = Duration::from_secs(3);
+const BEFORE_A_POLL: Duration = Duration::from_secs(5);
 const WRITES_LAND: Duration = Duration::from_secs(1);
 
 fn queued(d: &Value) -> Vec<String> {
@@ -816,6 +817,102 @@ fn gpui_mid_turn() {
             && times(&d, "thirteenth note") == 1
             && given("thirteenth note") == 0,
         json!({ "chat": brief(&d), "given": given("thirteenth note") }),
+    );
+
+    let init_turns = || {
+        let opened = turns_opened(&sandbox, &id);
+        opened
+            .iter()
+            .filter(|text| text.contains("AGENTS.md"))
+            .count()
+    };
+    let interrupt = || {
+        io.handle()
+            .block_on(client.interrupt_session(id.clone()))
+            .expect("interrupt_session");
+    };
+    let newest = |n: usize| {
+        let asked = requests(&sandbox, &id, &["turn/start", "turn/steer"]);
+        let newest = asked[asked.len().saturating_sub(n)..].to_vec();
+        newest
+            .into_iter()
+            .map(|text| match text.contains("AGENTS.md") {
+                true => "/init".to_string(),
+                false => text,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    j.step(
+        "a command codex runs only between turns waits behind an approval, with a message after it",
+    );
+    shell.click("composer:input");
+    shell.clear_field();
+    shell.type_text("E2E_ASKS approval");
+    shell.key("enter");
+    let (asked, d) = shell.wait(SETTLE, |d| !d["session"]["pendingPermission"].is_null());
+    let approval = text(&d, "/session/pendingPermission/requestId");
+    shell.type_text("/init ");
+    shell.key("enter");
+    shell.type_text("sixteenth note");
+    shell.key("enter");
+    let allowed = shell.click(&format!("permission:{approval}:allow"));
+    shell.wait(QUIET, |_| false);
+    let waiting = queued(&shell.dump());
+    let ahead = given("sixteenth note");
+    interrupt();
+    let (settled, _) = shell.wait(SETTLE, |d| {
+        idle(d) && queued(d).is_empty() && given("sixteenth note") == 1
+    });
+    j.guard(
+        "once approved both wait for the turn's end, then go out once each in the order typed",
+        asked
+            && allowed
+            && waiting == ["/init", "sixteenth note"]
+            && ahead == 0
+            && settled
+            && init_turns() == 1
+            && newest(2) == waiting,
+        json!({ "waiting": waiting, "aheadInTheTurn": ahead, "sent": newest(2) }),
+    );
+
+    j.step("the turn ends before the reply to a message codex declined, with another behind it");
+    shell.link().watch_replies();
+    let back = come_back(&mut shell);
+    shell.click("composer:input");
+    shell.type_text("E2E_SLOW run it");
+    shell.key("enter");
+    let (working, _) = shell.wait(SETTLE, |d| last_kind(d) == Some("tool"));
+    let declined = told("cancelled");
+    shell.link().hold_replies("send_message_now");
+    shell.type_text("/init ");
+    shell.key(if mac() { "cmd-enter" } else { "ctrl-enter" });
+    let (early, _) = shell.wait(SETTLE, |_| told("cancelled") == declined + 1);
+    shell.type_text("seventeenth note");
+    shell.key("enter");
+    let (ended, _) = shell.wait(SETTLE, idle);
+    shell.wait(QUIET, |_| false);
+    let waiting = queued(&shell.dump());
+    let ahead = given("seventeenth note");
+    j.guard(
+        "both wait for the reply, in the order typed",
+        back && working
+            && early
+            && ended
+            && waiting == ["/init", "seventeenth note"]
+            && ahead == 0
+            && init_turns() == 1,
+        json!({ "waiting": waiting, "ahead": ahead }),
+    );
+    shell.link().release_replies();
+    let (sent_on, _) = shell.wait(BEFORE_A_POLL, |d| {
+        idle(d) && queued(d).is_empty() && given("seventeenth note") == 1
+    });
+    shell.wait(QUIET, |_| false);
+    j.guard(
+        "the reply sends them on by itself, once each in the order typed",
+        sent_on && init_turns() == 2 && given("seventeenth note") == 1 && newest(2) == waiting,
+        json!({ "sentByTheReply": sent_on, "sent": newest(2) }),
     );
 
     shell.quit();

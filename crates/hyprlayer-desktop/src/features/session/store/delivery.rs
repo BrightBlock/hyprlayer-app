@@ -54,6 +54,9 @@ pub fn hand_back(
         entry.queued.splice(0..0, returned);
     }
     let changed = back.contains(&true);
+    if changed && entry.view.streaming {
+        entry.hold = Hold::HandedBack;
+    }
     if !changed || !entry.stopped {
         return (changed, Vec::new());
     }
@@ -130,17 +133,29 @@ pub(super) fn confirm(entry: &mut SessionEntry, lost: impl Fn(&QueuedMessage) ->
 }
 
 pub fn reask(entry: &mut SessionEntry, id: &str, ctx: &Ctx) -> Vec<Effect> {
-    if entry.view.taken_back.contains(id) {
-        return settle_taken_back(entry);
-    }
-    if !ctx.asks_again || entry.stopped || entry.view.declined.contains(id) {
-        return hand_back(entry, &HandBack::Declined(id.to_string()), true).1;
-    }
-    confirm(entry, |m| m.is(id));
-    match entry.link {
-        Link::Attached => settle_unconfirmed(entry, ctx),
-        _ => Vec::new(),
-    }
+    let mut effects = if entry.view.taken_back.contains(id) {
+        let mut effects = settle_taken_back(entry);
+        effects.extend(flush_unless_ended(entry, ctx));
+        effects
+    } else if !ctx.asks_again || entry.stopped || entry.view.declined.contains(id) {
+        let (_, mut effects) = hand_back(entry, &HandBack::Declined(id.to_string()), true);
+        effects.extend(flush_unless_ended(entry, ctx));
+        effects
+    } else {
+        confirm(entry, |m| m.is(id));
+        match entry.link {
+            Link::Attached => settle_unconfirmed(entry, ctx),
+            _ => Vec::new(),
+        }
+    };
+    effects.extend(hand_over(entry, ctx));
+    effects
+}
+
+fn awaits_hand_back(entry: &SessionEntry) -> bool {
+    (entry.queued.iter().chain(&entry.unechoed))
+        .filter_map(|m| m.client_message_id.as_ref())
+        .any(|id| entry.send_receipts.get(id) == Some(&true))
 }
 
 pub(super) fn drop_removed<'a>(
@@ -279,9 +294,6 @@ pub fn settle_folded(entry: &mut SessionEntry, attaching: bool, ctx: &Ctx) -> Ve
     let (returned, back) = hand_back(entry, &which, true);
     effects.extend(back);
     if returned {
-        if entry.view.streaming {
-            entry.hold = Hold::HandedBack;
-        }
         effects.extend(flush_unless_ended(entry, ctx));
     }
     effects
@@ -320,15 +332,23 @@ pub fn can_cut_to_send(entry: &SessionEntry) -> bool {
     entry.harness != Some(Harness::Antigravity)
 }
 
-// WHY: agy is only known to run a `/` command that opens a turn.
+// WHY: agy is only known to run a `/` command that opens a turn. Codex declines its own during
+// one, while a message sent after it would join that turn.
 fn opens_its_own_turn(entry: &SessionEntry, message: &QueuedMessage) -> bool {
-    entry.harness == Some(Harness::Antigravity) && message.text.trim_start().starts_with('/')
+    match entry.harness {
+        Some(Harness::Antigravity) => message.text.trim_start().starts_with('/'),
+        Some(Harness::Codex) => {
+            message.prompt_name.is_none()
+                && slash::protocol(Harness::Codex, &message.text).is_some()
+        }
+        _ => false,
+    }
 }
 
 // WHY: a harness can decline a message after the turn it missed, so later ones wait for its answer.
 // Only a server with `send_repeats` can be asked again for one that never came.
 fn awaits_answer(entry: &SessionEntry, ctx: &Ctx) -> bool {
-    ctx.asks_again && entry.queued.iter().any(QueuedMessage::delivered)
+    awaits_hand_back(entry) || ctx.asks_again && entry.queued.iter().any(QueuedMessage::delivered)
 }
 
 fn runs_agy_builtin(entry: &SessionEntry) -> bool {
@@ -348,6 +368,11 @@ fn runs_agy_builtin(entry: &SessionEntry) -> bool {
 
 pub fn send_message(entry: &mut SessionEntry, message: QueuedMessage, ctx: &Ctx) -> Vec<Effect> {
     entry.stopped = false;
+    entry.typed += 1;
+    let message = QueuedMessage {
+        typed: entry.typed,
+        ..message
+    };
     // WHY: once the server stops relaunching a failing harness, only a restart retries it.
     if !entry.live && entry.link == Link::Detached && open_failed_start(&entry.view).is_some() {
         return restart(entry, Relaunch::default(), Some(message));
@@ -358,23 +383,14 @@ pub fn send_message(entry: &mut SessionEntry, message: QueuedMessage, ctx: &Ctx)
     }
     // Senders that skip the composer's guard pull first.
     if entry.sync.as_ref().is_some_and(|s| !s.can_send()) {
-        return defer_pulled(
-            entry,
-            message,
-            Later::Deliver {
-                front: false,
-                queued: false,
-            },
-            ctx,
-        );
+        return defer_pulled(entry, message, Later::Deliver { queued: false }, ctx);
     }
-    deliver_message(entry, message, false, false, ctx)
+    deliver_message(entry, message, false, ctx)
 }
 
 pub fn deliver_message(
     entry: &mut SessionEntry,
     message: QueuedMessage,
-    front: bool,
     queued: bool,
     ctx: &Ctx,
 ) -> Vec<Effect> {
@@ -383,7 +399,7 @@ pub fn deliver_message(
     if entry.link != Link::Attached && !entry.handed_over {
         entry.deferred.push(Deferred {
             message,
-            how: Later::Deliver { front, queued },
+            how: Later::Deliver { queued },
             until: Until::Resumed,
         });
         return resume(entry, Fold::CatchUp);
@@ -394,10 +410,7 @@ pub fn deliver_message(
         if queued {
             entry.flushing = false;
         }
-        let at = first_waiting(entry)
-            .filter(|_| front)
-            .unwrap_or(entry.queued.len());
-        entry.queued.insert(at, message);
+        put_back(entry, message);
         return deliver_waiting(entry, ctx);
     }
     let id = (ctx.mint)();
@@ -444,6 +457,20 @@ pub fn deliver_message(
     })]
 }
 
+fn put_back(entry: &mut SessionEntry, message: QueuedMessage) -> usize {
+    let at = (entry.queued.iter())
+        .position(|m| m.typed > message.typed)
+        .unwrap_or(entry.queued.len());
+    entry.queued.insert(at, message);
+    at
+}
+
+fn waits_before(entry: &SessionEntry, typed: u64) -> bool {
+    (entry.queued.iter().filter(|m| !m.delivered()))
+        .chain(entry.deferred.iter().map(|d| &d.message))
+        .any(|m| m.typed < typed)
+}
+
 fn first_waiting(entry: &SessionEntry) -> Option<usize> {
     entry.queued.iter().position(|m| !m.delivered())
 }
@@ -465,6 +492,17 @@ fn hand_over_at(entry: &mut SessionEntry, at: usize, now: bool, ctx: &Ctx) -> Ve
         let message = entry.queued.remove(at);
         return defer_pulled(entry, message, Later::HandOver { now }, ctx);
     }
+    let typed = entry.queued[at].typed;
+    let older_parked = |d: &Deferred| d.until == Until::Pulled && d.message.typed < typed;
+    if entry.deferred.iter().any(older_parked) {
+        let message = entry.queued.remove(at);
+        entry.deferred.push(Deferred {
+            message,
+            how: Later::HandOver { now },
+            until: Until::Pulled,
+        });
+        return Vec::new();
+    }
     send_into_turn(entry, at, now, ctx)
 }
 
@@ -485,6 +523,7 @@ fn send_into_turn(entry: &mut SessionEntry, at: usize, now: bool, ctx: &Ctx) -> 
 pub fn hand_over(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
     let takes = entry.link == Link::Attached
         && entry.hold == Hold::None
+        && !awaits_hand_back(entry)
         && is_working(&entry.view)
         && steers_into(entry);
     let due =
@@ -519,6 +558,15 @@ pub fn send_waiting_now(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
             .then_some(Effect::SendWaitingNow)
             .into_iter()
             .collect();
+    }
+    if awaits_hand_back(entry) {
+        return Vec::new();
+    }
+    if next_into_turn(entry).is_none() {
+        return match ctx.send_now && can_cut_to_send(entry) {
+            true => hand_over_first(entry, true, ctx),
+            false => Vec::new(),
+        };
     }
     let mut effects = Vec::new();
     let mut now = ctx.send_now;
@@ -760,21 +808,16 @@ pub fn flush_queued_message(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> 
             false => Vec::new(),
         };
     }
+    if waits_before(entry, entry.queued[at].typed) {
+        return Vec::new();
+    }
     let next = entry.queued.remove(at);
     entry.flushing = true;
     // Another client's send is still in flight: sending now would only 409.
     if behind(entry) {
-        return defer_pulled(
-            entry,
-            next,
-            Later::Deliver {
-                front: true,
-                queued: true,
-            },
-            ctx,
-        );
+        return defer_pulled(entry, next, Later::Deliver { queued: true }, ctx);
     }
-    deliver_message(entry, next, true, true, ctx)
+    deliver_message(entry, next, true, ctx)
 }
 
 pub(super) fn behind(entry: &SessionEntry) -> bool {
@@ -814,28 +857,44 @@ pub(super) fn defer_pulled(
 
 /// The sends waiting on `until`, now it came.
 pub(super) fn resolve(entry: &mut SessionEntry, until: Until, ctx: &Ctx) -> Vec<Effect> {
-    let (due, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut entry.deferred)
-        .into_iter()
-        .partition(|d| d.until == until);
-    entry.deferred = kept;
     let mut effects = Vec::new();
-    for d in due {
+    while let Some(d) = take_first_due(entry, until) {
+        let still_behind = until == Until::Pulled && behind(entry);
+        let waits_ahead = waits_before(entry, d.message.typed);
         effects.extend(match d.how {
-            Later::Deliver { queued: true, .. } if until == Until::Pulled && behind(entry) => {
-                entry.queued.insert(0, d.message);
+            Later::Deliver { queued: true } if still_behind => {
+                put_back(entry, d.message);
                 requeued(entry, ctx)
             }
-            Later::Deliver { front, queued } => {
-                deliver_message(entry, d.message, front, queued, ctx)
+            Later::Deliver { queued: false } if still_behind && waits_ahead => {
+                put_back(entry, d.message);
+                Vec::new()
+            }
+            Later::Deliver { queued } => deliver_message(entry, d.message, queued, ctx),
+            Later::HandOver { now } if waits_ahead || awaits_hand_back(entry) => {
+                let timing = match (now, d.message.timing) {
+                    (true, _) => Timing::Now,
+                    (false, Timing::TurnEnd) => Timing::NextStep,
+                    (false, timing) => timing,
+                };
+                let message = d.message;
+                put_back(entry, QueuedMessage { timing, ..message });
+                Vec::new()
             }
             Later::HandOver { now } => {
-                let at = first_waiting(entry).unwrap_or(entry.queued.len());
-                entry.queued.insert(at, d.message);
+                let at = put_back(entry, d.message);
                 send_into_turn(entry, at, now, ctx)
             }
         });
     }
     effects
+}
+
+fn take_first_due(entry: &mut SessionEntry, until: Until) -> Option<Deferred> {
+    let (at, _) = (entry.deferred.iter().enumerate())
+        .filter(|(_, d)| d.until == until)
+        .min_by_key(|(_, d)| d.message.typed)?;
+    Some(entry.deferred.remove(at))
 }
 
 pub(super) fn abandon_resumed(entry: &mut SessionEntry, keep: bool) -> Vec<Effect> {
@@ -848,12 +907,17 @@ pub(super) fn abandon_resumed(entry: &mut SessionEntry, keep: bool) -> Vec<Effec
         match d.how {
             Later::Deliver { queued: true, .. } => {
                 entry.flushing = false;
-                entry.queued.insert(0, d.message);
+                put_back(entry, d.message);
             }
-            _ if keep => entry.queued.push(QueuedMessage {
-                undelivered: true,
-                ..d.message
-            }),
+            _ if keep => {
+                put_back(
+                    entry,
+                    QueuedMessage {
+                        undelivered: true,
+                        ..d.message
+                    },
+                );
+            }
             _ => returned.push(d.message),
         }
     }
