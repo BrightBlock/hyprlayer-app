@@ -625,7 +625,7 @@ mod unix {
             let (ask, newly_asked) = self
                 .agents
                 .upgrade()
-                .and_then(|agents| agents.remote_ask(&self.terminal_id, is_question))
+                .and_then(|agents| agents.remote_ask(&self.terminal_id, tool.as_ref(), is_question))
                 .map_or((None, false), |(ask, newly)| (Some(ask), newly));
             self.lock().approvals.push(Approval {
                 id: id.clone(),

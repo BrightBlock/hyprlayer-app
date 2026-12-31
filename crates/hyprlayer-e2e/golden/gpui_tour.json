@@ -93,9 +93,10 @@
         },
         {
           "evidence": {
-            "also": true
+            "claims": [],
+            "shut": true
           },
-          "guard": "its also chip outlines the dock's title line, which expands it",
+          "guard": "with no Lead conversation yet, neither step speaks of an open chat or of a control the dock doesn't show",
           "ok": true
         },
         {

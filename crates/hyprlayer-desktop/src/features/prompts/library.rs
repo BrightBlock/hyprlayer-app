@@ -297,16 +297,8 @@ impl PromptLibrary {
     }
 
     pub(super) fn project_name(&self, path: &str, cx: &App) -> String {
-        self.projects(cx)
-            .into_iter()
-            .find(|p| p.path == path)
-            .map(|p| p.mapped_name)
-            .unwrap_or_else(|| {
-                path.rsplit(['/', '\\'])
-                    .find(|s| !s.is_empty())
-                    .unwrap_or(path)
-                    .to_string()
-            })
+        let projects = self.projects(cx);
+        crate::format::project_name(&projects, path)
     }
 
     /// Loads the fields when the target moved; otherwise takes another writer's change, unless an

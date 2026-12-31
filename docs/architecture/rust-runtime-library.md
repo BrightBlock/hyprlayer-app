@@ -897,6 +897,14 @@ first, or starts one: General, claude, the Lead's model and effort, row `origin 
 rules and, under `LeadRuleScope::InheritAndFile`, the body of the project's
 `.claude/agents/lead-engineer.md`, read again at every launch and resume. A Lead's identity is
 `full` unless the level is `off`, and its spawns count against `lead.max_live_children`.
+`send_to_lead(&str, LeadSend, Option<ClientRef>) -> String` is the same for the first message sent from
+the Lead's chat after a clear.
+A Lead that sits gets it. With none, the new Lead starts with the model, effort and permission mode in
+`LeadSend::launch`, and picks for another engine are refused with `lead_other_engine`. That permission mode is also
+the most a sitting Lead may run in: if it now runs higher, the message is refused with `lead_mode_higher` and nobody
+gets it. A repeated `client_message_id` is delivered once.
+`clear_lead(&str)` takes a Lead's seat and returns once its harness has exited, so the next message starts a new
+conversation.
 `list_leads() -> Vec<LeadView>` gives each git project's main, Lead session, live children and
 the workstreams it drives (an unarchived `agent` session whose parent is one of the project's
 Lead sessions). Both RPCs are closed to agents. `ProjectService::remove` archives main first
@@ -939,9 +947,9 @@ asking its user something. `read_terminal(&AgentIdentity, &str, u32) -> String` 
 last lines (at most 500) of a PTY agent's scrollback with escape sequences stripped.
 `wait_pty_agent(&AgentIdentity, &str, WaitUntil, u32) -> WaitOutcome` is `wait_session`
 over a hooked agent's folded state; an unhooked one is refused. `interrupt_pty_agent` writes
-Esc into a descendant PTY agent and `kill_pty_agent` closes its terminal. When an
-agent-spawned PTY starts asking (permission or question), the registry sends
-`UiRequested { Notify { terminal_id } }`, since no desktop may have its tab shown. `start_goal(&AgentIdentity,
+Esc into a descendant PTY agent and `kill_pty_agent` closes its terminal. When a
+PTY agent starts asking (permission or question), the registry sends
+`UiRequested { Notify { terminal_id } }`; a desktop with its terminal open notifies by itself and skips it. `start_goal(&AgentIdentity,
 StartGoalRequest) -> Goal` runs a goal on the caller or a descendant, or on a new session
 under the spawn checks with origin `agent`. `reveal(&AgentIdentity, RevealTarget)` sends
 `UiRequested { Reveal }` for the caller's workstream. The `agent_breadth` E2E scenario is

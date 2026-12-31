@@ -22,6 +22,7 @@ use hyprlayer_desktop::features::tour::release_notes::Release;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::keymap;
 use hyprlayer_desktop::navigation::Navigation;
+use hyprlayer_desktop::notify::Target as NoticeTarget;
 use hyprlayer_desktop::shell;
 use hyprlayer_desktop::tabs::tree::{SESSION, TabSpec};
 use hyprlayer_ui::track::{Aim, Tracker};
@@ -787,6 +788,39 @@ impl Shell {
         })]);
     }
 
+    pub fn drag_through(
+        &mut self,
+        from: Point<Pixels>,
+        path: &[Point<Pixels>],
+        mut each: impl FnMut(&mut Self),
+    ) {
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        self.move_to(from);
+        self.input([PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: from,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        })]);
+        each(self);
+        for at in path {
+            self.input([PlatformInput::MouseMove(MouseMoveEvent {
+                position: *at,
+                pressed_button: Some(button),
+                modifiers,
+            })]);
+            each(self);
+        }
+        self.input([PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position: path.last().copied().unwrap_or(from),
+            modifiers,
+            click_count: 1,
+        })]);
+        each(self);
+    }
+
     /// A left-button press at `from`, a move to `to` and the release there.
     pub fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
         let (button, modifiers) = (MouseButton::Left, Modifiers::default());
@@ -815,6 +849,14 @@ impl Shell {
                 click_count: 1,
             }),
         ]);
+    }
+
+    pub fn copy_across(&mut self, from: Point<Pixels>, to: Point<Pixels>) -> String {
+        self.cx
+            .write_to_clipboard(gpui::ClipboardItem::new_string(String::new()));
+        self.drag(from, to);
+        self.key(if mac() { "cmd-c" } else { "ctrl-c" });
+        self.clipboard_text().unwrap_or_default()
     }
 
     pub fn double_click(&mut self, at: Point<Pixels>) {
@@ -857,6 +899,45 @@ impl Shell {
             VisualTestContext::from_window(self.window.into(), &self.cx).deactivate_window();
         }
         self.cx.run_until_parked();
+    }
+
+    pub fn is_active(&mut self) -> bool {
+        self.cx
+            .update_window(self.window.into(), |_, window, _| window.is_window_active())
+            .unwrap_or(false)
+    }
+
+    pub fn click_notification(&mut self, title: &str) -> Value {
+        let dump = self.dump();
+        let target = (dump["effects"].as_array().into_iter().flatten().rev())
+            .find(|e| {
+                e["op"] == "notify" && e["title"].as_str().is_some_and(|t| t.ends_with(title))
+            })
+            .map(|e| e["target"].clone())
+            .unwrap_or_default();
+        let clicked = serde_json::from_value::<NoticeTarget>(target.clone()).ok();
+        if let Some(target) = clicked.and_then(|t| NoticeTarget::from_id(&t.to_id(1))) {
+            hyprlayer_desktop::notify::click(target);
+        }
+        target
+    }
+
+    pub fn click_dismisses(&mut self, title: &str) -> bool {
+        self.nav(|n, _, cx| n.go(hyprlayer_desktop::navigation::Route::Home, cx));
+        self.set_active(false);
+        // WHY: while a list is being read again the app can't tell, and a click opens.
+        self.wait(Duration::from_secs(1), |_| false);
+        let from = self.dump()["shell"]["route"].clone();
+        self.click_notification(title);
+        self.wait(Duration::from_millis(1500), |_| false);
+        !self.is_active() && self.dump()["shell"]["route"] == from
+    }
+
+    pub fn on_screen(&mut self, id: &str, within: &str) -> bool {
+        let edges = self.bounds_of(id).zip(self.bounds_of(within));
+        edges.is_some_and(|(b, w)| {
+            b.top() >= w.top() && b.bottom() <= w.bottom() && b.size.height > gpui::px(0.)
+        })
     }
 }
 

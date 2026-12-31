@@ -2223,7 +2223,7 @@ pub(super) fn mark_person_stopped(conn: &Connection, id: &str) -> rusqlite::Resu
     )
 }
 
-fn drop_shown_held(conn: &Connection, id: &str) -> rusqlite::Result<()> {
+pub(super) fn drop_shown_held(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     conn.execute(
         "DELETE FROM held_messages
           WHERE session_id = ?1 AND author_id IS NOT ?2
@@ -2244,7 +2244,7 @@ fn person_stopped(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
     .map(|stopped| stopped.unwrap_or(false))
 }
 
-fn drop_persons_held(conn: &Connection, session_id: &str) -> rusqlite::Result<()> {
+pub(super) fn drop_persons_held(conn: &Connection, session_id: &str) -> rusqlite::Result<()> {
     conn.execute(
         "DELETE FROM held_messages WHERE session_id = ?1 AND from_person = 1",
         params![session_id],

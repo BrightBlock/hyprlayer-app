@@ -1100,6 +1100,15 @@ impl Tour {
         )
     }
 
+    pub fn resume_step_label(tour: &Entity<Self>, cx: &App) -> Option<String> {
+        let this = tour.read(cx);
+        let paused = this
+            .store
+            .paused()
+            .filter(|_| !this.suspended && this.store.active().is_none())?;
+        Some(format!("{}/{}", paused.index + 1, paused.steps.len()))
+    }
+
     /// Shown in the status bar only while a tour is paused and none is active.
     pub fn resume_button(tour: &Entity<Self>, cx: &App) -> Option<AnyElement> {
         let this = tour.read(cx);

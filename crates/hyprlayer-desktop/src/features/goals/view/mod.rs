@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{
-    AnyView, App, AppContext as _, Context, Entity, FontWeight, HighlightStyle,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    AnyView, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, HighlightStyle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Window, div,
 };
 use hyprlayer_client::client::RpcClient;
@@ -32,10 +32,11 @@ use super::sheet::{
 use super::{GoalRequest, StartRequest, Target};
 use crate::error::{UiError, error_banner as error_note};
 use crate::events::Topic;
+use crate::features::session::drafts;
 use crate::plan_doc::{self as doc, PlanDoc};
 use crate::query::{Query, fetch};
 use crate::services::Services;
-use crate::tabs::kinds::{self, Change, TabKind, TabPlace};
+use crate::tabs::kinds::{self, Change, Redraft, TabKind, TabPlace};
 
 pub struct GoalKind(pub Services);
 
@@ -46,11 +47,29 @@ impl TabKind for GoalKind {
             .into()
     }
 
+    fn focus(&self, view: &AnyView, window: &mut Window, cx: &mut App) -> bool {
+        let Some(focus) = (view.clone().downcast::<GoalView>().ok())
+            .and_then(|view| view.update(cx, |v, cx| v.keyboard(cx)))
+        else {
+            return false;
+        };
+        window.focus(&focus, cx);
+        // WHY: a route change gives the shell the keyboard after this frame.
+        window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        true
+    }
+
     fn dump(&self, view: &AnyView, cx: &App) -> Value {
         view.clone()
             .downcast::<GoalView>()
             .map(|v| v.read(cx).dump(cx))
             .unwrap_or(Value::Null)
+    }
+
+    fn close(&self, _: &TabPlace, view: Option<&AnyView>, _archived: bool, cx: &mut App) {
+        if let Some(view) = view.and_then(|v| v.clone().downcast::<GoalView>().ok()) {
+            view.update(cx, |v, cx| v.hand_back(cx));
+        }
     }
 }
 
@@ -89,7 +108,10 @@ pub struct GoalView {
     editing: Option<u32>,
     editors: HashMap<Field, (Editor, Subscription)>,
     busy: bool,
+    settled: bool,
     error: Option<UiError>,
+    loading: FocusHandle,
+    early: String,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -143,7 +165,10 @@ impl GoalView {
             editing: None,
             editors: HashMap::new(),
             busy: false,
+            settled: false,
             error: None,
+            loading: cx.focus_handle(),
+            early: String::new(),
             _subscriptions: subscriptions,
         };
         this.settle(window, cx);
@@ -243,8 +268,46 @@ impl GoalView {
             ));
         }
         self.follow_plan(window, cx);
+        let opens = self.form.is_some() && self.editors.is_empty();
+        if let (true, Some(form)) = (opens && self.on_goal_page(), self.form.as_mut()) {
+            form.condition.push_str(&std::mem::take(&mut self.early));
+        }
         self.sync_editors(window, cx);
+        if opens {
+            self.caret_to_end(cx);
+            if self.loading.is_focused(window) {
+                match self.keyboard(cx) {
+                    Some(focus) => window.focus(&focus, cx),
+                    None => window.blur(cx),
+                }
+            }
+        }
         cx.notify();
+    }
+
+    fn keyboard(&self, cx: &App) -> Option<FocusHandle> {
+        if self.form.is_none() {
+            return Some(self.loading.clone());
+        }
+        self.on_goal_page().then(|| self.condition_focus(cx))?
+    }
+
+    fn on_goal_page(&self) -> bool {
+        let phases = self.phases();
+        self.current_page(&phases, &self.manual(&phases)) == Page::Goal
+    }
+
+    fn typed_early(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let held = e.keystroke.modifiers;
+        if self.form.is_some() || held.control || held.platform {
+            return;
+        }
+        match (e.keystroke.key.as_str(), &e.keystroke.key_char) {
+            ("backspace", _) => _ = self.early.pop(),
+            ("enter" | "tab" | "escape", _) | (_, None) => return,
+            (_, Some(typed)) => self.early.push_str(typed),
+        }
+        cx.stop_propagation();
     }
 
     /// A goal from a plan reads it for phase names, finished phases and manual criteria.
@@ -361,6 +424,49 @@ impl GoalView {
 
     fn close(&self, cx: &mut App) {
         kinds::request(&self.place, Change::Close, cx);
+    }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.hand_back(cx);
+        self.close(cx);
+        if let Some(tab) = self.start().and_then(|s| s.from_tab) {
+            kinds::request(&self.place, Change::Show(tab), cx);
+        }
+    }
+
+    fn hand_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.edited() {
+            self.redraft(text, cx);
+        }
+    }
+
+    fn redraft(&mut self, text: String, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.settled, true) {
+            return;
+        }
+        let redraft = self.start().and_then(|start| {
+            Some(Redraft {
+                tab: start.from_tab?,
+                session: match &start.target {
+                    Target::Session { id } => Some(id.clone()),
+                    Target::NewSession { .. } => None,
+                },
+                was: start.text.clone().unwrap_or_default(),
+                text,
+            })
+        });
+        if let Some(redraft) = redraft {
+            kinds::request(&self.place, Change::Redraft(redraft), cx);
+        }
+    }
+
+    fn edited(&self) -> Option<String> {
+        let (form, spec) = self.form.as_ref().zip(self.spec.as_ref())?;
+        let [goal, work] = [&form.condition, &form.work_prompt].map(|t| t.trim());
+        let reworked = work != spec.work_prompt.trim() && work != goal;
+        let edited = reworked || goal != spec.condition.trim();
+        let text = drafts::ahead_of([goal], if reworked { work } else { "" });
+        (edited && !text.is_empty()).then_some(text)
     }
 
     fn title(&self) -> String {
@@ -524,6 +630,8 @@ impl Render for GoalView {
             };
             return div()
                 .size_full()
+                .track_focus(&self.loading)
+                .on_key_down(cx.listener(Self::typed_early))
                 .flex()
                 .flex_col()
                 .bg(t.surface)

@@ -527,6 +527,39 @@ impl SessionModel {
         self.keep_unsent(cx);
     }
 
+    pub fn settled(&self) -> bool {
+        self.entry.as_ref().is_some_and(store::settled)
+    }
+
+    pub fn unsent(&self) -> Vec<QueuedMessage> {
+        let saved = match (&self.entry, &self.meta) {
+            (Some(entry), _) => store::unsent(entry),
+            (None, Some(meta)) => meta.unsent.clone(),
+            (None, None) => Unsent::default(),
+        };
+        (self.returned[self.shown_back..].iter().cloned())
+            .chain(saved.returned)
+            .chain(saved.unechoed)
+            .chain(saved.queued.into_iter().filter(|m| !m.cancelling))
+            .collect()
+    }
+
+    pub fn forget_unsent(&mut self, cx: &mut Context<Self>) {
+        self.returned.clear();
+        self.shown_back = 0;
+        if let Some(entry) = &mut self.entry {
+            entry.queued.clear();
+            entry.unechoed.clear();
+            entry.deferred.clear();
+        }
+        if let Some(meta) = &mut self.meta {
+            meta.unsent = Unsent::default();
+        }
+        self.kept_last = Unsent::default();
+        let key = self.kept_key.clone();
+        self.kept.update(cx, |k, _| k.set(&key, Unsent::default()));
+    }
+
     pub fn is_auto_allowed(&self, tool_name: &str) -> bool {
         self.entry
             .as_ref()

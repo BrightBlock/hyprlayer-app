@@ -38,6 +38,25 @@ impl AgentControlLevel {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LeadLaunch {
+    pub harness: Harness,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission_mode: Option<PermissionMode>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LeadSend {
+    pub text: String,
+    pub docs: Vec<String>,
+    pub prompt_name: Option<String>,
+    pub client_message_id: Option<String>,
+    pub launch: Option<LeadLaunch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LeadView {
     pub project_path: String,
     #[serde(default)]
@@ -344,6 +363,8 @@ pub struct AgentSignal {
     pub reason: Option<String>,
     pub tool_name: Option<String>,
     pub tool_target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
     // WHY: classed from the whole input, which `tool_target` cuts.
     pub action: Option<ActionCount>,
     pub notification_type: Option<String>,
@@ -441,6 +462,41 @@ pub enum LeadMemoryRequest {
     Delete { name: String },
 }
 
+/// WHY: `Notify`'s own `session_id` and `terminal_id` silence a desktop already showing that agent; this never does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum NoticeAbout {
+    Session { session_id: String },
+    Terminal { terminal_id: String },
+    Review { message_id: String },
+    MergeQueue { project_path: String },
+}
+
+/// WHY: set only on a notice of an agent's ask, which only the desktop driving it hears while that one is connected.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Asking {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+}
+
+impl From<&AgentCaller> for NoticeAbout {
+    fn from(agent: &AgentCaller) -> Self {
+        match agent.clone() {
+            AgentCaller::Session { session_id } => Self::Session { session_id },
+            AgentCaller::Terminal { terminal_id } => Self::Terminal { terminal_id },
+        }
+    }
+}
+
 /// An agent's ask of every attached desktop.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -482,6 +538,10 @@ pub enum UiRequest {
         // Raised by a project's Lead; only these reach the Lead dock.
         #[serde(default)]
         from_lead: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<NoticeAbout>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asking: Option<Asking>,
     },
     Reveal {
         workstream_id: String,

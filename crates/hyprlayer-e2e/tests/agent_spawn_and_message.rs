@@ -273,9 +273,11 @@ async fn agent_spawn_and_message() {
     j.guard(
         "the crossing raises one session-less Notify; a further refusal raises none",
         notes.len() == 1
-            && notes
-                .iter()
-                .all(|n| n["title"] == json!("An agent needs you") && n["sessionId"].is_null())
+            && notes.iter().all(|n| {
+                n["title"] == json!("Partner needs a reply")
+                    && n["sessionId"].is_null()
+                    && n["about"] == json!({ "kind": "session", "sessionId": partner })
+            })
             && more.is_empty(),
         json!({ "notifies": notes, "afterAnotherRefusal": more.len() }),
     );
@@ -1329,7 +1331,7 @@ async fn agent_spawn_and_message() {
             && notes.len() == 1
             && notes[0]["body"]
                 .as_str()
-                .is_some_and(|b| b.contains("Waker got 5 agent messages in a row")),
+                .is_some_and(|b| b.contains("It got 5 agent messages in a row")),
         json!({ "delivered": delivered, "pending": pending, "notifies": notes }),
     );
     drop(waker_mcp);

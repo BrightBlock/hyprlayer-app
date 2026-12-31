@@ -108,6 +108,14 @@ pub fn display_name(name: &str, naming: Naming) -> String {
     }
 }
 
+pub fn asked_line(name: &str, target: &str, naming: Naming) -> String {
+    match (name, target) {
+        ("ExitPlanMode" | "ProposedPlan" | "plan_exit", "") => "A plan to approve".into(),
+        (_, "") => format!("{} permission", display_name(name, naming)),
+        (_, target) => format!("{} · {target}", display_name(name, naming)),
+    }
+}
+
 pub fn sent_message(name: &str, input: &str) -> Option<SentMessage> {
     hyprlayer_core::tool_actions::sent_message(name, None)?;
     hyprlayer_core::tool_actions::sent_message(name, parse_input(input).as_ref())
@@ -783,6 +791,14 @@ fn result_preview(content: &str, is_error: bool) -> String {
     } else {
         cleaned.into()
     }
+}
+
+pub fn plain_refusal(text: &str) -> &str {
+    static CODE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\s*(?:[a-z]+(?:_[a-z]+)+: )?(?:agent control refused this: )?")
+            .expect("a valid pattern")
+    });
+    CODE.find(text).map_or(text, |code| &text[code.end()..])
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

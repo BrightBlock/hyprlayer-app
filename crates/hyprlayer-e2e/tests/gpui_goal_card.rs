@@ -11,7 +11,8 @@ use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_desktop::features::session::model;
 use hyprlayer_desktop::io::Io;
-use hyprlayer_e2e::desktop::{Shell, painted};
+use hyprlayer_desktop::navigation::Route;
+use hyprlayer_e2e::desktop::{Shell, notified, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub::{self, clear, control};
 use hyprlayer_e2e::shell::file_exists;
@@ -291,9 +292,28 @@ fn gpui_goal_card() {
 
     j.step("Resume resumes the goal, whose next iteration asks again");
     let pressed = shell.click("goal-card-resume");
+    shell.nav(|n, _, cx| n.go(Route::Home, cx));
+    shell.set_active(false);
     let again = wait_goal(&io, &client, &asking.id, |g| {
         g.status == GoalStatus::Paused && g.iteration == 2
     });
+    let needs = |d: &Value| {
+        (notified(d).into_iter())
+            .map(|(title, _)| title)
+            .find(|title| title.contains("Goal needs you"))
+    };
+    let (_, d) = shell.wait(SETTLE, |d| needs(d).is_some());
+    let notice = needs(&d).unwrap_or_default();
+    shell.click_notification(&notice);
+    let raised = shell
+        .wait(SETTLE, |d| !card(d, &asking.session_id).is_null())
+        .0
+        && shell.is_active();
+    j.guard(
+        "the notification of its pause opens it",
+        raised,
+        json!({ "notice": notice, "opened": raised }),
+    );
     let (shown, d) = shell.wait(SETTLE, |d| {
         card(d, &asking.session_id)["status"] == "paused"
             && card(d, &asking.session_id)["body"] == "which database?"
@@ -338,6 +358,17 @@ fn gpui_goal_card() {
             "title": card(&d, &asking.session_id)["title"],
         }),
     );
+
+    let ignored = shell.click_dismisses(&notice);
+    shell.set_active(true);
+    j.guard(
+        "once the goal is over, a click on that notification only dismisses it",
+        ignored,
+        json!({ "ignored": ignored }),
+    );
+    shell.click(&project_row);
+    shell.wait(SETTLE, |d| painted(d, &row));
+    shell.click(&row);
 
     j.step("a Reply and resume whose send comes back to the queue resumes the goal once the resend lands");
     let done = worktree.join("goal-done.txt");

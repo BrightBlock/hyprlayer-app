@@ -105,12 +105,12 @@ use hyprlayer_models::{
     AgentControlLevel, AgentSignal, AgentStatusReport, AgentWhoami, ArchiveReport, ChildWorkstream,
     ClaudeWorktreeAnswer, ClaudeWorktreeEvent, ClientRef, ContextBreakdown, HostStats,
     LeadCodexSignIn, LeadHandoverUpdate, LeadMemoryRequest, LeadMessage, LeadMessageDraft,
-    LeadMessageReceipt, LeadPeer, LeadQueueItem, LeadReview, LeadReviewDecision, LeadThread,
-    LeadThreadBrief, LeadView, LeadWriteScope, MergeApproval, MergeJoinPreview, MergeLine,
-    MergePlace, MessageDelivery, PendingPrompt, PermissionDecision, PromptAnswer, PtyAgent,
-    PtyControlOutcome, RevealTarget, ScreenPrompt, ScriptRuntime, SessionContext, SessionRev,
-    SessionTurns, SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent, TerminalTheme,
-    WaitOutcome, WaitUntil, Wake, WakeCondition,
+    LeadMessageReceipt, LeadPeer, LeadQueueItem, LeadReview, LeadReviewDecision, LeadSend,
+    LeadThread, LeadThreadBrief, LeadView, LeadWriteScope, MergeApproval, MergeJoinPreview,
+    MergeLine, MergePlace, MessageDelivery, PendingPrompt, PermissionDecision, PromptAnswer,
+    PtyAgent, PtyControlOutcome, RevealTarget, ScreenPrompt, ScriptRuntime, SessionContext,
+    SessionRev, SessionTurns, SpawnPtyAgentRequest, SpawnSessionRequest, SpawnedAgent,
+    TerminalTheme, WaitOutcome, WaitUntil, Wake, WakeCondition,
 };
 use hyprlayer_proto::{StaleTranscript, WireError};
 
@@ -325,6 +325,7 @@ impl Server {
         match self.viewer() {
             Some(id) => live.view(Viewer {
                 id,
+                client: self.clients.client_ref(id).map(|c| c.client_id),
                 follows: self.clients.terminal_size(id),
                 takes: self.clients.size_owner(id),
                 frames: self.clients.screen_frames(id),
@@ -3112,7 +3113,8 @@ impl Dispatch for Server {
         let identity = self.agent_identity("request_attention")?;
         self.runtime
             .agent_control()
-            .request_attention(&identity, reason);
+            .request_attention(&identity, reason)
+            .await;
         Ok(())
     }
 
@@ -3823,6 +3825,18 @@ impl Dispatch for Server {
             .wire()
     }
 
+    async fn send_to_lead(
+        &self,
+        project_path: String,
+        send: LeadSend,
+    ) -> Result<String, WireError> {
+        self.runtime
+            .agent_control()
+            .send_to_lead(&project_path, send, self.caller())
+            .await
+            .wire()
+    }
+
     async fn message_lead(&self, project_path: String, text: String) -> Result<String, WireError> {
         self.runtime
             .agent_control()
@@ -3859,6 +3873,14 @@ impl Dispatch for Server {
         self.runtime
             .agent_control()
             .restart_lead(&project_path)
+            .await
+            .wire()
+    }
+
+    async fn clear_lead(&self, session_id: String) -> Result<(), WireError> {
+        self.runtime
+            .agent_control()
+            .clear_lead(&session_id)
             .await
             .wire()
     }

@@ -42,6 +42,7 @@ impl Render for Transcript {
         let held_below = self.built.hidden();
         let overflows = f32::from(self.scroll.max_offset().y) > 0.;
         let strips = self.strips(cx);
+        self.ask_held = self.ask_focus.contains_focused(window, cx);
         let jump = self.jump.take();
         let mut jump_at = None;
         let mut divider_child = None;
@@ -244,7 +245,10 @@ impl Render for Transcript {
                     }
                     if let Some(at) = jump_at {
                         center(&scroll, bounds.get(at));
-                        redraw(&this, cx);
+                        let this = this.clone();
+                        cx.defer(move |cx| {
+                            let _ = this.update(cx, |this, cx| this.landed(cx));
+                        });
                     }
                     let divider = divider_child.and_then(|at| bounds.get(at));
                     divider_span.set(divider.map(|b| {
@@ -285,7 +289,7 @@ impl Render for Transcript {
         tracked("transcript", div().relative().size_full())
             .child(scroller)
             .child(
-                Scrollbar::vertical(&self.scroll)
+                Scrollbar::vertical(&self.bar)
                     .mode(ScrollbarMode::Always)
                     .styles(|s| {
                         // `::-webkit-scrollbar`: 8px, a 2px transparent border round the thumb.

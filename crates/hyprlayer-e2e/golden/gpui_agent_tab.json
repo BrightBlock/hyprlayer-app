@@ -342,8 +342,8 @@
             "active": [],
             "inactive": [
               [
-                "Unhooked CLI needs you",
-                "Claude Code is waiting for your input."
+                "Unhooked CLI: Claude Code needs an answer",
+                "Bash command · rm -rf build · Do you want to proceed?"
               ]
             ]
           },
@@ -352,12 +352,23 @@
         },
         {
           "evidence": {
+            "landed": true,
+            "raised": true,
+            "sameTabs": true,
+            "target": "terminal",
+            "typed": true
+          },
+          "guard": "clicked while another app is in front, its notification brings the window forward on that terminal, which takes the keyboard",
+          "ok": true
+        },
+        {
+          "evidence": {
             "blocked": true,
             "closed": true,
             "posted": [
               [
-                "Hooked CLI needs you",
-                "Claude Code is waiting for your input."
+                "Hooked CLI: Claude Code needs permission",
+                "Bash · rm -rf build"
               ]
             ],
             "told": true
@@ -372,8 +383,8 @@
             "lost": true,
             "posted": [
               [
-                "Hooked CLI needs you",
-                "Claude Code is waiting for your input."
+                "Hooked CLI: Claude Code needs permission",
+                "Bash · rm -rf build"
               ]
             ],
             "prior": "Idle",
@@ -384,9 +395,66 @@
           },
           "guard": "a hooked agent that blocks while the link is down posts its needs-you once it reconnects",
           "ok": true
+        },
+        {
+          "evidence": {
+            "ignored": true,
+            "linkDown": true,
+            "opens": true
+          },
+          "guard": "a click on that ask's notification opens the terminal while it is open, only dismisses it once it is closed, and opens it when the link is down",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "named": true,
+            "next": [
+              [
+                "Never opened CLI: Goal E2E needs permission",
+                "Bash · rm -rf build"
+              ]
+            ],
+            "opened": [],
+            "read": true
+          },
+          "guard": "opened while the window is behind, that terminal posts nothing more for the ask, and its next ask posts once, under the title it has by then",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "neverOpened": [
+              [
+                "Never opened CLI: Claude Code needs permission",
+                "Bash · rm -rf build"
+              ]
+            ],
+            "outOfView": [
+              [
+                "Hooked CLI: Claude Code needs permission",
+                "Bash · rm -rf build"
+              ]
+            ],
+            "ready": true,
+            "settled": true
+          },
+          "guard": "with the window active, a terminal out of view posts its ask once, and so does one never opened",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "ask": [],
+            "other": [
+              [
+                "Never opened CLI: Goal E2E needs permission",
+                "Bash rm -rf build"
+              ]
+            ]
+          },
+          "guard": "with the setting off a terminal's ask posts nothing, and its other notices still post",
+          "ok": true
         }
       ],
-      "step": "an agent tab going blocked notifies only while the window is inactive"
+      "step": "an agent going blocked notifies unless its terminal is on screen in the active window, opened or not"
     },
     {
       "guards": [

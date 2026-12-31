@@ -38,7 +38,7 @@ use crate::review::sidecar;
 use crate::runtime::HyprlayerRuntime;
 use crate::runtime::agent_control::lead_post::ClearedLetter;
 use crate::runtime::agent_control::leads::SeatClaim;
-use crate::runtime::agent_control::spawn::session_label;
+use crate::runtime::agent_control::spawn::{lower, session_label};
 use crate::runtime::agent_control::{AgentIdentity, TokenGuard, inject, notices};
 use crate::runtime::doc_status;
 use crate::runtime::lead_dirs;
@@ -280,6 +280,7 @@ pub struct SendContext {
     pub now: bool,
     pub letter: bool,
     pub seat: Option<SeatClaim>,
+    pub at_most: Option<PermissionMode>,
 }
 
 impl SendContext {
@@ -471,6 +472,10 @@ impl SessionService<'_> {
                 return Ok(());
             }
         }
+        // WHY: taking the seat waits for this lock, so a refusal that moves nothing comes first.
+        if let Some(most) = ctx.at_most {
+            drop(self.runs_within(session_id, most).await?);
+        }
         let shown = match letter {
             Some(id) => super::held::is_shown(self.runtime, session_id, id).await,
             None => false,
@@ -506,6 +511,19 @@ impl SessionService<'_> {
                 }
             },
             None => (prompt, None),
+        };
+        let within = match ctx.at_most {
+            Some(most) => match self.runs_within(session_id, most).await {
+                Ok(within) => Some(within),
+                Err(e) => {
+                    if let Some(nonce) = nonce {
+                        let actors = &self.runtime.session_actors;
+                        actors.release_user_turn(session_id, nonce).await;
+                    }
+                    return Err(e);
+                }
+            },
+            None => None,
         };
         let by_agent = ctx.author.as_ref().is_some_and(ClientRef::is_agent);
         let held = match (&nonce, ctx.author) {
@@ -556,7 +574,7 @@ impl SessionService<'_> {
         } else {
             driver.send_next_step(message)
         };
-        drop(cleared);
+        drop((cleared, within));
         if sent.is_err() {
             self.runtime.session_actors.sent_docs.take(
                 session_id,
@@ -606,6 +624,19 @@ impl SessionService<'_> {
             );
         }
         sent
+    }
+
+    // WHY: the guard keeps the mode from rising between this check and the harness taking the message.
+    async fn runs_within(
+        &self,
+        session_id: &str,
+        most: PermissionMode,
+    ) -> Result<tokio::sync::RwLockReadGuard<'_, ()>> {
+        let steady = self.runtime.lead_clearance.read().await;
+        match self.permission_mode(session_id).await {
+            Some(mode) if lower(mode, most) != mode => Err(CoreError::LeadModeHigher),
+            _ => Ok(steady),
+        }
     }
 
     async fn open_letter(&self, session_id: &str, id: &str) -> Result<(String, ClearedLetter)> {
@@ -1429,6 +1460,21 @@ impl SessionService<'_> {
                 binary: self.require_row(session_id).await?.harness.as_str().into(),
             }),
         }
+    }
+
+    pub(crate) async fn kill_and_see_out(&self, session_id: &str) -> Result<()> {
+        let Some(driver) = self.live_driver(session_id).await else {
+            return Ok(());
+        };
+        let process = driver.pid().map(|pid| (pid, Identity::of(pid)));
+        self.kill(session_id).await?;
+        if !self.await_exit(session_id, &driver).await
+            && let Some((pid, process)) = process
+        {
+            orphan::force_kill_group(pid, process);
+            self.await_exit(session_id, &driver).await;
+        }
+        Ok(())
     }
 
     async fn end_harness(&self, session_id: &str, driver: &Arc<dyn AgentDriver>) -> bool {

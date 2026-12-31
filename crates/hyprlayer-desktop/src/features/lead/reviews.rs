@@ -145,12 +145,11 @@ pub(super) fn prose(
     cx: &App,
 ) -> Option<Div> {
     store.get(key).map(|state| {
-        div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .child(markdown::view_typed(state, ty, cx).mt(-markdown::lead(text)))
+        div().w_full().min_w_0().flex().flex_col().child(
+            markdown::view_typed(state, ty, cx)
+                .markdown_extensions(markdown::every_word())
+                .mt(-markdown::lead(text)),
+        )
     })
 }
 
@@ -221,6 +220,7 @@ pub struct LeadReviews {
     prose: markdown::Store,
     open: bool,
     open_next: bool,
+    first: Option<String>,
     button: FocusHandle,
     focus: FocusHandle,
     card: FocusHandle,
@@ -248,6 +248,7 @@ impl LeadReviews {
             prose: markdown::Store::default(),
             open: false,
             open_next: false,
+            first: None,
             button: cx.focus_handle().tab_index(0).tab_stop(true),
             focus: cx.focus_handle(),
             card: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -310,6 +311,18 @@ impl LeadReviews {
         }
     }
 
+    pub(crate) fn decided(&self, message: &str, cx: &App) -> bool {
+        (self.waiting.read(cx).fresh(cx)).is_some_and(|l| l.iter().all(|r| r.message.id != message))
+    }
+
+    pub(crate) fn open_at(&mut self, message: String, cx: &mut Context<Self>) {
+        if self.list(cx).iter().any(|r| r.message.id == message) {
+            self.first = Some(message);
+            self.open_next = true;
+            cx.notify();
+        }
+    }
+
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.list(cx).is_empty() {
             return;
@@ -322,6 +335,7 @@ impl LeadReviews {
 
     pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
+        self.first = None;
         if self.focus.contains_focused(window, cx) {
             self.give_back_focus(window, cx);
         }
@@ -678,7 +692,8 @@ impl LeadReviews {
 
     fn render_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = tokens(cx);
-        let list = self.list(cx).to_vec();
+        let mut list = self.list(cx).to_vec();
+        list.sort_by_key(|r| self.first.as_ref() != Some(&r.message.id));
         let items: Vec<AnyElement> = (list.iter())
             .map(|review| self.item(review, false, None, cx))
             .collect();
@@ -784,6 +799,10 @@ impl LeadReviews {
                 "full": self.full.contains_key(&r.message.id),
                 "allowRest": self.allow_rest.contains(&r.message.id),
             })).collect::<Vec<_>>(),
+            "reads": self.list(cx).iter().map(|r| (r.message.id.clone(), json!({
+                "summary": self.prose.reads(&format!("summary:{}", r.message.id), cx),
+                "text": self.prose.reads(&format!("text:{}", r.message.id), cx),
+            }))).collect::<serde_json::Map<_, _>>(),
             "error": self.failed.as_ref().map(|(_, e)| e.message.clone()),
         })
     }

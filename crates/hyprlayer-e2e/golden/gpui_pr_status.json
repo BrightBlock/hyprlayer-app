@@ -5,6 +5,31 @@
       "guards": [
         {
           "evidence": {
+            "back": true,
+            "failedAskedAgain": false,
+            "lost": true,
+            "opened": [
+              0,
+              0,
+              0
+            ],
+            "restored": [
+              0,
+              0,
+              0
+            ],
+            "seen": true
+          },
+          "guard": "GitHub is asked for none without a PR or with one the server knows, and a PR it can't answer for is not asked about again for its sidebar",
+          "ok": true
+        }
+      ],
+      "step": "a project with workstreams that have no PR is opened, and its connection drops and comes back"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "dialog": true,
             "linked": true
           },
@@ -37,6 +62,41 @@
         }
       ],
       "step": "a PR with failing checks offers Fix CI, and Merge stays disabled with its reason under it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "keyboardLost": 0,
+            "lostOnPress": 0,
+            "offered": true,
+            "wrong": []
+          },
+          "guard": "every frame draws the page as it was left, with that workstream's own PR, and the message box keeps the keyboard",
+          "ok": true
+        }
+      ],
+      "step": "two workstreams, one with a PR and one without, are switched between with every answer held back"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": true,
+            "edited": true,
+            "missingAtFirst": [],
+            "shipAndAttachBefore": [
+              false,
+              false
+            ],
+            "still": true,
+            "tab": true
+          },
+          "guard": "its first frame has the tab, the message box and the model; Ship waits for GitHub, and nothing below it moves when it comes",
+          "ok": true
+        }
+      ],
+      "step": "a new workstream with an edit is opened for the first time while GitHub hasn't answered"
     },
     {
       "guards": [

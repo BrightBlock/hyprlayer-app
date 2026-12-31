@@ -2,6 +2,7 @@
 //! sheet's submit, against `goal_stub`'s claude. Needs `--features gpui`.
 
 use std::path::Path;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 use hyprlayer_core::models::goal::{GoalSource, GoalStatus, GoalStep};
@@ -16,6 +17,7 @@ use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 
 const SETTLE: Duration = Duration::from_secs(30);
+const MODELS: &str = r#"[{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)","supportedEffortLevels":["medium","high"]}]"#;
 const START: Duration = Duration::from_secs(60);
 
 fn tabs(dump: &Value) -> Vec<&Value> {
@@ -190,6 +192,26 @@ fn start_working(
     Some(session.id)
 }
 
+fn shown_tab(dump: &Value) -> Value {
+    let panes = dump["shell"]["tabs"]["panes"].as_array();
+    panes
+        .and_then(|panes| panes.first())
+        .and_then(|pane| {
+            let tabs = pane["tabs"].as_array()?;
+            tabs.iter().find(|t| t["id"] == pane["active"])
+        })
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn draft(dump: &Value) -> Value {
+    shown_tab(dump)["view"]["composer"]["text"].clone()
+}
+
+fn goal_form(shell: &mut Shell) -> bool {
+    shell.click("composer:goal") && shell.wait(SETTLE, |d| view(d, "goal")["ready"] == true).0
+}
+
 /// Opens a workstream from the sidebar, then its plan in the aside, through the session naming it.
 fn open_plan(shell: &mut Shell, ws: &str, anchor: &str) -> (bool, Value) {
     let row = format!("workstreams:{ws}");
@@ -230,6 +252,11 @@ fn gpui_goal_start() {
     ));
     let ws_b = text(&second, "/item/id");
     j.alias(&ws_b, "$WS_B");
+    let third = io
+        .handle()
+        .block_on(create_workstream(&mut j, &client, &project, "From a draft"));
+    let ws_c = text(&third, "/item/id");
+    j.alias(&ws_c, "$WS_C");
     let shared = io
         .handle()
         .block_on(shared_thoughts(&mut j, &client, &project));
@@ -649,10 +676,122 @@ fn gpui_goal_start() {
         }),
     );
 
+    j.step("a goal cancelled from a draft leaves the draft, its file and its cursor in the message box");
+    let row = format!("workstreams:{ws_c}");
+    shell.click(&row);
+    shell.wait(SETTLE, |d| painted(d, "composer:goal"));
+    let from = shown_tab(&shell.dump());
+    let added = shell.chord("tab.new").1;
+    let back = from["id"]
+        .as_u64()
+        .is_some_and(|id| shell.show_tab(id as u32));
+    shell.wait(SETTLE, |d| shown_tab(d)["id"] == from["id"]);
+    shell.type_text("Count to three");
+    let file = sandbox.root.join("notes.txt");
+    std::fs::write(&file, "notes").expect("write a file to attach");
+    let attached = shell.click("composer:attach")
+        && shell
+            .wait(SETTLE, |d| painted(d, "composer:attach:files"))
+            .0
+        && shell.click("composer:attach:files");
+    shell.pick_paths(vec![file]);
+    let files = |d: &Value| {
+        shown_tab(d)["view"]["composer"]["attachments"]
+            .as_array()
+            .map_or(0, Vec::len)
+    };
+    shell.wait(SETTLE, |d| files(d) == 1);
+    let opened = goal_form(&mut shell);
+    shell.click("goal-cancel");
+    let (cancelled, d) = shell.wait(SETTLE, |d| {
+        view(d, "goal").is_null() && shown_tab(d)["id"] == from["id"]
+    });
+    let kept = (draft(&d), files(&d));
+    shell.type_text("!");
+    let typed = draft(&shell.dump());
+    j.guard(
+        "Cancel goes back to the tab the goal came from, with its text and file, and typing goes on at the end",
+        added && back && attached && opened && cancelled
+            && kept == (json!("Count to three"), 1)
+            && typed == "Count to three!",
+        json!({ "cancelled": cancelled, "text": kept.0, "files": kept.1, "typedOn": typed }),
+    );
+
+    j.step("the goal form takes the keyboard as it opens, and keeps what is typed before it has loaded");
+    let condition = |d: &Value| view(d, "goal")["fields"]["condition"].clone();
+    shell.link().stalled.store(true, Relaxed);
+    let pressed = shell.click("composer:goal");
+    let (loading, _) = shell.wait(SETTLE, |d| view(d, "goal")["ready"] == false);
+    shell.type_text(" Then");
+    shell.link().stalled.store(false, Relaxed);
+    shell.wait(SETTLE, |d| view(d, "goal")["ready"] == true);
+    shell.type_text(" stop");
+    let (kept, d) = shell.wait(SETTLE, |d| condition(d) == "Count to three! Then stop");
+    let typed = condition(&d);
+    shell.click("goal-cancel");
+    let (handed, d) = shell.wait(SETTLE, |d| draft(d) == "Count to three! Then stop");
+    j.guard(
+        "every key lands after the message's text, and Cancel gives it all back once",
+        pressed && loading && kept && handed,
+        json!({ "condition": typed, "text": draft(&d) }),
+    );
+
+    j.step("text typed in the goal form goes to the message box when its tab closes");
+    let opened = goal_form(&mut shell);
+    shell.click("goal-condition");
+    shell.key(select_all());
+    shell.key("backspace");
+    shell.type_text("Count to four");
+    shell.wait(SETTLE, |d| {
+        view(d, "goal")["fields"]["condition"] == "Count to four"
+    });
+    shell.key("escape");
+    let escaped = view(&shell.dump(), "goal")["fields"]["condition"].clone();
+    let away = from["id"]
+        .as_u64()
+        .is_some_and(|id| shell.show_tab(id as u32));
+    let form = tab_ids(&shell.dump(), |t| t["kind"] == "goal");
+    let returned = form.first().is_some_and(|tab| shell.click(tab));
+    let switched = view(&shell.dump(), "goal")["fields"]["condition"].clone();
+    let closed = shell.chord("tab.close").1;
+    shell.wait(SETTLE, |d| view(d, "goal").is_null());
+    shell.show_tab(from["id"].as_u64().unwrap_or_default() as u32);
+    let (handed, d) = shell.wait(SETTLE, |d| draft(d) == "Count to four");
+    j.guard(
+        "Escape and another tab leave the form as it was, and closing it puts its text in the message box",
+        opened && away && returned && closed && handed
+            && escaped == "Count to four"
+            && switched == "Count to four",
+        json!({ "afterEscape": escaped, "afterSwitch": switched, "text": draft(&d) }),
+    );
+
+    j.step("a goal that starts takes its draft with it");
+    let opened = goal_form(&mut shell);
+    shell.click("goal-submit");
+    let (started, _) = shell.wait(START, |d| {
+        view(d, "goal").is_null() && !session_tabs(d).is_empty()
+    });
+    let goals = io
+        .handle()
+        .block_on(client.list_goals(Some(ws_c.clone()), true))
+        .expect("list_goals");
+    if let Some(goal) = goals.first() {
+        j.alias(&goal.id, "$DRAFT_GOAL");
+        j.alias(&goal.session_id, "$DRAFT_SESSION");
+    }
+    shell.show_tab(from["id"].as_u64().unwrap_or_default() as u32);
+    let (spent, d) = shell.wait(SETTLE, |d| draft(d) == "");
+    let conditions: Vec<&str> = goals.iter().map(|g| g.condition.as_str()).collect();
+    j.guard(
+        "one goal runs from the text, and the message box it came from is empty",
+        opened && started && spent && conditions == ["Count to four"],
+        json!({ "conditions": conditions, "text": draft(&d) }),
+    );
+
     j.step("the goals stop and the sessions end");
     let failures = io.handle().block_on(async {
         let mut failures = Vec::new();
-        for ws in [&ws_a, &ws_b] {
+        for ws in [&ws_a, &ws_b, &ws_c] {
             for goal in client
                 .list_goals(Some(ws.clone()), true)
                 .await
@@ -664,7 +803,7 @@ fn gpui_goal_start() {
             }
         }
         for active in client.list_active_sessions().await.unwrap_or_default() {
-            if (active.workstream.id == ws_a || active.workstream.id == ws_b)
+            if [&ws_a, &ws_b, &ws_c].contains(&&active.workstream.id)
                 && let Err(e) = client.kill_session(active.session.id).await
             {
                 failures.push(format!("kill_session: {}", e.code));
@@ -677,6 +816,52 @@ fn gpui_goal_start() {
         "every goal stopped and every session ended",
         failures.is_empty(),
         json!({ "failures": failures }),
+    );
+
+    j.step("after a start the status bar never names a model Claude Code did not");
+    let fresh = (io.handle()).block_on(create_workstream(&mut j, &client, &project, "Fresh chat"));
+    let fresh = text(&fresh, "/item/id");
+    j.alias(&fresh, "$WS_FRESH");
+    control(&sandbox, "models", MODELS);
+    control(&sandbox, "slow-boot", "500");
+    let mut named = Vec::new();
+    for _ in 0..3 {
+        shell = shell.reopen(&io, &sandbox);
+        let row = format!("workstreams:{fresh}");
+        shell.wait(SETTLE, |d| painted(d, &project_row));
+        if !painted(&shell.dump(), &row) {
+            shell.click(&project_row);
+        }
+        shell.wait(SETTLE, |d| painted(d, &row));
+        shell.click(&row);
+        let mut seen: Vec<String> = Vec::new();
+        let mut places = std::collections::BTreeSet::new();
+        for _ in 0..500 {
+            let d = shell.dump();
+            let name = match painted(&d, "status:model") {
+                true => text(&d, "/shell/controls/model/label"),
+                false => String::new(),
+            };
+            if !name.is_empty() && seen.last() != Some(&name) {
+                seen.push(name);
+            }
+            if let Some(at) = shell.bounds_of("status:permission") {
+                places.insert(f32::from(at.left()).round() as i32);
+            }
+            if seen.last().is_some_and(|name| name == "Opus 5.5") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            shell.advance_clock(Duration::from_millis(10));
+        }
+        named.push((seen, places.len()));
+    }
+    clear(&sandbox, "models");
+    clear(&sandbox, "slow-boot");
+    j.guard(
+        "the first name shown is the right one and nothing beside it moves, on each of three starts",
+        (named.iter()).all(|(seen, places)| seen == &["Opus 5.5"] && *places == 1),
+        json!({ "named": named }),
     );
 
     shell.quit();

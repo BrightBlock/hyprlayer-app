@@ -24,6 +24,7 @@ use hyprlayer_models::{
 };
 use hyprlayer_server::rpc::{ArchivedWorkstreamView, WorkstreamView};
 use hyprlayer_ui::button::{Variant, button, with_icon};
+use hyprlayer_ui::elevation;
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
@@ -34,6 +35,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
 use crate::error::{self, UiError};
+use crate::features::changes::KeptReads;
 use crate::features::dashboard::fleet;
 use crate::features::dashboard::model::compact_age;
 use crate::features::goals::{GoalRequest, StartRequest, Target};
@@ -394,9 +396,12 @@ pub struct BoardView {
     geometry: merge::ReviewGeometry,
     board_scroll: ScrollHandle,
     review_scroll: ScrollHandle,
+    table_scroll: ScrollHandle,
+    wanted: Option<String>,
     practice_board_scroll: ScrollHandle,
     practice_review_scroll: ScrollHandle,
     pub(crate) focus: gpui::FocusHandle,
+    kept_reads: Entity<KeptReads>,
     pending_move: Option<Vec<MergeLine>>,
     suppress_click: bool,
     detail_popover: Option<merge::DetailPopover>,
@@ -415,6 +420,7 @@ impl BoardView {
         services: Services,
         archived: Entity<Query<(), Vec<ArchivedWorkstreamView>>>,
         leads: Entity<Query<(), Vec<LeadView>>>,
+        kept_reads: Entity<KeptReads>,
         cx: &mut Context<Self>,
     ) -> Self {
         let sync_signal = cx.new(|_| ());
@@ -452,6 +458,7 @@ impl BoardView {
             services,
             archived,
             leads,
+            kept_reads,
             cards: Cards::default(),
             project_picker: None,
             props: BoardProps::default(),
@@ -465,6 +472,8 @@ impl BoardView {
             geometry: merge::ReviewGeometry::default(),
             board_scroll: ScrollHandle::new(),
             review_scroll: ScrollHandle::new(),
+            table_scroll: ScrollHandle::new(),
+            wanted: None,
             practice_board_scroll: ScrollHandle::new(),
             practice_review_scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
@@ -595,6 +604,33 @@ impl BoardView {
         };
         scroll.set_offset(gpui::point(gpui::px(-target_x), gpui::px(0.0)));
         cx.notify();
+    }
+
+    pub(crate) fn show_item(&mut self, workstream: String, cx: &mut Context<Self>) {
+        self.wanted = Some(workstream);
+        cx.notify();
+    }
+
+    fn scroll_to_wanted(&mut self, columns: &BTreeMap<Column, Vec<Placed>>) {
+        let Some(wanted) = self.wanted.take() else {
+            return;
+        };
+        let found = Column::ALL.iter().enumerate().find_map(|(at, column)| {
+            let cards = columns.get(column)?;
+            let card = cards.iter().position(|p| p.view.item.id == wanted)?;
+            Some((at, *column, card))
+        });
+        let (at, card) = match found {
+            Some((at, Column::Review, card)) => (Some(at), Some(card)),
+            Some((at, _, _)) => (Some(at), None),
+            None => (Column::ALL.iter().position(|c| *c == Column::Review), None),
+        };
+        if let Some(at) = at {
+            self.board_scroll.scroll_to_item(at);
+        }
+        if let Some(card) = card {
+            self.review_scroll.scroll_to_item(card);
+        }
     }
 
     fn sync_subscriptions(&mut self, cx: &mut Context<Self>) {
@@ -928,11 +964,11 @@ impl BoardView {
                 .py(zpx(11.0))
                 .rounded(zpx(5.0))
                 .border_1()
-                .border_color(t.warn.opacity(0.4))
-                // `bg-q-chip-bg/40`: the chip's 18% warn, at 40%.
-                .bg(t.warn.opacity(0.07))
+                .border_color(t.edge)
+                .bg(t.panel)
+                .shadow(elevation::card(cx))
                 .cursor_pointer()
-                .hover(move |s| s.border_color(t.warn.opacity(0.7)))
+                .hover(move |s| s.border_color(t.ink_dim.opacity(0.5)))
                 .on_click(self.on_open_card(id, cx))
                 .child(
                     div()
@@ -1026,10 +1062,7 @@ impl BoardView {
                     .and_then(|live| live.session)
             });
             let _ = nav.update(cx, |n, cx| {
-                n.open_workstream(&id, cx);
-                if let Some(session) = session {
-                    n.select_session_tab(&id, &session, Stage::General, cx);
-                }
+                n.open_agent(&id, session.as_deref(), cx);
             });
         }
     }
@@ -1690,6 +1723,7 @@ impl BoardView {
             .then(|| self.lead_wait(project, frame, cx))
             .flatten();
         let ask = frame.ask.as_ref();
+        self.scroll_to_wanted(&columns);
         self.geometry.clear_cards();
         div()
             .id("board")
@@ -2767,6 +2801,7 @@ fn run_until_met(path: &str, target: Target) -> crate::tabs::tree::TabSpec {
         target,
         findings: Vec::new(),
         with_validation: false,
+        from_tab: None,
     }))
     .tab()
 }

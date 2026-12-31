@@ -4,6 +4,7 @@ use gpui::{Bounds, Focusable as _, Pixels};
 use hyprlayer_core::models::{AgentControlLevel, PtyAgentState, SessionEvent};
 use hyprlayer_core::{Harness, PermissionMode, Stage};
 use hyprlayer_desktop::io::Io;
+use hyprlayer_desktop::navigation::Route;
 use hyprlayer_e2e::agent_stub::{
     McpDriver, agent_env, appears, env_var, launch_log, launch_pty, set_engine, set_level,
     stage_pty_hook_claude, tool_text, update_settings,
@@ -24,6 +25,17 @@ const PAD: f32 = 24.0;
 const GAP: f32 = 28.0;
 const MIN: f32 = 184.0;
 const ROW_PAD: f32 = 10.0;
+
+fn panel(dump: &Value) -> &Value {
+    &lead(dump)["view"]
+}
+
+fn board_alone(shell: &mut Shell, project: &str) {
+    shell.click(&format!("projects-lead:{project}"));
+    shell.wait(SETTLE, |d| painted(d, "lead-dock-minimize"));
+    shell.click("lead-dock-minimize");
+    shell.wait(SETTLE, |d| lead(d)["dock"] == "closed");
+}
 
 fn lead(dump: &Value) -> &Value {
     &dump["shell"]["lead"]
@@ -493,9 +505,7 @@ fn gpui_board_lead() {
         clicked && seeded && tab_set(&d) == [agent_tab()],
         json!({ "tabs": tab_set(&d) }),
     );
-    let row = format!("projects-lead:{project}");
-    shell.click(&row);
-    shell.wait(SETTLE, |d| painted(d, "lead-dock"));
+    board_alone(&mut shell, &project);
 
     j.step("a card on a working session opens its tab after the default one, titled as its row is, which takes the server's title");
     let card = workstream(&io, &mut j, &client, &project, "Card");
@@ -600,23 +610,20 @@ fn gpui_board_lead() {
         json!({ "tabs": tab_set(&d) }),
     );
 
-    j.step("sending in the Lead's workstream tab follows the new engine");
+    j.step("sending in the Lead's panel follows the new engine");
     io.handle()
         .block_on(client.set_lead_harness(project.clone(), Some(Harness::Codex)))
         .unwrap();
-    shell.nav(|nav, _, cx| {
-        nav.go(
-            hyprlayer_desktop::navigation::Route::workstream(&project, &own),
-            cx,
-        );
-        nav.select_agent_tab(&own, &lead_session, "Lead Engineer", cx);
+    shell.nav(|nav, _, cx| nav.go(Route::workstream(&project, &own), cx));
+    let (input, _) = shell.wait(SETTLE, |d| {
+        panel(d)["session"] == lead_session.as_str() && painted(d, "composer:input")
     });
-    let (input, _) = shell.wait(SETTLE, |d| painted(d, "composer:input"));
     shell.click("composer:input");
     shell.type_text("E2E_CHAT_HANDOFF");
     shell.key("enter");
     let (followed, _) = shell.wait(LEAD_START, |d| {
-        d["shell"]["route"]["workstream"] == json!(own)
+        lead(d)["dock"] == "open"
+            && panel(d)["session"] != lead_session.as_str()
             && d["shell"]["controls"]["harness"] == json!("codex")
     });
     let successor = io
@@ -632,7 +639,7 @@ fn gpui_board_lead() {
     let delivered = io.handle().block_on(client.get_session_log(successor.clone())).unwrap()
         .iter().filter(|entry| matches!(&entry.event, SessionEvent::UserMessage { text, .. } if text.contains("E2E_CHAT_HANDOFF"))).count();
     j.guard(
-        "the successor opens in the same workstream and gets one message",
+        "the successor opens in the same panel and gets one message",
         input && followed && delivered == 1,
         json!({"followed": followed, "turns": delivered}),
     );
@@ -640,10 +647,12 @@ fn gpui_board_lead() {
     let (told, _) = shell.wait(SETTLE, |d| painted(d, "lead-replaced:open"));
     let opened = told && shell.click("lead-replaced:open");
     let (back, d) = shell.wait(SETTLE, |d| {
-        !painted(d, "lead-replaced:open") && d["shell"]["controls"]["harness"] == json!("codex")
+        !painted(d, "lead-replaced:open")
+            && panel(d)["session"] == successor.as_str()
+            && d["shell"]["controls"]["harness"] == json!("codex")
     });
     j.guard(
-        "the replaced Lead's tab says so and opens the current Lead",
+        "the replaced Lead's chat says so in the panel and opens the current Lead",
         told && opened && back,
         json!({ "told": told, "harness": d["shell"]["controls"]["harness"] }),
     );
@@ -661,15 +670,9 @@ fn gpui_board_lead() {
     j.step("a Lead turn that auto-compacts and ends past 60% full shows one Context compacted line, its reply and no handoff banner");
     goal_stub::control_for(&sandbox, &lead_session, "script", &auto_compaction());
     goal_stub::control_for(&sandbox, &lead_session, "usage", "130000 200000");
-    shell.nav(|nav, _, cx| {
-        nav.go(
-            hyprlayer_desktop::navigation::Route::workstream(&project, &own),
-            cx,
-        );
-        nav.select_agent_tab(&own, &lead_session, "Lead Engineer", cx);
-    });
+    shell.nav(|nav, _, cx| nav.go(Route::workstream(&project, &own), cx));
     let at_rest = |d: &Value| {
-        let s = &d["session"];
+        let s = panel(d);
         s["id"] == lead_session.as_str() && s["link"] == "attached" && s["streaming"] == false
     };
     let (ready, _) = shell.wait(LEAD_START, |d| at_rest(d) && painted(d, "composer:input"));
@@ -677,7 +680,7 @@ fn gpui_board_lead() {
     shell.type_text("E2E_COMPACT");
     shell.key("enter");
     let rows = |d: &Value| -> Vec<(String, String)> {
-        (d["session"]["rows"].as_array().into_iter().flatten())
+        (panel(d)["rows"].as_array().into_iter().flatten())
             .map(|r| (text(r, "/kind"), text(r, "/text")))
             .collect()
     };
@@ -713,17 +716,15 @@ fn gpui_board_lead() {
             && compacted.len() == 1
             && compacted[0].1 == "Context compacted · 167.0k before"
             && !painted(&d, "handoff:banner")
-            && d["session"]["composer"]["handoff"].is_null(),
-        json!({ "turn": turn, "full": full, "handoff": d["session"]["composer"]["handoff"] }),
+            && panel(&d)["composer"]["handoff"].is_null(),
+        json!({ "turn": turn, "full": full, "handoff": panel(&d)["composer"]["handoff"] }),
     );
     goal_stub::control_for(&sandbox, &lead_session, "script", "");
     goal_stub::control_for(&sandbox, &lead_session, "usage", "");
 
     j.step("the Lead waiting on a question about nothing on the board shows as its own card in Waiting");
     goal_stub::control(&sandbox, "ask-question", "");
-    let row = format!("projects-lead:{project}");
-    shell.click(&row);
-    shell.wait(SETTLE, |d| painted(d, "lead-dock"));
+    board_alone(&mut shell, &project);
     shell.nav(|n, window, cx| {
         if let Some(a) = n.lead_ask(cx) {
             a.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
@@ -857,13 +858,7 @@ fn gpui_board_lead() {
             r["harness"] == "claude-code" && r["workstream"] == "Spawned PTY" && r["ask"].is_null()
         })
     };
-    shell.nav(|nav, _, cx| {
-        nav.go(
-            hyprlayer_desktop::navigation::Route::workstream(&project, &own),
-            cx,
-        );
-        nav.select_agent_tab(&own, &lead_session, "Lead Engineer", cx);
-    });
+    shell.nav(|nav, _, cx| nav.go(Route::workstream(&project, &own), cx));
     let working = io.handle().block_on(async {
         let wrote = client
             .terminal_write(spawned.clone(), keystrokes("\rhold\r"))
@@ -871,14 +866,14 @@ fn gpui_board_lead() {
             .is_ok();
         wrote && pty_reads(&client, &spawned, PtyAgentState::Working).await
     });
-    let drawer = |d: &Value| d["session"]["composer"]["drawer"].clone();
+    let drawer = |d: &Value| panel(d)["composer"]["drawer"].clone();
     let (listed, d) = shell.wait(SETTLE, |d| {
-        d["session"]["id"] == lead_session.as_str()
+        panel(d)["id"] == lead_session.as_str()
             && spawned_row(&drawer(d))
             && painted(d, "drawer:strip")
     });
     j.guard(
-        "the Lead's tab shows a drawer strip with its spawned PTY, by engine and workstream",
+        "the Lead's panel shows a drawer strip with its spawned PTY, by engine and workstream",
         working && listed && drawer(&d)["agents"] == "1 agent",
         json!({ "working": working, "drawer": drawer(&d) }),
     );
@@ -896,19 +891,7 @@ fn gpui_board_lead() {
         picked && opened,
         json!({ "expanded": expanded, "workstream": d["shell"]["route"]["workstream"] == json!(spawned_ws) }),
     );
-    let row = format!("projects-lead:{project}");
-    shell.click(&row);
-    shell.wait(SETTLE, |d| painted(d, "lead-dock"));
-    shell.click("lead-dock-expand");
-    let (docked, d) = shell.wait(SETTLE, |d| {
-        lead(d)["dock"] == "open" && spawned_row(&lead(d)["drawer"])
-    });
-    j.guard(
-        "the Lead dock's chat carries the same drawer",
-        docked,
-        json!({ "drawer": lead(&d)["drawer"] }),
-    );
-    shell.click("lead-dock-minimize");
+    board_alone(&mut shell, &project);
 
     j.step("the Agents table's NOW reads as the chat's live row does, on one line, for a chat and for a terminal");
     let tools = sandbox.fixture_repo("tools", &[("README.md", "# tools\n")]);
@@ -1061,10 +1044,7 @@ fn gpui_board_lead() {
         (&chat_ws, &chat),
     ] {
         shell.nav(|nav, _, cx| {
-            nav.go(
-                hyprlayer_desktop::navigation::Route::workstream(&tools, ws),
-                cx,
-            );
+            nav.go(Route::workstream(&tools, ws), cx);
             nav.select_agent_tab(ws, session, "Now", cx);
         });
         shell.wait(SETTLE, |d| {
@@ -1082,7 +1062,7 @@ fn gpui_board_lead() {
         d["session"]["id"] == chat.as_str() && live(d).starts_with(summary)
     });
     let chat_row = live(&d);
-    shell.nav(|nav, _, cx| nav.go(hyprlayer_desktop::navigation::Route::project(&tools), cx));
+    shell.nav(|nav, _, cx| nav.go(Route::project(&tools), cx));
     shell.wait(SETTLE, |d| painted(d, "board-view-table"));
     shell.click("board-view-table");
     shell.wait(SETTLE, |d| painted(d, "table-rows-agents"));
@@ -1214,10 +1194,7 @@ fn gpui_board_lead() {
     j.alias(&adopted_codex, "$ADOPTED_CODEX");
     let settled = self::listed(&mut shell, &adopted_codex, false);
     shell.nav(|nav, _, cx| {
-        nav.go(
-            hyprlayer_desktop::navigation::Route::workstream(&tools, &codex_ws),
-            cx,
-        );
+        nav.go(Route::workstream(&tools, &codex_ws), cx);
     });
     let codex_row = format!("sessions:{adopted_codex}");
     let codex_opened = shell.wait(SETTLE, |d| painted(d, "status-sessions")).0
@@ -1406,7 +1383,7 @@ fn gpui_board_lead() {
     );
 
     j.step(
-        "the Lead's tab shows no task list, ignores toggle-tasks, and bounds its panel at a short height",
+        "the Lead's panel shows no task list, ignores toggle-tasks, and bounds its panel at a short height",
     );
     let tools_lead_session = io
         .handle()
@@ -1457,28 +1434,22 @@ fn gpui_board_lead() {
         .is_ok();
     shell.resize(1180.0, 620.0);
     shell.nav(|nav, _, cx| {
-        nav.go(
-            hyprlayer_desktop::navigation::Route::workstream(&tools, &tools_lead_ws),
-            cx,
-        );
-        nav.select_agent_tab(&tools_lead_ws, &tools_lead_session, "Lead Engineer", cx);
+        nav.go(Route::workstream(&tools, &tools_lead_ws), cx);
     });
     let (lead_ready, _) = shell.wait(SETTLE, |d| {
-        d["session"]["id"] == tools_lead_session.as_str()
-            && d["session"]["tasks"]
-                .as_array()
-                .is_some_and(|t| t.len() == 12)
+        panel(d)["id"] == tools_lead_session.as_str()
+            && panel(d)["tasks"].as_array().is_some_and(|t| t.len() == 12)
             && painted(d, "lead-panel-queue")
     });
     shell.next_frames(4);
     let d_lead = shell.dump();
     let lead_no_tasks = !painted(&d_lead, "tasks:panel") && !painted(&d_lead, "tasks:header");
-    let collapsed_before = d_lead["session"]["tasksCollapsed"].as_bool();
+    let collapsed_before = panel(&d_lead)["tasksCollapsed"].as_bool();
     shell.click("composer:input");
     shell.chord("session.togglePlan");
     shell.next_frames(2);
-    let collapsed_after = shell.dump()["session"]["tasksCollapsed"].as_bool();
-    let aside_bounds = shell.bounds_of("changes");
+    let collapsed_after = panel(&shell.dump())["tasksCollapsed"].as_bool();
+    let aside_bounds = shell.bounds_of("lead-panel");
     let lead_sections = [
         "lead-panel-queue",
         "lead-panel-running",
@@ -1506,7 +1477,7 @@ fn gpui_board_lead() {
         })
     });
     j.guard(
-        "the Lead's tab omits TASKS, ignores session.togglePlan, clips inside the aside, and scrolls to Host",
+        "the Lead's panel omits TASKS, ignores session.togglePlan, clips inside the aside, and scrolls to Host",
         lead_task_sent
             && lead_ready
             && lead_no_tasks
@@ -1553,7 +1524,7 @@ fn gpui_board_lead() {
         ))
         .is_ok();
     shell.nav(|nav, _, cx| {
-        nav.go(hyprlayer_desktop::navigation::Route::project(&project), cx);
+        nav.go(Route::project(&project), cx);
     });
     if !painted(&shell.dump(), "lead-dock-minimize") {
         shell.wait(SETTLE, |d| painted(d, "lead-dock-expand"));
@@ -1561,10 +1532,7 @@ fn gpui_board_lead() {
     }
     let (lead_left_open, _) = shell.wait(SETTLE, |d| lead(d)["dock"] == "open");
     shell.nav(|nav, _, cx| {
-        nav.go(
-            hyprlayer_desktop::navigation::Route::workstream(&project, &board),
-            cx,
-        );
+        nav.go(Route::workstream(&project, &board), cx);
         nav.select_agent_tab(&board, &worker_session, "Worker", cx);
     });
     let (worker_ready, _) = shell.wait(SETTLE, |d| {
@@ -1653,7 +1621,7 @@ fn gpui_board_lead() {
         .expect("set helper title");
     shell.nav(|nav, _, cx| {
         nav.sessions.update(cx, |q, cx| q.invalidate(cx));
-        nav.go(hyprlayer_desktop::navigation::Route::project(&tools), cx);
+        nav.go(Route::project(&tools), cx);
     });
     if painted(&shell.dump(), "lead-dock-minimize") {
         shell.click("lead-dock-minimize");

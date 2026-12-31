@@ -289,8 +289,8 @@ impl AgentControlService<'_> {
         if self.runtime.child_notices.is_server_stopping() {
             return Ok(Posted::Unread("the server is stopping".into()));
         }
-        let seated = self.seated(project).await?;
-        if let Some((_, lead)) = &seated
+        let reachable = self.reachable(project).await?;
+        if let Some((_, Some(lead))) = &reachable
             && message.read_by.as_deref() == Some(&lead.id)
         {
             self.note_letter_read(&lead.id, &message.id).await?;
@@ -302,7 +302,7 @@ impl AgentControlService<'_> {
             }
             return Ok(Posted::Settled);
         }
-        let Some((_, lead)) = seated else {
+        let Some((_, lead)) = reachable else {
             let (db, id) = (self.runtime.db.clone(), message.id.clone());
             blocking(move || db.return_lead_message(&id, "that project no longer has a Lead"))
                 .await?;
@@ -311,13 +311,19 @@ impl AgentControlService<'_> {
         };
         let db = self.runtime.db.clone();
         let wakes = blocking(move || db.pending_wakes()).await?;
-        if wakes.iter().any(|(session, _)| *session == lead.id) {
+        let lead = lead.map(|lead| lead.id);
+        if wakes
+            .iter()
+            .any(|(session, _)| Some(session) == lead.as_ref())
+        {
             return Ok(Posted::Unread("its Lead is waking after a restart".into()));
         }
         let registry = &self.runtime.session_registry;
-        if registry.any_handed(&message.id).await
-            && !registry.was_handed(&lead.id, &message.id).await
-        {
+        let handed = match &lead {
+            Some(lead) => registry.was_handed(lead, &message.id).await,
+            None => false,
+        };
+        if !handed && registry.any_handed(&message.id).await {
             return Ok(Posted::Unread("an earlier Lead still has it".into()));
         }
         let mut events = self.runtime.events.subscribe();
@@ -473,20 +479,19 @@ impl AgentControlService<'_> {
     }
 
     async fn tell_user_unread(&self, project: &str) {
-        let (Ok(labels), Ok(Some((main, _)))) =
-            (self.lead_labels().await, self.seated(project).await)
-        else {
+        let Ok(Some((main, _))) = self.reachable(project).await else {
             return;
         };
-        let name = label(&labels, project);
         let _ = self.runtime.events.send(RuntimeEvent::UiRequested {
             request: UiRequest::Notify {
                 workstream_id: main.id,
-                title: format!("{name}'s Lead couldn't be reached"),
+                title: "Lead couldn't be reached".into(),
                 body: "A message from another project's Lead waits until it runs again.".into(),
                 session_id: None,
                 terminal_id: None,
                 from_lead: false,
+                about: None,
+                asking: None,
             },
         });
     }

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use hyprlayer_models::{
-    ActionKind, AgentCaller, AgentSignal, AgentStatusReport, AgentTask, PermissionDecision,
+    ActionKind, AgentCaller, AgentSignal, AgentStatusReport, AgentTask, Asking, PermissionDecision,
     PermissionMode, PlanStep, PtyAgent, PtyAgentState, PtyAgentStatus, RuntimeEvent, TaskProgress,
     UiRequest,
 };
@@ -172,6 +172,13 @@ struct Entry {
 
 /// A tool call as its hooks name it: `PermissionRequest` carries no tool-use id to match on.
 type ToolKey = (String, Option<String>);
+
+fn called((tool, target): &ToolKey) -> String {
+    match target {
+        Some(target) => format!("{tool} {target}"),
+        None => tool.clone(),
+    }
+}
 
 #[derive(Clone, Copy)]
 struct SettleArm {
@@ -966,6 +973,7 @@ impl PtyAgents {
     pub(crate) fn remote_ask(
         self: &Arc<Self>,
         terminal_id: &str,
+        tool: Option<&ToolKey>,
         is_question: bool,
     ) -> Option<(u64, bool)> {
         let mut entries = lock(&self.entries);
@@ -976,6 +984,7 @@ impl PtyAgents {
                 true => PtyAgentState::AwaitingQuestion,
                 false => PtyAgentState::AwaitingPermission,
             };
+            entry.agent.activity = tool.map(called);
             entry.agent.last_reply_stale = entry.agent.last_reply.is_some();
             self.publish(entry, terminal_id, &before);
             return Some((entry.ask, true));
@@ -1526,6 +1535,7 @@ impl PtyAgents {
                 .collect();
             entry.asks.extend(keys);
             entry.agent.state = PtyAgentState::AwaitingPermission;
+            entry.agent.activity = tool.as_ref().map(called);
             entry.agent.last_reply_stale = entry.agent.last_reply.is_some();
             self.publish(entry, terminal_id, &before);
             Some(tool)
@@ -1589,7 +1599,7 @@ impl PtyAgents {
         }
         if asking(entry.agent.state) && !asking(before.state) {
             entry.ask += 1;
-            self.notify_asking(&entry.agent);
+            self.notify_asking(entry);
         }
         // WHY: a count alone waits for the next change, so counting adds no events.
         let counted_only = PtyAgent {
@@ -1697,23 +1707,39 @@ impl PtyAgents {
         }
     }
 
-    /// An agent-spawned PTY may sit in a tab no desktop has shown, so no runtime there notifies (F20's remedy).
-    fn notify_asking(&self, agent: &PtyAgent) {
-        if agent.spawned_by.is_none() {
-            return;
-        }
-        let body = match agent.state {
-            PtyAgentState::AwaitingQuestion => "It is asking a question.",
-            _ => "It is waiting on a permission prompt.",
+    fn notify_asking(
+        &self,
+        Entry {
+            agent,
+            session,
+            ask,
+            ..
+        }: &Entry,
+    ) {
+        let asked = agent.activity.as_deref().unwrap_or_default();
+        let question = (asked.strip_prefix("AskUserQuestion").map(str::trim))
+            .or((agent.state == PtyAgentState::AwaitingQuestion).then_some(""));
+        let (need, body, tool) = match (question, asked) {
+            (Some(""), _) => ("has a question", "The question is in its terminal.", None),
+            (Some(text), _) => ("has a question", text, None),
+            (None, "") => ("needs permission", "The request is in its terminal.", None),
+            (None, call) => ("needs permission", call, call.split_whitespace().next()),
         };
+        let name = agent.title.as_ref().unwrap_or(&agent.engine_id);
         let _ = self.events.send(RuntimeEvent::UiRequested {
             request: UiRequest::Notify {
                 workstream_id: agent.workstream_id.clone(),
-                title: format!("{} agent needs you", agent.engine_id),
+                title: format!("{name} {need}"),
                 body: body.into(),
                 session_id: None,
                 terminal_id: Some(agent.terminal_id.clone()),
                 from_lead: false,
+                about: None,
+                asking: Some(Asking {
+                    driver: session.driver().filter(|_| agent.spawned_by.is_none()),
+                    tool: tool.map(str::to_string),
+                    request: Some(ask.to_string()),
+                }),
             },
         });
     }
@@ -2091,13 +2117,8 @@ fn fold(entry: &mut Entry, signal: &AgentSignal, auto_review_ask: bool, keep_ask
             .map(|name| (name, signal.tool_target.clone()))
     };
     let tool_activity = || {
-        signal
-            .tool_name
-            .as_ref()
-            .map(|tool| match &signal.tool_target {
-                Some(target) => format!("{tool} {target}"),
-                None => tool.clone(),
-            })
+        let target = signal.tool_target.clone().or(signal.question.clone());
+        (signal.tool_name.clone()).map(|name| called(&(name, target)))
     };
     if let Some(id) = signal.session_id.as_ref().filter(|id| !id.is_empty()) {
         if signal.event == "SessionStart"
@@ -2151,6 +2172,7 @@ fn fold(entry: &mut Entry, signal: &AgentSignal, auto_review_ask: bool, keep_ask
         }
         "PreToolUse" if signal.tool_name.as_deref() == Some("AskUserQuestion") => {
             agent.state = PtyAgentState::AwaitingQuestion;
+            agent.activity = tool_activity();
             agent.last_reply_stale = agent.last_reply.is_some();
             asks.extend(tool());
         }
@@ -2178,6 +2200,7 @@ fn fold(entry: &mut Entry, signal: &AgentSignal, auto_review_ask: bool, keep_ask
         }
         "PermissionRequest" => {
             agent.state = PtyAgentState::AwaitingPermission;
+            agent.activity = tool_activity();
             agent.last_reply_stale = agent.last_reply.is_some();
             match tool() {
                 None => asks.clear(),

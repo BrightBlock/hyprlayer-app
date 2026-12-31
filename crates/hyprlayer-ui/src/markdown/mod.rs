@@ -16,6 +16,9 @@ use crate::theme::tokens;
 use crate::type_scale::{Type, Typed as _};
 
 mod fence;
+mod tags;
+
+pub use tags::every_word;
 
 /// One parsed state per transcript item, kept while its row is unmounted and grown in place as
 /// the item streams.
@@ -36,6 +39,11 @@ impl Store {
 
     pub fn get(&self, id: &str) -> Option<&Entity<TextViewState>> {
         self.0.get(id)
+    }
+
+    pub fn reads(&self, id: &str, cx: &App) -> Option<String> {
+        let shown = self.get(id)?.read(cx).rendered_text();
+        Some(shown.as_str().trim().to_string())
     }
 
     /// Drops the states of items that left the transcript.
@@ -59,6 +67,7 @@ pub fn view_typed(state: &Entity<TextViewState>, base: Type, cx: &App) -> TextVi
         .typed(base)
         .selectable(true)
         .motion(TextViewMotion::default())
+        .markdown_extensions(tags::prose())
         .inline_code_style(
             StyleRefinement::default()
                 .font_family(fonts::mono().family)

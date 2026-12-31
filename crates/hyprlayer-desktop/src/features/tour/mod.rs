@@ -746,7 +746,7 @@ impl Tour {
         let lead_expanded = project
             .as_deref()
             .zip(lead_view.as_ref())
-            .is_some_and(|(p, l)| nav.lead_expanded(p, l));
+            .is_some_and(|(p, l)| nav.lead_expanded(p, l, cx));
         let asking = nav.lead_asking(cx);
         let own = lead_view.as_ref().and_then(|l| l.workstream_id.clone());
         let listed = nav.workstreams.read(cx).last().is_some();
@@ -822,14 +822,14 @@ impl Tour {
             frozen.unwrap_or_else(|| {
                 tour.step
                     .anchor
-                    .and_then(|a| tracker_id(a, project.as_deref(), practice_merged, nav, cx))
+                    .and_then(|a| tracker_id(a, project.as_deref(), practice_merged, nav))
             })
         };
         let also_target = tour
             .step
             .also
             .as_ref()
-            .and_then(|a| tracker_id(a.anchor, project.as_deref(), practice_merged, nav, cx));
+            .and_then(|a| tracker_id(a.anchor, project.as_deref(), practice_merged, nav));
         let blocked = unmet.is_some() || finished;
         let run = self.run.as_mut().expect("set above");
         let started_on_board = *run.started_on_board.get_or_insert(on_board);
@@ -992,7 +992,7 @@ impl Tour {
             let target = t
                 .step
                 .anchor
-                .and_then(|a| tracker_id(a, project.as_deref(), practice_merged, nav, cx));
+                .and_then(|a| tracker_id(a, project.as_deref(), practice_merged, nav));
             let anchor = run.map(|r| match r.anchor {
                 Search::Searching => "searching",
                 Search::Found(_) => "found",
@@ -1139,7 +1139,6 @@ fn tracker_id(
     project: Option<&str>,
     practice_merged: bool,
     nav: &Navigation,
-    cx: &App,
 ) -> Option<String> {
     match anchor {
         Anchor::ProjectsAdd => Some("projects-add".into()),
@@ -1161,7 +1160,6 @@ fn tracker_id(
             let tab = tabs.active_tab()?;
             agent_tab(tab).then(|| format!("tab:{pane}:{}", tab.id))
         }
-        Anchor::LeadDockHeader => Some(format!("{}-header", dock_prefix(nav, cx))),
         Anchor::LeadDockExpand => Some("lead-dock-expand".into()),
         Anchor::LeadPanelRunning => Some("lead-panel-running".into()),
         Anchor::LeadPanelHost => Some("lead-panel-host".into()),
@@ -1174,14 +1172,6 @@ fn tracker_id(
         }),
         Anchor::ProjectSettingsCheck => Some("psettings-check-section".into()),
         Anchor::ProjectSettingsMerge => Some("psettings-nav:merge".into()),
-    }
-}
-
-fn dock_prefix(nav: &Navigation, cx: &App) -> &'static str {
-    if nav.lead_dock_open(cx) {
-        "lead-dock-panel"
-    } else {
-        "lead-dock"
     }
 }
 
@@ -1202,9 +1192,7 @@ fn reveal_agent(
     cx: &mut Context<Navigation>,
 ) {
     if let Some(session) = agent {
-        nav.go(Route::workstream(project, &session.workstream_id), cx);
-        nav.select_listed_session(&session, cx);
-        return;
+        return nav.open_listed_session(&session, project, cx);
     }
     let Some(ws) = workstream else {
         return;
@@ -1230,7 +1218,7 @@ fn reveal_agent(
             nav.save();
             cx.notify();
         }
-        (None, Some(session)) => nav.select_listed_session(&session, cx),
+        (None, Some(session)) => nav.open_listed_session(&session, project, cx),
         (None, None) => {}
     }
 }

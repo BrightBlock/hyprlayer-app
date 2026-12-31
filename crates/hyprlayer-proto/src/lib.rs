@@ -69,6 +69,8 @@ pub const IDLE_SHUTDOWN: &str = "idle_shutdown";
 /// A hello feature: the server takes `restart_lead`, a person's Restart of a project's Lead.
 pub const LEAD_RESTART: &str = "lead_restart";
 
+pub const LEAD_CLEAR: &str = "lead_clear";
+
 pub const SESSION_IMAGES: &str = "session_images";
 
 pub const TOOL_IMAGES: &str = "tool_images";
@@ -88,6 +90,7 @@ pub const LEAD_CODEX_SIGN_IN: &str = "lead_codex_sign_in";
 pub const CLI_AUTO_UPDATE: &str = "cli_auto_update";
 pub const MERGE_LINE: &str = "merge_line";
 pub const SKILLS_SH_FILTERS: &str = "skills_sh_filters";
+pub const ASK_NOTICES: &str = "ask_notices";
 
 /// The hello features a peer announced.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -109,6 +112,7 @@ pub struct Features {
     pub withdraw_relays: bool,
     pub idle_shutdown: bool,
     pub lead_restart: bool,
+    pub lead_clear: bool,
     pub session_images: bool,
     pub tool_images: bool,
     pub project_icons: bool,
@@ -124,6 +128,7 @@ pub struct Features {
     pub cli_auto_update: bool,
     pub merge_line: bool,
     pub skills_sh_filters: bool,
+    pub ask_notices: bool,
 }
 
 impl Features {
@@ -145,6 +150,7 @@ impl Features {
         withdraw_relays: true,
         idle_shutdown: true,
         lead_restart: true,
+        lead_clear: true,
         session_images: true,
         tool_images: true,
         project_icons: true,
@@ -160,6 +166,7 @@ impl Features {
         cli_auto_update: true,
         merge_line: true,
         skills_sh_filters: true,
+        ask_notices: true,
     };
 
     /// Unknown names are a newer peer's, so they are ignored.
@@ -183,6 +190,7 @@ impl Features {
             withdraw_relays: has(WITHDRAW_RELAYS),
             idle_shutdown: has(IDLE_SHUTDOWN),
             lead_restart: has(LEAD_RESTART),
+            lead_clear: has(LEAD_CLEAR),
             session_images: has(SESSION_IMAGES),
             tool_images: has(TOOL_IMAGES),
             project_icons: has(PROJECT_ICONS),
@@ -198,6 +206,7 @@ impl Features {
             cli_auto_update: has(CLI_AUTO_UPDATE),
             merge_line: has(MERGE_LINE),
             skills_sh_filters: has(SKILLS_SH_FILTERS),
+            ask_notices: has(ASK_NOTICES),
         }
     }
 
@@ -220,6 +229,7 @@ impl Features {
             (self.withdraw_relays, WITHDRAW_RELAYS),
             (self.idle_shutdown, IDLE_SHUTDOWN),
             (self.lead_restart, LEAD_RESTART),
+            (self.lead_clear, LEAD_CLEAR),
             (self.session_images, SESSION_IMAGES),
             (self.tool_images, TOOL_IMAGES),
             (self.project_icons, PROJECT_ICONS),
@@ -235,6 +245,7 @@ impl Features {
             (self.cli_auto_update, CLI_AUTO_UPDATE),
             (self.merge_line, MERGE_LINE),
             (self.skills_sh_filters, SKILLS_SH_FILTERS),
+            (self.ask_notices, ASK_NOTICES),
         ]
         .into_iter()
         .filter(|&(on, _)| on)

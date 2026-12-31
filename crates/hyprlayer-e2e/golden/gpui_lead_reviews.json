@@ -16,6 +16,13 @@
         },
         {
           "evidence": {
+            "reads": "Asks for <notes> & tags export. <!-- And a key. -->"
+          },
+          "guard": "the card shows every word of the message, tags and comments too",
+          "ok": true
+        },
+        {
+          "evidence": {
             "row": "needs-you"
           },
           "guard": "the asking project's Lead row needs the user",
@@ -57,6 +64,13 @@
       "guards": [
         {
           "evidence": {
+            "reads": "<notes>\n  <item>One</item>\n</notes>\nPlease add GET /v1/orders."
+          },
+          "guard": "the full text shows a block of tags as its lines were written",
+          "ok": true
+        },
+        {
+          "evidence": {
             "items": [
               {
                 "allowRest": true,
@@ -64,7 +78,7 @@
                 "full": true,
                 "id": "$FIRST",
                 "reason": "modes",
-                "summary": "Asks for `GET /v1/orders` with paging.",
+                "summary": "Asks for <notes> & tags export. <!-- And a key. -->",
                 "thread": "$THREAD"
               },
               {
@@ -100,9 +114,23 @@
             "ask": [
               "Sent back by orders-api"
             ],
-            "listOpen": true
+            "listOpen": true,
+            "target": {
+              "about": {
+                "kind": "review",
+                "messageId": "$WORK"
+              },
+              "workstreamId": "$SHOP_WORKSTREAM"
+            }
           },
           "guard": "clicking the notification opens the asking project and its review",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "ignored": true
+          },
+          "guard": "clicked again once it is decided, the notification changes nothing",
           "ok": true
         },
         {
@@ -116,7 +144,7 @@
         {
           "evidence": {
             "cards": [
-              "Asks for GET /v1/orders with paging.\nThe order history page needs a list endpoint.\nPlease add GET /v1/orders.",
+              "Asks for <notes> & tags export. <!-- And a key. -->\n<notes>\n<item>One</item>\n</notes>\nPlease add GET /v1/orders.",
               "Merge the order totals\nMerge the totals into one column.",
               "The user approved \"Merge the order totals\", which you sent back."
             ]
@@ -132,7 +160,7 @@
         {
           "evidence": {
             "messages": [
-              "storefront: Asks for `GET /v1/orders` with paging.",
+              "storefront: Asks for <notes> & tags export. <!-- And a key. -->",
               "storefront: Can you deploy it tonight?",
               "You declined it",
               "storefront: Merge the totals into one column.",
@@ -156,6 +184,27 @@
           },
           "guard": "the switch takes the allowance back",
           "ok": true
+        }
+      ],
+      "step": "the thread reads in order beside the Lead panel, and its switch turns the allowance off"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": true,
+            "covered": true,
+            "inView": [],
+            "posted": [
+              [
+                "storefront Lead has a question",
+                "Ship it?"
+              ]
+            ],
+            "shown": true
+          },
+          "guard": "covered by the thread it posts once and the click uncovers it; in view it posts nothing",
+          "ok": true
         },
         {
           "evidence": {
@@ -174,7 +223,7 @@
           "ok": true
         }
       ],
-      "step": "the thread reads in order beside the Lead panel, and its switch turns the allowance off"
+      "step": "the Lead's question posts while a thread covers its chat, and the click shows the question"
     },
     {
       "guards": [
@@ -271,6 +320,18 @@
         }
       ],
       "step": "clearing a settled thread hides it, keeps its allowance and history, and a new message either way brings it back"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "late": []
+          },
+          "guard": "ten times out of ten, With other projects is there at once and nothing under it moves",
+          "ok": true
+        }
+      ],
+      "step": "coming back to a project draws its Lead panel whole in the first frame"
     },
     {
       "guards": [

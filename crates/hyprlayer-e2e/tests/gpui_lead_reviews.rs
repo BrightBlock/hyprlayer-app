@@ -1,14 +1,15 @@
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use hyprlayer_core::models::AgentControlLevel;
 use hyprlayer_desktop::io::Io;
-use hyprlayer_desktop::notify::click_workstream;
 use hyprlayer_e2e::agent_stub::set_level;
-use hyprlayer_e2e::desktop::{Shell, painted};
+use hyprlayer_e2e::desktop::{Shell, notified, notified_since, painted};
 use hyprlayer_e2e::flows::onboard_and_import;
 use hyprlayer_e2e::leads::{arrives, count, import, lead_mcp, message_lead, parsed};
 use hyprlayer_e2e::{Journey, Sandbox, Server, Value, goal_stub, json, text};
 
+const SENT_BACK: &str = "orders-api sent work back to storefront";
 const SETTLE: Duration = Duration::from_secs(30);
 const QUIET: Duration = Duration::from_secs(2);
 
@@ -93,6 +94,9 @@ fn activity(dump: &Value, workstream: &str) -> Value {
     dump["shell"]["rowActivity"][workstream].clone()
 }
 
+const ASKED_TEXT: &str = "<notes>\n  <item>One</item>\n</notes>\n\nPlease add `GET /v1/orders`.";
+const ASKED: &str = "Asks for <notes> & tags export. <!-- And a key. -->";
+
 #[test]
 fn gpui_lead_reviews() {
     let io = Io::start();
@@ -132,8 +136,8 @@ fn gpui_lead_reviews() {
         "message_lead",
         json!({
             "project": "orders-api",
-            "summary": "Asks for `GET /v1/orders` with paging.",
-            "text": "The order history page needs a list endpoint.\n\nPlease add `GET /v1/orders`.",
+            "summary": ASKED,
+            "text": ASKED_TEXT,
         }),
     )));
     let (first_id, thread) = (text(&first, "/id"), text(&first, "/threadId"));
@@ -152,6 +156,12 @@ fn gpui_lead_reviews() {
         docked && quiet && shown && clear
             && button.zip(open_in).is_none_or(|(b, o)| b.right() <= o.left()),
         json!({ "quietBefore": quiet, "asks": asks(&d), "clearOfDock": clear }),
+    );
+    let written = reviews(&d)["reads"][&first_id]["summary"].clone();
+    j.guard(
+        "the card shows every word of the message, tags and comments too",
+        written == ASKED,
+        json!({ "reads": written }),
     );
     j.guard(
         "the asking project's Lead row needs the user",
@@ -202,6 +212,12 @@ fn gpui_lead_reviews() {
     let full = shell.click(&format!("lead-review:{first_id}:full"));
     let allow = shell.click(&format!("lead-review:{first_id}:allow"));
     let d = shell.dump();
+    let written = reviews(&d)["reads"][&first_id]["text"].clone();
+    j.guard(
+        "the full text shows a block of tags as its lines were written",
+        written == "<notes>\n  <item>One</item>\n</notes>\nPlease add GET /v1/orders.",
+        json!({ "reads": written }),
+    );
     let only_first = painted(&d, &format!("lead-review:{first_id}:allow"))
         && !painted(&d, &format!("lead-review:{second_id}:allow"));
     j.guard(
@@ -250,15 +266,31 @@ fn gpui_lead_reviews() {
     });
     let (returned, d) = shell.wait(SETTLE, |d| asks(d) == ["Sent back by orders-api"]);
     let ask = asks(&d);
-    click_workstream(&shop_ws);
+    shell.set_active(false);
+    let returned = returned
+        && shell
+            .wait(SETTLE, |d| {
+                notified(d)
+                    .iter()
+                    .any(|(title, _)| title.ends_with(SENT_BACK))
+            })
+            .0;
+    let target = shell.click_notification(SENT_BACK);
     let (listed, d) = shell.wait(SETTLE, |d| painted(d, "lead-reviews:panel"));
     j.guard(
         "clicking the notification opens the asking project and its review",
-        returned && listed && d["shell"]["route"]["project"] == json!(shop),
-        json!({ "ask": ask, "listOpen": reviews(&d)["open"] }),
+        returned && listed && shell.is_active() && d["shell"]["route"]["project"] == json!(shop),
+        json!({ "ask": ask, "listOpen": reviews(&d)["open"], "target": target }),
     );
     shell.click(&format!("lead-review:{work_id}:send"));
     shell.wait(SETTLE, |d| asks(d).is_empty());
+    let ignored = shell.click_dismisses(SENT_BACK);
+    shell.set_active(true);
+    j.guard(
+        "clicked again once it is decided, the notification changes nothing",
+        ignored,
+        json!({ "ignored": ignored }),
+    );
     let accepted = io.handle().block_on(async {
         arrives(&c, &maker, "The user approved", SETTLE).await;
         parsed(
@@ -340,6 +372,73 @@ fn gpui_lead_reviews() {
         off,
         json!({ "row": lines(&d) }),
     );
+
+    j.step("the Lead's question posts while a thread covers its chat, and the click shows the question");
+    shell.set_active(true);
+    let from = notified(&shell.dump()).len();
+    goal_stub::control_for(&sandbox, &asker, "ask-question", "");
+    let asked = io
+        .handle()
+        .block_on(c.send_user_message(
+            asker.clone(),
+            "E2E_COVERED".into(),
+            vec![],
+            None,
+            None,
+            None,
+        ))
+        .is_ok();
+    shell.wait(SETTLE, |d| notified(d).len() > from);
+    // WHY: a second notice for the same ask would trail the first.
+    shell.wait(Duration::from_secs(2), |_| false);
+    let d = shell.dump();
+    let posted = notified_since(&d, from);
+    let covered = !with_others(&d)["reading"].is_null();
+    goal_stub::clear_for(&sandbox, &asker, "ask-question");
+    shell.click_notification("Lead has a question");
+    let (shown, d) = shell.wait(SETTLE, |d| {
+        with_others(d)["reading"].is_null() && !question(d).is_empty()
+    });
+    let option = (question(&d).into_iter())
+        .find(|id| id.ends_with(":option:0"))
+        .unwrap_or_default();
+    shell.click(&option);
+    shell.click(&option.replace("option:0", "submit"));
+    let (answered, _) = shell.wait(SETTLE, |d| question(d).is_empty());
+    let from = notified(&shell.dump()).len();
+    goal_stub::control_for(&sandbox, &asker, "ask-question", "");
+    let _ = io.handle().block_on(c.send_user_message(
+        asker.clone(),
+        "E2E_IN_VIEW".into(),
+        vec![],
+        None,
+        None,
+        None,
+    ));
+    let (in_view, d) = shell.wait(SETTLE, |d| !question(d).is_empty());
+    shell.wait(Duration::from_secs(3), |_| false);
+    let quiet = notified_since(&shell.dump(), from);
+    goal_stub::clear_for(&sandbox, &asker, "ask-question");
+    let option = (question(&d).into_iter())
+        .find(|id| id.ends_with(":option:0"))
+        .unwrap_or_default();
+    shell.click(&option);
+    shell.click(&option.replace("option:0", "submit"));
+    shell.wait(SETTLE, |d| question(d).is_empty());
+    j.guard(
+        "covered by the thread it posts once and the click uncovers it; in view it posts nothing",
+        asked
+            && covered
+            && posted == [("storefront Lead has a question".to_string(), "Ship it?".to_string())]
+            && shown
+            && answered
+            && in_view
+            && quiet.is_empty(),
+        json!({ "posted": posted, "covered": covered, "shown": shown, "answered": answered, "inView": quiet }),
+    );
+    shell.wait(SETTLE, |d| painted(d, &thread_row));
+    shell.click(&thread_row);
+    shell.wait(SETTLE, |d| !with_others(d)["reading"].is_null());
     let third = parsed(&io.handle().block_on(a.call(
         "message_lead",
         json!({ "thread_id": thread, "summary": "Can `limit` go up to 200?" }),
@@ -377,7 +476,9 @@ fn gpui_lead_reviews() {
         call(
             "message_lead",
             &project,
-            Err("that project has no Lead to message"),
+            Err(
+                "agent_control_denied: agent control refused this: that project has no Lead to message\nCall list_leads to see who has one.",
+            ),
         ),
     ];
     goal_stub::control_for(&sandbox, &asker, "script", &calls.concat().join("\n"));
@@ -795,6 +896,41 @@ fn gpui_lead_reviews() {
             "heldBackSameSeq": held_back_same_seq,
             "heldBackWaiting": held_back_waiting,
         }),
+    );
+
+    j.step("coming back to a project draws its Lead panel whole in the first frame");
+    let panel = |shell: &mut Shell| {
+        let d = shell.dump();
+        let top =
+            |id: &str, shell: &mut Shell| shell.bounds_of(id).map(|b| f32::from(b.top()).round());
+        json!({
+            "threads": lines(&d),
+            "stats": top("lead-panel-host", shell),
+            "running": top("lead-panel-running", shell),
+        })
+    };
+    shell.wait(QUIET, |_| false);
+    let settled = panel(&mut shell);
+    let late: Vec<Value> = (0..10)
+        .filter_map(|_| {
+            shell.click(&row);
+            let left = shell
+                .wait(SETTLE, |d| d["shell"]["route"]["project"] == json!(orders))
+                .0;
+            shell.wait(QUIET, |_| false);
+            shell.link().stalled.store(true, Relaxed);
+            shell.click(&format!("projects:{shop}"));
+            let first = panel(&mut shell);
+            shell.link().stalled.store(false, Relaxed);
+            (!left || first != settled).then(|| json!({ "left": left, "first": first }))
+        })
+        .collect();
+    j.guard(
+        "ten times out of ten, With other projects is there at once and nothing under it moves",
+        late.is_empty()
+            && !settled["threads"].as_array().is_none_or(Vec::is_empty)
+            && settled["stats"].is_number(),
+        json!({ "late": late }),
     );
 
     j.step("once the other project is removed, the thread still reads, with nothing left to allow");

@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use hyprlayer_models::{
-    ClientRef, ContextBreakdown, CutBy, GoalStatus, RevisedTurn, RuntimeEvent, SessionOrigin,
+    Asking, ClientRef, ContextBreakdown, CutBy, GoalStatus, RevisedTurn, RuntimeEvent,
     SessionTurns, UiRequest,
     session::{PriorTurns, WITHDRAWN},
 };
@@ -14,6 +14,7 @@ use hyprlayer_models::{
 use crate::agent::{AgentDriver, LiveRewind};
 use crate::claude::{ExitOutcome, SessionEvent, SessionState, TurnStatus};
 use crate::error::{CoreError, Result};
+use crate::runtime::agent_control::spawn::agent_label;
 use crate::runtime::attribution::{self, DocAttribution};
 use crate::store::session_event_codec::{decode_raw_event, encode_raw_event};
 use crate::store::{
@@ -23,7 +24,7 @@ use crate::store::{
 
 use super::context::{ContextMeter, LaunchId};
 use super::delivery::{INGRESS_CAPACITY, LiveAttachment, SessionAttachment, SessionDelivery};
-use super::glance::{ContextFate, GlanceFold, Glances};
+use super::glance::{self, ContextFate, GlanceFold, Glances};
 use super::sent_docs::SentDocs;
 use super::service::blocking;
 use super::workflow_bridge::{self, WorkflowChannel};
@@ -669,8 +670,6 @@ async fn run(
 struct ActorState {
     session_id: String,
     workstream_id: String,
-    /// An agent spawned it: its asks are announced server-side, since its tab may never have attached.
-    agent_spawned: bool,
     db: Arc<Db>,
     events: broadcast::Sender<RuntimeEvent>,
     ingress_sender: Ingress,
@@ -776,26 +775,18 @@ impl ActorState {
         let handle = db.clone();
         let read = blocking(move || {
             let seq = handle.next_session_seq(&sid)?;
-            let (workstream_id, agent_spawned) = handle
+            let workstream_id = handle
                 .get_session(&sid)?
-                .map(|s| (s.workstream_id, s.origin == SessionOrigin::Agent))
+                .map(|s| s.workstream_id)
                 .unwrap_or_default();
             let (rev, reset_rev) = handle.session_rev(&sid)?;
             let snapshot = handle.session_actor_state(&sid)?;
             let context = handle.session_context(&sid)?;
-            Ok((
-                seq,
-                workstream_id,
-                agent_spawned,
-                rev,
-                reset_rev,
-                snapshot,
-                context,
-            ))
+            Ok((seq, workstream_id, rev, reset_rev, snapshot, context))
         })
         .await;
-        let (seq, workstream_id, agent_spawned, rev, reset_rev, snapshot, context) =
-            read.unwrap_or((0, String::new(), false, 0, 0, None, None));
+        let (seq, workstream_id, rev, reset_rev, snapshot, context) =
+            read.unwrap_or((0, String::new(), 0, 0, None, None));
         let snapshot = snapshot
             .and_then(|json| serde_json::from_str::<RevSnapshot>(&json).ok())
             .filter(|snapshot| snapshot.rev == rev)
@@ -808,7 +799,6 @@ impl ActorState {
         Self {
             session_id,
             workstream_id,
-            agent_spawned,
             db,
             events,
             ingress_sender,
@@ -1572,9 +1562,7 @@ impl ActorState {
             });
         }
         self.announce_working_if_flipped(was_working);
-        if self.agent_spawned {
-            self.announce_ask(&event);
-        }
+        self.announce_ask(&event);
 
         self.track_in_flight(&event, &author);
         self.track_compaction(&event);
@@ -2110,22 +2098,32 @@ impl ActorState {
 }
 
 impl ActorState {
-    /// Tells every announced desktop an agent-spawned session is asking; a desktop streaming it skips this.
     fn announce_ask(&self, event: &SessionEvent) {
-        let body = match event {
-            SessionEvent::PermissionAsk { tool_name, .. } => tool_name.clone(),
-            SessionEvent::QuestionAsk { questions, .. } => questions
-                .first()
-                .map(|q| {
-                    if q.header.is_empty() {
-                        q.question.clone()
-                    } else {
-                        q.header.clone()
-                    }
-                })
-                .unwrap_or_default(),
+        let (request, need, body, tool) = match event {
+            SessionEvent::PermissionAsk {
+                request_id,
+                tool_name,
+                input,
+                ..
+            } => (
+                request_id.clone(),
+                "needs permission",
+                glance::activity(tool_name, crate::tool_actions::parse_input(input).as_ref()),
+                Some(tool_name.clone()),
+            ),
+            SessionEvent::QuestionAsk {
+                request_id,
+                questions,
+                ..
+            } => (
+                request_id.clone(),
+                "has a question",
+                (questions.first().map(|q| q.question.clone())).unwrap_or_default(),
+                None,
+            ),
             _ => return,
         };
+        let author = self.current_author().filter(|author| !author.is_agent());
         let (db, events) = (self.db.clone(), self.events.clone());
         let (session_id, workstream_id) = (self.session_id.clone(), self.workstream_id.clone());
         // Off the actor: a row read must not hold up the event stream.
@@ -2139,21 +2137,23 @@ impl ActorState {
                     return;
                 }
             };
-            // A running goal's asks are announced by the goal itself.
-            if row.goal.is_some_and(|g| g.status == GoalStatus::Running) {
-                return;
-            }
-            let name = row
-                .title
-                .unwrap_or_else(|| format!("{} session", row.stage.as_str()));
+            let name = agent_label(&row);
+            let own_goal = (row.goal.as_ref()).is_some_and(|g| g.status == GoalStatus::Running);
+            let driver = author.filter(|_| !own_goal).map(|a| a.client_id);
             let _ = events.send(RuntimeEvent::UiRequested {
                 request: UiRequest::Notify {
                     workstream_id,
-                    title: format!("{name} needs you"),
+                    title: format!("{name} {need}"),
                     body,
                     session_id: Some(session_id),
                     terminal_id: None,
                     from_lead: false,
+                    about: None,
+                    asking: Some(Asking {
+                        driver,
+                        tool,
+                        request: Some(request),
+                    }),
                 },
             });
         });

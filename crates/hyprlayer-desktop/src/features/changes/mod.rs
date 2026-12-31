@@ -10,13 +10,14 @@ mod commit;
 mod commits_pane;
 mod files_pane;
 mod header;
+mod kept;
 mod merge;
 pub(crate) mod ship;
 mod ui;
 
 pub use aside::{
-    PlanAsideKey, aside, aside_lead_project, checks, dump, follow_plan, is_lead_tab, panel,
-    plan_available, resize, shows, toggle,
+    PlanAsideKey, aside, checks, dump, follow_plan, panel, plan_available, resize, shows, toggle,
+    warm,
 };
 
 use std::cell::Cell;
@@ -48,6 +49,7 @@ use tokio::sync::oneshot;
 use self::aside::shown;
 use self::changes_pane::{CachedTrees, ChangeRow};
 use self::commits_pane::CommitRow;
+pub use self::kept::{KeptReads, Reads};
 use self::ui::{entry_key, spanned, spinner, tip};
 use crate::connection::Notice;
 use crate::error::UiError;
@@ -508,12 +510,37 @@ impl ChangesPanel {
         this
     }
 
+    fn opened_on(mut self, last: Reads, cx: &mut Context<Self>) -> Self {
+        if let Some(pr) = &self.pr {
+            pr.update(cx, |q, _| q.seed(last.pr));
+        }
+        if let Some(status) = &self.status {
+            status.update(cx, |q, _| q.seed(last.status));
+        }
+        if let Some(docs) = &self.docs {
+            docs.update(cx, |q, _| q.seed(last.docs));
+        }
+        self.last_gate = self.ship_gate(cx);
+        self
+    }
+
+    pub(super) fn reads(&self, cx: &App) -> Reads {
+        Reads {
+            pr: (self.pr.as_ref().map(|q| q.read(cx)))
+                .filter(|q| q.settled())
+                .and_then(|q| q.last().cloned()),
+            status: self.git_status(cx).cloned(),
+            docs: (self.docs.as_ref()).and_then(|q| q.read(cx).last().cloned()),
+        }
+    }
+
+    fn lookup<'a>(&'a self, cx: &'a App) -> Option<&'a PrLookup> {
+        self.pr.as_ref()?.read(cx).last()
+    }
+
     /// `knownPr`: the PR, or the last one read before a failed lookup.
     fn known(&self, cx: &App) -> Option<PrStatus> {
-        (self.pr.as_ref())
-            .and_then(|q| q.read(cx).last())
-            .and_then(PrLookup::known)
-            .cloned()
+        self.lookup(cx).and_then(PrLookup::known).cloned()
     }
 
     /// The server keeps one watch per connection, and a new connection starts with none.
@@ -658,8 +685,16 @@ impl ChangesPanel {
     }
 
     fn changed(&self, cx: &App) -> usize {
-        self.git_status(cx)
-            .map_or(0, |s| s.staged.len() + s.unstaged.len())
+        match self.git_status(cx) {
+            Some(s) => s.staged.len() + s.unstaged.len(),
+            None => self.listed_changes(cx).unwrap_or_default(),
+        }
+    }
+
+    fn listed_changes(&self, cx: &App) -> Option<usize> {
+        (self.view(cx))
+            .filter(|w| !self.folder && w.git.exists && w.git.unreadable.is_none())
+            .map(|w| (w.git.dirty + w.git.untracked) as usize)
     }
 
     fn open_tab(&self, spec: TabSpec, cx: &mut Context<Self>) {

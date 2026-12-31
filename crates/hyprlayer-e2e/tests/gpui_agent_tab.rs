@@ -718,7 +718,9 @@ fn gpui_agent_tab() {
         json!({ "source": request["source"], "text": request["text"], "target": request["target"] }),
     );
     let (_, closed) = shell.chord("tab.close");
-    shell.type_text("Map the auth flow");
+    let (kept, _) = shell.wait(SETTLE, |d| {
+        start_text(d).as_deref() == Some("Map the auth flow")
+    });
     shell.key("enter");
     let (keyed, d) = shell.wait(START, |d| {
         tabs(d)
@@ -739,7 +741,7 @@ fn gpui_agent_tab() {
         .map(|a| a.session.stage);
     j.guard(
         "Enter starts the session in the picked stage",
-        picked && closed && keyed && stage == Some(Stage::Research),
+        picked && closed && kept && keyed && stage == Some(Stage::Research),
         json!({ "picked": picked, "stage": stage.map(|s| s.as_str()) }),
     );
 
@@ -912,6 +914,20 @@ fn gpui_agent_tab() {
     io.handle()
         .block_on(client.set_app_settings(settings))
         .expect("set_app_settings");
+    let mux_ready = {
+        let deadline = std::time::Instant::now() + SETTLE;
+        loop {
+            shell.next_frames(1);
+            if shell.nav(|n, _, cx| n.app_settings(cx).is_some_and(|s| s.multiplexer.enabled)) {
+                break true;
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            shell.advance_clock(Duration::from_millis(50));
+        }
+    };
     let cli = created(&mut j, "CLI default", "$WS_CLI");
     let shown = open(&mut shell, &cli);
     let agent = |d: &Value, n: usize| {
@@ -938,7 +954,7 @@ fn gpui_agent_tab() {
     let (added, d) = shell.wait(SETTLE, |d| agent(d, 2));
     j.guard(
         "both tabs are claude-code terminal agents",
-        shown && seeded && requested && added,
+        mux_ready && shown && seeded && requested && added,
         json!({ "tabs": tabs(&d).iter().map(|(k, _)| k.clone()).collect::<Vec<_>>() }),
     );
     // `EngineGlyph` and `PtyTabDot`: the glyph is the engine's, and an unlaunched agent reads idle.
@@ -1010,6 +1026,8 @@ fn gpui_agent_tab() {
         .find(|e| e.id == "claude-code")
         .map(|e| (e.command, e.args))
         .unwrap_or_default();
+    // WHY: an agent's notices name it by its title once it has one, and that can land at any time.
+    goal_stub::control(&sandbox, "hold-title", "");
     let pty_claude = install(&sandbox, "pty-claude", PTY_CLAUDE);
     io.handle().block_on(async {
         set_level(&mut j, &client, AgentControlLevel::Off).await;
@@ -1056,11 +1074,15 @@ fn gpui_agent_tab() {
         json!({ "tone": shown_dot(&o).0 }),
     );
 
-    j.step("an agent tab going blocked notifies only while the window is inactive");
+    j.step("an agent going blocked notifies unless its terminal is on screen in the active window, opened or not");
     // `maybeNotifyBlocked`: the regex's blocked edge, then a hooked agent's.
     let paused = (
-        "Unhooked CLI needs you".to_string(),
-        "Claude Code is waiting for your input.".to_string(),
+        "Unhooked CLI: Claude Code needs an answer".to_string(),
+        "Bash command · rm -rf build · Do you want to proceed?".to_string(),
+    );
+    let hooked_ask = (
+        "Hooked CLI: Claude Code needs permission".to_string(),
+        "Bash · rm -rf build".to_string(),
     );
     let blocked_once = |shell: &mut Shell, write: &dyn Fn(&str) -> bool| {
         let asked = write("ask\n");
@@ -1120,16 +1142,31 @@ fn gpui_agent_tab() {
     let hooked_block = blocked_once(&mut shell, &write_hooked);
     let (told, d) = shell.wait(SETTLE, |d| notified(d).len() > from);
     let posted = notified_since(&d, from);
+    let terminals = tabs(&d).len();
+    shell.nav(|n, _, cx| n.go(Route::project(&project), cx));
+    shell.wait(SETTLE, |d| d["shell"]["route"]["workstream"].is_null());
+    let target = shell.click_notification(&hooked_ask.0);
+    let (landed, d) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == json!(hooked)
+            && shown_tab(d).is_some_and(|t| t["view"]["terminalId"] == json!(hooked_pty))
+    });
+    let same_tabs = tabs(&d).len() == terminals;
+    shell.next_frames(3);
+    let raised = shell.is_active();
+    shell.key("escape");
+    let (typed, _) = shell.wait(SETTLE, |d| {
+        screen_has(d, "Try \"work\"") && shown_dot(d).0.as_deref() != Some("warn")
+    });
+    j.guard(
+        "clicked while another app is in front, its notification brings the window forward on that terminal, which takes the keyboard",
+        landed && same_tabs && raised && typed,
+        json!({ "target": target["about"]["kind"], "landed": landed, "sameTabs": same_tabs, "raised": raised, "typed": typed }),
+    );
     let closed = close_prompt(&mut shell, &write_hooked);
     shell.set_active(true);
     j.guard(
         "a hooked agent's report of a block posts its workstream's needs-you once",
-        shown
-            && up
-            && hooked_block
-            && told
-            && closed
-            && posted == [("Hooked CLI needs you".to_string(), paused.1.clone())],
+        shown && up && hooked_block && told && closed && posted == [hooked_ask.clone()],
         json!({ "posted": posted, "blocked": hooked_block, "told": told, "closed": closed }),
     );
     // `reconcilePtyAgents`: a block reported while the link was down still posts on reconnect.
@@ -1139,23 +1176,26 @@ fn gpui_agent_tab() {
             .wait(SETTLE, |d| shown_dot(d).0.is_some_and(|dot| dot != "warn"))
             .0;
     // Typing closes the open ask first, so the agent reads working until its turn's Stop.
-    let prior = io.handle().block_on(async {
-        let deadline = Instant::now() + SETTLE;
-        loop {
-            let state = (client
-                .list_pty_agents(None)
-                .await
-                .ok()
-                .into_iter()
-                .flatten())
-            .find(|a| a.terminal_id == hooked_pty)
-            .map(|a| a.state);
-            if state == Some(PtyAgentState::Idle) || Instant::now() > deadline {
-                return state.map(|s| format!("{s:?}"));
+    let idle = |terminal: &str| {
+        io.handle().block_on(async {
+            let deadline = Instant::now() + SETTLE;
+            loop {
+                let state = (client
+                    .list_pty_agents(None)
+                    .await
+                    .ok()
+                    .into_iter()
+                    .flatten())
+                .find(|a| a.terminal_id == terminal)
+                .map(|a| a.state);
+                if state == Some(PtyAgentState::Idle) || Instant::now() > deadline {
+                    return state.map(|s| format!("{s:?}"));
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    });
+        })
+    };
+    let prior = idle(&hooked_pty);
     shell.set_active(false);
     let from = notified(&shell.dump()).len();
     shell.link().cut(true);
@@ -1199,8 +1239,155 @@ fn gpui_agent_tab() {
             && reported
             && told
             && closed
-            && posted == [("Hooked CLI needs you".to_string(), paused.1.clone())],
+            && posted == [hooked_ask.clone()],
         json!({ "worked": worked, "prior": prior, "lost": lost, "asked": asked, "reported": reported, "told": told, "posted": posted, "closed": closed, "state": d["connection"]["state"] }),
+    );
+    let settled = write_hooked("work\n")
+        && shell
+            .wait(SETTLE, |d| shown_dot(d).0.is_some_and(|dot| dot != "warn"))
+            .0
+        && idle(&hooked_pty).as_deref() == Some("Idle");
+    shell.nav(|n, _, cx| n.go(Route::project(&project), cx));
+    shell.wait(SETTLE, |d| d["shell"]["route"]["workstream"].is_null());
+    let from = notified(&shell.dump()).len();
+    let asked = write_hooked("ask\n");
+    shell.wait(SETTLE, |d| notified(d).len() > from);
+    // WHY: a second notice for the same ask would trail the first.
+    shell.wait(Duration::from_secs(2), |_| false);
+    let out_of_view = notified_since(&shell.dump(), from);
+    write_hooked("\x1b");
+
+    let unopened = created(&mut j, "Never opened CLI", "$WS_UNOPENED");
+    let (launched, stream, _events) = io
+        .handle()
+        .block_on(client.pty_launch_stream(
+            unopened.clone(),
+            "claude-code".into(),
+            PtyLaunchSession::default(),
+            80,
+            24,
+        ))
+        .expect("pty_launch");
+    let _ = io.handle().block_on(client.cancel_stream(stream));
+    let terminal = launched.terminal_id;
+    j.alias(&terminal, "$PTY_UNOPENED");
+    let write_unopened = |text: &str| {
+        io.handle()
+            .block_on(client.terminal_write(terminal.clone(), keystrokes(text)))
+            .is_ok()
+    };
+    let ready = write_unopened("work\n") && idle(&terminal).as_deref() == Some("Idle");
+    let from = notified(&shell.dump()).len();
+    let asked_unopened = write_unopened("ask\n");
+    shell.wait(SETTLE, |d| notified(d).len() > from);
+    shell.wait(Duration::from_secs(2), |_| false);
+    let never_opened = notified_since(&shell.dump(), from);
+    let from = notified(&shell.dump()).len();
+    shell.set_active(false);
+    // WHY: a real click opens the tab before its window is in front; the harness raises it at once.
+    let of = unopened.clone();
+    shell.nav(move |n, _, cx| n.open_workstream(&of, cx));
+    let (read, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == json!(unopened)
+            && shown_dot(d).0.as_deref() == Some("warn")
+    });
+    shell.wait(Duration::from_secs(3), |_| false);
+    let once_opened = notified_since(&shell.dump(), from);
+    write_unopened("\x1b");
+    goal_stub::clear(&sandbox, "hold-title");
+    let named = io.handle().block_on(async {
+        let deadline = Instant::now() + SETTLE;
+        loop {
+            let agents = client.list_pty_agents(None).await.unwrap_or_default();
+            let titled = (agents.iter()).any(|a| a.terminal_id == terminal && a.title.is_some());
+            if titled || Instant::now() > deadline {
+                return titled;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    let next = write_unopened("work\n")
+        && idle(&terminal).as_deref() == Some("Idle")
+        // WHY: the app reads its lists only while the shell waits.
+        && !shell.wait(Duration::from_secs(1), |_| false).0
+        && write_unopened("ask\n");
+    shell.wait(SETTLE, |d| notified(d).len() > from);
+    shell.wait(Duration::from_secs(2), |_| false);
+    let next_asked = notified_since(&shell.dump(), from);
+    let titled = "Never opened CLI: Goal E2E needs permission";
+    shell.nav(|n, _, cx| n.go(Route::Home, cx));
+    shell.set_active(false);
+    shell.click_notification(titled);
+    let (opens, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == json!(unopened)
+    });
+    let opens = opens && shell.is_active();
+    write_unopened("\x1b");
+    idle(&terminal);
+    shell.wait(Duration::from_secs(1), |_| false);
+    let ignored = shell.click_dismisses(titled);
+    shell.link().cut(true);
+    let (lost, _) = shell.wait(SETTLE, |d| d["connection"]["state"] == "lost");
+    shell.click_notification(titled);
+    let (unsure, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["workstream"] == json!(unopened)
+    });
+    let unsure = lost && unsure && shell.is_active();
+    shell.link().cut(false);
+    shell.wait(Duration::from_secs(60), |d| {
+        d["connection"]["state"] == "connected"
+    });
+    j.guard(
+        "a click on that ask's notification opens the terminal while it is open, only dismisses it once it is closed, and opens it when the link is down",
+        opens && ignored && unsure,
+        json!({ "opens": opens, "ignored": ignored, "linkDown": unsure }),
+    );
+    j.guard(
+        "opened while the window is behind, that terminal posts nothing more for the ask, and its next ask posts once, under the title it has by then",
+        read && once_opened.is_empty() && named && next && next_asked == [("Never opened CLI: Goal E2E needs permission".to_string(), hooked_ask.1.clone())],
+        json!({ "read": read, "opened": once_opened, "named": named, "next": next_asked }),
+    );
+    shell.set_active(true);
+    shell = shell.reopen(&io, &sandbox);
+    shell.wait(SETTLE, |d| d["connection"]["state"] == "connected");
+    shell.nav(|n, _, cx| n.go(Route::project(&project), cx));
+    j.guard(
+        "with the window active, a terminal out of view posts its ask once, and so does one never opened",
+        settled
+            && asked
+            && out_of_view == [hooked_ask.clone()]
+            && ready
+            && asked_unopened
+            && never_opened == [("Never opened CLI: Claude Code needs permission".to_string(), hooked_ask.1.clone())],
+        json!({ "settled": settled, "ready": ready, "outOfView": out_of_view, "neverOpened": never_opened }),
+    );
+    io.handle().block_on(update_settings(&mut j, &client, |s| {
+        s.multiplexer.notify_on_blocked = false;
+    }));
+    let switched_off = |shell: &mut Shell| {
+        write_unopened("work\n");
+        idle(&terminal);
+        let from = notified(&shell.dump()).len();
+        write_unopened("ask\n");
+        shell.wait(Duration::from_secs(4), |_| false);
+        let posted = notified_since(&shell.dump(), from);
+        write_unopened("\x1b");
+        posted
+    };
+    let ask_off = switched_off(&mut shell);
+    // WHY: without the mark of an ask it is any other notice about a terminal, as "was not resumed" is.
+    shell.link().hide_key("asking");
+    shell = shell.reopen(&io, &sandbox);
+    shell.wait(SETTLE, |d| d["connection"]["state"] == "connected");
+    shell.nav(|n, _, cx| n.go(Route::project(&project), cx));
+    let other_off = switched_off(&mut shell);
+    io.handle().block_on(update_settings(&mut j, &client, |s| {
+        s.multiplexer.notify_on_blocked = true;
+    }));
+    j.guard(
+        "with the setting off a terminal's ask posts nothing, and its other notices still post",
+        ask_off.is_empty() && other_off.len() == 1,
+        json!({ "ask": ask_off, "other": other_off }),
     );
     io.handle().block_on(async {
         update_settings(&mut j, &client, |s| {

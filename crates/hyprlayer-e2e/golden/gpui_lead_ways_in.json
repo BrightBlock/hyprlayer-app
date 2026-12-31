@@ -1,0 +1,394 @@
+{
+  "scenario": "gpui_lead_ways_in",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "form": {
+              "error": null,
+              "hint": "Attaches a workstream to main in your current checkout. No worktree is created.",
+              "made": true,
+              "mode": "inplace",
+              "opened": true,
+              "picked": true,
+              "ready": true,
+              "submitted": true
+            },
+            "workstreams": [
+              {
+                "folder": true,
+                "lead": true,
+                "mode": "inplace",
+                "title": "Lead Engineer"
+              },
+              {
+                "folder": true,
+                "lead": false,
+                "mode": "inplace",
+                "title": "E2E checkout"
+              }
+            ]
+          },
+          "guard": "both work in the project's main folder, and the new one opens",
+          "ok": true
+        }
+      ],
+      "step": "a My checkout workstream is made in the dialog, beside the Lead's"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agentOpened": true,
+            "elsewhere": true,
+            "ways": {
+              "a notification": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 1,
+                "went": true
+              },
+              "a notification, from another project's board": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 1,
+                "went": true
+              },
+              "a notification, with the window hidden": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 1,
+                "went": true
+              },
+              "back": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": -1,
+                "went": true
+              },
+              "its page as a route, twice in a row": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 1,
+                "went": true
+              },
+              "its row in the sidebar": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 1,
+                "went": true
+              },
+              "its row on Home": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 1,
+                "went": true
+              },
+              "its row, a second time": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 0,
+                "went": true
+              },
+              "search, from another project's board": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 1,
+                "went": true
+              },
+              "search, its chat": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 1,
+                "went": true
+              },
+              "search, its workstream": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 1,
+                "went": true
+              },
+              "the sessions list, from an agent beside it": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 1,
+                "went": true
+              },
+              "the shortcut, from a workstream": {
+                "keyboardInPanel": true,
+                "leadTabs": 0,
+                "sawFolded": false,
+                "sawPage": false,
+                "shown": true,
+                "stepsInBack": 1,
+                "went": true
+              }
+            }
+          },
+          "guard": "each ends on the board with the panel open on its chat and the keyboard in it, and none flashes",
+          "ok": true
+        }
+      ],
+      "step": "every way in to the Lead is taken from another page"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "board": true,
+            "closed": true,
+            "page": true,
+            "reopenTaken": true,
+            "tabs": [
+              "$BESIDE"
+            ],
+            "typed": true,
+            "went": true
+          },
+          "guard": "it has a page of its own, which ends with its last tab, and nothing brings a Lead tab",
+          "ok": true
+        }
+      ],
+      "step": "an agent beside the Lead is opened from the panel, and its tab is closed"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "alone": true,
+            "opened": true,
+            "went": true
+          },
+          "guard": "its row opens the page it is on",
+          "ok": true
+        }
+      ],
+      "step": "a terminal is left open beside the Lead, and the panel lists it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "cleared": true,
+            "draft": "E2E_KEEP",
+            "notice": true,
+            "toCurrent": true,
+            "way": {
+              "keyboardInPanel": true,
+              "leadTabs": 0,
+              "sawFolded": false,
+              "sawPage": false,
+              "shown": true,
+              "stepsInBack": 1,
+              "went": true
+            }
+          },
+          "guard": "it shows in the panel with the notice, whose button goes to the newer one and its draft",
+          "ok": true
+        }
+      ],
+      "step": "a past Lead's chat is read while a newer one sits"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "acmeProject": "acme/dup",
+            "betaProject": "beta/dup",
+            "dupsOk": true,
+            "fallbackOk": true,
+            "fallbackRow": {
+              "detail": null,
+              "group": "Agents",
+              "key": "search:agent:$UNTITLED_AGENT",
+              "project": "shop",
+              "provider": "Claude Code",
+              "stage": "General",
+              "title": "E2E checkout"
+            },
+            "layoutOk": true,
+            "leadDistinct": true,
+            "modelOk": true,
+            "modelRow": {
+              "detail": null,
+              "group": "Agents",
+              "key": "search:agent:$ORDERS_LEAD",
+              "project": "orders",
+              "provider": "Codex",
+              "stage": "General",
+              "title": "Lead Engineer"
+            },
+            "openLead": {
+              "detail": null,
+              "group": "Actions",
+              "key": "search:command:lead.open",
+              "project": "shop",
+              "provider": null,
+              "stage": null,
+              "title": "Open Lead Engineer"
+            },
+            "ordersAgent": {
+              "detail": null,
+              "group": "Agents",
+              "key": "search:agent:$ORDERS_LEAD",
+              "project": "orders",
+              "provider": "Codex",
+              "stage": "General",
+              "title": "Lead Engineer"
+            },
+            "ordersWs": {
+              "detail": "main",
+              "group": "Workstreams",
+              "key": "search:workstream:$ORDERS_LEAD_WS",
+              "project": "orders",
+              "provider": null,
+              "stage": "General",
+              "title": "Lead Engineer"
+            },
+            "ranked": true,
+            "shopAgent": {
+              "detail": null,
+              "group": "Agents",
+              "key": "search:agent:$LEAD_TWO",
+              "project": "shop",
+              "provider": "Claude Code",
+              "stage": "General",
+              "title": "Lead Engineer"
+            },
+            "shopWs": {
+              "detail": "main",
+              "group": "Workstreams",
+              "key": "search:workstream:$LEAD_WS",
+              "project": "shop",
+              "provider": null,
+              "stage": "General",
+              "title": "Lead Engineer"
+            },
+            "titledOk": true,
+            "titledRow": {
+              "detail": null,
+              "group": "Agents",
+              "key": "search:agent:$TITLED_AGENT",
+              "project": "shop",
+              "provider": "Claude Code",
+              "stage": "Validate",
+              "title": "Audit checkout totals"
+            }
+          },
+          "guard": "search names each result's project, disambiguates duplicates, ranks either word order and matches agents by title, fallback and model",
+          "ok": true
+        }
+      ],
+      "step": "search tells projects apart across Leads, agents, duplicate names and hidden model matches"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "byButton": [
+              {
+                "left": true,
+                "read": true,
+                "typed": true
+              },
+              {
+                "left": true,
+                "read": true,
+                "typed": true
+              }
+            ],
+            "bySidebarRow": [
+              {
+                "left": true,
+                "read": true,
+                "typed": true
+              },
+              {
+                "left": true,
+                "read": true,
+                "typed": true
+              }
+            ]
+          },
+          "guard": "by its button or the sidebar row, typing lands in the current Lead's draft with no click",
+          "ok": true
+        }
+      ],
+      "step": "the past Lead is read from the sessions list and left again, twice each way"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "back": true,
+            "cleared": true,
+            "header": true,
+            "noLeadYet": true,
+            "notice": true,
+            "picked": true,
+            "read": true,
+            "saysEnded": false,
+            "typed": true
+          },
+          "guard": "it says only that it was replaced, its header shows its own reply, and the button goes back to the draft",
+          "ok": true
+        }
+      ],
+      "step": "the chat just cleared is read before any new Lead starts"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "barClear": true,
+            "barSaid": "lead_disabled",
+            "barText": "E2E_BAR",
+            "opened": true,
+            "panelClear": true,
+            "panelSaid": true
+          },
+          "guard": "both say it is off, and stop saying so once it is on, with their texts kept",
+          "ok": true
+        }
+      ],
+      "step": "the Lead is turned off, asked from the panel and the ask bar, and turned on again"
+    }
+  ]
+}

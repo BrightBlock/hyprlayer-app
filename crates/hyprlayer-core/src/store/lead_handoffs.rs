@@ -5,16 +5,23 @@ use std::collections::HashSet;
 use hyprlayer_models::{AgentCaller, ClientRef};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::sessions::mark_person_stopped;
+use super::sessions::{drop_persons_held, drop_shown_held, mark_person_stopped};
 use super::{Db, now_ms};
 use crate::error::Result;
 
 /// Longer than any chain of engine switches a project sees; ends a walk over corrupt rows.
 const MAX_SUCCESSORS: usize = 1_000;
 
+macro_rules! replaced {
+    () => {
+        "(s.person_stopped_at IS NOT NULL
+    AND EXISTS(SELECT 1 FROM lead_handoffs h WHERE h.from_session = s.id AND h.reverted = 0))"
+    };
+}
+
 // WHY: a row listed again while another Lead sits waits for a message, or the newest row would take the seat.
-const GAVE_UP_SEAT: &str = "(s.lead_waits = 1 OR (s.person_stopped_at IS NOT NULL
-    AND EXISTS(SELECT 1 FROM lead_handoffs h WHERE h.from_session = s.id AND h.reverted = 0)))";
+const GAVE_UP_SEAT: &str = concat!("(s.lead_waits = 1 OR ", replaced!(), ")");
+const REPLACED: &str = replaced!();
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LeadHandoff {
@@ -95,6 +102,23 @@ impl Db {
         Ok(seated)
     }
 
+    pub fn clear_lead(&self, session_id: &str) -> Result<()> {
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            mark_person_stopped(&tx, session_id)?;
+            drop_persons_held(&tx, session_id)?;
+            drop_shown_held(&tx, session_id)?;
+            tx.execute(
+                "UPDATE sessions SET lead_waits = 1
+                  WHERE id = ?1 AND origin = 'lead' AND archived_at IS NULL",
+                [session_id],
+            )?;
+            tx.commit()
+        })?;
+        self.bump_session_events_rev();
+        Ok(())
+    }
+
     pub fn restore_lead(&self, session_id: &str) -> Result<Option<Vec<String>>> {
         let seated = self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
@@ -143,6 +167,37 @@ impl Db {
             ))?;
             let rows = statement.query_map([workstream_id], |row| row.get(0))?;
             rows.collect()
+        })
+    }
+
+    pub fn leads_that_left(&self, workstream_id: &str) -> Result<Vec<String>> {
+        self.with(|conn| {
+            let mut statement = conn.prepare(&format!(
+                "SELECT s.id FROM sessions s
+                  WHERE s.workstream_id = ?1 AND s.origin = 'lead'
+                    AND (s.archived_at IS NOT NULL OR s.lead_waits = 1) AND NOT {REPLACED}
+                  ORDER BY s.started_at DESC"
+            ))?;
+            let rows = statement.query_map([workstream_id], |row| row.get(0))?;
+            rows.collect()
+        })
+    }
+
+    pub fn lead_seat_waits(&self, workstream_id: &str) -> Result<bool> {
+        self.with(|conn| {
+            conn.query_row(
+                // WHY: once a person archives a later Lead the project has none, but one whose start failed is archived too.
+                "SELECT EXISTS(SELECT 1 FROM sessions s
+                  WHERE s.workstream_id = ?1 AND s.origin = 'lead' AND s.archived_at IS NULL
+                    AND s.lead_waits = 1
+                    AND NOT EXISTS(SELECT 1 FROM sessions later
+                      WHERE later.workstream_id = s.workstream_id AND later.origin = 'lead'
+                        AND later.started_at > s.started_at
+                        AND later.claude_session_id IS NOT NULL
+                        AND later.archived_at > s.person_stopped_at))",
+                [workstream_id],
+                |row| row.get(0),
+            )
         })
     }
 
@@ -274,7 +329,7 @@ pub(super) fn take_over(conn: &Connection, from: &str, to: &str) -> rusqlite::Re
     })
 }
 
-/// The handoff's source, which holds and leads again.
+// WHY: a cleared Lead gets its agents back, never its seat, or the next message would resume it.
 fn give_back(conn: &Connection, seq: i64) -> rusqlite::Result<String> {
     let (from, to): (String, String) = conn.query_row(
         "UPDATE lead_handoffs SET reverted = 1 WHERE seq = ?1
@@ -284,7 +339,7 @@ fn give_back(conn: &Connection, seq: i64) -> rusqlite::Result<String> {
     )?;
     move_holdings(conn, &to, &from)?;
     conn.execute(
-        "UPDATE sessions SET person_stopped_at = NULL, lead_waits = 0 WHERE id = ?1",
+        "UPDATE sessions SET person_stopped_at = NULL WHERE id = ?1 AND lead_waits = 0",
         [&from],
     )?;
     Ok(from)

@@ -50,6 +50,7 @@ use crate::navigation::{Navigation, Route};
 use crate::query::Query;
 use crate::services::Services;
 use crate::status_controls::Menu;
+use hyprlayer_core::settings::LeadSettings;
 
 /// The cluster's open menu, its open "More models" folds, and the catalogs it reads.
 #[derive(Default)]
@@ -218,11 +219,15 @@ fn divider(t: Tokens) -> Div {
 
 /// The popover's trigger box, which otherwise holds a `min-w-0 shrink` button at its label's width.
 /// Floored at the button's padding, gap and chevron, so the chevron never spills onto Effort.
-pub(super) fn shrinks() -> gpui::StyleRefinement {
-    gpui::StyleRefinement::default()
-        .flex()
-        .min_w(zpx(30.))
-        .flex_shrink_1()
+pub(super) fn shrinks(protect_model: bool) -> gpui::StyleRefinement {
+    if protect_model {
+        gpui::StyleRefinement::default().flex().flex_none()
+    } else {
+        gpui::StyleRefinement::default()
+            .flex()
+            .min_w(zpx(30.))
+            .flex_shrink_1()
+    }
 }
 
 /// `MenuSeparator`; held at 1px, since a scrolling column would shrink an empty row to nothing.
@@ -557,6 +562,7 @@ pub struct SessionControlsProps {
     pub compact: bool,
     pub show_context: bool,
     pub show_effort: bool,
+    pub protect_model: bool,
     pub reviewing: bool,
     pub active_view: Option<EntityId>,
     pub lead_main_view: Option<EntityId>,
@@ -572,6 +578,7 @@ impl Default for SessionControlsProps {
             compact: false,
             show_context: true,
             show_effort: true,
+            protect_model: false,
             reviewing: false,
             active_view: None,
             lead_main_view: None,
@@ -593,6 +600,16 @@ pub struct SessionControls {
     props: SessionControlsProps,
     renders: u64,
     _subscriptions: Vec<Subscription>,
+}
+
+fn model_text(model: &Choice) -> (String, bool) {
+    if !model.label.is_empty() {
+        return (model.label.clone(), true);
+    }
+    // WHY: an unread name holds the width of `Opus 5.6`, so nothing beside it moves as it lands.
+    let key = model.active.rsplit(':').next().unwrap_or_default();
+    let family = key.split('-').next().unwrap_or_default();
+    (format!("{family} 0.0"), false)
 }
 
 impl SessionControls {
@@ -764,12 +781,17 @@ impl SessionControls {
         let opencode = (self.controls.opencode.as_ref())
             .and_then(|q| q.read(cx).last())
             .map_or(&[][..], |c| c.providers.as_slice());
+        let starts = match stage {
+            Stage::General => self.lead_started_in(tab, cx),
+            _ => None,
+        };
         let facts = Facts {
             started: id.is_some(),
             row,
             lead_harness: id
                 .and_then(|id| self.lead_for_session(id, cx))
                 .map(|lead| lead.session_harness.unwrap_or(lead.harness)),
+            starts_lead: starts.is_some(),
             entry: tab.model().and_then(|m| m.read(cx).entry()),
             stage,
         };
@@ -778,13 +800,30 @@ impl SessionControls {
         let sources = Sources {
             settings: settings.as_ref(),
             claude: &claude,
+            claude_answered: (self.controls.claude.as_ref()).is_some_and(|q| {
+                let probe = q.read(cx);
+                probe.last().is_some() || probe.error().is_some()
+            }),
             codex,
             antigravity,
             opencode,
             binaries: bootstrap.map_or(&[][..], |b| b.binaries.as_slice()),
             antigravity_supported: self.services.connection.read(cx).antigravity_supported(),
         };
-        f(tab.picks(), facts, sources)
+        let Some((view, lead)) = starts else {
+            return f(tab.picks(), facts, sources);
+        };
+        let picks = controls::lead_picks(tab.picks(), &lead, &view.project_path, sources);
+        f(&picks, facts, sources)
+    }
+
+    fn lead_started_in(&self, tab: &SessionTab, cx: &App) -> Option<(LeadView, LeadSettings)> {
+        let workstream = tab.emptied_lead().then(|| tab.workstream())?;
+        let client = self.services.connection.read(cx).client()?;
+        let settings = self.services.app_settings(cx)?.agent_control.lead();
+        let leads = self.leads.read(cx).last()?;
+        let view = (leads.iter()).find(|l| l.workstream_id.as_deref() == Some(workstream))?;
+        (settings.enabled && client.server_features().lead_clear).then(|| (view.clone(), settings))
     }
 
     pub(crate) fn carried_picks(&self, tab: &SessionTab, stage: Stage, cx: &App) -> Picks {
@@ -861,6 +900,95 @@ impl SessionControls {
         (chip.read(cx).shows(cx) && chip.read(cx).session(cx) == session).then(|| chip.clone())
     }
 
+    pub(super) fn reserved_width(&self, nav: &Navigation, window: &Window, cx: &App) -> f32 {
+        let Some((target, _)) = Self::target_in(nav, cx) else {
+            return 0.0;
+        };
+        let Some(c) = self.controls_for_in(&target, nav, cx) else {
+            return 0.0;
+        };
+        let has_goal = match &target {
+            Target::Chat(tab) => Self::goal_chip_in(nav, tab, cx).is_some(),
+            Target::Pty => false,
+        };
+        let gap = 12.0;
+        let mut width = 0.0;
+        if let Some(usage) = c.context.filter(|_| self.props.show_context) {
+            let ctx_w = match usage.percent() {
+                Some(pct) => {
+                    let weight = (pct >= 90).then_some(FontWeight::SEMIBOLD);
+                    8.0 + super::measure_text("ctx", Type::UiSm, None, window)
+                        + 6.0
+                        + 34.0
+                        + 6.0
+                        + super::measure_text(&format!("{pct}%"), Type::UiSm, weight, window)
+                }
+                None => {
+                    let amount = usage.figures().unwrap_or_default();
+                    8.0 + super::measure_text("ctx", Type::UiSm, None, window)
+                        + 6.0
+                        + super::measure_text(&amount, Type::UiSm, None, window)
+                }
+            };
+            width += ctx_w + gap + 1.0 + gap;
+        }
+        if let Some(perm) = c.permission {
+            let mode = if perm.planning {
+                PermissionMode::Plan
+            } else {
+                perm.mode
+            };
+            let perm_w = 16.0
+                + 6.0
+                + 6.0
+                + super::measure_text(
+                    permission_short(mode),
+                    Type::Meta,
+                    Some(FontWeight::SEMIBOLD),
+                    window,
+                );
+            width += perm_w + gap;
+        }
+        if let Some(model) = c.model.as_ref() {
+            let natural =
+                12.0 + super::measure_text(
+                    &model_text(model).0,
+                    Type::Meta,
+                    Some(FontWeight::MEDIUM),
+                    window,
+                ) + 6.0
+                    + 12.0;
+            let model_w = if self.props.compact {
+                natural.min(128.0)
+            } else {
+                natural
+            };
+            width += model_w + gap;
+            if let Some((effort, _)) = c.effort.as_ref().filter(|_| self.props.show_effort) {
+                let effort_w = 4.0
+                    + 6.0
+                    + 12.0
+                    + 6.0
+                    + super::measure_text(
+                        &effort.label,
+                        Type::Meta,
+                        Some(FontWeight::MEDIUM),
+                        window,
+                    )
+                    + 6.0
+                    + 12.0;
+                width += effort_w;
+            }
+        }
+        if has_goal {
+            width += 1.0 + gap + 24.0 + gap;
+        }
+        if c.restart {
+            width += 1.0 + gap + 26.0 + gap;
+        }
+        width
+    }
+
     pub fn dump(&self, nav: &Navigation, cx: &App) -> Value {
         let Some((target, _)) = Self::target_in(nav, cx) else {
             return Value::Null;
@@ -929,7 +1057,10 @@ impl SessionControls {
                 // A relaunched tab's picks are on its spec; its start reads them through the launch.
                 let (unpicked, composer) =
                     (tab.read(cx).picks().is_empty(), tab.read(cx).composer(cx));
-                if let Some(composer) = composer.filter(|c| !unpicked && !c.read(cx).has_launch()) {
+                let starts_lead = self.lead_started_in(tab.read(cx), cx).is_some();
+                if let Some(composer) =
+                    composer.filter(|c| (!unpicked || starts_lead) && !c.read(cx).has_launch())
+                {
                     self.wire_launch(tab, &composer, cx);
                 }
                 Self::goal_chip_in(nav, tab, cx)
@@ -1391,19 +1522,28 @@ impl SessionControls {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
+        let (text, named) = model_text(model);
+        let tooltip = match named {
+            true => format!("Model: {text}"),
+            false => "Model".into(),
+        };
         let trigger = tracked(
             "status:model",
             bar_button("status:model", c.interactive, t.panel_2)
-                .min_w_0()
-                .flex_shrink_1()
+                .when(self.props.protect_model, |el| el.flex_none())
+                .when(!self.props.protect_model, |el| el.min_w_0().flex_shrink_1())
                 // `compact && "max-w-32"`: below 640 the bar gives the model 128px.
                 .when(self.props.compact, |el| el.max_w(zpx(128.)))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.ink)
                 .when(self.controls.open != Some(Menu::Model), |el| {
-                    el.tooltip(tip(format!("Model: {}", model.label)))
+                    el.tooltip(tip(tooltip))
                 })
-                .child(div().min_w_0().truncate().child(model.label.clone()))
+                .child(
+                    (div().min_w_0().truncate())
+                        .when(!named, |el| el.invisible())
+                        .child(text),
+                )
                 .child(
                     div()
                         .flex_none()
@@ -1424,7 +1564,7 @@ impl SessionControls {
                 self.controls.focus.as_ref(),
                 cx,
             )
-            .trigger_style(shrinks())
+            .trigger_style(shrinks(self.props.protect_model))
             .min_w(zpx(176.))
             .max_w(zpx(352.));
         match panel {
@@ -1637,6 +1777,7 @@ impl Navigation {
             compact: self.compact(),
             show_context: self.bar_shows(Drops::Context),
             show_effort: self.bar_shows(Drops::Effort),
+            protect_model: false,
             reviewing: crate::features::review::shown(self),
             active_view: self.active_view().map(|v| v.entity_id()),
             lead_main_view: self.lead_main_view(cx).map(|v| v.entity_id()),

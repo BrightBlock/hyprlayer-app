@@ -340,6 +340,8 @@ impl BoardView {
         for (id, column, attached, plan) in wanted {
             if column == Column::Review && attached && !self.cards.prs.contains_key(&id) {
                 let (query, changed) = pr_query(&self.services, &id, cx);
+                let last = self.kept_reads.read(cx).of(&id).pr;
+                query.update(cx, |q, _| q.seed(last));
                 let observed = cx.observe(&query, |_, _, cx| cx.notify());
                 self.cards
                     .prs
@@ -431,11 +433,7 @@ impl BoardView {
         let waiting = needs_merge_ok
             || ask.is_some()
             || live.is_some_and(|l| l.activity == fleet::Activity::NeedsYou);
-        let hover = if waiting {
-            t.warn.opacity(0.7)
-        } else {
-            t.ink_dim.opacity(0.5)
-        };
+        let hover = t.ink_dim.opacity(0.5);
         let state = CardState {
             workstream: w,
             column,
@@ -531,12 +529,8 @@ impl BoardView {
                 .relative()
                 .rounded(zpx(5.0))
                 .border_1()
-                .border_color(if waiting { t.warn.opacity(0.4) } else { t.edge })
-                .bg(if waiting {
-                    t.warn.opacity(0.07)
-                } else {
-                    t.panel
-                })
+                .border_color(t.edge)
+                .bg(t.panel)
                 .shadow(elevation::card(cx))
                 .hover(move |s| s.border_color(hover))
                 .when(archiving, |el| el.opacity(0.5))

@@ -440,7 +440,7 @@ impl GoalView {
         let cancel = if busy {
             cancel.opacity(0.5)
         } else {
-            cancel.on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+            cancel.on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
         };
         let submit = button(
             "goal-submit",

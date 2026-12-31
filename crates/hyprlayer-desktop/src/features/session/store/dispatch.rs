@@ -216,12 +216,7 @@ pub fn apply_event(
         SessionEvent::PermissionAsk { tool_name, .. } => entry.auto_allow.contains(tool_name),
         _ => false,
     };
-    // Another device is driving this turn; its user answers the prompt there.
-    if !was_needs_you
-        && is_awaiting(&entry.view)
-        && !auto_allowed
-        && entry.turn_author != TurnAuthor::Other
-    {
+    if !was_needs_you && is_awaiting(&entry.view) && !auto_allowed {
         effects.push(Effect::NeedsYou);
     }
     if let (true, SessionEvent::PermissionAsk { request_id, .. }) = (auto_allowed, event) {
