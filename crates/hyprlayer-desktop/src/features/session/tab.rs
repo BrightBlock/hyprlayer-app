@@ -468,7 +468,7 @@ impl SessionTab {
         };
         kinds::update(&self.place, update, cx);
         if let Some(composer) = self.composer(cx) {
-            composer.update(cx, |_, cx| cx.notify());
+            composer.update(cx, |c, cx| c.on_picks_changed(cx));
         }
     }
 

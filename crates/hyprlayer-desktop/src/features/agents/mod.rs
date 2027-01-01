@@ -40,10 +40,10 @@ use serde_json::{Value, json};
 
 use self::model::{
     AgentRow, Draft, EditorTab, Folders, ModelOption, NEW_AGENT_PATH, Working, agent_meta,
-    agent_rows, claude_models, dirty, duplicate_agent, effective_harness, folder_list,
-    helper_blocked, is_complete, is_default_agent, is_draft, is_managed, new_agent,
-    overlay_for_agent, removed_library, saved_library, short_description, stages_for_phase,
-    system_folder_of, working_from_stored,
+    agent_rows, claude_models, dirty, duplicate_agent, effective_harness, folder_list, is_complete,
+    is_default_agent, is_draft, is_managed, new_agent, overlay_for_agent, protection_issue,
+    removed_library, saved_library, short_description, stages_for_phase, system_folder_of,
+    working_from_stored,
 };
 pub use self::model::{AgentTab, is_system, visible_agents};
 use self::parts::{ComboEvent, FolderCombo, context_menu, folder_color};
@@ -164,6 +164,7 @@ pub struct AgentLibrary {
     saving: bool,
     antigravity_seen: bool,
     helper_settings_seen: bool,
+    protections_seen: bool,
     menu: Option<Menu>,
     fields: HashMap<Field, (FieldState, Subscription)>,
     folder_combo: Option<(Entity<FolderCombo>, Subscription)>,
@@ -216,6 +217,7 @@ impl AgentLibrary {
             .connection
             .read(cx)
             .helper_agent_settings_supported();
+        let protections_seen = services.connection.read(cx).agent_protections_supported();
         let subscriptions = vec![
             cx.observe(&services.settings, |_, _, cx| cx.notify()),
             cx.observe(&services.connection, |this, conn, cx| {
@@ -223,6 +225,7 @@ impl AgentLibrary {
                 if c.client().is_some() {
                     this.antigravity_seen = c.antigravity_supported();
                     this.helper_settings_seen = c.helper_agent_settings_supported();
+                    this.protections_seen = c.agent_protections_supported();
                 }
                 cx.notify();
             }),
@@ -253,6 +256,7 @@ impl AgentLibrary {
             saving: false,
             antigravity_seen,
             helper_settings_seen,
+            protections_seen,
             menu: None,
             fields: HashMap::new(),
             folder_combo: None,
@@ -351,6 +355,19 @@ impl AgentLibrary {
         } else {
             self.helper_settings_seen
         }
+    }
+
+    pub(super) fn protections_supported(&self, cx: &App) -> bool {
+        let conn = self.services.connection.read(cx);
+        if conn.client().is_some() {
+            conn.agent_protections_supported()
+        } else {
+            self.protections_seen
+        }
+    }
+
+    pub(super) fn server_os<'a>(&self, cx: &'a App) -> &'a str {
+        self.services.connection.read(cx).server_os()
     }
 
     pub(super) fn harness_model_choices(&self, harness: Harness, cx: &App) -> Vec<String> {
@@ -1101,7 +1118,14 @@ impl AgentLibrary {
             (agent.parse_error.is_some(), "Error", Tone::Bad),
             (is_draft(agent, &overlay), "Draft", Tone::Warn),
             (
-                self.helper_settings_supported(cx) && helper_blocked(agent, &overlay),
+                self.helper_settings_supported(cx)
+                    && protection_issue(
+                        agent,
+                        &overlay,
+                        self.server_os(cx),
+                        self.protections_supported(cx),
+                    )
+                    .is_some(),
                 "Blocked",
                 Tone::Warn,
             ),
@@ -1774,7 +1798,13 @@ impl AgentLibrary {
                 "default": self.is_default(&now.agent, &library),
                 "status": now.overlay.status.unwrap_or(AgentStatus::Published).as_str(),
                 "helperBlocked": self.helper_settings_supported(cx)
-                    && self::model::helper_blocked(&now.agent, &now.overlay),
+                    && protection_issue(
+                        &now.agent,
+                        &now.overlay,
+                        self.server_os(cx),
+                        self.protections_supported(cx),
+                    )
+                    .is_some(),
                 "antigravitySupported": self.antigravity_supported(cx),
             })
         });

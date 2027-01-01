@@ -455,12 +455,6 @@ pub fn claude_agent_name(agent: &AgentFile) -> String {
     }
 }
 
-pub fn has_unimplemented_protections(overlay: &AgentOverlay) -> bool {
-    !overlay.rules.is_empty()
-        || overlay.network == Some(false)
-        || overlay.outside_worktree == Some(false)
-}
-
 pub fn permission_mode_rank(mode: PermissionMode) -> u8 {
     match mode {
         PermissionMode::Plan => 0,

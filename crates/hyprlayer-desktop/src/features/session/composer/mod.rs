@@ -197,6 +197,7 @@ pub struct Composer {
     suppress_typed_flag: bool,
     had_chat_agent: bool,
     last_active_agent: Option<ResolvedChatAgent>,
+    allow_network_for: Option<(String, Harness)>,
     session_row: Option<Session>,
     /// The session row's; the entry learns it only once its stream attaches.
     harness: Option<Harness>,
@@ -374,6 +375,7 @@ impl Composer {
             suppress_typed_flag: false,
             had_chat_agent: session.is_none() && had_initial_tokens,
             last_active_agent: None,
+            allow_network_for: None,
             session_row: None,
             harness: None,
             clock: Clock::default(),
@@ -504,6 +506,7 @@ impl Composer {
         self.hovered_token = None;
         self.end_walk();
         self.harness = None;
+        self.allow_network_for = None;
         self.had_chat_agent = !self.input.read(cx).tokens().is_empty();
         self.person_typed = !text.is_empty();
         self.default_agent_applied = false;
@@ -883,8 +886,14 @@ impl Composer {
                 json!({
                     "message": block.message,
                     "removable": block.removable,
+                    "canAllowNetwork": block.can_allow_network,
                 }),
             );
+        }
+        if self.allow_network_for.is_some()
+            && let Some(fields) = dump.as_object_mut()
+        {
+            fields.insert("allowNetwork".into(), true.into());
         }
         dump
     }

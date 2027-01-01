@@ -4,15 +4,17 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::LazyLock;
 
+use hyprlayer_core::CoreError;
+use hyprlayer_core::agent_protections::{ProtectionPolicy, check_provider_protections};
 use hyprlayer_core::agents::{
     AgentFile, AgentOverlay, AgentRule, AgentRuleAction, AgentStatus, canonical_claude_model,
-    effective_effort, effective_permission_mode, has_unimplemented_protections, overlay_key,
-    overlay_lookup_keys, remove_overlay_keys, resolve_overlay,
+    effective_effort, effective_permission_mode, overlay_key, overlay_lookup_keys,
+    remove_overlay_keys, resolve_overlay,
 };
 use hyprlayer_core::claude::ClaudeModel;
 use hyprlayer_core::settings::AgentLibrarySettings;
 use hyprlayer_core::skills::AgentSkill;
-use hyprlayer_models::{Harness, PermissionMode};
+use hyprlayer_models::{AgentProtectionKind, Harness, PermissionMode};
 use regex::Regex;
 
 /// The selection that opens a blank agent rather than a file.
@@ -192,8 +194,56 @@ pub fn is_draft(agent: &AgentFile, overlay: &AgentOverlay) -> bool {
     !is_system(agent) && overlay.status == Some(AgentStatus::Draft)
 }
 
-pub fn helper_blocked(agent: &AgentFile, overlay: &AgentOverlay) -> bool {
-    !is_managed(agent) && has_unimplemented_protections(overlay)
+pub fn protection_issue(
+    agent: &AgentFile,
+    overlay: &AgentOverlay,
+    server_os: &str,
+    protections_supported: bool,
+) -> Option<String> {
+    if is_managed(agent) {
+        return None;
+    }
+    let policy = ProtectionPolicy::from_overlay(overlay, false);
+    if policy.is_empty() {
+        return None;
+    }
+    if !protections_supported {
+        return Some("This server doesn't support agent protections yet.".into());
+    }
+    let harness = effective_harness(overlay);
+    match check_provider_protections(&agent.name, &policy, harness, server_os) {
+        Ok(_) => None,
+        Err(CoreError::ChatAgentProtectionUnsupported {
+            protection: AgentProtectionKind::Network,
+            detail,
+            ..
+        }) => {
+            let without_net = ProtectionPolicy::from_overlay(overlay, true);
+            match check_provider_protections(&agent.name, &without_net, harness, server_os) {
+                Err(CoreError::ChatAgentProtectionUnsupported {
+                    protection: AgentProtectionKind::OutsideWorktree,
+                    ..
+                }) => {
+                    let provider = if server_os.eq_ignore_ascii_case("windows")
+                        && matches!(harness, Harness::Claude | Harness::Codex)
+                    {
+                        format!("{} on Windows", harness.display_name())
+                    } else {
+                        harness.display_name().to_string()
+                    };
+                    Some(format!(
+                        "{provider} can't keep this agent offline or in the worktree"
+                    ))
+                }
+                _ => Some(detail),
+            }
+        }
+        Err(
+            CoreError::ChatAgentProtectionUnsupported { detail, .. }
+            | CoreError::ChatAgentRuleUntranslatable { detail, .. },
+        ) => Some(detail),
+        Err(other) => Some(other.to_string()),
+    }
 }
 
 use crate::format::plural;
@@ -973,15 +1023,24 @@ pub struct HarnessCaps {
     pub outside_worktree: Option<&'static str>,
 }
 
-pub fn harness_caps(harness: Harness) -> HarnessCaps {
+pub fn harness_caps(harness: Harness, server_os: &str) -> HarnessCaps {
+    let win_note = server_os
+        .eq_ignore_ascii_case("windows")
+        .then_some("Not on Windows");
     match harness {
-        Harness::Claude => HarnessCaps::default(),
+        Harness::Claude => HarnessCaps {
+            network: win_note,
+            outside_worktree: win_note,
+            ..HarnessCaps::default()
+        },
         Harness::Codex => HarnessCaps {
             tools: Some("Not on Codex"),
             skills_preload: Some("Not on Codex"),
             skills_restrict: Some("Not on Codex"),
             delegates: Some("On/off only on Codex"),
             memory: Some("Not on Codex"),
+            network: win_note,
+            outside_worktree: win_note,
             ..HarnessCaps::default()
         },
         Harness::Opencode => HarnessCaps {

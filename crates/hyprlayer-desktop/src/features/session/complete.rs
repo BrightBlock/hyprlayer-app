@@ -6,9 +6,8 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use hyprlayer_core::Harness;
-use hyprlayer_core::agents::{
-    AgentFile, AgentOverlay, claude_agent_name, has_unimplemented_protections, overlay_lookup_keys,
-};
+use hyprlayer_core::agent_protections::{ProtectionPolicy, check_provider_protections};
+use hyprlayer_core::agents::{AgentFile, AgentOverlay, claude_agent_name, overlay_lookup_keys};
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_core::skills::{SlashCommand, SlashKind};
 use hyprlayer_core::slash::{self, Action, Builtin};
@@ -148,6 +147,8 @@ pub fn running_helper_allowed(
     overlay: &AgentOverlay,
     project_root: &Path,
     session: &Session,
+    server_os: &str,
+    protections_supported: bool,
 ) -> bool {
     if session.harness != Harness::Claude {
         return false;
@@ -155,7 +156,14 @@ pub fn running_helper_allowed(
     if agent.parse_error.is_some() {
         return false;
     }
-    if (!agent.managed && overlay.is_draft()) || has_unimplemented_protections(overlay) {
+    if !agent.managed && overlay.is_draft() {
+        return false;
+    }
+    let policy = ProtectionPolicy::from_overlay(overlay, false);
+    if !policy.is_empty() && !protections_supported {
+        return false;
+    }
+    if check_provider_protections(&agent.name, &policy, Harness::Claude, server_os).is_err() {
         return false;
     }
     let keys = overlay_lookup_keys(agent, Some(project_root));

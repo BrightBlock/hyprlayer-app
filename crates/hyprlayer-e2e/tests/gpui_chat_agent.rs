@@ -6,7 +6,7 @@ use hyprlayer_core::agents::{AgentOverlay, AgentStatus, overlay_key};
 use hyprlayer_core::claude::ClaudeModel;
 use hyprlayer_core::models::session::ClientRef;
 use hyprlayer_core::settings::AppSettings;
-use hyprlayer_core::{Stage, WorktreeMode};
+use hyprlayer_core::{Harness, Stage, WorktreeMode};
 use hyprlayer_desktop::catalog::claude_models;
 use hyprlayer_desktop::features::session::composer::ResolvedChatAgent;
 use hyprlayer_desktop::features::session::rows as transcript_rows;
@@ -502,6 +502,7 @@ fn gpui_chat_agent() {
                 settings.agents.overlays.insert(
                     key,
                     AgentOverlay {
+                        harness: Some(Harness::Opencode),
                         network: Some(false),
                         ..Default::default()
                     },
@@ -750,7 +751,7 @@ fn gpui_chat_agent() {
     assert!(guarded_menu, "guarded agent listed");
     shell.key("enter");
     let (guarded_blocked, d) = shell.wait(SETTLE, |d| {
-        agent_block_msg(d).is_some_and(|m| m.contains("rules or protections"))
+        agent_block_msg(d).is_some_and(|m| m.contains("can't keep this agent offline"))
     });
     assert!(
         guarded_blocked,
@@ -944,7 +945,7 @@ fn gpui_chat_agent() {
     let running_filtered = running_rows.iter().any(|r| r.contains("café-рецензент"))
         && !running_rows.iter().any(|r| r.contains("plan-reviewer"))
         && !running_rows.iter().any(|r| r.contains("draft-agent"))
-        && !running_rows.iter().any(|r| r.contains("guarded-agent"))
+        && running_rows.iter().any(|r| r.contains("guarded-agent")) == !cfg!(windows)
         && !running_rows.iter().any(|r| r.contains("broken-agent"));
     assert!(
         running_filtered,
