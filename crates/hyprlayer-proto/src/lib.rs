@@ -92,6 +92,8 @@ pub const MERGE_LINE: &str = "merge_line";
 pub const SKILLS_SH_FILTERS: &str = "skills_sh_filters";
 pub const ASK_NOTICES: &str = "ask_notices";
 pub const ARCHIVE_ON_MERGE: &str = "archive_on_merge";
+pub const HELPER_AGENT_SETTINGS: &str = "helper_agent_settings";
+pub const CHAT_AGENT: &str = "chat_agent";
 
 /// The hello features a peer announced.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -131,6 +133,8 @@ pub struct Features {
     pub skills_sh_filters: bool,
     pub ask_notices: bool,
     pub archive_on_merge: bool,
+    pub helper_agent_settings: bool,
+    pub chat_agent: bool,
 }
 
 impl Features {
@@ -170,6 +174,8 @@ impl Features {
         skills_sh_filters: true,
         ask_notices: true,
         archive_on_merge: true,
+        helper_agent_settings: true,
+        chat_agent: true,
     };
 
     /// Unknown names are a newer peer's, so they are ignored.
@@ -211,6 +217,8 @@ impl Features {
             skills_sh_filters: has(SKILLS_SH_FILTERS),
             ask_notices: has(ASK_NOTICES),
             archive_on_merge: has(ARCHIVE_ON_MERGE),
+            helper_agent_settings: has(HELPER_AGENT_SETTINGS),
+            chat_agent: has(CHAT_AGENT),
         }
     }
 
@@ -251,6 +259,8 @@ impl Features {
             (self.skills_sh_filters, SKILLS_SH_FILTERS),
             (self.ask_notices, ASK_NOTICES),
             (self.archive_on_merge, ARCHIVE_ON_MERGE),
+            (self.helper_agent_settings, HELPER_AGENT_SETTINGS),
+            (self.chat_agent, CHAT_AGENT),
         ]
         .into_iter()
         .filter(|&(on, _)| on)
@@ -335,6 +345,15 @@ impl WireError {
         Self {
             code: "unsupported_command".into(),
             message: "The server doesn't support this yet.".into(),
+            remedy: Some("Update the Hyprlayer server on this host.".into()),
+            stale_transcript: None,
+        }
+    }
+
+    pub fn chat_agent_unsupported() -> Self {
+        Self {
+            code: "chat_agent_unsupported".into(),
+            message: "This server doesn't support starting a chat as an agent yet.".into(),
             remedy: Some("Update the Hyprlayer server on this host.".into()),
             stale_transcript: None,
         }

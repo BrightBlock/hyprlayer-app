@@ -40,9 +40,10 @@ use serde_json::{Value, json};
 
 use self::model::{
     AgentRow, Draft, EditorTab, Folders, ModelOption, NEW_AGENT_PATH, Working, agent_meta,
-    agent_rows, claude_models, dirty, duplicate_agent, effective_harness, folder_list, is_complete,
-    is_default_agent, is_draft, is_managed, new_agent, overlay_for_agent, removed_library,
-    saved_library, short_description, stages_for_phase, system_folder_of, working_from_stored,
+    agent_rows, claude_models, dirty, duplicate_agent, effective_harness, folder_list,
+    helper_blocked, is_complete, is_default_agent, is_draft, is_managed, new_agent,
+    overlay_for_agent, removed_library, saved_library, short_description, stages_for_phase,
+    system_folder_of, working_from_stored,
 };
 pub use self::model::{AgentTab, is_system, visible_agents};
 use self::parts::{ComboEvent, FolderCombo, context_menu, folder_color};
@@ -162,6 +163,7 @@ pub struct AgentLibrary {
     antigravity_probe: Entity<Query<(), AntigravityProbe>>,
     saving: bool,
     antigravity_seen: bool,
+    helper_settings_seen: bool,
     menu: Option<Menu>,
     fields: HashMap<Field, (FieldState, Subscription)>,
     folder_combo: Option<(Entity<FolderCombo>, Subscription)>,
@@ -210,12 +212,17 @@ impl AgentLibrary {
         // server-compat: gated on antigravity_harness
         let antigravity_probe = services.antigravity_probe(cx);
         let antigravity_seen = services.connection.read(cx).antigravity_supported();
+        let helper_settings_seen = services
+            .connection
+            .read(cx)
+            .helper_agent_settings_supported();
         let subscriptions = vec![
             cx.observe(&services.settings, |_, _, cx| cx.notify()),
             cx.observe(&services.connection, |this, conn, cx| {
                 let c = conn.read(cx);
                 if c.client().is_some() {
                     this.antigravity_seen = c.antigravity_supported();
+                    this.helper_settings_seen = c.helper_agent_settings_supported();
                 }
                 cx.notify();
             }),
@@ -245,6 +252,7 @@ impl AgentLibrary {
             antigravity_probe,
             saving: false,
             antigravity_seen,
+            helper_settings_seen,
             menu: None,
             fields: HashMap::new(),
             folder_combo: None,
@@ -333,6 +341,15 @@ impl AgentLibrary {
             conn.antigravity_supported()
         } else {
             self.antigravity_seen
+        }
+    }
+
+    pub(super) fn helper_settings_supported(&self, cx: &App) -> bool {
+        let conn = self.services.connection.read(cx);
+        if conn.client().is_some() {
+            conn.helper_agent_settings_supported()
+        } else {
+            self.helper_settings_seen
         }
     }
 
@@ -1083,6 +1100,11 @@ impl AgentLibrary {
             ),
             (agent.parse_error.is_some(), "Error", Tone::Bad),
             (is_draft(agent, &overlay), "Draft", Tone::Warn),
+            (
+                self.helper_settings_supported(cx) && helper_blocked(agent, &overlay),
+                "Blocked",
+                Tone::Warn,
+            ),
             (system && self.tab != AgentTab::System, "System", Tone::Dim),
             (is_managed(agent), "Read-only", Tone::Dim),
         ]
@@ -1731,6 +1753,8 @@ impl AgentLibrary {
                 "system": is_system(&now.agent),
                 "default": self.is_default(&now.agent, &library),
                 "status": now.overlay.status.unwrap_or(AgentStatus::Published).as_str(),
+                "helperBlocked": self.helper_settings_supported(cx)
+                    && self::model::helper_blocked(&now.agent, &now.overlay),
                 "antigravitySupported": self.antigravity_supported(cx),
             })
         });

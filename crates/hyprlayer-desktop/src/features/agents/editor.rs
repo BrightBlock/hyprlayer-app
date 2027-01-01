@@ -22,11 +22,11 @@ use super::model::{
     AGENT_TOOLS, EFFORTS, EditorTab, INHERIT_MODEL, MEMORY_SCOPES, PERMISSION_MODES, PROMPT_VARS,
     Working, available_harnesses, claude_file_model_value, claude_model_matches,
     custom_claude_model, effective_harness, effective_model_label, enable_all_tools, extra_skills,
-    extra_tools, harness_caps, harness_label, has_unknown_memory_scope, insert_var,
+    extra_tools, harness_caps, harness_label, has_unknown_memory_scope, helper_blocked, insert_var,
     is_all_projects, is_complete, is_managed, is_system, is_unsaved, mcp_enabled, mcp_tools,
     new_rule, prompt_stats, read_only_tools, set_mcp, set_skill, set_skills_restricted, set_tool,
     short_description, skill_enabled, skill_summary, skill_tokens_k, skills_restricted,
-    tool_enabled, tool_summary,
+    tool_enabled, tool_summary_for,
 };
 use super::parts::{FolderCombo, chip, editor_section, form_row, radio_row};
 use super::{AgentLibrary, Field, FieldState, Menu, follow_combo};
@@ -202,6 +202,8 @@ impl AgentLibrary {
         let is_default = self.is_default(agent, library);
         let dirty = self.is_dirty(&now, &base, library);
         let draft_status = now.overlay.status == Some(AgentStatus::Draft);
+        let blocked_status =
+            self.helper_settings_supported(cx) && helper_blocked(agent, &now.overlay);
         let catalog = self.catalog(cx);
         let where_ = if is_all_projects(agent) {
             "all projects".to_string()
@@ -214,6 +216,7 @@ impl AgentLibrary {
             (system, "System", Tone::Dim),
             (managed, "Read-only", Tone::Dim),
             (draft_status, "Draft", Tone::Warn),
+            (blocked_status, "Blocked", Tone::Warn),
         ]
         .into_iter()
         .filter(|(on, ..)| *on)
@@ -995,7 +998,8 @@ impl AgentLibrary {
     ) -> Vec<AnyElement> {
         let t = tokens(cx);
         let agent = now.agent.clone();
-        let caps = harness_caps(effective_harness(&now.overlay));
+        let active_harness = effective_harness(&now.overlay);
+        let caps = harness_caps(active_harness);
         let tools_disabled = ro || caps.tools.is_some();
         let mcp_disabled = ro || caps.mcp.is_some();
         let skills_disabled = ro || caps.skills_preload.is_some();
@@ -1107,7 +1111,7 @@ impl AgentLibrary {
         };
         let tools_desc = caps
             .tools
-            .map_or_else(|| tool_summary(&agent), str::to_string);
+            .map_or_else(|| tool_summary_for(&agent, active_harness), str::to_string);
         let tools_warning = (agent.tools == base.agent.tools
             && agent.tools_explicit == base.agent.tools_explicit)
             .then(|| agent.field_warnings.get("tools"))
@@ -1511,7 +1515,21 @@ impl AgentLibrary {
         let t = tokens(cx);
         let agent = &now.agent;
         let overlay = &now.overlay;
-        let caps = harness_caps(effective_harness(overlay));
+        let active_harness = effective_harness(overlay);
+        let caps = harness_caps(active_harness);
+        let blocked_notice = (self.helper_settings_supported(cx) && helper_blocked(agent, overlay))
+            .then(|| {
+                tracked(
+                    "agent-helper-blocked",
+                    callout(
+                        Tone::Warn,
+                        Key::Warning,
+                        "Rules, network off, and worktree confinement are not enforced for helpers yet, so this agent is blocked from running as a helper.",
+                        cx,
+                    ),
+                )
+                .into_any_element()
+            });
         let not_set_row = radio_row(
             "agent-permission:none",
             agent.permission_mode.is_none(),
@@ -1581,7 +1599,7 @@ impl AgentLibrary {
                     .child(field_warning("permissionMode", msg, cx))
             });
         let mode_section = editor_section(
-            true,
+            blocked_notice.is_none(),
             Some("Permission mode"),
             Some("Rules below take precedence.".into_any_element()),
             None,
@@ -1715,36 +1733,33 @@ impl AgentLibrary {
                 cx,
             )
             .into_any_element();
-        let rules_section = editor_section(
-            false,
-            Some("Rules"),
-            Some(
-                with_code(
-                    "Evaluated deny, then ask, then allow. Patterns use the harness's ",
-                    "Tool(arg:*)",
-                    " syntax.",
-                    t.ink_dim,
-                )
-                .into_any_element(),
-            ),
-            Some(add),
-            cx,
-        )
-        .child(if rows.is_empty() {
-            div()
-                .typed(Type::Ui)
-                .text_color(t.ink_dim)
-                .child("No rules yet. Every tool call follows the mode above.")
-                .into_any_element()
+        let rules_hint = if active_harness == Harness::Codex {
+            "Command prefixes only on Codex.".into_any_element()
         } else {
-            div()
-                .flex()
-                .flex_col()
-                .gap(zpx(6.0))
-                .children(rows)
-                .into_any_element()
-        })
-        .into_any_element();
+            with_code(
+                "Evaluated deny, then ask, then allow. Patterns use the harness's ",
+                "Tool(arg:*)",
+                " syntax.",
+                t.ink_dim,
+            )
+            .into_any_element()
+        };
+        let rules_section = editor_section(false, Some("Rules"), Some(rules_hint), Some(add), cx)
+            .child(if rows.is_empty() {
+                div()
+                    .typed(Type::Ui)
+                    .text_color(t.ink_dim)
+                    .child("No rules yet. Every tool call follows the mode above.")
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(zpx(6.0))
+                    .children(rows)
+                    .into_any_element()
+            })
+            .into_any_element();
 
         let network = overlay.network.unwrap_or(true);
         let outside = overlay.outside_worktree.unwrap_or(true);
@@ -1789,7 +1804,10 @@ impl AgentLibrary {
             ))
             .into_any_element();
 
-        vec![mode_section, rules_section, reach_section]
+        blocked_notice
+            .into_iter()
+            .chain([mode_section, rules_section, reach_section])
+            .collect()
     }
 }
 

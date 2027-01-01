@@ -508,6 +508,12 @@ const MIGRATIONS: &[&str] = &[
     ",
     "ALTER TABLE sessions ADD COLUMN lead_waits INTEGER NOT NULL DEFAULT 0;",
     "ALTER TABLE workstreams ADD COLUMN archive_on_merge_pending TEXT;",
+    "
+    ALTER TABLE sessions ADD COLUMN agent_key TEXT;
+    ALTER TABLE sessions ADD COLUMN agent_name TEXT;
+    ALTER TABLE sessions ADD COLUMN permission_mode_origin TEXT;
+    ALTER TABLE sessions ADD COLUMN agent_snapshot TEXT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {

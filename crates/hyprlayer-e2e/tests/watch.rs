@@ -871,6 +871,79 @@ async fn watch() {
             .await
             .expect("archive helper workstream");
     }
+
+    let user_agents_dir = sandbox.home.join(".claude").join("agents");
+    std::fs::create_dir_all(&user_agents_dir).expect("create user agents dir");
+    let watch_agent_path = user_agents_dir.join("watch-reviewer.md");
+    std::fs::write(
+        &watch_agent_path,
+        "---\nname: watch-reviewer\ndescription: Watch feed reviewer\n---\nReview changes.\n",
+    )
+    .expect("write watch-reviewer agent");
+    let ws_agent_live = client
+        .create_workstream(
+            project.clone(),
+            "Live agent workstream".into(),
+            None,
+            WorktreeMode::Inplace,
+            None,
+            None,
+        )
+        .await
+        .expect("create live agent workstream")
+        .item
+        .id;
+    let (sess_agent, _, _, mut ev_agent) = client
+        .start_stage_session_stream(
+            ws_agent_live.clone(),
+            Stage::Implement,
+            "WAIT_KILL".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                agent_key: Some(watch_agent_path.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start agent session");
+    client
+        .launch_and_converse(sess_agent.id.clone())
+        .await
+        .expect("launch agent session");
+    let agent_row_id = format!("session:{}", sess_agent.id);
+    let live_agent_snap = watcher1
+        .next_snapshot(IO, |s| s.running.iter().any(|r| r.id == agent_row_id))
+        .await;
+    let live_agent_chat_ok = sess_agent.agent_key.is_some()
+        && sess_agent.agent_name.as_deref() == Some("watch-reviewer")
+        && live_agent_snap.as_ref().is_some_and(|s| {
+            s.running.iter().any(|r| {
+                r.id == agent_row_id
+                    && r.title == "Live agent workstream"
+                    && r.workstream_id.as_deref() == Some(ws_agent_live.as_str())
+            })
+        });
+    client
+        .kill_session(sess_agent.id.clone())
+        .await
+        .expect("kill live agent session");
+    while let Some(ev) = tokio::time::timeout(IO, ev_agent.recv())
+        .await
+        .expect("live agent kill event")
+    {
+        if matches!(ev, SessionEvent::Exited { .. }) {
+            break;
+        }
+    }
+    drop(ev_agent);
+    client
+        .archive_workstream(ws_agent_live, true)
+        .await
+        .expect("archive live agent workstream");
+    let _ = watcher1
+        .next_snapshot(IO, |s| !s.running.iter().any(|r| r.id == agent_row_id))
+        .await;
     let _ = watcher1.count_quiet(Duration::from_millis(200)).await;
 
     j.guard(
@@ -2263,6 +2336,11 @@ esac
         requested_permission_mode: None,
         permission_mode: None,
         lead,
+        agent_key: None,
+        agent_name: None,
+        agent_exists: None,
+        permission_mode_origin: None,
+        agent_helpers: None,
     };
 
     let mut title_ws_map = std::collections::HashMap::new();
@@ -2444,6 +2522,28 @@ esac
                 turn_started_at: Some(now - 20_000.0),
                 open_ask: None,
             },
+            WatchSessionInput {
+                session: {
+                    let mut s = mk_session(
+                        "s-agent-chat",
+                        "ws-agent",
+                        Stage::Implement,
+                        SessionState::Running,
+                        true,
+                        Some("Audit OAuth scopes"),
+                        false,
+                        now - 18_000.0,
+                    );
+                    s.agent_key = Some("security-reviewer".into());
+                    s.agent_name = Some("Security Reviewer".into());
+                    s
+                },
+                workstream_title: "OAuth login flow".into(),
+                workstream_lead: false,
+                project_path: "/p/app".into(),
+                turn_started_at: Some(now - 18_000.0),
+                open_ask: None,
+            },
         ],
         pty_agents: vec![WatchPtyInput {
             agent: PtyAgent {
@@ -2533,32 +2633,45 @@ esac
 
     let find_run = |id_part: &str| title_merged.running.iter().find(|r| r.id.contains(id_part));
     let find_need_id = |id_part: &str| title_merged.needs.iter().find(|n| n.id.contains(id_part));
-    let titles_and_disambiguation_ok =
-        find_run("s-three-1").is_some_and(|r| {
+    let titles_and_disambiguation_ok = live_agent_chat_ok
+        && find_run("s-three-1").is_some_and(|r| {
             r.title == "Multi-server status feed"
                 && r.sub_tail == "on this machine · Implementing · Goal E2E"
-        }) && find_run("s-three-2").is_some_and(|r| {
+        })
+        && find_run("s-three-2").is_some_and(|r| {
             r.title == "Multi-server status feed"
                 && r.sub_tail == "on this machine · Validating · Verify scroll gutter"
-        }) && find_run("s-three-3").is_some_and(|r| {
+        })
+        && find_run("s-three-3").is_some_and(|r| {
             r.title == "Multi-server status feed" && r.sub_tail == "on this machine · Planning"
-        }) && find_need_id("s-cross-need").is_some_and(|n| {
+        })
+        && find_need_id("s-cross-need").is_some_and(|n| {
             n.title == "Cross-section workstream"
                 && n.sub_tail == "on this machine · Needs approval"
-        }) && find_run("s-cross-run").is_some_and(|r| {
+        })
+        && find_run("s-cross-run").is_some_and(|r| {
             r.title == "Cross-section workstream" && r.sub_tail == "on this machine · Validating"
-        }) && find_run("s-empty").is_some_and(|r| {
+        })
+        && find_run("s-empty").is_some_and(|r| {
             r.title == "Fallback chat title" && r.sub_tail == "on this machine · Research"
-        }) && find_run("s-lead").is_some_and(|r| {
+        })
+        && find_run("s-lead").is_some_and(|r| {
             r.title == "Lead Engineer" && r.sub_tail == "on this machine · Working"
-        }) && find_need_id("term-1").is_some_and(|n| {
+        })
+        && find_need_id("term-1").is_some_and(|n| {
             n.title == "Build release pipeline" && n.sub_tail == "on this machine · Question"
-        }) && find_run("s-shared-local").is_some_and(|r| {
+        })
+        && find_run("s-shared-local").is_some_and(|r| {
             r.title == "Shared workstream across hosts"
                 && r.sub_tail == "on this machine · Implementing"
-        }) && find_run("s-shared-remote").is_some_and(|r| {
+        })
+        && find_run("s-shared-remote").is_some_and(|r| {
             r.title == "Shared workstream across hosts" && r.sub_tail == "on loft · Implementing"
-        }) && matches!(
+        })
+        && find_run("s-agent-chat").is_some_and(|r| {
+            r.title == "OAuth login flow" && r.sub_tail == "on this machine · Implementing"
+        })
+        && matches!(
             title_merged.projects.first().and_then(|p| p.headline.as_ref()),
             Some(WatchHeadline::Need { title, .. }) if title == "Cross-section workstream"
         );

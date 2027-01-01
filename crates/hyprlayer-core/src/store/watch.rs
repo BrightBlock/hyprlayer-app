@@ -2,13 +2,14 @@ use std::collections::{HashMap, HashSet};
 
 use hyprlayer_models::workstream::{ObservedPr, PrState};
 use hyprlayer_models::{
-    CutBy, GoalStatus, GoalStep, Harness, LeadQueueState, PermissionMode, Session, SessionEvent,
-    SessionOrigin, SessionState, Stage,
+    CutBy, GoalStatus, GoalStep, Harness, LeadQueueState, PermissionMode, PermissionModeOrigin,
+    Session, SessionEvent, SessionOrigin, SessionState, Stage,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::Db;
 use super::session_event_codec::decode_raw_event;
+use crate::chat_agent::ChatAgentSnapshot;
 use crate::error::Result;
 use crate::pipeline;
 use crate::watch::{
@@ -33,7 +34,8 @@ pub(crate) struct WatchStoreData {
 
 const SESSION_COLS: &str = "id, workstream_id, stage, harness, claude_session_id, cwd, state, \
     model, cost_usd, started_at, ended_at, exit_summary, title, archived_at, origin, \
-    parent_session_id, effort, requested_permission_mode, \
+    parent_session_id, effort, requested_permission_mode, agent_key, agent_name, \
+    permission_mode_origin, agent_snapshot, \
     (SELECT e.kind FROM session_events e
       WHERE e.session_id = sessions.id
         AND (e.kind IN ('userMessage', 'turnDone')
@@ -69,6 +71,19 @@ fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Session> {
     let requested_permission_mode = row
         .get::<_, Option<String>>("requested_permission_mode")?
         .and_then(|m| PermissionMode::try_parse(&m));
+    let agent_key: Option<String> = row.get("agent_key")?;
+    let permission_mode_origin = agent_key.as_ref().and_then(|_| {
+        row.get::<_, Option<String>>("permission_mode_origin")
+            .ok()
+            .flatten()
+            .and_then(|o| PermissionModeOrigin::try_parse(&o))
+    });
+    let agent_snapshot: Option<String> = row.get("agent_snapshot")?;
+    let agent_helpers = agent_snapshot
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<ChatAgentSnapshot>(raw).ok())
+        .filter(ChatAgentSnapshot::validate)
+        .map(|snap| snap.session_helpers());
     Ok(Session {
         id: row.get("id")?,
         workstream_id: row.get("workstream_id")?,
@@ -98,6 +113,11 @@ fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Session> {
             requested_permission_mode.unwrap_or(pipeline::policy_for(stage).permission_mode),
         ),
         lead: origin == "lead",
+        agent_key,
+        agent_name: row.get("agent_name")?,
+        agent_exists: None,
+        permission_mode_origin,
+        agent_helpers,
     })
 }
 
