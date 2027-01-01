@@ -488,6 +488,23 @@ PASS AgyTurns-late.OwedSettles
 PASS AgyTurns-late.StoppedStaysStopped
 PASS AgyTurns-late.NoteOncePerCut
 PASS AgyTurns-late.GoesOn
+PASS AgyTurns-earlypublish.TypeOK
+PASS AgyTurns-earlypublish.NoLostUserMessage
+PASS AgyTurns-earlypublish.NoLostAgentMessage
+PASS AgyTurns-earlypublish.RestartKeeps
+PASS AgyTurns-earlypublish.EndedStaysEnded
+PASS AgyTurns-earlypublish.SenderTold
+PASS AgyTurns-earlypublish.NoDoubleSend
+PASS AgyTurns-earlypublish.TurnProgress
+PASS AgyTurns-earlypublish.AskResolution
+PASS AgyTurns-earlypublish.AskVisible
+PASS AgyTurns-earlypublish.InterruptSafe
+PASS AgyTurns-earlypublish.InterruptHonored
+PASS AgyTurns-earlypublish.NoEarlyTurnEnd
+PASS AgyTurns-earlypublish.OwedSettles
+FAIL AgyTurns-earlypublish.StoppedStaysStopped  # the code before the fix: publishing the driver before Relaunched settles lets a lockless keep_for_relaunch notice and a Stop land ahead of Relaunched
+PASS AgyTurns-earlypublish.NoteOncePerCut
+PASS AgyTurns-earlypublish.GoesOn
 PASS RestartWake.TypeOK
 PASS RestartWake.WakeBounded
 PASS RestartWake.NoWakeWhenArchived
