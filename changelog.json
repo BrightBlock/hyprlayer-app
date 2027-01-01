@@ -19,6 +19,7 @@
         "Open the exact chat, terminal or queue when you click it in the Omarchy panel, also on another server",
         "Add the panel the first time the app starts on Omarchy, with a switch for it in Settings > Appearance",
         "Draw agents in Volt as rings in their stage's color, red when one needs you, and let you pick Classic or Sci-fi in Settings > Appearance",
+        "Give the app a new icon in Volt's electric blue",
         "Archive any workstream once its pull request merges when Archive on merge is on, even with the app closed, and keep those with unfinished work"
       ],
       "fixes": [
@@ -46,6 +47,7 @@
         "Open the exact chat, terminal or queue when you click it in the Omarchy panel, also on another server",
         "Add the panel the first time the app starts on Omarchy, with a switch for it in Settings > Appearance",
         "Draw agents in Volt as rings in their stage's color, red when one needs you, and let you pick Classic or Sci-fi in Settings > Appearance",
+        "Give the app a new icon in Volt's electric blue",
         "Archive any workstream once its pull request merges when Archive on merge is on, even with the app closed, and keep those with unfinished work",
         "End an agent's process when you archive it, so it stops counting against the agent limit",
         "Send the messages you type while an agent works in the order you typed them",
