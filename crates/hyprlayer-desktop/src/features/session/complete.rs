@@ -1,12 +1,18 @@
 //! Ports of `ComposerAutocomplete.tsx`'s triggers and filters and `prompts.ts`'s custom prompt
 //! matching, so the composer offers what the webview's does. GPUI-free.
 
+use std::ops::Range;
+use std::path::Path;
 use std::sync::LazyLock;
 
 use hyprlayer_core::Harness;
+use hyprlayer_core::agents::{
+    AgentFile, AgentOverlay, claude_agent_name, has_unimplemented_protections, overlay_lookup_keys,
+};
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_core::skills::{SlashCommand, SlashKind};
 use hyprlayer_core::slash::{self, Action, Builtin};
+use hyprlayer_models::Session;
 use hyprlayer_server::rpc::PromptContext;
 use regex::Regex;
 
@@ -53,12 +59,231 @@ pub fn detect_trigger(text: &str, caret: usize) -> Option<Trigger> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SuggestionKind {
+    Command,
+    File,
+    Agent {
+        key: String,
+        name: String,
+        claude_name: String,
+        harness: Harness,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Suggestion {
     pub value: String,
     pub label: String,
     pub detail: String,
     pub badge: Option<&'static str>,
     pub sigil: String,
+    pub kind: SuggestionKind,
+}
+
+impl Suggestion {
+    pub fn identity(&self) -> String {
+        match &self.kind {
+            SuggestionKind::Command => format!("cmd:{}", self.value),
+            SuggestionKind::File => format!("file:{}", self.value),
+            SuggestionKind::Agent { key, .. } => format!("agent:{key}"),
+        }
+    }
+}
+
+pub fn filter_agents<'a>(all: &[&'a AgentFile], query: &str) -> Vec<&'a AgentFile> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return all.to_vec();
+    }
+    let (prefix, substr): (Vec<_>, Vec<_>) = all
+        .iter()
+        .copied()
+        .filter_map(|a| {
+            let name = a.name.to_lowercase();
+            let desc = a.description.to_lowercase();
+            if name.starts_with(&q) {
+                Some((true, a))
+            } else if name.contains(&q) || desc.contains(&q) {
+                Some((false, a))
+            } else {
+                None
+            }
+        })
+        .partition(|(is_prefix, _)| *is_prefix);
+    prefix.into_iter().chain(substr).map(|(_, a)| a).collect()
+}
+
+fn delegate_matches(
+    peer: &AgentFile,
+    peer_name: &str,
+    delegates: &[String],
+    project_root: &Path,
+) -> bool {
+    let keys = overlay_lookup_keys(peer, Some(project_root));
+    let peer_file = Path::new(&peer.path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    delegates.iter().any(|entry| {
+        if entry == peer_name || keys.iter().any(|k| k == entry) {
+            return true;
+        }
+        if peer.source == "plugin"
+            && let Some(plugin) = peer.plugin.as_deref()
+            && !peer_file.is_empty()
+            && entry.contains(plugin)
+            && Path::new(entry)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n == peer_file)
+        {
+            return true;
+        }
+        false
+    })
+}
+
+pub fn running_helper_allowed(
+    agent: &AgentFile,
+    overlay: &AgentOverlay,
+    project_root: &Path,
+    session: &Session,
+) -> bool {
+    if session.harness != Harness::Claude {
+        return false;
+    }
+    if agent.parse_error.is_some() {
+        return false;
+    }
+    if (!agent.managed && overlay.is_draft()) || has_unimplemented_protections(overlay) {
+        return false;
+    }
+    let keys = overlay_lookup_keys(agent, Some(project_root));
+    if let Some(chat_key) = session.agent_key.as_deref()
+        && keys.iter().any(|k| k == chat_key)
+    {
+        return false;
+    }
+    let claude_name = claude_agent_name(agent);
+    if let Some(helpers) = session.agent_helpers.as_ref() {
+        if !helpers.agent_tool {
+            return false;
+        }
+        if helpers
+            .denied_agents
+            .iter()
+            .any(|d| d == &claude_name || keys.iter().any(|k| k == d))
+        {
+            return false;
+        }
+        if let Some(allowed) = helpers.allowed_delegates.as_ref()
+            && !delegate_matches(agent, &claude_name, allowed, project_root)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn strip_chat_agent_token(text: &str, range: Range<usize>, plain_name: &str) -> String {
+    if range.start > range.end
+        || range.end > text.len()
+        || !text.is_char_boundary(range.start)
+        || !text.is_char_boundary(range.end)
+    {
+        return text.trim().to_string();
+    }
+    let before = &text[..range.start];
+    let after = &text[range.end..];
+    let has_before = !before.trim().is_empty();
+    let has_after = !after.trim().is_empty();
+    if has_before && has_after {
+        return format!("{before}{plain_name}{after}").trim().to_string();
+    }
+    if !has_before && !has_after {
+        return String::new();
+    }
+    if !has_before {
+        return after.trim().to_string();
+    }
+    before.trim().to_string()
+}
+
+pub fn format_helper_mentions(text: &str, mentions: &[(Range<usize>, String)]) -> String {
+    if mentions.is_empty() {
+        return text.trim().to_string();
+    }
+    let mut sorted: Vec<(Range<usize>, &str)> = mentions
+        .iter()
+        .filter(|(r, _)| {
+            r.start < r.end
+                && r.end <= text.len()
+                && text.is_char_boundary(r.start)
+                && text.is_char_boundary(r.end)
+        })
+        .map(|(r, name)| (r.clone(), name.as_str()))
+        .collect();
+    sorted.sort_by_key(|(r, _)| r.start);
+    let mut out = String::with_capacity(text.len() + sorted.len() * 12);
+    let mut cursor = 0;
+    for (range, claude_name) in sorted {
+        if range.start < cursor {
+            continue;
+        }
+        out.push_str(&text[cursor..range.start]);
+        out.push_str(&format!("@\"{claude_name} (agent)\""));
+        cursor = range.end;
+    }
+    out.push_str(&text[cursor..]);
+    out.trim().to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HelperSegment<'a> {
+    Text(&'a str),
+    Agent { raw: &'a str, name: &'a str },
+}
+
+pub fn parse_helper_mentions(text: &str) -> Vec<HelperSegment<'_>> {
+    let mut out = Vec::new();
+    let mut emit_from = 0;
+    let mut scan = 0;
+    while let Some(rel) = text[scan..].find("@\"") {
+        let start = scan + rel;
+        let name_start = start + 2;
+        let rest = &text[name_start..];
+        let Some(close_quote) = rest.find('"') else {
+            break;
+        };
+        let inner = &rest[..close_quote];
+        let end = name_start + close_quote + 1;
+        let name = inner.strip_suffix(" (agent)");
+        let valid =
+            name.is_some_and(|n| !n.trim().is_empty() && !n.contains('\n') && !n.contains('\r'));
+        if let (true, Some(name)) = (valid, name) {
+            if start > emit_from {
+                out.push(HelperSegment::Text(&text[emit_from..start]));
+            }
+            out.push(HelperSegment::Agent {
+                raw: &text[start..end],
+                name,
+            });
+            emit_from = end;
+            scan = end;
+        } else {
+            scan = name_start;
+        }
+    }
+    if emit_from < text.len() {
+        out.push(HelperSegment::Text(&text[emit_from..]));
+    }
+    out
+}
+
+pub fn has_helper_mentions(text: &str) -> bool {
+    parse_helper_mentions(text)
+        .iter()
+        .any(|seg| matches!(seg, HelperSegment::Agent { .. }))
 }
 
 /// Prefix matches first, then substring matches, each in list order.

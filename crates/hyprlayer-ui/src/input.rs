@@ -16,7 +16,9 @@ use gpui_component::{Disableable, FocusableExt, Sizable, Size, Theme};
 use crate::theme::tokens;
 
 pub use gpui_component::input::{
-    Enter, Escape, IndentInline, InputEvent, InputState, MoveDown, MoveUp, TextareaState,
+    Enter, Escape, IndentInline, InlineToken, InlineTokenClickEvent, InlineTokenContext,
+    InlineTokenHoverEvent, InlineTokenSpan, InputContent, InputEvent, InputState, InputToken,
+    MoveDown, MoveUp, TextareaState,
 };
 
 /// Each placeholder's ink as last laid out, by its text, for the drive bridge and tests.
@@ -284,6 +286,27 @@ impl Textarea {
         handler: impl Fn(&ClipboardItem, &mut Window, &mut App) -> bool + 'static,
     ) -> Self {
         self.map(|i| i.on_paste(handler))
+    }
+
+    pub fn token<R: IntoElement>(
+        self,
+        render: impl Fn(&InlineTokenContext, &mut Window, &mut App) -> R + 'static,
+    ) -> Self {
+        self.map(|i| i.token(render))
+    }
+
+    pub fn on_token_click(
+        self,
+        listener: impl Fn(&InlineTokenClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.map(|i| i.on_token_click(listener))
+    }
+
+    pub fn on_token_hover(
+        self,
+        listener: impl Fn(&InlineTokenHoverEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.map(|i| i.on_token_hover(listener))
     }
 }
 

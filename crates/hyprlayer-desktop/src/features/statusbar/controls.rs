@@ -21,6 +21,7 @@ use crate::catalog::{
     shown_model_name, supports_ultracode, visible_models,
 };
 use crate::features::goals::{Launch, PERMISSIONS, permission_label, stage_permission};
+use crate::features::session::composer::{AgentOverrides, ResolvedChatAgent};
 use crate::features::session::store::{SessionEntry, is_busy};
 
 const LOCKED: &str =
@@ -28,7 +29,9 @@ const LOCKED: &str =
 
 const LEAD_LOCKED: &str = "The Lead's engine is set in Settings → Lead Engineer";
 
-pub use crate::status_controls::{Choice, ContextUse, Controls, Group, Item, Permission, Pick};
+pub use crate::status_controls::{
+    ChatAgentBadge, Choice, ContextUse, Controls, Group, Item, Permission, Pick,
+};
 use crate::status_controls::{NO_MODELS, NONE_LISTED, NONE_PICKED, NOT_INSTALLED, default_harness};
 pub use crate::tabs::tree::Picks;
 
@@ -43,6 +46,7 @@ pub struct Facts<'a> {
     pub entry: Option<&'a SessionEntry>,
     /// The stage an unstarted tab launches in.
     pub stage: Stage,
+    pub agent: Option<&'a ResolvedChatAgent>,
 }
 
 /// The reads the controls resolve against.
@@ -72,6 +76,7 @@ fn empty_note(kind: BinaryKind, binaries: &[BinaryStatus]) -> &'static str {
 pub struct Resolved {
     pub controls: Controls,
     pub launch: Launch,
+    pub agent_overrides: AgentOverrides,
     model: ModelOption,
     catalog: Vec<ModelOption>,
     claude_effort: Option<String>,
@@ -128,6 +133,7 @@ fn next_permission(
     picks: &Picks,
     harness: Harness,
     settings: Option<&AppSettings>,
+    agent: Option<&ResolvedChatAgent>,
 ) -> Option<PermissionMode> {
     let plans_by_default = settings.is_some_and(|s| s.providers.claude.default_plan_mode);
     picks
@@ -137,6 +143,11 @@ fn next_permission(
                 .chat_permission
                 .filter(|_| harness != Harness::Opencode)
         })
+        .or_else(|| {
+            agent
+                .and_then(|a| a.permission_mode)
+                .filter(|_| harness != Harness::Opencode)
+        })
         .or_else(|| plans_by_default.then_some(PermissionMode::Plan))
 }
 
@@ -144,6 +155,7 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
     let settings = sources.settings;
     let providers = settings.map(|s| &s.providers);
     let started = facts.started;
+    let agent = (!started).then_some(facts.agent).flatten();
     let failed_start = facts
         .entry
         .is_some_and(|e| e.view.state == SessionState::SpawnFailed);
@@ -158,17 +170,24 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
                 .and_then(|r| r.model.as_deref())
                 .map(|m| claude_model_key(m, &catalog))
         })
+        .or_else(|| {
+            agent
+                .and_then(|a| a.claude_model.as_deref())
+                .map(|m| claude_model_key(m, &catalog))
+        })
         .or_else(|| providers.and_then(|p| p.claude.default_model.clone()))
         .unwrap_or_default();
     let model = model_option(&model_key, &catalog);
     let claude_effort = (picks.effort.clone())
         .or_else(|| row_for(Harness::Claude).and_then(|r| r.effort.clone()))
+        .or_else(|| agent.and_then(|a| a.effort.clone()))
         .or_else(|| providers.and_then(|p| p.claude.default_effort.clone()));
     let effort = effective_effort(claude_effort.as_deref(), &model);
     let harness = match never_launched {
         true => picks.harness.or(row_harness),
         false => row_harness.or(picks.harness),
     }
+    .or_else(|| agent.and_then(|a| a.harness))
     .or(facts.lead_harness)
     .unwrap_or_else(|| default_harness(settings));
     let harness = if !sources.antigravity_supported && !started && harness == Harness::Antigravity {
@@ -182,7 +201,7 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
             .and_then(|e| e.permission_mode)
             .or_else(|| facts.row.and_then(|r| r.requested_permission_mode))
             .or(picks.permission),
-        (false, _) => next_permission(picks, harness, settings),
+        (false, _) => next_permission(picks, harness, settings, agent),
     };
     let mode = requested
         .or_else(|| facts.row.and_then(|r| r.permission_mode))
@@ -228,6 +247,9 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
     let oc_model = oc_row_model.or_else(|| {
         [
             (picks.opencode_model.clone()).filter(|id| started || usable(id)),
+            agent
+                .and_then(|a| a.harness_models.get("opencode").cloned())
+                .filter(usable),
             (providers.and_then(|p| p.opencode.default_model.clone())).filter(usable),
             providers.and_then(|p| p.ollama.default_model.clone()),
         ]
@@ -252,6 +274,7 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
     };
     let codex_model = (picks.codex_model.clone())
         .or_else(|| row_for(Harness::Codex).and_then(|r| r.model.clone()))
+        .or_else(|| agent.and_then(|a| a.harness_models.get("codex").cloned()))
         .or_else(|| providers.and_then(|p| p.codex.default_model.clone()))
         .or_else(|| codex_models.first().cloned());
     let codex_supported: &[String] = sources
@@ -262,6 +285,7 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
     let codex_effort = resolve_codex_effort(
         (picks.codex_effort.as_deref())
             .or_else(|| row_for(Harness::Codex).and_then(|r| r.effort.as_deref()))
+            .or_else(|| agent.and_then(|a| a.effort.as_deref()))
             .or_else(|| providers.and_then(|p| p.codex.default_effort.as_deref())),
         codex_supported,
     );
@@ -276,6 +300,7 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
         .antigravity_model
         .clone()
         .or_else(|| row_for(Harness::Antigravity).and_then(|r| r.model.clone()))
+        .or_else(|| agent.and_then(|a| a.harness_models.get("antigravity").cloned()))
         .or_else(|| {
             providers
                 .and_then(|p| p.antigravity.default_model.clone())
@@ -299,6 +324,7 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
             .antigravity_effort
             .as_deref()
             .or_else(|| row_for(Harness::Antigravity).and_then(|r| r.effort.as_deref()))
+            .or_else(|| agent.and_then(|a| a.effort.as_deref()))
             .or_else(|| providers.and_then(|p| p.antigravity.default_effort.as_deref())),
         antigravity_supported_efforts,
     );
@@ -514,10 +540,19 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
     };
 
     let entry = facts.entry;
+    let agent_badge = started.then_some(facts.row).flatten().and_then(|row| {
+        let key = row.agent_key.as_ref()?;
+        Some(ChatAgentBadge {
+            key: key.clone(),
+            name: row.agent_name.clone().unwrap_or_else(|| key.clone()),
+            exists: row.agent_exists,
+        })
+    });
     let controls = Controls {
         harness: Some(harness),
         interactive: !entry.is_some_and(session_ended) || failed_start,
         context: entry.and_then(SessionEntry::context_use),
+        agent: agent_badge,
         permission: (harness != Harness::Opencode).then_some(Permission {
             mode,
             planning: entry.is_some_and(|e| e.live && e.planning),
@@ -527,6 +562,38 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
         groups,
         effort: effort_control,
         restart: false,
+    };
+    let agent_overrides = AgentOverrides {
+        harness: picks.harness,
+        model: match harness {
+            Harness::Opencode => picks.opencode_model.clone(),
+            Harness::Codex => picks.codex_model.clone(),
+            Harness::Antigravity => picks.antigravity_model.clone(),
+            Harness::Claude => picks.model.as_deref().map(|k| {
+                model_option(k, &catalog)
+                    .flag
+                    .unwrap_or_else(|| "default".into())
+            }),
+        },
+        effort: match harness {
+            Harness::Codex => picks
+                .codex_effort
+                .as_deref()
+                .map(|e| resolve_codex_effort(Some(e), codex_supported).key),
+            Harness::Antigravity => picks.antigravity_effort.as_deref().and_then(|e| {
+                resolve_antigravity_effort(Some(e), antigravity_supported_efforts).map(|t| t.key)
+            }),
+            Harness::Opencode => None,
+            Harness::Claude => picks
+                .effort
+                .as_deref()
+                .and_then(|e| effective_effort(Some(e), &model).map(|t| t.key)),
+        },
+        permission: picks.permission.or_else(|| {
+            picks
+                .chat_permission
+                .filter(|_| harness != Harness::Opencode)
+        }),
     };
     let launch = Launch {
         harness,
@@ -547,6 +614,7 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
     Resolved {
         controls,
         launch,
+        agent_overrides,
         model,
         catalog,
         claude_effort,
@@ -603,7 +671,7 @@ pub fn carried_picks(picks: &Picks, facts: Facts, sources: Sources) -> Picks {
     let shows_bypass = shown.is_some_and(|p| p.mode == bypass);
     let from_chat = (picks.chat_permission).filter(|mode| *mode != bypass || shows_bypass);
     let (permission, chat_permission) =
-        match shows_plan && next_permission(picks, harness, sources.settings) != plan {
+        match shows_plan && next_permission(picks, harness, sources.settings, None) != plan {
             true => (None, plan),
             false => (picks.permission, from_chat),
         };

@@ -145,6 +145,7 @@ pub struct Transcript {
     drawer: Option<Spawned>,
     history: Option<Entity<drawer::History>>,
     letters: letters::LettersSent,
+    agent_name: Option<String>,
     _spawns: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -234,6 +235,7 @@ impl Transcript {
             drawer: None,
             history: None,
             letters: letters::LettersSent::default(),
+            agent_name: None,
             _spawns: Vec::new(),
             plan_facts: HashMap::new(),
             plan_wide: Rc::default(),
@@ -244,6 +246,13 @@ impl Transcript {
         };
         this.rebuild(cx);
         this
+    }
+
+    pub fn set_agent_name(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        if self.agent_name != name {
+            self.agent_name = name;
+            cx.notify();
+        }
     }
 
     /// The plan card whose preview the session view shows.

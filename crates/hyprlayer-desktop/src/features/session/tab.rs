@@ -31,7 +31,7 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::ask;
-use super::composer::{Composer, ComposerEvent, Panel};
+use super::composer::{Composer, ComposerEvent, Panel, ResolvedChatAgent};
 use super::drafts::{self, Drafts};
 use super::live;
 use super::model::{SessionModel, SessionNotice, Watch};
@@ -292,6 +292,7 @@ pub struct SessionTab {
     /// Known once the session's row is listed.
     origin: Option<SessionOrigin>,
     session: Option<Session>,
+    active_agent: Option<ResolvedChatAgent>,
     model: Option<Entity<SessionModel>>,
     pub view: Option<Entity<SessionView>>,
     /// A tab with no session yet: its composer, whose first send starts one and which the
@@ -355,6 +356,7 @@ impl SessionTab {
             focus: cx.focus_handle(),
             origin: None,
             session: None,
+            active_agent: None,
             model: None,
             view: None,
             pending: None,
@@ -389,6 +391,10 @@ impl SessionTab {
 
     pub fn session_row(&self) -> Option<&Session> {
         self.session.as_ref()
+    }
+
+    pub fn active_agent(&self) -> Option<&ResolvedChatAgent> {
+        self.active_agent.as_ref()
     }
 
     fn is_replaced(&self, cx: &App) -> bool {
@@ -444,6 +450,10 @@ impl SessionTab {
         &self.place.workstream
     }
 
+    pub fn project_path(&self) -> &str {
+        &self.place.project
+    }
+
     /// The status bar's picks for this tab.
     pub fn picks(&self) -> &Picks {
         &self.place.spec.picks
@@ -457,6 +467,9 @@ impl SessionTab {
             ..Default::default()
         };
         kinds::update(&self.place, update, cx);
+        if let Some(composer) = self.composer(cx) {
+            composer.update(cx, |_, cx| cx.notify());
+        }
     }
 
     fn hold(&mut self, row: Session, cx: &mut App) {
@@ -472,6 +485,12 @@ impl SessionTab {
         }
         if picks != self.place.spec.picks {
             self.set_picks(picks, cx);
+        }
+        if let Some(view) = &self.view {
+            let composer = view.read(cx).composer.clone();
+            let transcript = view.read(cx).transcript.clone();
+            composer.update(cx, |c, cx| c.set_session(&row, cx));
+            transcript.update(cx, |t, cx| t.set_agent_name(row.agent_name.clone(), cx));
         }
         self.session = Some(row);
     }
@@ -503,7 +522,20 @@ impl SessionTab {
             self.shared.navigation.clone(),
             self.place.workstream.clone(),
         );
-        let (tab, dismissed) = (self.place.tab, self.place.spec.handoff_nudge_dismissed);
+        let (tab, dismissed, default_dismissed) = (
+            self.place.tab,
+            self.place.spec.handoff_nudge_dismissed,
+            self.place.spec.default_agent_dismissed,
+        );
+        let seed_agent = self.place.spec.seed_agent.take();
+        if seed_agent.is_some() {
+            let update = TabUpdate {
+                default_agent_dismissed: Some(true),
+                seed_agent: Some(None),
+                ..Default::default()
+            };
+            kinds::update(&self.place, update, cx);
+        }
         let panel = match self.place.tab {
             LEAD_CHAT => Some(Panel::Current),
             PAST_LEAD => Some(Panel::Past),
@@ -516,8 +548,13 @@ impl SessionTab {
                     .unwrap_or_default()
             }));
             c.set_nudge_dismissed(dismissed, cx);
+            c.set_default_agent_dismissed(default_dismissed);
             c.set_panel(panel, window, cx);
+            if let Some(seed) = seed_agent {
+                c.seed_agent(seed.key, seed.name, window, cx);
+            }
         });
+        self.active_agent = composer.read(cx).active_agent(cx);
         // Its mode badges the tab's pill, which the shell paints, so Mode emits a notify.
         self._composer = vec![cx.subscribe_in(
             composer,
@@ -561,6 +598,34 @@ impl SessionTab {
                         let pick = pick.clone();
                         window.defer(cx, move |window, cx| {
                             controls.update(cx, |c, cx| c.pick_focused(pick, window, cx));
+                        });
+                    }
+                }
+                ComposerEvent::AgentChanged(agent) => {
+                    this.active_agent = agent.clone();
+                    if let Some(nav) = this.shared.navigation.upgrade() {
+                        let controls = nav.read(cx).session_controls.clone();
+                        controls.update(cx, |_, cx| cx.notify());
+                        nav.update(cx, |n, cx| {
+                            n.tabs_rev += 1;
+                            cx.notify();
+                        });
+                    }
+                    cx.notify();
+                }
+                ComposerEvent::DismissDefaultAgent => {
+                    this.place.spec.default_agent_dismissed = true;
+                    let update = TabUpdate {
+                        default_agent_dismissed: Some(true),
+                        ..Default::default()
+                    };
+                    kinds::update(&this.place, update, cx);
+                }
+                ComposerEvent::EditAgents => {
+                    if let Some(nav) = this.shared.navigation.upgrade() {
+                        let project = Some(this.place.project.clone());
+                        nav.update(cx, |n, cx| {
+                            n.open_workshop(crate::features::workshop::Section::Agents, project, cx)
                         });
                     }
                 }
@@ -1002,11 +1067,13 @@ impl SessionTab {
         let draft = drafts::tab(&self.place.workstream, self.place.tab);
         let composer = self.view.take().map(|v| v.read(cx).composer.clone());
         self.session = None;
+        self.active_agent = None;
         self.model = None;
         self._model.clear();
         self.shared.watch.update(cx, |w, _| w.schedule());
         if let Some(composer) = composer {
-            composer.update(cx, |c, cx| c.detach(&draft, cx));
+            composer.update(cx, |c, cx| c.detach(&draft, window, cx));
+            self.active_agent = composer.read(cx).active_agent(cx);
             if let Some(controls) = controls {
                 let weak = cx.weak_entity();
                 controls.update(cx, |c, cx| c.wire_launch_for(weak, &composer, cx));
@@ -1023,6 +1090,15 @@ impl SessionTab {
     /// `onRewind`'s draft, set after a reset so it is saved under the unstarted tab's key.
     fn rewound(&mut self, text: &str, first: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.to_string();
+        let old_agent = first
+            .then(|| {
+                self.session.as_ref().and_then(|s| {
+                    let key = s.agent_key.clone()?;
+                    let name = s.agent_name.clone().unwrap_or_else(|| key.clone());
+                    Some((key, name))
+                })
+            })
+            .flatten();
         let set = |this: &mut Self, text: &str, window: &mut Window, cx: &mut Context<Self>| {
             if let Some(composer) = this.composer(cx) {
                 composer.update(cx, |c, cx| {
@@ -1034,7 +1110,11 @@ impl SessionTab {
         match first {
             true if self.lead_id(cx).is_none() || self.clears_leads(cx).is_err() => {
                 self.reset(true, true, window, cx);
-                set(self, &text, window, cx);
+                if let Some(composer) = self.composer(cx) {
+                    composer.update(cx, |c, cx| {
+                        c.restore_first_message(&text, old_agent.clone(), window, cx);
+                    });
+                }
             }
             true => self.start_over(
                 move |this, window, cx| {
@@ -1046,7 +1126,13 @@ impl SessionTab {
                 window,
                 cx,
             ),
-            false => set(self, &text, window, cx),
+            false => {
+                if let Some(composer) = self.composer(cx) {
+                    composer.update(cx, |c, cx| {
+                        c.restore_running_draft(&text, window, cx);
+                    });
+                }
+            }
         }
     }
 

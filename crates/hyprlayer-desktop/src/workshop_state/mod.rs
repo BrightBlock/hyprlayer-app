@@ -173,4 +173,9 @@ pub enum WorkshopRequest {
         path: String,
         tab: AgentTab,
     },
+    StartChat {
+        key: String,
+        name: String,
+        project: Option<String>,
+    },
 }

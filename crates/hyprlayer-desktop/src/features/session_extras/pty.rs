@@ -346,6 +346,7 @@ pub fn controls(f: &Focused, cat: Catalogs) -> Controls {
         context: status
             .and_then(|s| s.context.as_ref())
             .and_then(|c| ContextUse::of_terminal(&f.engine, c)),
+        agent: None,
         permission: match planning {
             true => Some(Permission {
                 mode: PermissionMode::Plan,
