@@ -1,0 +1,258 @@
+{
+  "scenario": "lead_antigravity",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "okHarness": "antigravity",
+            "okNeeds": null,
+            "oldHarness": "antigravity",
+            "oldLaunchErr": "binary_too_old",
+            "oldNeeds": {
+              "kind": "update",
+              "min": "1.6.7"
+            }
+          },
+          "guard": "1.6.6 reports LeadNeed::Update 1.6.7 and refuses launch with binary_too_old; 1.6.7 clears needs",
+          "ok": true
+        }
+      ],
+      "step": "Antigravity Lead enforces the 1.6.7 version floor"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "memory": "ok",
+            "ownedDir": true,
+            "spawn": "ok"
+          },
+          "guard": "memory is saved, child agent starts, and owned worktree exists",
+          "ok": true
+        }
+      ],
+      "step": "Claude Lead saves memory, starts a child agent, and keeps an owned workstream"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agyHandoffMsgs": 1,
+            "agyInits": 1,
+            "agyUserMsgs": 1,
+            "bypassFalse": true,
+            "claudeHandoffMsgs": 0,
+            "claudeStopped": true,
+            "compactOverrideNull": true,
+            "globalDiskSafe": true,
+            "hasAgyNotes": true,
+            "hasLeadPrompt": true,
+            "hasMemoryIndex": true,
+            "newPromptNull": true,
+            "projectDiskSafe": true,
+            "scratchInAddDirs": true
+          },
+          "guard": "settings stay 0.10-safe on disk and handoff delivers instructions via session/load with scratch, memory index, no compact override, no skip-permissions, and clean transcript",
+          "ok": true
+        }
+      ],
+      "step": "switching the Lead to Antigravity writes 0.10-safe settings and hands off cleanly"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "crashRecoveryOk": true,
+            "rewindOk": true,
+            "ruleUpdateOk": true
+          },
+          "guard": "rules update, rewind fork, and crash-before-load recovery all load one current copy of Lead instructions",
+          "ok": true
+        }
+      ],
+      "step": "rules update relaunches via session/load, rewind forks with current prompt, and crash-before-load recovers cleanly"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "hasTildeKey": true,
+            "timeout": 300,
+            "verdicts": {
+              "artifactDotDotEscape": "deny",
+              "artifactOverlapMain": "deny",
+              "artifactSafe": "allow",
+              "artifactSymlinkEscape": "deny",
+              "defineSubagent": "allow",
+              "editFileMain": "deny",
+              "failInvalidStdin": "deny",
+              "failMissingBinary": "deny",
+              "failMissingConfig": "deny",
+              "failUnreachableMain": "deny",
+              "failUnreachableOwned": "deny",
+              "guardConfigJson": "deny",
+              "guardDenyJson": "deny",
+              "guardDirShell": "deny",
+              "guardHooksJson": "deny",
+              "manageTaskKill": "allow",
+              "manageTaskList": "allow",
+              "manageTaskSendInput": "deny",
+              "manageTaskStatus": "allow",
+              "mcpCallTool": "allow",
+              "mcpListResources": "allow",
+              "mcpPrefixed": "allow",
+              "mcpReadResource": "allow",
+              "multiReplaceMain": "deny",
+              "notebookEditMain": "deny",
+              "replaceFileContentMain": "deny",
+              "runWorkflow": "deny",
+              "sendCommandInput": "deny",
+              "shellCwdMain": "deny",
+              "shellGitCommit": "deny",
+              "shellGitFetchRefspec": "deny",
+              "shellGlobalGitconfig": "deny",
+              "shellMvMain": "deny",
+              "shellPersistent": "deny",
+              "shellReadGitLogG": "allow",
+              "shellReadGitStatus": "allow",
+              "shellRedirectMain": "deny",
+              "shellRequestedTerminal": "deny",
+              "shellRmMain": "deny",
+              "shellWriteOwned": "allow",
+              "shellWriteScratch": "allow",
+              "spacesBinAllowOwned": "allow",
+              "spacesBinDenyMain": "deny",
+              "spacesBinMissingFallback": "deny",
+              "subagentBranch": "deny",
+              "subagentInherit": "allow",
+              "subagentShare": "deny",
+              "swarm": "deny",
+              "unknownTool": "deny",
+              "unknownToolActionable": true,
+              "watchdogStdinHang": "deny",
+              "watchdogTimedOutReason": true,
+              "writeFileMain": "deny",
+              "writeOwned": "allow",
+              "writeScratch": "allow",
+              "writeToFileMain": "deny"
+            }
+          },
+          "guard": "hooks.json uses ~~~hyprlayer-lead-guard with 300 s timeout and every guard verdict matches",
+          "ok": true
+        }
+      ],
+      "step": "real lead-guard --antigravity enforces the full Lead write, shell, tool, artifact, and failure-mode table"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "denyAsks": 0,
+            "denyFailedTool": true,
+            "denySameTurnContinued": true,
+            "denyTurnDones": 1,
+            "missingAsks": 0,
+            "missingExists": false,
+            "missingFallbackDeny": true,
+            "nopeExists": false
+          },
+          "guard": "forbidden writes in BypassPermissions deny without asking, leave files untouched, continue the same single turn, and fall back to deny.json when guard fails",
+          "ok": true
+        }
+      ],
+      "step": "BypassPermissions forbidden write denies in-hook and continues the same turn; missing guard falls back to deny.json"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "mainRefusals": {
+              "acceptEdits": {
+                "asks": 0,
+                "exists": false,
+                "skipFlag": false
+              },
+              "auto": {
+                "asks": 0,
+                "exists": false,
+                "skipFlag": false
+              },
+              "bypass": {
+                "asks": 0,
+                "exists": false,
+                "skipFlag": false
+              },
+              "default": {
+                "asks": 0,
+                "exists": false,
+                "skipFlag": false
+              },
+              "dontAsk": {
+                "asks": 0,
+                "exists": false,
+                "skipFlag": false
+              }
+            },
+            "ownedAllows": {
+              "acceptEdits": {
+                "asks": 0,
+                "reply": "backstop_allowed",
+                "written": true
+              },
+              "bypass": {
+                "asks": 0,
+                "reply": "backstop_allowed",
+                "written": true
+              }
+            }
+          },
+          "guard": "backstop blocks main-checkout writes without prompting or skip-permissions in all 5 modes and auto-allows owned writes in BypassPermissions and AcceptEdits",
+          "ok": true
+        }
+      ],
+      "step": "driver backstop refuses main-checkout writes in every mode and auto-allows owned writes in BypassPermissions and AcceptEdits"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "logClean": true,
+            "relayAnsweredEvent": true,
+            "relayAskClean": true,
+            "relayReplyAnswered": true,
+            "relayToolClean": true,
+            "remainingOpenAsks": 0,
+            "wsAskClean": true,
+            "wsReplyOk": true,
+            "wsSubjectMatches": true,
+            "wsToolClean": true
+          },
+          "guard": "tags are stripped before ToolUse and QuestionAsk, workstream subject is attached, and answering the child directly withdraws the Lead's relayed question",
+          "ok": true
+        }
+      ],
+      "step": "ask_question strips [workstream:<id>] and [relay:<id>] tags and withdraws relayed questions when the child ask is answered"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agyLeadStopped": true,
+            "backMentionsAgyPredecessor": true,
+            "oldLeadHarness": "claude",
+            "oldLeadSessionHarnessNull": true,
+            "oldSetupHasAgyAgent": false,
+            "oldSetupLeadHarnessNull": true,
+            "preservedGlobalAgy": true,
+            "remoteControlRefused": true,
+            "switchedBackNewSession": true
+          },
+          "guard": "pre-0.11 compat, remote control refusal, and Claude handoff back all succeed",
+          "ok": true
+        }
+      ],
+      "step": "pre-0.11 wire client sees compat filtering and preserves global Antigravity Lead; remote control is refused; switch back to Claude hands off cleanly"
+    }
+  ]
+}

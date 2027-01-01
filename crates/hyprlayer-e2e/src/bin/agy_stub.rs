@@ -18,7 +18,7 @@ const WRITING: [&str; 4] = ["One, tw", "o, thr", "ee, fo", "ur."];
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("--version") => println!("{VERSION}"),
+        Some("--version") => println!("{}", version()),
         Some("--fail-stage-guard") => std::process::exit(1),
         Some("models") => run_models(),
         Some("login") => run_login(&args[1..]),
@@ -26,6 +26,14 @@ fn main() {
         Some("conversations") => run_conversations(&args[1..]),
         _ => {}
     }
+}
+
+fn version() -> String {
+    fs::read_to_string(control_dir().join("version"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| VERSION.to_string())
 }
 
 fn run_conversations(args: &[String]) {
@@ -180,6 +188,17 @@ fn record_launch(control: &Path, args: &[String], bypass: bool, add_dirs: &[Path
         "envKeys": env_keys,
     });
     append_locked(&control.join("launches.jsonl"), &launch.to_string());
+    if let Ok(session) = std::env::var("HYPRLAYER_SESSION_ID")
+        && !session.is_empty()
+    {
+        let dir = root().join("agent-control").join(session);
+        let _ = fs::create_dir_all(&dir);
+        let env: String = std::env::vars()
+            .filter(|(key, _)| key.starts_with("HYPRLAYER_"))
+            .map(|(key, value)| format!("{key}={value}\n"))
+            .collect();
+        let _ = fs::write(dir.join("env"), env);
+    }
 }
 
 fn append_locked(path: &Path, line: &str) {
@@ -229,6 +248,8 @@ enum PermKind {
     HookAsk,
     NamelessThenPush,
     McpRead,
+    LeadWrite { path: String },
+    LeadBackstop { write_path: Option<String> },
 }
 
 enum ActiveTurn {
@@ -262,6 +283,7 @@ enum ActiveTurn {
         ask_rpc_id: Value,
         call_id: String,
         prompt_text: String,
+        reply_prefix: &'static str,
     },
 }
 
@@ -281,6 +303,7 @@ struct AcpState {
     model: String,
     effort: String,
     system_prompt: Option<String>,
+    load_system_prompt: Option<String>,
     mcp_servers: Vec<String>,
     turns: Vec<(String, String)>,
     running: Vec<String>,
@@ -313,6 +336,7 @@ impl AcpState {
             model: DEFAULT_MODEL.to_string(),
             effort: DEFAULT_EFFORT.to_string(),
             system_prompt: None,
+            load_system_prompt: None,
             mcp_servers: Vec::new(),
             turns: Vec::new(),
             running: Vec::new(),
@@ -357,6 +381,7 @@ impl AcpState {
             "model": self.model,
             "effort": self.effort,
             "systemPrompt": self.system_prompt,
+            "lastLoadedSystemPrompt": self.load_system_prompt,
             "mcpServers": self.mcp_servers,
             "turns": self.turns,
             "unfinished": ([self.unfinished.as_slice(), self.running.as_slice()].concat()),
@@ -400,7 +425,7 @@ impl AcpState {
                 "protocolVersion": 1,
                 "agentInfo": {
                     "name": "Antigravity ACP Server",
-                    "version": VERSION,
+                    "version": version(),
                 },
                 "agentCapabilities": {
                     "loadSession": true,
@@ -425,6 +450,7 @@ impl AcpState {
             .pointer("/_meta/antigravity/systemPrompt/append")
             .and_then(Value::as_str)
             .map(str::to_string);
+        self.load_system_prompt = None;
         self.mcp_servers = extract_mcp_names(params);
         self.model = DEFAULT_MODEL.to_string();
         self.effort = DEFAULT_EFFORT.to_string();
@@ -438,6 +464,9 @@ impl AcpState {
         self.unfinished.clear();
         self.save_session();
         reply_ok(&id, self.session_descriptor());
+        if fs::remove_file(self.control.join("crash-before-load")).is_ok() {
+            std::process::exit(1);
+        }
     }
 
     fn handle_session_load(&mut self, id: Option<Value>, params: &Value) {
@@ -466,6 +495,21 @@ impl AcpState {
             .get("systemPrompt")
             .and_then(Value::as_str)
             .map(str::to_string);
+        let append_prompt = params
+            .pointer("/_meta/antigravity/systemPrompt/append")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let has_meta = params.get("_meta").is_some_and(|v| !v.is_null());
+        self.load_system_prompt = append_prompt.clone();
+        append_locked(
+            &self.control.join("loads.jsonl"),
+            &json!({
+                "sessionId": sid,
+                "hasMeta": has_meta,
+                "appendPrompt": append_prompt,
+            })
+            .to_string(),
+        );
         let passed_mcp = extract_mcp_names(params);
         self.mcp_servers = if passed_mcp.is_empty() {
             saved
@@ -799,6 +843,71 @@ impl AcpState {
             self.run_hook_prompt(id, text, &tool, &arg, true);
             return;
         }
+        if text.contains("E2E_LEAD_PROMPT_ECHO") {
+            let reply = json!({
+                "newPrompt": self.system_prompt,
+                "loadPrompt": self.load_system_prompt,
+                "scratchEnv": std::env::var("HYPRLAYER_LEAD_SCRATCH").ok(),
+                "compactOverride": std::env::var("AGY_CLI_AUTO_COMPACT_OVERRIDE").ok(),
+                "bypass": self.bypass,
+                "mode": self.mode,
+            })
+            .to_string();
+            let msg_id = self.alloc_msg_id();
+            self.emit_message_chunk(&msg_id, &reply);
+            self.finish_simple_turn(&id, text, reply, 120, 20);
+            return;
+        }
+        if let Some(path) = extract_single_arg(&text, "E2E_LEAD_MISSING_GUARD_WRITE ") {
+            self.run_lead_write_prompt(id, text, path, true);
+            return;
+        }
+        if let Some(path) = extract_single_arg(&text, "E2E_LEAD_HOOK_WRITE ") {
+            self.run_lead_write_prompt(id, text, path, false);
+            return;
+        }
+        if let Some((tool, arg)) = extract_hook_args(&text, "E2E_LEAD_BACKSTOP_ASK ") {
+            let raw_input = hook_tool_args(&tool, &arg);
+            let write_path = is_write_tool(&tool).then_some(arg);
+            self.open_permission_turn(
+                id,
+                text,
+                &tool,
+                raw_input,
+                PermKind::LeadBackstop { write_path },
+            );
+            return;
+        }
+        if let Some((tag, question)) = extract_hook_args(&text, "E2E_LEAD_ASK_TAG ") {
+            self.open_tagged_question_turn(id, text, &tag, &question);
+            return;
+        }
+        if let Some(at) = text.find("E2E_LEAD_MODE_UPDATE") {
+            let rest = text[at + "E2E_LEAD_MODE_UPDATE".len()..]
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim();
+            let modes: Vec<&str> = rest.split_whitespace().collect();
+            if modes.is_empty() {
+                self.emit_update(json!({
+                    "sessionUpdate": "current_mode_update",
+                    "currentModeId": self.mode,
+                }));
+            } else {
+                for mode in modes {
+                    self.emit_update(json!({
+                        "sessionUpdate": "current_mode_update",
+                        "currentModeId": mode,
+                    }));
+                }
+            }
+            let reply = "mode_updates_sent".to_string();
+            let msg_id = self.alloc_msg_id();
+            self.emit_message_chunk(&msg_id, &reply);
+            self.finish_simple_turn(&id, text, reply, 40, 10);
+            return;
+        }
         if let Some((tool, arg)) = extract_hook_args(&text, "E2E_HOOK_TEST ") {
             self.run_hook_prompt(id, text, &tool, &arg, false);
             return;
@@ -898,12 +1007,10 @@ impl AcpState {
             return;
         }
         if text.contains("E2E_MODE_FLIP") {
-            for mode in ["plan", self.mode.as_str()] {
-                self.emit_update(json!({
-                    "sessionUpdate": "current_mode_update",
-                    "currentModeId": mode,
-                }));
-            }
+            self.emit_update(json!({
+                "sessionUpdate": "current_mode_update",
+                "currentModeId": self.mode,
+            }));
         }
         if text.contains("E2E_STATE") {
             let reply = format!(
@@ -1052,6 +1159,78 @@ impl AcpState {
                         "rawOutput": { "output": "ok" },
                     }));
                     let reply = "hook-allowed".to_string();
+                    let msg_id = self.alloc_msg_id();
+                    self.emit_message_chunk(&msg_id, &reply);
+                    self.finish_simple_turn(&id, text, reply, 90, 15);
+                }
+            }
+        }
+    }
+
+    fn run_lead_write_prompt(
+        &mut self,
+        id: Value,
+        text: String,
+        path: String,
+        simulate_exit1: bool,
+    ) {
+        let raw_input = hook_tool_args("write_file", &path);
+        match self.evaluate_pre_tool_hooks("write_file", &raw_input, simulate_exit1) {
+            HookDecision::Deny(reason) => {
+                let call_id = self.alloc_call_id("hook");
+                self.emit_update(json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": call_id,
+                    "name": "write_file",
+                    "status": "in_progress",
+                    "rawInput": raw_input,
+                }));
+                self.emit_update(json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": call_id,
+                    "status": "failed",
+                    "rawOutput": { "error": reason },
+                }));
+                let reply = format!("same_turn_continued: {reason}");
+                let msg_id = self.alloc_msg_id();
+                self.emit_message_chunk(&msg_id, &reply);
+                self.finish_simple_turn(&id, text, reply, 90, 15);
+            }
+            HookDecision::ForceAsk => {
+                self.open_permission_turn(
+                    id,
+                    text,
+                    "write_file",
+                    raw_input,
+                    PermKind::LeadWrite { path },
+                );
+            }
+            HookDecision::Allow => {
+                if self.mode == "default" {
+                    self.open_permission_turn(
+                        id,
+                        text,
+                        "write_file",
+                        raw_input,
+                        PermKind::LeadWrite { path },
+                    );
+                } else {
+                    let _ = fs::write(&path, "written");
+                    let call_id = self.alloc_call_id("hook");
+                    self.emit_update(json!({
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": call_id,
+                        "name": "write_file",
+                        "status": "in_progress",
+                        "rawInput": raw_input,
+                    }));
+                    self.emit_update(json!({
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": call_id,
+                        "status": "completed",
+                        "rawOutput": { "output": "ok" },
+                    }));
+                    let reply = "lead-write-allowed".to_string();
                     let msg_id = self.alloc_msg_id();
                     self.emit_message_chunk(&msg_id, &reply);
                     self.finish_simple_turn(&id, text, reply, 90, 15);
@@ -1210,6 +1389,65 @@ impl AcpState {
             ask_rpc_id,
             call_id,
             prompt_text,
+            reply_prefix: "drink=",
+        });
+    }
+
+    fn open_tagged_question_turn(
+        &mut self,
+        prompt_rpc_id: Value,
+        prompt_text: String,
+        tag: &str,
+        question: &str,
+    ) {
+        let tagged = format!("[{tag}] {question}");
+        let call_id = self.alloc_call_id("ask");
+        self.emit_update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": call_id,
+            "name": "ask_question",
+            "status": "in_progress",
+            "rawInput": {
+                "questions": [{
+                    "question": tagged,
+                    "options": ["Yes", "No"],
+                    "is_multi_select": false,
+                }]
+            },
+        }));
+        let ask_rpc_id = self.alloc_server_rpc_id();
+        emit(&json!({
+            "jsonrpc": "2.0",
+            "id": ask_rpc_id,
+            "method": "elicitation/create",
+            "params": {
+                "elicitationId": format!("elicit-{}", self.next_server_rpc_id),
+                "message": tagged,
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": {
+                        "q1": {
+                            "type": "string",
+                            "title": tagged,
+                            "oneOf": [
+                                { "const": "Yes", "title": "Yes" },
+                                { "const": "No", "title": "No" },
+                            ]
+                        },
+                        "q1_other": {
+                            "type": "string",
+                            "title": "Other",
+                        }
+                    }
+                }
+            }
+        }));
+        self.active_turn = Some(ActiveTurn::WaitingQuestion {
+            prompt_rpc_id,
+            ask_rpc_id,
+            call_id,
+            prompt_text,
+            reply_prefix: "answered: ",
         });
     }
 
@@ -1501,12 +1739,55 @@ impl AcpState {
                         self.emit_message_chunk(&msg_id, &reply);
                         self.finish_simple_turn(&prompt_rpc_id, prompt_text, reply, 110, 15);
                     }
+                    PermKind::LeadWrite { path } => {
+                        if allowed {
+                            let _ = fs::write(&path, "written");
+                            let reply = "lead-write-allowed".to_string();
+                            let msg_id = self.alloc_msg_id();
+                            self.emit_message_chunk(&msg_id, &reply);
+                            self.finish_simple_turn(&prompt_rpc_id, prompt_text, reply, 90, 15);
+                        } else {
+                            self.turns.push((prompt_text, String::new()));
+                            self.running.clear();
+                            self.save_session();
+                            reply_ok(
+                                &prompt_rpc_id,
+                                json!({
+                                    "stopReason": "end_turn",
+                                    "usage": { "inputTokens": 90, "outputTokens": 15 },
+                                }),
+                            );
+                        }
+                    }
+                    PermKind::LeadBackstop { write_path } => {
+                        if allowed {
+                            if let Some(path) = write_path {
+                                let _ = fs::write(&path, "written");
+                            }
+                            let reply = "backstop_allowed".to_string();
+                            let msg_id = self.alloc_msg_id();
+                            self.emit_message_chunk(&msg_id, &reply);
+                            self.finish_simple_turn(&prompt_rpc_id, prompt_text, reply, 90, 15);
+                        } else {
+                            self.turns.push((prompt_text, String::new()));
+                            self.running.clear();
+                            self.save_session();
+                            reply_ok(
+                                &prompt_rpc_id,
+                                json!({
+                                    "stopReason": "end_turn",
+                                    "usage": { "inputTokens": 90, "outputTokens": 15 },
+                                }),
+                            );
+                        }
+                    }
                 }
             }
             Some(ActiveTurn::WaitingQuestion {
                 prompt_rpc_id,
                 call_id,
                 prompt_text,
+                reply_prefix,
                 ..
             }) => {
                 let action = result
@@ -1528,7 +1809,7 @@ impl AcpState {
                     "status": "completed",
                     "rawOutput": { "answer": answer },
                 }));
-                let reply = format!("drink={answer}");
+                let reply = format!("{reply_prefix}{answer}");
                 let msg_id = self.alloc_msg_id();
                 self.emit_message_chunk(&msg_id, &reply);
                 self.finish_simple_turn(&prompt_rpc_id, prompt_text, reply, 160, 25);
@@ -1754,6 +2035,25 @@ fn extract_hook_args(prompt: &str, keyword: &str) -> Option<(String, String)> {
     let rest = prompt[at + keyword.len()..].lines().next()?.trim();
     let (tool, arg) = rest.split_once(char::is_whitespace)?;
     Some((tool.trim().to_string(), arg.trim().to_string()))
+}
+
+fn extract_single_arg(prompt: &str, keyword: &str) -> Option<String> {
+    let at = prompt.find(keyword)?;
+    let rest = prompt[at + keyword.len()..].lines().next()?.trim();
+    (!rest.is_empty()).then(|| rest.to_string())
+}
+
+fn is_write_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "write_file"
+            | "write_to_file"
+            | "edit_file"
+            | "replace_file_content"
+            | "multi_replace_file_content"
+            | "notebook_edit"
+            | "edit_notebook"
+    )
 }
 
 fn prompt_blocks(params: &Value) -> Vec<String> {

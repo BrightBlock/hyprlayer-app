@@ -546,24 +546,25 @@ impl Translator {
                     .and_then(Value::as_str);
                 if let Some(mode_id) = mode_id
                     && let Some(mode) = parse_acp_mode(mode_id)
-                    && !self.posture.bypass
-                    && !self.posture.dont_ask
+                    && self.initialized
+                    && !self.replaying
                 {
                     let next_acp = canonical_acp_mode(mode_id);
-                    let confirmed_changed = next_acp != self.confirmed_posture.acp_mode;
-                    let changed = next_acp != self.posture.acp_mode;
-                    self.confirmed_posture.acp_mode = next_acp;
-                    if confirmed_changed && self.initialized && !self.replaying {
+                    let next_posture = if self.posture.is_lead() {
+                        AgyPosture::for_lead(mode)
+                    } else {
+                        AgyPosture::for_stage(self.stage, mode)
+                            .with_tool_guard(self.policy.has_tool_restrictions())
+                    };
+                    if next_acp != self.confirmed_posture.acp_mode {
+                        self.confirmed_posture = next_posture;
                         self.confirmed_mode = mode;
                     }
-                    if self.pending_mode_changes.is_empty() {
-                        self.posture.acp_mode = next_acp;
-                        if changed && self.initialized && !self.replaying {
-                            self.requested_mode = self.confirmed_mode;
-                            out.events.push(SessionEvent::PermissionModeChanged {
-                                mode: self.confirmed_mode,
-                            });
-                        }
+                    if self.pending_mode_changes.is_empty() && next_acp != self.posture.acp_mode {
+                        self.posture = next_posture;
+                        self.requested_mode = mode;
+                        out.events
+                            .push(SessionEvent::PermissionModeChanged { mode });
                     }
                 }
             }

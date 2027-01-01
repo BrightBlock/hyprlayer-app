@@ -52,6 +52,7 @@ so it is the planted bug for the rules it fails, and it must keep failing them:
 | `restore_keeps_record` | a restore starting over with its PR |
 | `off_keeps_queue` | emptying the queue whenever it is found with the setting off |
 | `settled_ignores_open` | the watcher asking again when the cache shows a settled PR open |
+| `stage_marks_ref_seen` | `advance_workstream_stage` clearing `observed_ref` instead of writing the new branch on a move |
 
 A broken rule's shortest path goes to `target/verify/pr-follow/<config>.<Rule>.txt`, in plain words.
 
@@ -69,6 +70,7 @@ A broken rule's shortest path goes to `target/verify/pr-follow/<config>.<Rule>.t
 | `Unlink` | `detach_pr` → `follow_pr` |
 | `MergeStarts` … `MergeRecords` | `merge_pr`: lookup, `record_shown`, `gh pr merge`, the row again, `lookup_and_store`, `pending_for_observed_merge`, `record_seen`. The merge queue's `note_pr_merged` ends in the same write |
 | `Rename`, `Switch` | `rename_branch`; `git switch` in the worktree, which only HEAD records |
+| `Stage` | `advance_stage` → `advance_workstream_stage`, which clears the old observation and any queued archive when HEAD moved |
 | `ArchiveStarts` | `schedule_pending` and `run_archive_task`'s first `check_checkout_local` |
 | `ArchiveRechecks` | `archive_inner` after the script: `still_queued` and `check_checkout_local` |
 | `ArchiveFails`, `RetrySaved` | `on_task_done` → `replace_pending_archive` |
@@ -82,8 +84,6 @@ A broken rule's shortest path goes to `target/verify/pr-follow/<config>.<Rule>.t
 - A pull request opened and merged before the app first looked at its branch never archives. A changed branch is due
   on the next tick, so that window is a minute at most while GitHub answers. That is `first_look_queues`
   the other way round: the app can't tell it from one that merged long ago.
-- **Open:** after a `git switch`, a stage picked before the next lookup makes `advance_workstream_stage` write the new branch
-  as already seen, so a pull request of it that merged long ago counts as new.
 - `pr_status` from a client: it stores with `store_lookup` and records only an open PR, through the same guarded write.
 - The rename's own gap between git and the row, and GitHub answers that fail (they record nothing).
 - Busy agents, unfinished work in the worktree and the locks an archive holds: `AutoRecheck` in `verify-workstream-archive`.
@@ -98,7 +98,7 @@ A broken rule's shortest path goes to `target/verify/pr-follow/<config>.<Rule>.t
    what `expected.txt` lists.
 
 ```sh
-cargo xtask verify diff pr-follow fe68126e593dec759711cdb0d67a367fd4406949
+cargo xtask verify diff pr-follow 56122d83b82da28a1f44f3524642ae896ba26941
 ```
 
-Last confirmed against: `fe68126e593dec759711cdb0d67a367fd4406949` and the change that added this model.
+Last confirmed against: `56122d83b82da28a1f44f3524642ae896ba26941` and the change that added `Stage` to this model.

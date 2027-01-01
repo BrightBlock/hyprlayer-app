@@ -84,6 +84,24 @@
         }
       ],
       "step": "a linked pull request merges while the app follows it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "found": {
+              "number": 47,
+              "state": "merged"
+            },
+            "kept": true,
+            "stage": "plan",
+            "wasOpen": true
+          },
+          "guard": "the old merge shows on the row, the picked stage sticks, and the workstream stays active",
+          "ok": true
+        }
+      ],
+      "step": "switching to an already-merged branch and picking a stage before its first lookup"
     }
   ]
 }

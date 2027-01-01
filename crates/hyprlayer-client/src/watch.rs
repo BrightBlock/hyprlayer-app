@@ -210,7 +210,7 @@ fn remote_watch_script() -> RemoteScript {
          v=\"$(for d in \"$r\"/*; do \
            [ -x \"$d/hyprlayer-server\" ] || continue; \
            n=\"${d##*/}\"; \
-           case \"$n\" in *.tmp) continue ;; esac; \
+           case \"$n\" in (*.tmp) continue ;; esac; \
            printf '%s\\n' \"$n\"; \
          done | awk -F'[.+-]' 'NF { printf \"%09d.%09d.%09d %s\\n\", $1+0, $2+0, $3+0, $0 }' | sort | tail -n 1 | cut -d' ' -f2-)\"; \
          if [ -z \"$v\" ]; then echo '@hl-watch-missing' >&2; exit 127; fi; \

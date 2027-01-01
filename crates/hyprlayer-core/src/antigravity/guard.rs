@@ -258,11 +258,19 @@ pub struct AgyGuardPolicy {
     pub disallowed_tools: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<AgentRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_delegates: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub denied_delegates: Vec<String>,
 }
 
 impl AgyGuardPolicy {
     pub fn has_tool_restrictions(&self) -> bool {
-        self.allowed_tools.is_some() || !self.disallowed_tools.is_empty() || !self.rules.is_empty()
+        self.allowed_tools.is_some()
+            || !self.disallowed_tools.is_empty()
+            || !self.rules.is_empty()
+            || self.allowed_delegates.is_some()
+            || !self.denied_delegates.is_empty()
     }
 }
 
@@ -287,6 +295,19 @@ pub type LeadAskCheck =
 
 const HOOK_TIMEOUT_SECS: u32 = 30;
 const LEAD_HOOK_TIMEOUT_SECS: u32 = 300;
+pub const LEAD_GUARD_WATCHDOG_SECS: u64 = 10;
+pub const LEAD_GUARD_TIMEOUT_REASON: &str =
+    "The Lead's guard timed out, so it refused this tool call.";
+
+pub fn lead_guard_timeout_deny_json() -> String {
+    format!(
+        "{}\n",
+        json!({
+            "decision": "deny",
+            "reason": LEAD_GUARD_TIMEOUT_REASON,
+        })
+    )
+}
 
 const VALIDATE_READ_ONLY_TOOLS: &[&str] = &[
     "read_file",
@@ -459,6 +480,46 @@ pub fn agent_tool_denied(
                 "Tool {tool_name} is not in this agent's allowed tools"
             ));
         }
+    }
+    if tool_name == "invoke_subagent" {
+        let target = args.and_then(|args| {
+            ["TypeName", "type_name", "subagent_type"]
+                .iter()
+                .find_map(|key| args.get(*key)?.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+        if let Some(allowed) = &policy.allowed_delegates
+            && !target.is_some_and(|t| allowed.iter().any(|a| a == t))
+        {
+            return Some(format!(
+                "Subagent '{}' is not allowed by this agent's settings",
+                target.unwrap_or("unknown")
+            ));
+        }
+        if !policy.denied_delegates.is_empty() {
+            match target {
+                None => {
+                    return Some(
+                        "Subagent target could not be read against this agent's delegate restrictions"
+                            .into(),
+                    );
+                }
+                Some(target) if policy.denied_delegates.iter().any(|d| d == target) => {
+                    return Some(format!(
+                        "Subagent '{target}' is disallowed by this agent's settings"
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    if matches!(tool_name, "define_subagent" | "swarm")
+        && (policy.allowed_delegates.is_some() || !policy.denied_delegates.is_empty())
+    {
+        return Some(format!(
+            "Tool {tool_name} is disallowed when this agent restricts delegates"
+        ));
     }
     None
 }

@@ -14,6 +14,7 @@ struct Design {
     restore_looks_afresh: bool,
     off_keeps_queue_empty: bool,
     open_answer_unsettles: bool,
+    stage_leaves_ref_unseen: bool,
 }
 
 const NOW: Design = Design {
@@ -29,6 +30,7 @@ const NOW: Design = Design {
     restore_looks_afresh: true,
     off_keeps_queue_empty: true,
     open_answer_unsettles: true,
+    stage_leaves_ref_unseen: true,
 };
 
 const BEFORE: Design = Design {
@@ -44,6 +46,7 @@ const BEFORE: Design = Design {
     restore_looks_afresh: false,
     off_keeps_queue_empty: false,
     open_answer_unsettles: false,
+    stage_leaves_ref_unseen: false,
 };
 
 #[derive(Debug)]
@@ -215,6 +218,7 @@ pub enum Action {
     MergeRecords,
     Rename,
     Switch,
+    Stage,
     Toggle,
     ArchiveStarts,
     ArchiveRechecks,
@@ -659,6 +663,16 @@ impl PrFollow {
                     self.starts_to_follow(self.answer(self.row.follows()));
                 }
             }
+            (Action::Stage, ..) => {
+                let follows = self.row.follows();
+                if self.row.observed_ref.is_some_and(|seen| seen != follows) {
+                    self.row.observed_ref = (!design.stage_leaves_ref_unseen).then_some(follows);
+                    self.row.observed = None;
+                    if design.stage_leaves_ref_unseen {
+                        self.row.queued = None;
+                    }
+                }
+            }
             (Action::Toggle, ..) => {
                 self.toggles += 1;
                 self.on = !self.on;
@@ -900,6 +914,13 @@ impl Model for PrFollow {
         if self.row.on != Name::Switched {
             out.push(Action::Switch);
         }
+        if self
+            .row
+            .observed_ref
+            .is_some_and(|seen| seen != self.row.follows())
+        {
+            out.push(Action::Stage);
+        }
     }
 
     fn next(&self, consts: &Consts, action: &Action) -> Option<Self> {
@@ -948,6 +969,7 @@ impl Model for PrFollow {
             Action::MergeRecords => "the app writes the merge on the row",
             Action::Rename => "you rename the branch in the app",
             Action::Switch => "the worktree switches to the other pull request's branch",
+            Action::Stage => "you pick a stage on the workstream",
             Action::Toggle => "you flip Archive on merge",
             Action::ArchiveStarts => "the queued archive starts its script",
             Action::ArchiveRechecks => "the archive checks again after its script",
@@ -1063,6 +1085,13 @@ pub fn checks() -> Vec<Box<dyn Check>> {
             "off_keeps_queue",
             Design {
                 off_keeps_queue_empty: false,
+                ..NOW
+            },
+        ),
+        (
+            "stage_marks_ref_seen",
+            Design {
+                stage_leaves_ref_unseen: false,
                 ..NOW
             },
         ),

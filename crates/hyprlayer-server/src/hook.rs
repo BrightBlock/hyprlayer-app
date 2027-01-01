@@ -6,8 +6,9 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
 
 use hyprlayer_core::antigravity::guard::{
-    AgyGuardPolicy, AgyLeadGuardConfig, AgyStageGuard, GuardVerdict, command_line, denied_command,
-    evaluate_non_shell_tool, is_lead_file_edit_tool,
+    AgyGuardPolicy, AgyLeadGuardConfig, AgyStageGuard, GuardVerdict, LEAD_GUARD_WATCHDOG_SECS,
+    command_line, denied_command, evaluate_non_shell_tool, is_lead_file_edit_tool,
+    lead_guard_timeout_deny_json,
 };
 use hyprlayer_core::lead::LEAD_SCRATCH_ENV;
 use hyprlayer_core::powershell::{self, Step, Verb};
@@ -995,8 +996,6 @@ const WILD: char = '\u{1}';
 const BELOW: char = '\u{2}';
 // WHY: from the hook's start, whose own 5 s timeout would block the call without a reason.
 const HOOK_BUDGET: Duration = Duration::from_secs(4);
-const AGY_WATCHDOG_SECS: u64 = 10;
-const AGY_TIMEOUT_DENY: &str = "{\"decision\":\"deny\",\"reason\":\"The Lead's guard timed out, so it refused this tool call.\"}\n";
 
 /// `hyprlayer-server lead-guard <checkout> [--codex]`: the Lead's PreToolUse hook on claude, or on
 /// codex with `--codex`. The Lead writes only in the workstream worktrees it owns and its scratch
@@ -1045,11 +1044,12 @@ pub async fn run_lead_guard(checkout: &str, mode: LeadGuardMode) -> i32 {
 }
 
 async fn run_antigravity_lead_guard(config_path: &str) -> i32 {
+    let timeout_deny = lead_guard_timeout_deny_json();
     // WHY: agy fails open on hook timeout, so the guard must emit deny and exit 0 well before the 300 s hook timeout.
-    std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_secs(AGY_WATCHDOG_SECS));
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(LEAD_GUARD_WATCHDOG_SECS));
         let mut out = std::io::stdout();
-        let _ = out.write_all(AGY_TIMEOUT_DENY.as_bytes());
+        let _ = out.write_all(timeout_deny.as_bytes());
         let _ = out.flush();
         std::process::exit(0);
     });

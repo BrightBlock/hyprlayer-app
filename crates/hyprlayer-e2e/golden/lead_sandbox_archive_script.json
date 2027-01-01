@@ -1,0 +1,34 @@
+{
+  "scenario": "lead_sandbox_archive_script",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "cleanedTarget": true,
+            "error": "",
+            "escaped": false,
+            "failed": false,
+            "stillActive": false
+          },
+          "guard": "the sandboxed archive script skips sccache, runs cargo clean and zsh heredoc, stays confined, and archives the workstream",
+          "ok": true
+        }
+      ],
+      "step": "Lead archives a workstream whose archive script runs cargo clean and a zsh heredoc"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "exit": 0,
+            "listening": false
+          },
+          "guard": "shutdown stops the server cleanly",
+          "ok": true
+        }
+      ],
+      "step": "shutdown"
+    }
+  ]
+}
