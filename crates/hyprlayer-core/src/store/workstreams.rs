@@ -432,28 +432,30 @@ impl Db {
         &self,
         id: &str,
         stage: Stage,
-        current_ref: Option<&str>,
+        current_ref: impl FnOnce(&Workstream) -> Option<String>,
     ) -> Result<bool> {
         let Some(to) = pipeline_rank(stage) else {
             return Ok(false);
         };
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
-            let (from, seen): (String, Option<String>) = tx.query_row(
-                "SELECT stage, observed_ref FROM workstreams WHERE id = ?1",
+            let row = tx.query_row(
+                &format!("SELECT {COLS} FROM workstreams WHERE id = ?1"),
                 params![id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                row_to_item,
             )?;
-            let moved_to = current_ref.filter(|now| seen.as_deref().is_some_and(|s| s != *now));
-            let changed = if let Some(now) = moved_to {
+            let moved = current_ref(&row)
+                .is_some_and(|now| row.observed_ref.as_deref().is_some_and(|s| s != now));
+            let changed = if moved {
                 tx.execute(
-                    "UPDATE workstreams SET stage = ?2, observed_ref = ?3, observed_pr_number = NULL,
-                        observed_pr_state = NULL, observed_pr_head = NULL, observed_pr_tip = NULL,
-                        updated_at = ?4
+                    "UPDATE workstreams SET stage = ?2, observed_ref = NULL,
+                        observed_pr_number = NULL, observed_pr_state = NULL,
+                        observed_pr_head = NULL, observed_pr_tip = NULL,
+                        archive_on_merge_pending = NULL, updated_at = ?3
                      WHERE id = ?1",
-                    params![id, stage.as_str(), now, now_ms()],
+                    params![id, stage.as_str(), now_ms()],
                 )? > 0
-            } else if pipeline_rank(Stage::parse(&from)).is_none_or(|rank| rank < to) {
+            } else if pipeline_rank(row.stage).is_none_or(|rank| rank < to) {
                 tx.execute(
                     "UPDATE workstreams SET stage = ?2, updated_at = ?3 WHERE id = ?1",
                     params![id, stage.as_str(), now_ms()],
