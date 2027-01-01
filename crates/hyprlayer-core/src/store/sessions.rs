@@ -787,20 +787,41 @@ impl Db {
         &self,
         id: &str,
     ) -> Result<crate::agent_protections::ProtectionPolicy> {
-        let row: Option<(Option<String>, i64)> = self.with(|conn| {
-            conn.query_row(
-                "SELECT agent_snapshot, allow_network FROM sessions WHERE id = ?1",
-                params![id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-        })?;
-        let Some((Some(raw), allow_network)) = row else {
-            return Ok(Default::default());
+        let row: Option<(Option<String>, Option<String>, Option<String>, i64)> =
+            self.with(|conn| {
+                conn.query_row(
+                    "SELECT agent_key, agent_name, agent_snapshot, allow_network FROM sessions WHERE id = ?1",
+                    params![id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .optional()
+            })?;
+        let Some((agent_key, agent_name, snapshot, allow_network)) = row else {
+            return Err(CoreError::SessionNotFound { id: id.to_string() });
         };
-        let Ok(mut snap) = serde_json::from_str::<ChatAgentSnapshot>(&raw) else {
+        if agent_key.is_none() && snapshot.is_none() {
             return Ok(Default::default());
+        }
+        let name = agent_name
+            .or(agent_key)
+            .unwrap_or_else(|| "agent".to_string());
+        let Some(raw) = snapshot else {
+            return Err(CoreError::ChatAgentMalformed {
+                name,
+                detail: "The saved protections for this agent chat are missing.".into(),
+            });
         };
+        let mut snap: ChatAgentSnapshot =
+            serde_json::from_str(&raw).map_err(|e| CoreError::ChatAgentMalformed {
+                name: name.clone(),
+                detail: format!("The saved protections for this agent chat could not be read: {e}"),
+            })?;
+        if !snap.validate() {
+            return Err(CoreError::ChatAgentMalformed {
+                name,
+                detail: "The saved protections for this agent chat are incomplete.".into(),
+            });
+        }
         snap.allow_network = allow_network != 0 || snap.allow_network;
         Ok(snap.protection_policy())
     }

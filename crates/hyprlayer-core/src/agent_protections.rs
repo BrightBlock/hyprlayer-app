@@ -259,13 +259,18 @@ pub fn validate_and_normalize_rules(
             }
         })?;
         if !rule_supported_on(&target, harness) {
-            if rule.action == AgentRuleAction::Deny {
+            if matches!(rule.action, AgentRuleAction::Deny | AgentRuleAction::Ask) {
+                let kind = match rule.action {
+                    AgentRuleAction::Deny => "deny",
+                    AgentRuleAction::Ask => "ask",
+                    AgentRuleAction::Allow => unreachable!(),
+                };
                 return Err(CoreError::ChatAgentRuleUntranslatable {
                     name: agent_name.to_string(),
                     harness,
                     pattern: rule.pattern.clone(),
                     detail: format!(
-                        "{} can't enforce the deny rule \"{}\" for \"{agent_name}\".",
+                        "{} can't enforce the {kind} rule \"{}\" for \"{agent_name}\".",
                         harness.display_name(),
                         rule.pattern.trim()
                     ),
@@ -414,16 +419,20 @@ pub fn evaluate_rules(
                 .map(|target| (r.action, r.pattern.trim().to_string(), target))
         })
         .collect();
+    if is_shell_tool(tool_name) {
+        return evaluate_shell_call(&parsed, tool_name, tool_input, cwd, live_mode);
+    }
     for want in [
         AgentRuleAction::Deny,
         AgentRuleAction::Ask,
         AgentRuleAction::Allow,
     ] {
+        let is_allow = want == AgentRuleAction::Allow;
         for (action, raw, target) in &parsed {
             if *action != want {
                 continue;
             }
-            if rule_matches_call(target, tool_name, tool_input, cwd) {
+            if rule_matches_non_shell(target, tool_name, tool_input, cwd, is_allow) {
                 return Some(match want {
                     AgentRuleAction::Deny => {
                         RuleVerdict::Deny(format!("Blocked by agent deny rule \"{raw}\"."))
@@ -444,18 +453,108 @@ pub fn evaluate_rules(
     None
 }
 
-pub fn evaluate_shell_rules(
-    rules: &[AgentRule],
-    command: &str,
-    live_mode: Option<PermissionMode>,
-) -> Option<RuleVerdict> {
-    let input = serde_json::json!({ "command": command });
-    evaluate_rules(rules, "Bash", Some(&input), Path::new("."), live_mode)
+fn target_applies_to_shell(target: &RuleTarget, tool_name: &str) -> bool {
+    match target {
+        RuleTarget::Bash { .. } => is_shell_tool(tool_name),
+        RuleTarget::PowerShell { .. } => {
+            matches!(tool_name, "PowerShell" | "Bash" | "run_command" | "shell")
+        }
+        RuleTarget::Tool { .. } => false,
+    }
 }
 
-fn rule_matches_call(
+fn evaluate_shell_call(
+    parsed: &[(AgentRuleAction, String, RuleTarget)],
+    tool_name: &str,
+    tool_input: Option<&Value>,
+    cwd: &Path,
+    live_mode: Option<PermissionMode>,
+) -> Option<RuleVerdict> {
+    let command = extract_shell_command(tool_input);
+    let analysis = command.map(shell::analyze_commands);
+    let has_shell_deny_or_ask = parsed.iter().any(|(action, _, target)| {
+        matches!(action, AgentRuleAction::Deny | AgentRuleAction::Ask)
+            && target_applies_to_shell(target, tool_name)
+    });
+
+    for (action, raw, target) in parsed {
+        if *action != AgentRuleAction::Deny {
+            continue;
+        }
+        if shell_target_matches_any(
+            target,
+            tool_name,
+            command,
+            analysis.as_ref(),
+            tool_input,
+            cwd,
+        ) {
+            return Some(RuleVerdict::Deny(format!(
+                "Blocked by agent deny rule \"{raw}\"."
+            )));
+        }
+    }
+    if analysis.as_ref().is_some_and(|a| a.depth_exceeded) && has_shell_deny_or_ask {
+        return Some(RuleVerdict::Deny(
+            "Blocked because this shell command is too deeply nested to verify against agent rules."
+                .into(),
+        ));
+    }
+    for (action, raw, target) in parsed {
+        if *action != AgentRuleAction::Ask {
+            continue;
+        }
+        if shell_target_matches_any(
+            target,
+            tool_name,
+            command,
+            analysis.as_ref(),
+            tool_input,
+            cwd,
+        ) {
+            return Some(if live_mode == Some(PermissionMode::DontAsk) {
+                RuleVerdict::Deny(format!(
+                    "Blocked by agent ask rule \"{raw}\" in Don't ask mode."
+                ))
+            } else {
+                RuleVerdict::Ask(format!("Approval required by agent ask rule \"{raw}\"."))
+            });
+        }
+    }
+
+    let allow_targets: Vec<&RuleTarget> = parsed
+        .iter()
+        .filter(|(action, _, target)| {
+            *action == AgentRuleAction::Allow && target_applies_to_shell(target, tool_name)
+        })
+        .map(|(_, _, target)| target)
+        .collect();
+    if allow_targets.is_empty() {
+        return None;
+    }
+    let Some(analysis) = analysis else {
+        return None;
+    };
+    if analysis.commands.is_empty()
+        || analysis.has_writes
+        || analysis.ununderstood
+        || analysis.depth_exceeded
+    {
+        return None;
+    }
+    let all_allowed = analysis.commands.iter().all(|cmd| {
+        allow_targets
+            .iter()
+            .any(|target| analyzed_command_matches_target(cmd, target))
+    });
+    all_allowed.then_some(RuleVerdict::Allow)
+}
+
+fn shell_target_matches_any(
     target: &RuleTarget,
     tool_name: &str,
+    command: Option<&str>,
+    analysis: Option<&shell::CommandAnalysis>,
     tool_input: Option<&Value>,
     cwd: &Path,
 ) -> bool {
@@ -467,10 +566,14 @@ fn rule_matches_call(
             let Some(prefix) = prefix.as_deref() else {
                 return true;
             };
-            let Some(command) = extract_shell_command(tool_input) else {
+            let Some(command) = command else {
                 return false;
             };
-            shell_command_matches(command, prefix, *exact)
+            analysis.is_some_and(|a| {
+                a.commands
+                    .iter()
+                    .any(|cmd| single_command_matches(&cmd.program, &cmd.args, prefix, *exact))
+            }) || shell_command_matches(command, prefix, *exact)
         }
         RuleTarget::PowerShell { prefix, exact } => {
             if !matches!(tool_name, "PowerShell" | "Bash" | "run_command" | "shell") {
@@ -479,11 +582,41 @@ fn rule_matches_call(
             let Some(prefix) = prefix.as_deref() else {
                 return true;
             };
-            let Some(command) = extract_shell_command(tool_input) else {
+            let Some(command) = command else {
                 return false;
             };
-            shell_command_matches(command, prefix, *exact)
+            analysis.is_some_and(|a| {
+                a.commands
+                    .iter()
+                    .any(|cmd| single_command_matches(&cmd.program, &cmd.args, prefix, *exact))
+            }) || shell_command_matches(command, prefix, *exact)
         }
+        RuleTarget::Tool { .. } => {
+            rule_matches_non_shell(target, tool_name, tool_input, cwd, false)
+        }
+    }
+}
+
+fn analyzed_command_matches_target(cmd: &shell::AnalyzedCommand, target: &RuleTarget) -> bool {
+    match target {
+        RuleTarget::Bash { prefix, exact } | RuleTarget::PowerShell { prefix, exact } => {
+            match prefix.as_deref() {
+                None => true,
+                Some(prefix) => single_command_matches(&cmd.program, &cmd.args, prefix, *exact),
+            }
+        }
+        RuleTarget::Tool { .. } => false,
+    }
+}
+
+fn rule_matches_non_shell(
+    target: &RuleTarget,
+    tool_name: &str,
+    tool_input: Option<&Value>,
+    cwd: &Path,
+    is_allow: bool,
+) -> bool {
+    match target {
         RuleTarget::Tool { name, arg } => {
             if !tool_name_matches(name, tool_name, tool_input) {
                 return false;
@@ -491,9 +624,19 @@ fn rule_matches_call(
             let Some(arg) = arg.as_deref() else {
                 return true;
             };
-            tool_arg_matches(name, arg, tool_input, cwd)
+            tool_arg_matches(name, arg, tool_input, cwd, is_allow)
         }
+        RuleTarget::Bash { .. } | RuleTarget::PowerShell { .. } => false,
     }
+}
+
+pub fn evaluate_shell_rules(
+    rules: &[AgentRule],
+    command: &str,
+    live_mode: Option<PermissionMode>,
+) -> Option<RuleVerdict> {
+    let input = serde_json::json!({ "command": command });
+    evaluate_rules(rules, "Bash", Some(&input), Path::new("."), live_mode)
 }
 
 fn is_shell_tool(tool_name: &str) -> bool {
@@ -511,7 +654,12 @@ fn extract_shell_command(tool_input: Option<&Value>) -> Option<&str> {
         .filter(|s| !s.trim().is_empty())
 }
 
-pub fn shell_command_matches(command: &str, prefix: &str, exact: bool) -> bool {
+fn single_command_matches(program: &str, args: &[String], prefix: &str, exact: bool) -> bool {
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    single_command_refs_matches(program, &refs, prefix, exact)
+}
+
+fn single_command_refs_matches(program: &str, args: &[&str], prefix: &str, exact: bool) -> bool {
     let want_words: Vec<String> = shell::parse(prefix)
         .0
         .into_iter()
@@ -530,24 +678,32 @@ pub fn shell_command_matches(command: &str, prefix: &str, exact: bool) -> bool {
         return false;
     };
     let want_base = command_base_name(want_prog);
+    let base = command_base_name(program);
+    if base != want_base {
+        return false;
+    }
+    if want_args.is_empty() {
+        return !exact || args.is_empty();
+    }
+    if want_base == "git" {
+        let Some(sub) = git_subcommand(args) else {
+            return false;
+        };
+        if sub != want_args[0] {
+            return false;
+        }
+        let Some(pos) = args.iter().position(|&a| a == sub) else {
+            return false;
+        };
+        let tail = &args[pos + 1..];
+        return tail_matches(tail, &want_args[1..], exact);
+    }
+    tail_matches(args, want_args, exact)
+}
+
+pub fn shell_command_matches(command: &str, prefix: &str, exact: bool) -> bool {
     shell::walk_commands(command, &mut |program, args| {
-        let base = command_base_name(program);
-        if base != want_base {
-            return None;
-        }
-        if want_args.is_empty() {
-            return (!exact || args.is_empty()).then_some(());
-        }
-        if want_base == "git" {
-            let sub = git_subcommand(args)?;
-            if sub != want_args[0] {
-                return None;
-            }
-            let pos = args.iter().position(|&a| a == sub)?;
-            let tail = &args[pos + 1..];
-            return tail_matches(tail, &want_args[1..], exact).then_some(());
-        }
-        tail_matches(args, want_args, exact).then_some(())
+        single_command_refs_matches(program, args, prefix, exact).then_some(())
     })
     .is_some()
 }
@@ -625,6 +781,7 @@ fn tool_arg_matches(
     pattern: &str,
     tool_input: Option<&Value>,
     cwd: &Path,
+    is_allow: bool,
 ) -> bool {
     let Some(input) = tool_input else {
         return false;
@@ -647,10 +804,7 @@ fn tool_arg_matches(
             .get("url")
             .or_else(|| input.get("Url"))
             .and_then(Value::as_str)
-            .is_some_and(|url| {
-                let want = pattern.strip_prefix("domain:").unwrap_or(pattern);
-                glob_match(want, url) || url.contains(want)
-            }),
+            .is_some_and(|url| webfetch_matches(pattern, url, is_allow)),
         "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => {
             let paths = extract_file_paths(input);
             paths.iter().any(|raw| {
@@ -676,6 +830,112 @@ fn tool_arg_matches(
         }
         _ => false,
     }
+}
+
+fn webfetch_matches(pattern: &str, raw_url: &str, is_allow: bool) -> bool {
+    let trimmed_url = raw_url.trim();
+    if let Some(domain_pat) = pattern.strip_prefix("domain:") {
+        let want = domain_pat.trim().trim_end_matches('.').to_ascii_lowercase();
+        if want.is_empty() {
+            return false;
+        }
+        return match parse_url_host(trimmed_url) {
+            Some(host) => host_matches_domain(&host, &want),
+            None => {
+                if is_allow {
+                    false
+                } else {
+                    let lower = trimmed_url.to_ascii_lowercase();
+                    glob_match(&want, &lower) || lower.contains(&want)
+                }
+            }
+        };
+    }
+    glob_match(pattern, trimmed_url)
+}
+
+fn host_matches_domain(host: &str, want: &str) -> bool {
+    if let Some(wild) = want.strip_prefix("*.") {
+        return host == wild
+            || host
+                .strip_suffix(wild)
+                .is_some_and(|prefix| prefix.ends_with('.'));
+    }
+    if want.contains('*') || want.contains('?') {
+        return glob_match(want, host);
+    }
+    host == want
+        || host
+            .strip_suffix(want)
+            .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+pub fn parse_url_host(raw: &str) -> Option<String> {
+    if raw.is_empty() || raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let (scheme, after_scheme) = raw.split_once("://")?;
+    let mut scheme_chars = scheme.chars();
+    let first = scheme_chars.next()?;
+    if !first.is_ascii_alphabetic()
+        || !scheme_chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    {
+        return None;
+    }
+    let authority_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..authority_end];
+    if authority.is_empty() {
+        return None;
+    }
+    let hostport = match authority.rsplit_once('@') {
+        Some((user, rest)) => {
+            if user.is_empty() || rest.is_empty() {
+                return None;
+            }
+            rest
+        }
+        None => authority,
+    };
+    let host = if let Some(rest) = hostport.strip_prefix('[') {
+        let (addr, tail) = rest.split_once(']')?;
+        if addr.is_empty()
+            || !addr
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.'))
+        {
+            return None;
+        }
+        if !tail.is_empty() {
+            let port = tail.strip_prefix(':')?;
+            if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+        }
+        addr
+    } else {
+        let (h, port) = match hostport.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (hostport, None),
+        };
+        if let Some(p) = port
+            && (p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()))
+        {
+            return None;
+        }
+        h
+    };
+    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+    if normalized.is_empty()
+        || normalized.contains("..")
+        || !normalized
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+    {
+        return None;
+    }
+    Some(normalized)
 }
 
 pub fn extract_file_paths(input: &Value) -> Vec<String> {

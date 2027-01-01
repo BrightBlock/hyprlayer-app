@@ -13,7 +13,11 @@ use hyprlayer_core::lead::LEAD_SCRATCH_ENV;
 use hyprlayer_core::powershell::{self, Step, Verb};
 use hyprlayer_core::process::Exec;
 use hyprlayer_core::runtime::agent_control::truncate_last_reply;
-use hyprlayer_core::shell::{self, Command, Item, KEYWORDS, Part, Script, Simple, Word, is_name};
+use hyprlayer_core::shell::{
+    self, Command, Item, KEYWORDS, Part, SHELLS, Script, Simple, Word, all_options, base_name,
+    env_options, is_name, prefix_name, program_start, reads_script_from_stdin, shell_command,
+    xargs_options,
+};
 use hyprlayer_core::tool_actions::{Call, Naming, classify_terminal};
 use hyprlayer_models::{
     ActionCount, AgentSignal, AgentTask, ClaudeWorktreeAnswer, ClaudeWorktreeEvent, Harness,
@@ -965,12 +969,7 @@ const SIGNATURE_PROGRAMS: [&str; 3] = ["gpg", "gpgsm", "ssh-keygen"];
 // WHY: an older git compresses a `.tar.gz` with `gzip`, and `export-subst` can check a signature.
 const ARCHIVE_PROGRAMS: [&str; 4] = ["gzip", "gpg", "gpgsm", "ssh-keygen"];
 const GIT_CONFIG_PATHS: [&str; 2] = ["--file", "--blob"];
-const PREFIXES: [&str; 11] = [
-    "env", "command", "exec", "nohup", "time", "builtin", "timeout", "gtimeout", "nice", "stdbuf",
-    "sudo",
-];
 const DECLARES: [&str; 5] = ["export", "local", "declare", "readonly", "typeset"];
-const SHELLS: [&str; 5] = ["sh", "bash", "zsh", "dash", "ksh"];
 const PATCH_HEADERS: [&str; 4] = [
     "*** Add File: ",
     "*** Update File: ",
@@ -4399,174 +4398,6 @@ with a method flag and comments with --body",
     })
 }
 
-fn base_name(program: &str) -> String {
-    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    // WHY: macOS finds `git` for `GIT` and `sh` for `ſh`; upper then lower case covers every such spelling.
-    let name = name.to_uppercase().to_lowercase();
-    let extensions: &[&str] = match cfg!(windows) {
-        true => &[".exe", ".com", ".bat", ".cmd"],
-        false => &[".exe", ".com"],
-    };
-    extensions
-        .iter()
-        .find_map(|ext| name.strip_suffix(ext))
-        .map_or_else(|| name.clone(), str::to_string)
-}
-
-/// Where the program starts, past what runs a command rather than being it: `VAR=x`,
-/// `env -u X`, `command`, `nohup`, `if`, `{`.
-fn program_start(words: &[String]) -> usize {
-    let mut i = 0;
-    while let Some(word) = words.get(i) {
-        let assignment = word.split_once('=').is_some_and(|(name, _)| is_name(name));
-        let after = i.checked_sub(1).and_then(|i| prefix_name(&words[i]));
-        if let Some(taken) = prefix_name(word).and_then(|name| wrapper_args(name, &words[i + 1..]))
-        {
-            i += 1 + taken;
-        } else if assignment || prefix_name(word).is_some() || KEYWORDS.contains(&word.as_str()) {
-            i += 1;
-        } else if (after, word.as_str()) == (Some("exec"), "-a") {
-            i += 2;
-        } else if word.starts_with('-') && after.is_some() {
-            i += 1;
-        } else {
-            break;
-        }
-    }
-    i.min(words.len())
-}
-
-fn wrapper_args(name: &str, args: &[String]) -> Option<usize> {
-    let (valued, long): (_, &[(&str, char)]) = match name {
-        "env" => {
-            let (taken, options) = env_options(args);
-            // WHY: a separate `-S` value starts the command.
-            let split = (args[..taken].last())
-                .is_some_and(|word| options.last() == Some(&('S', word.as_str())));
-            return Some(taken - usize::from(split));
-        }
-        "timeout" | "gtimeout" => ("ks", &[("kill-after", 'k'), ("signal", 's')]),
-        "nice" => ("n", &[("adjustment", 'n')]),
-        "stdbuf" => ("ioe", &[("input", 'i'), ("output", 'o'), ("error", 'e')]),
-        "sudo" => (
-            "CDRTUghprtu",
-            &[
-                ("chdir", 'D'),
-                ("chroot", 'R'),
-                ("close-from", 'C'),
-                ("command-timeout", 'T'),
-                ("group", 'g'),
-                ("host", 'h'),
-                ("other-user", 'U'),
-                ("prompt", 'p'),
-                ("user", 'u'),
-            ],
-        ),
-        _ => return None,
-    };
-    let duration = usize::from(name.ends_with("timeout"));
-    Some(leading_options(args, valued, "", long, None).0 + duration)
-}
-
-fn env_options(args: &[String]) -> (usize, Vec<(char, &str)>) {
-    let long = [("chdir", 'C'), ("split-string", 'S'), ("unset", 'u')];
-    leading_options(args, "CSuP", "", &long, Some('S'))
-}
-
-fn xargs_options(args: &[String]) -> (usize, Vec<(char, &str)>) {
-    let long = [
-        ("replace", 'i'),
-        ("arg-file", 'a'),
-        ("delimiter", 'd'),
-        ("max-args", 'n'),
-        ("max-chars", 's'),
-        ("max-procs", 'P'),
-    ];
-    leading_options(args, "EIJLPRSadns", "iel", &long, None)
-}
-
-fn leading_options<'a>(
-    args: &'a [String],
-    valued: &str,
-    glued: &str,
-    long: &[(&str, char)],
-    last: Option<char>,
-) -> (usize, Vec<(char, &'a str)>) {
-    let mut found = Vec::new();
-    let mut i = 0;
-    while args.get(i).is_some_and(|arg| arg.starts_with('-')) {
-        let (taken, option) = option_at(&args[i..], valued, glued, long);
-        i += taken;
-        found.extend(option);
-        if option.is_some_and(|(flag, _)| Some(flag) == last) {
-            break;
-        }
-    }
-    (i, found)
-}
-
-fn all_options<'a>(
-    args: &'a [String],
-    valued: &str,
-    glued: &str,
-    long: &[(&str, char)],
-) -> (Vec<(char, &'a str)>, Vec<&'a str>) {
-    let (mut found, mut others) = (Vec::new(), Vec::new());
-    let mut i = 0;
-    while let Some(arg) = args.get(i) {
-        if arg == "--" {
-            others.extend(args[i + 1..].iter().map(String::as_str));
-            break;
-        }
-        if arg == "-" || !arg.starts_with('-') {
-            others.push(arg.as_str());
-            i += 1;
-            continue;
-        }
-        let (taken, option) = option_at(&args[i..], valued, glued, long);
-        i += taken;
-        found.extend(option);
-    }
-    (found, others)
-}
-
-fn option_at<'a>(
-    args: &'a [String],
-    valued: &str,
-    glued: &str,
-    long: &[(&str, char)],
-) -> (usize, Option<(char, &'a str)>) {
-    let arg = args[0].trim_start_matches('-');
-    let option = match args[0].starts_with("--") {
-        true => {
-            let (name, value) = arg
-                .split_once('=')
-                .map_or((arg, None), |(name, value)| (name, Some(value)));
-            // WHY: GNU takes any start of a long option's name.
-            let known = long
-                .iter()
-                .find(|(full, _)| !name.is_empty() && full.starts_with(name));
-            known.map(|(_, flag)| (*flag, value))
-        }
-        false => (arg.char_indices())
-            .find(|(_, c)| valued.contains(*c) || glued.contains(*c))
-            .map(|(at, flag)| {
-                (
-                    flag,
-                    Some(&arg[at + flag.len_utf8()..]).filter(|v| !v.is_empty()),
-                )
-            }),
-    };
-    let Some((flag, value)) = option else {
-        return (1, None);
-    };
-    let next = args
-        .get(1)
-        .filter(|_| value.is_none() && valued.contains(flag));
-    let value = value.or(next.map(String::as_str)).unwrap_or_default();
-    (1 + usize::from(next.is_some()), Some((flag, value)))
-}
-
 fn find_starts(args: &[String]) -> Vec<&str> {
     let flag = |arg: &&String| {
         (arg.strip_prefix('-'))
@@ -4596,45 +4427,8 @@ fn find_commands(args: &[String]) -> impl Iterator<Item = (bool, &[String])> {
     })
 }
 
-fn prefix_name(word: &str) -> Option<&'static str> {
-    let name = (!word.contains('=')).then(|| base_name(word))?;
-    PREFIXES.into_iter().find(|prefix| *prefix == name)
-}
-
 fn starts_program(word: &str) -> bool {
     prefix_name(word).is_some() && !matches!(word, "command" | "exec" | "time" | "builtin")
-}
-
-fn is_command_flag(arg: &str) -> bool {
-    arg.starts_with('-') && !arg.starts_with("--") && arg.contains('c')
-}
-
-/// The command string of `sh -c '…'` (or `-ec`, `-lc`); `None` when the shell runs a file.
-fn shell_command(args: &[String]) -> Option<&str> {
-    let flag = args.iter().position(|arg| is_command_flag(arg))?;
-    args[flag + 1..]
-        .iter()
-        .find(|arg| !arg.starts_with('-'))
-        .map(String::as_str)
-}
-
-/// A shell with no command and no script file, which runs whatever reaches its stdin.
-fn reads_script_from_stdin(command: &Command) -> bool {
-    let Command::Simple(simple) = command else {
-        return false;
-    };
-    let words: Vec<String> = simple
-        .words
-        .iter()
-        .map(|w| w.literal().unwrap_or_default())
-        .collect();
-    let words = &words[program_start(&words)..];
-    words.split_first().is_some_and(|(program, args)| {
-        SHELLS.contains(&base_name(program).as_str())
-            && args
-                .iter()
-                .all(|arg| arg.starts_with('-') && !is_command_flag(arg))
-    })
 }
 
 /// A command that only assigns variables, which then last for the rest of the line.
