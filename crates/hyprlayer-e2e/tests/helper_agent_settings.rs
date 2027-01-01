@@ -1313,17 +1313,16 @@ async fn helper_agent_settings() {
         )
         .await
         .expect("resume after rewind");
-    let _ = c
-        .send_user_message(
-            s1.clone(),
-            "after rewind".into(),
-            Vec::new(),
-            None,
-            Some(uuid::Uuid::new_v4().to_string()),
-            None,
-        )
-        .await
-        .expect("send after rewind");
+    c.send_user_message(
+        s1.clone(),
+        "after rewind".into(),
+        Vec::new(),
+        None,
+        Some(uuid::Uuid::new_v4().to_string()),
+        None,
+    )
+    .await
+    .expect("send after rewind");
     let rewound_launched = eventually(IO, || {
         goal_stub::launches(&sandbox, &s1).len() > launches_before_rewind
     })
@@ -1523,12 +1522,11 @@ fn normalize_argv(argv: &str) -> Vec<String> {
         if matches!(
             tok,
             "--session-id" | "--mcp-config" | "--plugin-dir" | "--add-dir"
-        ) {
-            if i + 1 < tokens.len() {
-                out.push("<REDACTED>".into());
-                i += 2;
-                continue;
-            }
+        ) && i + 1 < tokens.len()
+        {
+            out.push("<REDACTED>".into());
+            i += 2;
+            continue;
         }
         i += 1;
     }

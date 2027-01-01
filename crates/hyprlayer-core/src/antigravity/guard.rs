@@ -277,24 +277,45 @@ pub fn evaluate_non_shell_tool(
             "dontAsk mode delegates permission evaluation to the driver".into(),
         );
     }
-    if let Some(reason) = agent_tool_denied(policy, tool_name) {
+    if let Some(reason) = agent_tool_denied(policy, tool_name, args) {
         return GuardVerdict::Deny(reason);
     }
     GuardVerdict::Allow
 }
 
-pub fn agent_tool_denied(policy: &AgyGuardPolicy, tool_name: &str) -> Option<String> {
+pub fn agent_tool_denied(
+    policy: &AgyGuardPolicy,
+    tool_name: &str,
+    args: Option<&Value>,
+) -> Option<String> {
     if !policy.has_tool_restrictions() {
         return None;
     }
+    if is_hyprlayer_read_mcp(tool_name, args) {
+        return None;
+    }
     let category = agy_tool_category(tool_name);
+    let mcp_server = mcp_server_name(tool_name, args);
     let matches_entry = |entry: &str| {
-        entry == tool_name
-            || category.is_some_and(|cat| {
-                entry == cat
-                    || (cat == "Bash" && entry == "PowerShell")
-                    || (cat == "Agent" && entry == "Task")
-            })
+        if entry == tool_name {
+            return true;
+        }
+        if let Some(prefix) = entry.strip_suffix('*')
+            && tool_name.starts_with(prefix)
+        {
+            return true;
+        }
+        if let Some(server) = mcp_server.as_deref()
+            && (entry == format!("mcp__{server}__*")
+                || entry.starts_with(&format!("mcp__{server}__")))
+        {
+            return true;
+        }
+        category.is_some_and(|cat| {
+            entry == cat
+                || (cat == "Bash" && entry == "PowerShell")
+                || (cat == "Agent" && entry == "Task")
+        })
     };
     if policy.disallowed_tools.iter().any(|d| matches_entry(d)) {
         return Some(format!(
@@ -307,13 +328,31 @@ pub fn agent_tool_denied(policy: &AgyGuardPolicy, tool_name: &str) -> Option<Str
                 "Tool {tool_name} is disabled by this agent's settings"
             ));
         }
-        if category.is_some() && !allowed.iter().any(|a| matches_entry(a)) {
+        if !allowed.iter().any(|a| matches_entry(a)) {
             return Some(format!(
                 "Tool {tool_name} is not in this agent's allowed tools"
             ));
         }
     }
     None
+}
+
+fn mcp_server_name(tool_name: &str, args: Option<&Value>) -> Option<String> {
+    if let Some(rest) = tool_name.strip_prefix("mcp__")
+        && let Some((server, _)) = rest.split_once("__")
+        && !server.is_empty()
+    {
+        return Some(server.to_string());
+    }
+    if tool_name != "call_mcp_tool" {
+        return None;
+    }
+    let args = args?;
+    ["ServerName", "server_name", "serverName"]
+        .iter()
+        .find_map(|key| args.get(key)?.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 fn agy_tool_category(tool_name: &str) -> Option<&'static str> {
@@ -341,7 +380,7 @@ pub fn evaluate_permission_ask(
     if is_hyprlayer_read_mcp(tool_name, args) {
         return AskAction::AutoAllow;
     }
-    if let Some(reason) = agent_tool_denied(policy, tool_name) {
+    if let Some(reason) = agent_tool_denied(policy, tool_name, args) {
         return AskAction::AutoDeny(reason);
     }
     if tool_name != "run_command"
@@ -400,7 +439,7 @@ pub fn command_line(args: Option<&Value>) -> Option<&str> {
 }
 
 pub fn denied_command(policy: &AgyGuardPolicy, program: &str, args: &[&str]) -> Option<String> {
-    if let Some(reason) = agent_tool_denied(policy, "run_command") {
+    if let Some(reason) = agent_tool_denied(policy, "run_command", None) {
         return Some(reason);
     }
     let base = command_base_name(program);

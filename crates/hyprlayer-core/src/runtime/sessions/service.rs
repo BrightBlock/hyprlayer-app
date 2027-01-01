@@ -912,8 +912,34 @@ impl SessionService<'_> {
     /// The OpenCode check folded in from the shell (ADR-0009): a running
     /// server's own registry decides which models exist.
     pub async fn set_model(&self, session_id: &str, model: Option<String>) -> Result<()> {
+        let row = {
+            let (db, id) = (self.runtime.db.clone(), session_id.to_string());
+            blocking(move || db.get_session(&id)).await?
+        };
+        let (model, snapshot_json) = match row.as_ref() {
+            Some(session) if session.agent_key.is_some() => {
+                let mut snap = self.require_chat_agent_snapshot(session).await?;
+                let explicit_default = is_explicit_default_model(model.as_deref());
+                let next_model = if explicit_default { None } else { model };
+                let use_default = explicit_default || next_model.is_none();
+                let updated = match snap.as_mut() {
+                    Some(s) if s.use_default_model != use_default => {
+                        s.use_default_model = use_default;
+                        Some(
+                            serde_json::to_string(s)
+                                .map_err(|e| CoreError::Io(std::io::Error::other(e)))?,
+                        )
+                    }
+                    _ => None,
+                };
+                (next_model, updated)
+            }
+            _ => (model, None),
+        };
         if let Some(model_id) = model.as_deref() {
-            let session = self.require_row(session_id).await?;
+            let session = row.ok_or_else(|| CoreError::SessionNotFound {
+                session_id: session_id.to_string(),
+            })?;
             self.check_model(session.harness, model_id).await?;
         }
         // opencode and codex report a model only at spawn, so a relaunch reads the switch from the row.
@@ -922,7 +948,14 @@ impl SessionService<'_> {
             session_id.to_string(),
             model.clone(),
         );
-        blocking(move || db.set_session_model(&id, stored.as_deref())).await?;
+        blocking(move || {
+            db.set_session_model(&id, stored.as_deref())?;
+            if let Some(raw) = snapshot_json.as_deref() {
+                db.set_session_agent_snapshot(&id, raw)?;
+            }
+            Ok(())
+        })
+        .await?;
         if let Some(driver) = self.live_driver(session_id).await {
             driver.set_model(model);
         }
@@ -957,26 +990,28 @@ impl SessionService<'_> {
         let op = self.op_lock(session_id).await;
         let _held = op.lock().await;
         let (db, id) = (self.runtime.db.clone(), session_id.to_string());
-        let (log, row, snapshot) = blocking(move || {
-            Ok((
-                db.session_log(&id)?,
-                db.get_session(&id)?,
-                db.session_agent_snapshot(&id)?,
-            ))
-        })
-        .await?;
+        let (log, row) = blocking(move || Ok((db.session_log(&id)?, db.get_session(&id)?))).await?;
+        let snapshot = match row.as_ref() {
+            Some(session) => self.require_chat_agent_snapshot(session).await?,
+            None => None,
+        };
         if self.is_live(session_id).await || !owes_first_turn(&log) {
             return Err(CoreError::SessionLaunched {
                 session_id: session_id.to_string(),
             });
         }
-        let settings = self.runtime.settings.get().await;
-        let (model, effort) = match snapshot.as_ref() {
-            Some(snap) => {
-                let resolved_model = model
-                    .filter(|m| !m.trim().is_empty())
-                    .or_else(|| snap.model_for(harness))
-                    .or_else(|| provider_default_model(&settings.providers, harness));
+        let (model, effort, updated_snapshot) = match snapshot {
+            Some(mut snap) => {
+                let settings = self.runtime.settings.get().await;
+                let explicit_default = is_explicit_default_model(model.as_deref());
+                let resolved_model = if explicit_default {
+                    None
+                } else {
+                    model
+                        .filter(|m| !m.trim().is_empty())
+                        .or_else(|| snap.model_for(harness))
+                        .or_else(|| provider_default_model(&settings.providers, harness))
+                };
                 let resolved_effort = effort
                     .filter(|e| !e.trim().is_empty())
                     .or_else(|| snap.effort_for(harness, resolved_model.as_deref()))
@@ -987,9 +1022,18 @@ impl SessionService<'_> {
                             resolved_model.as_deref(),
                         )
                     });
-                (resolved_model, resolved_effort)
+                let updated = if snap.use_default_model != explicit_default {
+                    snap.use_default_model = explicit_default;
+                    Some(
+                        serde_json::to_string(&snap)
+                            .map_err(|e| CoreError::Io(std::io::Error::other(e)))?,
+                    )
+                } else {
+                    None
+                };
+                (resolved_model, resolved_effort, updated)
             }
-            None => (model, effort),
+            None => (model, effort, None),
         };
         if let Some(model_id) = model.as_deref() {
             self.check_model(harness, model_id).await?;
@@ -1002,6 +1046,9 @@ impl SessionService<'_> {
         let (db, id) = (self.runtime.db.clone(), session_id.to_string());
         blocking(move || {
             db.set_session_harness(&id, harness, model.as_deref(), effort.as_deref())?;
+            if let Some(raw) = updated_snapshot.as_deref() {
+                db.set_session_agent_snapshot(&id, raw)?;
+            }
             if clear_agent_auto {
                 db.set_session_requested_permission_mode(&id, None, None)?;
             }
@@ -1051,7 +1098,7 @@ impl SessionService<'_> {
             .session_registry
             .set_permission_mode(session_id, mode)
             .await;
-        if let Err(err) = driver.set_permission_mode(mode) {
+        if let Err(err) = driver.set_permission_mode(mode).await {
             self.runtime
                 .session_registry
                 .restore_permission_mode(session_id, prev_mode)
@@ -1179,6 +1226,21 @@ impl SessionService<'_> {
             .hyprlayer_config_file
             .parent()
             .map(|dir| dir.join("agents"))
+    }
+
+    async fn require_chat_agent_snapshot(
+        &self,
+        session: &Session,
+    ) -> Result<Option<ChatAgentSnapshot>> {
+        if session.agent_key.is_none() {
+            return Ok(None);
+        }
+        let db = self.runtime.db.clone();
+        let sid = session.id.clone();
+        let name = session.agent_name.clone().unwrap_or_else(|| "agent".into());
+        blocking(move || db.require_session_agent_snapshot(&sid, &name))
+            .await
+            .map(Some)
     }
 
     async fn require_agent_bypass_worktree(&self, agent_name: &str, cwd: &Path) -> Result<()> {
@@ -2281,7 +2343,7 @@ impl SessionService<'_> {
                 };
                 let skill_home = self.runtime.skills().skill_home();
                 let library = settings.agents.clone();
-                let snapshot = {
+                let mut snapshot = {
                     let k = key.clone();
                     let wt = worktree_path;
                     let pr = project_root;
@@ -2312,10 +2374,16 @@ impl SessionService<'_> {
                             .map(Harness::parse)
                     })
                     .unwrap_or_default();
-                let resolved_model = model
-                    .filter(|m| !m.trim().is_empty())
-                    .or_else(|| snapshot.model_for(resolved_harness))
-                    .or_else(|| provider_default_model(&settings.providers, resolved_harness));
+                let explicit_default = is_explicit_default_model(model.as_deref());
+                snapshot.use_default_model = explicit_default;
+                let resolved_model = if explicit_default {
+                    None
+                } else {
+                    model
+                        .filter(|m| !m.trim().is_empty())
+                        .or_else(|| snapshot.model_for(resolved_harness))
+                        .or_else(|| provider_default_model(&settings.providers, resolved_harness))
+                };
                 let resolved_effort = effort
                     .filter(|e| !e.trim().is_empty())
                     .or_else(|| snapshot.effort_for(resolved_harness, resolved_model.as_deref()))
@@ -2749,6 +2817,41 @@ impl SessionService<'_> {
             )
             .await?;
         }
+        let mut snapshot = self.require_chat_agent_snapshot(&session).await?;
+        let mut updated_snapshot = None;
+        let mut clear_stored_model = false;
+        if let Some(snap) = snapshot.as_mut() {
+            if is_explicit_default_model(params.model.as_deref()) {
+                params.model = None;
+                clear_stored_model = true;
+                if !snap.use_default_model {
+                    snap.use_default_model = true;
+                    updated_snapshot = Some(
+                        serde_json::to_string(snap)
+                            .map_err(|e| CoreError::Io(std::io::Error::other(e)))?,
+                    );
+                }
+            } else if params.model.is_some() && snap.use_default_model {
+                snap.use_default_model = false;
+                updated_snapshot = Some(
+                    serde_json::to_string(snap)
+                        .map_err(|e| CoreError::Io(std::io::Error::other(e)))?,
+                );
+            }
+        }
+        if updated_snapshot.is_some() || clear_stored_model {
+            let (db, sid) = (self.runtime.db.clone(), session_id.clone());
+            blocking(move || {
+                if let Some(raw) = updated_snapshot.as_deref() {
+                    db.set_session_agent_snapshot(&sid, raw)?;
+                }
+                if clear_stored_model {
+                    db.set_session_model(&sid, None)?;
+                }
+                Ok(())
+            })
+            .await?;
+        }
         params.permission_mode = requested;
         let launched = match self.end_leftover(&session).await {
             Ok(()) => {
@@ -2978,6 +3081,7 @@ impl SessionService<'_> {
             )
             .await?;
         }
+        let _ = self.require_chat_agent_snapshot(&params.session).await?;
         self.launch_driver(params).await.map(Some)
     }
 
@@ -3016,9 +3120,12 @@ impl SessionService<'_> {
             .skills()
             .repair_links(Path::new(&workstream.worktree_path))
             .await;
+        let chat_agent = self.require_chat_agent_snapshot(&params.session).await?;
         // A relaunch that names no model keeps the session's model and effort, not the harness defaults.
         if params.resume && params.model.is_none() {
-            params.model = params.session.model.clone();
+            if !chat_agent.as_ref().is_some_and(|s| s.use_default_model) {
+                params.model = params.session.model.clone();
+            }
             if params.effort.is_none() {
                 let (db, id) = (self.runtime.db.clone(), params.session.id.clone());
                 params.effort = blocking(move || db.session_effort(&id)).await?;
@@ -3079,6 +3186,7 @@ impl SessionService<'_> {
                 policy,
                 identity_env.unwrap_or_default(),
                 lead_prompt.as_deref(),
+                chat_agent.as_ref(),
             )
             .await;
         let (driver, rx, launched_mode, own_codex_sign_in) = match spawned {
@@ -3293,6 +3401,7 @@ impl SessionService<'_> {
         policy: LaunchPolicy,
         identity_env: Vec<(String, String)>,
         lead_prompt: Option<&str>,
+        chat_agent: Option<&ChatAgentSnapshot>,
     ) -> Result<(
         Arc<dyn AgentDriver>,
         broadcast::Receiver<SessionEvent>,
@@ -3333,12 +3442,6 @@ impl SessionService<'_> {
             .agent_control_endpoint
             .as_ref()
             .filter(|_| !identity_env.is_empty());
-        let chat_agent: Option<ChatAgentSnapshot> = if session.agent_key.is_some() {
-            let (db, sid) = (self.runtime.db.clone(), session.id.clone());
-            blocking(move || db.session_agent_snapshot(&sid)).await?
-        } else {
-            None
-        };
         match session.harness {
             Harness::Opencode => {
                 let LaunchPolicy::Opencode { permission_mode } = policy else {
@@ -3364,7 +3467,7 @@ impl SessionService<'_> {
                         session.id
                     );
                 }
-                let session_opts = match chat_agent.as_ref() {
+                let session_opts = match chat_agent {
                     Some(snap) => {
                         let config_home = self
                             .runtime
@@ -3382,20 +3485,27 @@ impl SessionService<'_> {
                             custom,
                             Path::new(&session.cwd),
                         );
-                        let mut permissions =
-                            snap.opencode_permissions(Some(permission_mode), &files);
-                        if session.stage == Stage::Validate {
-                            permissions.push(serde_json::json!({
-                                "action": "edit",
-                                "resource": "*",
-                                "effect": "deny",
-                            }));
-                        }
+                        let stage = session.stage;
+                        let snap_for_mode = snap.clone();
+                        let build_permissions = Arc::new(move |mode: PermissionMode| {
+                            let mut permissions =
+                                snap_for_mode.opencode_permissions(Some(mode), &files);
+                            if stage == Stage::Validate {
+                                permissions.push(serde_json::json!({
+                                    "action": "edit",
+                                    "resource": "*",
+                                    "effect": "deny",
+                                }));
+                            }
+                            permissions
+                        });
                         OpenCodeSessionOpts {
                             effort: effort.as_deref().and_then(|e| {
                                 normalize_effort(e, Harness::Opencode, model.as_deref())
                             }),
-                            permissions,
+                            permissions: build_permissions(permission_mode),
+                            update_permissions: true,
+                            permissions_for_mode: Some(build_permissions),
                             system_prompt: snap.system_prompt_appendix(false),
                         }
                     }
@@ -3457,14 +3567,17 @@ impl SessionService<'_> {
                     env.extend(lead.env.clone());
                     extra_args.extend(lead.args.clone());
                 }
+                let codex_mcp_servers = if lead.is_none() {
+                    chat_agent.and_then(ChatAgentSnapshot::codex_mcp_servers)
+                } else {
+                    None
+                };
                 if lead.is_none()
-                    && let Some(snap) = chat_agent.as_ref()
+                    && let Some(snap) = chat_agent
+                    && snap.codex_disable_agents()
                 {
-                    if snap.codex_disable_agents() {
-                        extra_args.push("-c".into());
-                        extra_args.push("agents.enabled=false".into());
-                    }
-                    extra_args.extend(snap.codex_mcp_args());
+                    extra_args.push("-c".into());
+                    extra_args.push("agents.enabled=false".into());
                 }
                 let mut skill_roots = skills::skill_roots(
                     Some(Path::new(&session.cwd)),
@@ -3478,9 +3591,8 @@ impl SessionService<'_> {
                     Some(prompt) => Some(self.codex_lead_instructions(prompt, project_path).await),
                     None => {
                         let base = self.codex_developer_instructions(session).await;
-                        let agent_prompt = chat_agent
-                            .as_ref()
-                            .and_then(|snap| snap.system_prompt_appendix(false));
+                        let agent_prompt =
+                            chat_agent.and_then(|snap| snap.system_prompt_appendix(false));
                         combine_prompt_sections(base, agent_prompt)
                     }
                 };
@@ -3518,6 +3630,7 @@ impl SessionService<'_> {
                     env,
                     developer_instructions,
                     lead: lead.map(|lead| lead.sandbox),
+                    mcp_servers: codex_mcp_servers,
                     extra_args,
                 })
                 .await?;
@@ -3677,7 +3790,7 @@ impl SessionService<'_> {
                     guard_policy: Option<crate::agent_helpers::HelperGuardPolicy>,
                     prompt: Option<String>,
                 }
-                let chat_cfg = match chat_agent.as_ref() {
+                let chat_cfg = match chat_agent {
                     Some(snap) => {
                         allowed_tools.extend(snap.claude_mcp_allowed_tools());
                         disallowed_tools.extend(snap.claude_extra_disallowed_tools());
@@ -3833,7 +3946,6 @@ impl SessionService<'_> {
                 };
 
                 let (agy_allowed_tools, agy_disallowed_tools) = chat_agent
-                    .as_ref()
                     .map(ChatAgentSnapshot::agy_tool_restrictions)
                     .unwrap_or((None, Vec::new()));
                 let mut guard_policy = AgyGuardPolicy {
@@ -3846,20 +3958,23 @@ impl SessionService<'_> {
                     disallowed_tools: agy_disallowed_tools,
                 };
                 let plugin_dir = endpoint.and_then(|e| e.plugin_dir.as_deref());
-                let posture = posture.with_tool_guard(
-                    guard_policy.has_tool_restrictions()
-                        && self.runtime.agent_control_endpoint.is_some(),
-                );
+                let posture = posture.with_tool_guard(guard_policy.has_tool_restrictions());
                 let launch_dir = if posture.needs_hook() {
+                    let guard_detail = if posture.stage_guard
+                        != crate::antigravity::AgyStageGuard::None
+                        || posture.dont_ask
+                    {
+                        "Antigravity stage guard requires the hyprlayer-server binary"
+                    } else {
+                        "Antigravity agent tool guard requires the hyprlayer-server binary"
+                    };
                     let ctl_endpoint =
                         self.runtime
                             .agent_control_endpoint
                             .as_ref()
                             .ok_or_else(|| CoreError::OutputParse {
                                 program: "antigravity".into(),
-                                detail:
-                                    "Antigravity stage guard requires the hyprlayer-server binary"
-                                        .into(),
+                                detail: guard_detail.into(),
                             })?;
                     let dir = self.runtime.pty_agents.chat_launch_dir();
                     guard_policy.protected_roots.push(dir.clone());
@@ -3962,9 +4077,7 @@ impl SessionService<'_> {
 
                 let base_prompt = review_notes
                     .then(|| pipeline::review_notes_instruction(&session.workstream_id));
-                let agent_prompt = chat_agent
-                    .as_ref()
-                    .and_then(|snap| snap.system_prompt_appendix(false));
+                let agent_prompt = chat_agent.and_then(|snap| snap.system_prompt_appendix(false));
                 let (driver, rx) = AgyDriver::spawn(AgySpawnConfig {
                     agy_bin: bin,
                     cwd: PathBuf::from(&session.cwd),
@@ -4593,6 +4706,10 @@ fn combine_prompt_sections(first: Option<String>, second: Option<String>) -> Opt
         (None, Some(b)) => Some(b),
         (None, None) => None,
     }
+}
+
+fn is_explicit_default_model(model: Option<&str>) -> bool {
+    model.is_some_and(|m| m.trim().eq_ignore_ascii_case("default"))
 }
 
 fn provider_default_model(

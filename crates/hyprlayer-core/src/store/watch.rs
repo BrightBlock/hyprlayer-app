@@ -67,13 +67,18 @@ fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Session> {
     let requested_permission_mode = row
         .get::<_, Option<String>>("requested_permission_mode")?
         .and_then(|m| PermissionMode::try_parse(&m));
-    let permission_mode_origin = row
-        .get::<_, Option<String>>("permission_mode_origin")?
-        .and_then(|o| PermissionModeOrigin::try_parse(&o));
+    let agent_key: Option<String> = row.get("agent_key")?;
+    let permission_mode_origin = agent_key.as_ref().and_then(|_| {
+        row.get::<_, Option<String>>("permission_mode_origin")
+            .ok()
+            .flatten()
+            .and_then(|o| PermissionModeOrigin::try_parse(&o))
+    });
     let agent_snapshot: Option<String> = row.get("agent_snapshot")?;
     let agent_helpers = agent_snapshot
         .as_deref()
         .and_then(|raw| serde_json::from_str::<ChatAgentSnapshot>(raw).ok())
+        .filter(ChatAgentSnapshot::validate)
         .map(|snap| snap.session_helpers());
     Ok(Session {
         id: row.get("id")?,
@@ -104,7 +109,7 @@ fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Session> {
             requested_permission_mode.unwrap_or(pipeline::policy_for(stage).permission_mode),
         ),
         lead: origin == "lead",
-        agent_key: row.get("agent_key")?,
+        agent_key,
         agent_name: row.get("agent_name")?,
         agent_exists: None,
         permission_mode_origin,
