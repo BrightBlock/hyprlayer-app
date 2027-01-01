@@ -309,7 +309,7 @@ impl Transcript {
                         .items_center()
                         .typed(Type::Ui)
                         .text_color(t.ink)
-                        .tooltip(move |window, cx| Tooltip::new(tip_name.clone()).build(window, cx))
+                        .tooltip(hyprlayer_ui::track::tip(tip_name))
                         .child(
                             div()
                                 .flex_shrink_0()
