@@ -1780,7 +1780,7 @@ impl AgentLibrary {
                 self.switch(
                     "agent-network",
                     network,
-                    !ro && (caps.network.is_none() || !network),
+                    !ro && caps.network.is_none(),
                     cx,
                     move |this, cx| {
                         this.patch(cx, move |w| {
@@ -1796,7 +1796,7 @@ impl AgentLibrary {
                 self.switch(
                     "agent-outside",
                     outside,
-                    !ro && (caps.outside_worktree.is_none() || !outside),
+                    !ro && caps.outside_worktree.is_none(),
                     cx,
                     move |this, cx| {
                         this.patch(cx, move |w| {
