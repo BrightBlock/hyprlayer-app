@@ -6,8 +6,8 @@ use std::sync::LazyLock;
 
 use hyprlayer_core::agents::{
     AgentFile, AgentOverlay, AgentRule, AgentRuleAction, AgentStatus, canonical_claude_model,
-    effective_effort, effective_permission_mode, overlay_key, overlay_lookup_keys,
-    remove_overlay_keys, resolve_overlay,
+    effective_effort, effective_permission_mode, has_unimplemented_protections, overlay_key,
+    overlay_lookup_keys, remove_overlay_keys, resolve_overlay,
 };
 use hyprlayer_core::claude::ClaudeModel;
 use hyprlayer_core::settings::AgentLibrarySettings;
@@ -192,6 +192,10 @@ pub fn is_draft(agent: &AgentFile, overlay: &AgentOverlay) -> bool {
     !is_system(agent) && overlay.status == Some(AgentStatus::Draft)
 }
 
+pub fn helper_blocked(agent: &AgentFile, overlay: &AgentOverlay) -> bool {
+    !is_managed(agent) && has_unimplemented_protections(overlay)
+}
+
 use crate::format::plural;
 
 const DESCRIPTION_MAX: usize = 90;
@@ -325,6 +329,45 @@ pub fn tool_summary(agent: &AgentFile) -> String {
         "{known} of {} enabled · disabled tools are hidden from the model entirely",
         AGENT_TOOLS.len()
     )
+}
+
+pub fn tool_summary_for(agent: &AgentFile, harness: Harness) -> String {
+    if inherits_all_tools(agent) {
+        return match harness {
+            Harness::Opencode => {
+                "Inherits every tool from the session. Turn one off to restrict by permission on OpenCode".into()
+            }
+            Harness::Antigravity => {
+                "Inherits every tool from the session. Turn one off to refuse at call time on Antigravity".into()
+            }
+            Harness::Claude | Harness::Codex => tool_summary(agent),
+        };
+    }
+    if agent.tools.is_empty() {
+        return match harness {
+            Harness::Opencode => format!(
+                "0 of {} enabled · enforced by permission on OpenCode",
+                AGENT_TOOLS.len()
+            ),
+            Harness::Antigravity => format!(
+                "0 of {} enabled · refused at call time on Antigravity",
+                AGENT_TOOLS.len()
+            ),
+            Harness::Claude | Harness::Codex => tool_summary(agent),
+        };
+    }
+    let known = agent.tools.iter().filter(|t| known_tool(t)).count();
+    match harness {
+        Harness::Opencode => format!(
+            "{known} of {} enabled · disabled tools are enforced by permission on OpenCode",
+            AGENT_TOOLS.len()
+        ),
+        Harness::Antigravity => format!(
+            "{known} of {} enabled · disabled tools are refused at call time on Antigravity",
+            AGENT_TOOLS.len()
+        ),
+        Harness::Claude | Harness::Codex => tool_summary(agent),
+    }
 }
 
 pub fn extra_tools(tools: &[String]) -> Vec<String> {
@@ -937,6 +980,7 @@ pub fn harness_caps(harness: Harness) -> HarnessCaps {
             tools: Some("Not on Codex"),
             skills_preload: Some("Not on Codex"),
             skills_restrict: Some("Not on Codex"),
+            delegates: Some("On/off only on Codex"),
             memory: Some("Not on Codex"),
             ..HarnessCaps::default()
         },

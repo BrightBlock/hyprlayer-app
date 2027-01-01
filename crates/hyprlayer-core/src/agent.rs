@@ -179,11 +179,14 @@ pub trait AgentDriver: Send + Sync {
 
     fn set_collab_mode(&self, _mode: Option<CollabMode>) {}
 
-    fn set_permission_mode(&self, _mode: PermissionMode) -> Result<()> {
-        Err(CoreError::OutputParse {
+    fn set_permission_mode<'a>(
+        &'a self,
+        _mode: PermissionMode,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+        Box::pin(std::future::ready(Err(CoreError::OutputParse {
             program: "agent".into(),
             detail: "this harness cannot change permission mode without a restart".into(),
-        })
+        })))
     }
 
     /// The collaboration mode the harness last confirmed (codex only): the
@@ -405,8 +408,11 @@ impl AgentDriver for ClaudeDriver {
     fn budget_cap(&self) -> Option<f64> {
         self.budget_cap()
     }
-    fn set_permission_mode(&self, mode: PermissionMode) -> Result<()> {
-        self.set_permission_mode(mode)
+    fn set_permission_mode<'a>(
+        &'a self,
+        mode: PermissionMode,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+        Box::pin(std::future::ready(self.set_permission_mode(mode)))
     }
     fn send_next_step(&self, message: Message<'_>) -> Result<()> {
         self.send_next_step(message)
@@ -573,8 +579,11 @@ impl AgentDriver for AgyDriver {
     fn set_effort(&self, effort: Option<String>) {
         self.set_effort(effort)
     }
-    fn set_permission_mode(&self, mode: PermissionMode) -> Result<()> {
-        self.set_permission_mode(mode)
+    fn set_permission_mode<'a>(
+        &'a self,
+        mode: PermissionMode,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+        Box::pin(std::future::ready(self.set_permission_mode(mode)))
     }
     fn usage_so_far(&self) -> UsageSoFar {
         self.usage_so_far()

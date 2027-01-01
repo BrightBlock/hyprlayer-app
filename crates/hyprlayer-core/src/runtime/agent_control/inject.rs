@@ -193,7 +193,7 @@ pub fn codex_lead_guard_command(ctl: &Path, checkout: &str) -> String {
 }
 
 /// claude runs hooks and the statusLine through Git Bash on Windows, and `sh` elsewhere.
-fn quoted_ctl(ctl: &Path) -> String {
+pub(crate) fn quoted_ctl(ctl: &Path) -> String {
     let ctl = ctl.to_string_lossy();
     if cfg!(windows) {
         sh_quote(&msys_program(&ctl))
@@ -203,7 +203,7 @@ fn quoted_ctl(ctl: &Path) -> String {
 }
 
 /// Double-quoted, bash turns `\\server` into `\server`; MSYS runs `C:/…` and `//server/share/…`.
-fn msys_program(path: &str) -> String {
+pub(crate) fn msys_program(path: &str) -> String {
     path.replace('\\', "/")
 }
 

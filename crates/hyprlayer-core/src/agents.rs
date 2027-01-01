@@ -427,10 +427,49 @@ pub fn overlay_lookup_keys(agent: &AgentFile, project_root: Option<&Path>) -> Ve
     };
     push(overlay_key(agent, project_root));
     push(agent.path.clone());
+    if agent.source == "project"
+        && let Some(root) = project_root
+        && let Some(name) = Path::new(&agent.path).file_name()
+    {
+        push(
+            root.join(".claude")
+                .join("agents")
+                .join(name)
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
     if let Some(shipped) = &agent.shipped_path {
         push(shipped.clone());
     }
     keys
+}
+
+pub fn claude_agent_name(agent: &AgentFile) -> String {
+    if agent.source == "plugin"
+        && let Some(plugin) = agent.plugin.as_deref().filter(|p| !p.is_empty())
+    {
+        format!("{plugin}:{}", agent.name)
+    } else {
+        agent.name.clone()
+    }
+}
+
+pub fn has_unimplemented_protections(overlay: &AgentOverlay) -> bool {
+    !overlay.rules.is_empty()
+        || overlay.network == Some(false)
+        || overlay.outside_worktree == Some(false)
+}
+
+pub fn permission_mode_rank(mode: PermissionMode) -> u8 {
+    match mode {
+        PermissionMode::Plan => 0,
+        PermissionMode::DontAsk => 1,
+        PermissionMode::Default => 2,
+        PermissionMode::AcceptEdits => 3,
+        PermissionMode::Auto => 4,
+        PermissionMode::BypassPermissions => 5,
+    }
 }
 
 pub fn resolve_overlay(
@@ -781,6 +820,56 @@ fn parse_frontmatter_map(text: &str) -> std::result::Result<ParsedFrontmatter, S
     }
 }
 
+pub(crate) fn parse_frontmatter_json(
+    text: &str,
+) -> std::result::Result<serde_json::Map<String, serde_json::Value>, String> {
+    let parsed = parse_frontmatter_map(text)?;
+    let Some(map) = parsed.map else {
+        return Ok(serde_json::Map::new());
+    };
+    let mut out = serde_json::Map::new();
+    for (k, v) in map {
+        let Some(key) = yaml_key_string(&k) else {
+            continue;
+        };
+        if let Some(json_val) = yaml_to_json(&v) {
+            out.insert(key, json_val);
+        }
+    }
+    Ok(out)
+}
+
+fn yaml_key_string(key: &serde_yaml::Value) -> Option<String> {
+    match key {
+        serde_yaml::Value::String(s) => Some(s.clone()),
+        serde_yaml::Value::Number(n) => Some(n.to_string()),
+        serde_yaml::Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn yaml_to_json(value: &serde_yaml::Value) -> Option<serde_json::Value> {
+    match value {
+        serde_yaml::Value::Null => Some(serde_json::Value::Null),
+        serde_yaml::Value::Bool(b) => Some(serde_json::Value::Bool(*b)),
+        serde_yaml::Value::Number(n) => serde_json::to_value(n).ok(),
+        serde_yaml::Value::String(s) => Some(serde_json::Value::String(s.clone())),
+        serde_yaml::Value::Sequence(seq) => Some(serde_json::Value::Array(
+            seq.iter().filter_map(yaml_to_json).collect(),
+        )),
+        serde_yaml::Value::Mapping(map) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in map {
+                if let (Some(key), Some(val)) = (yaml_key_string(k), yaml_to_json(v)) {
+                    out.insert(key, val);
+                }
+            }
+            Some(serde_json::Value::Object(out))
+        }
+        serde_yaml::Value::Tagged(tagged) => yaml_to_json(&tagged.value),
+    }
+}
+
 fn yaml_text_missing(map: &serde_yaml::Mapping, key: &str) -> bool {
     match yaml_get(map, key) {
         None | Some(serde_yaml::Value::Null) => true,
@@ -901,6 +990,7 @@ fn collect_with_store_root(
             continue;
         }
         let mut agent = match std::fs::metadata(&path) {
+            Ok(meta) if !meta.is_file() => continue,
             Ok(meta) if meta.len() > MAX_AGENT_BYTES => {
                 error_agent(&path, source, "File is larger than 1 MiB.".into(), None)
             }
@@ -966,7 +1056,52 @@ fn collect_plugin_agents(out: &mut Vec<AgentFile>, home: Option<&Path>, store_ro
     }
 }
 
-pub fn list_agents(
+pub(crate) fn peek_frontmatter_name(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take(8192).read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines = text.lines();
+    let first = lines.next()?.trim_start_matches('\u{feff}').trim();
+    if first != "---" {
+        return None;
+    }
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed == "---" || trimmed == "..." {
+            break;
+        }
+        if let Some(rest) = line.trim_start().strip_prefix("name:") {
+            if let Ok(serde_yaml::Value::String(parsed)) =
+                serde_yaml::from_str::<serde_yaml::Value>(rest)
+            {
+                let val = parsed.trim();
+                if !val.is_empty() {
+                    return Some(val.to_string());
+                }
+            }
+            let raw = rest.trim();
+            let stripped = if raw.starts_with('"') || raw.starts_with('\'') {
+                raw.trim_matches(|c| c == '"' || c == '\'')
+            } else {
+                raw.split(" #").next().unwrap_or(raw)
+            }
+            .trim();
+            if !stripped.is_empty() {
+                return Some(stripped.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn collect_paired_agents(
     worktree: Option<&Path>,
     home: Option<&Path>,
     store_root: Option<&Path>,
@@ -987,7 +1122,10 @@ pub fn list_agents(
 
     let mut out: Vec<AgentFile> = Vec::new();
     for mut shipped in plugins {
-        if out.iter().any(|a| a.name == shipped.name) {
+        if out
+            .iter()
+            .any(|a| a.name == shipped.name && a.plugin == shipped.plugin)
+        {
             continue;
         }
         match owned.iter().position(|a| a.name == shipped.name) {
@@ -1008,7 +1146,25 @@ pub fn list_agents(
         }
     }
     out.append(&mut owned);
+    out
+}
 
+pub(crate) fn list_claude_agents(
+    worktree: Option<&Path>,
+    home: Option<&Path>,
+    store_root: Option<&Path>,
+) -> Vec<AgentFile> {
+    let mut out = collect_paired_agents(worktree, home, store_root);
+    out.sort_by_key(|a| claude_agent_name(a).to_lowercase());
+    out
+}
+
+pub fn list_agents(
+    worktree: Option<&Path>,
+    home: Option<&Path>,
+    store_root: Option<&Path>,
+) -> Vec<AgentFile> {
+    let mut out = collect_paired_agents(worktree, home, store_root);
     out.sort_by_key(|a| a.name.to_lowercase());
     out
 }

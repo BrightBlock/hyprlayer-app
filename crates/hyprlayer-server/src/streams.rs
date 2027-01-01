@@ -61,6 +61,8 @@ pub struct StreamStartOpts {
     /// An older server drops it unread, so the session just starts unlinked.
     #[serde(default)]
     pub parent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_key: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -959,6 +961,7 @@ pub(crate) async fn prepare_stream(
                 prompt_name,
                 client_message_id,
                 parent_session_id,
+                agent_key,
             } = opts;
             let prepared = runtime
                 .sessions()
@@ -974,6 +977,7 @@ pub(crate) async fn prepare_stream(
                     prompt_name,
                     client_message_id,
                     parent_session_id,
+                    agent_key,
                 })
                 .await
                 .wire()?;
@@ -2058,6 +2062,9 @@ impl RpcClient {
         attached_docs: Vec<String>,
         opts: StreamStartOpts,
     ) -> Result<(Session, String, u64, EventStream<SessionEvent>), WireError> {
+        if opts.agent_key.is_some() && !self.server_features().chat_agent {
+            return Err(WireError::chat_agent_unsupported());
+        }
         let (response, rx) = self
             .call_stream(StreamRequest::StartStageSession {
                 workstream_id,
@@ -2225,6 +2232,12 @@ impl RpcClient {
         &self,
         request: StreamRequest,
     ) -> Result<(StreamResponse, u64, SessionEvents), WireError> {
+        if let StreamRequest::StartStageSession { opts, .. } = &request
+            && opts.agent_key.is_some()
+            && !self.server_features().chat_agent
+        {
+            return Err(WireError::chat_agent_unsupported());
+        }
         let command = request.command();
         let Some(with_meta) = request.with_meta() else {
             return Err(WireError::protocol(format!(

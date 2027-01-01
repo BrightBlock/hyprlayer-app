@@ -39,6 +39,9 @@ pub struct SpawnConfig {
     pub permission_mode: PermissionMode,
     pub allowed_tools: Vec<String>,
     pub disallowed_tools: Vec<String>,
+    pub tools: Option<Vec<String>>,
+    pub chat_hooks: Option<Value>,
+    pub chat_guard_policy: Option<crate::agent_helpers::HelperGuardPolicy>,
     pub add_dirs: Vec<PathBuf>,
     pub resume: Option<String>,
     pub resume_at: Option<String>,
@@ -51,6 +54,8 @@ pub struct SpawnConfig {
     /// `--autocompact`; `None`, or a claude that predates the flag, leaves claude's own window.
     pub auto_compact_window: Option<u32>,
     pub agent: Option<crate::pipeline::SessionAgent>,
+    pub helper_agents: Vec<crate::agent_helpers::ResolvedHelper>,
+    pub helper_ctl: Option<PathBuf>,
     pub append_system_prompt: Option<String>,
     /// Renders the system prompt fresh on every request, for a prompt the app may change between
     /// launches: claude otherwise resends the one it recorded on the conversation's first request.
@@ -421,16 +426,186 @@ fn launch_file(dir: &Path, name: &str, contents: &str) -> std::io::Result<PathBu
     builder.recursive(true);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
+    let path = dir.join(name);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
         builder.mode(0o700);
         options.mode(0o600);
+        builder.create(dir)?;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        let mut file = options.open(&path)?;
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+        std::io::Write::write_all(&mut file, contents.as_bytes())?;
+        Ok(path)
     }
-    builder.create(dir)?;
-    let path = dir.join(name);
-    std::io::Write::write_all(&mut options.open(&path)?, contents.as_bytes())?;
-    Ok(path)
+    #[cfg(not(unix))]
+    {
+        builder.create(dir)?;
+        std::io::Write::write_all(&mut options.open(&path)?, contents.as_bytes())?;
+        Ok(path)
+    }
+}
+
+fn build_agents_arg(
+    config: &SpawnConfig,
+    dir: &Path,
+    disallowed_tools: &mut Vec<String>,
+) -> Result<Option<std::ffi::OsString>> {
+    use crate::agent_helpers::{
+        attach_guard_hook, deny_rules_for_dropped, helper_guard_hook_entry, inline_agents_limit,
+        is_windows_batch_command, pack_inline_agents_with_context,
+    };
+
+    if config.agent.is_none() && config.helper_agents.is_empty() {
+        return Ok(None);
+    }
+
+    let mut base = serde_json::Map::new();
+    let reserved = config.agent.as_ref().map(|a| a.name);
+    if let Some(agent) = &config.agent {
+        let mut def = serde_json::json!({
+            "description": agent.description,
+            "prompt": agent.prompt,
+        });
+        if !agent.disallowed_tools.is_empty() {
+            def["disallowedTools"] = agent.disallowed_tools.into();
+        }
+        if let Some(hooks) = &agent.hooks {
+            def["hooks"] = hooks.clone();
+        }
+        base.insert(agent.name.to_string(), def);
+    }
+
+    let log_ctx = format!("session {}", config.session_id);
+    let mut prepared: Vec<(String, Value, Option<usize>)> = Vec::new();
+    for (idx, helper) in config.helper_agents.iter().enumerate() {
+        if reserved == Some(helper.name.as_str()) {
+            continue;
+        }
+        let mut def = helper.definition.clone();
+        if let Some(policy) = &helper.guard_policy {
+            let Some(ctl) = config.helper_ctl.as_deref() else {
+                disallowed_tools.extend(deny_rules_for_dropped(
+                    std::slice::from_ref(&helper.name),
+                    &log_ctx,
+                ));
+                continue;
+            };
+            let policy_json = serde_json::to_string(policy).unwrap_or_default();
+            let policy_path = match launch_file(
+                dir,
+                &format!("helper-guard-{idx}.json"),
+                &policy_json,
+            ) {
+                Ok(path) => path,
+                Err(e) => {
+                    tracing::warn!(
+                        "{log_ctx}: denied helper '{}' because its guard policy could not be written: {e}",
+                        helper.name
+                    );
+                    disallowed_tools.extend(deny_rules_for_dropped(
+                        std::slice::from_ref(&helper.name),
+                        &log_ctx,
+                    ));
+                    continue;
+                }
+            };
+            let hook_entry = helper_guard_hook_entry(ctl, &policy_path, policy);
+            attach_guard_hook(&mut def, hook_entry);
+        }
+        prepared.push((
+            helper.name.clone(),
+            Value::Object(def),
+            helper.context_start(),
+        ));
+    }
+
+    match config.claude_version.filter(|v| *v < AGENTS_FILE_MIN) {
+        None => {
+            let mut map = serde_json::Map::new();
+            for (name, val, _) in prepared {
+                map.insert(name, val);
+            }
+            for (name, val) in base {
+                map.insert(name, val);
+            }
+            if map.is_empty() {
+                return Ok(None);
+            }
+            let defs = Value::Object(map).to_string();
+            let path = launch_file(dir, "agents.json", &defs)?;
+            Ok(Some(path.into_os_string()))
+        }
+        Some(found) => {
+            let base_json = Value::Object(base.clone()).to_string();
+            if !base.is_empty() && cfg!(windows) && base_json.len() > INLINE_AGENTS_MAX {
+                return Err(CoreError::BinaryTooOld {
+                    name: "claude".into(),
+                    found: found.map(|n| n.to_string()).join("."),
+                    min: AGENTS_FILE_MIN.map(|n| n.to_string()).join("."),
+                });
+            }
+            if cfg!(windows) && is_windows_batch_command(&config.claude_bin) && !prepared.is_empty()
+            {
+                let dropped: Vec<String> = prepared.into_iter().map(|(name, _, _)| name).collect();
+                tracing::warn!(
+                    "{log_ctx}: denied {} helper(s) because a Windows batch claude shim cannot carry inline --agents JSON safely: {}",
+                    dropped.len(),
+                    dropped.join(", ")
+                );
+                disallowed_tools.extend(deny_rules_for_dropped(&dropped, &log_ctx));
+                if base.is_empty() {
+                    return Ok(None);
+                }
+                return Ok(Some(base_json.into()));
+            }
+            let (packed, overflowed) =
+                pack_inline_agents_with_context(&base, &prepared, inline_agents_limit(), str::len);
+            if !overflowed.is_empty() {
+                tracing::warn!(
+                    "{log_ctx}: denied {} helper(s) that exceeded inline --agents limit: {}",
+                    overflowed.len(),
+                    overflowed.join(", ")
+                );
+                disallowed_tools.extend(deny_rules_for_dropped(&overflowed, &log_ctx));
+            }
+            if packed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(Value::Object(packed).to_string().into()))
+            }
+        }
+    }
+}
+
+fn build_chat_settings(
+    config: &SpawnConfig,
+    dir: &Path,
+    ultracode: bool,
+) -> Result<Option<PathBuf>> {
+    use crate::agent_helpers::{attach_guard_hook, helper_guard_hook_entry};
+
+    let has_guard = config.chat_guard_policy.is_some() && config.helper_ctl.is_some();
+    if config.chat_hooks.is_none() && !has_guard {
+        return Ok(None);
+    }
+    let mut settings = serde_json::Map::new();
+    if ultracode {
+        settings.insert("ultracode".into(), Value::Bool(true));
+        settings.insert("enableWorkflows".into(), Value::Bool(true));
+    }
+    if let Some(hooks) = &config.chat_hooks {
+        settings.insert("hooks".into(), hooks.clone());
+    }
+    if let (Some(policy), Some(ctl)) = (&config.chat_guard_policy, config.helper_ctl.as_deref()) {
+        let policy_json = serde_json::to_string(policy).unwrap_or_default();
+        let policy_path = launch_file(dir, "chat-guard.json", &policy_json)?;
+        let hook_entry = helper_guard_hook_entry(ctl, &policy_path, policy);
+        attach_guard_hook(&mut settings, hook_entry);
+    }
+    let text = Value::Object(settings).to_string();
+    Ok(Some(launch_file(dir, "settings.json", &text)?))
 }
 
 fn remove_launch_dir(dir: &Path) {
@@ -555,11 +730,16 @@ impl ClaudeDriver {
         } else {
             cmd.args(["--session-id", &config.session_id]);
         }
+        let mut disallowed_tools = config.disallowed_tools.clone();
+        let agents_arg = build_agents_arg(&config, dir, &mut disallowed_tools)?;
+        if let Some(tools) = &config.tools {
+            cmd.args(["--tools", &tools.join(",")]);
+        }
         if !config.allowed_tools.is_empty() {
             cmd.args(["--allowedTools", &config.allowed_tools.join(" ")]);
         }
-        if !config.disallowed_tools.is_empty() {
-            cmd.args(["--disallowedTools", &config.disallowed_tools.join(" ")]);
+        if !disallowed_tools.is_empty() {
+            cmd.args(["--disallowedTools", &disallowed_tools.join(" ")]);
         }
         if let Some(mcp) = &config.mcp_config {
             cmd.arg("--mcp-config")
@@ -577,13 +757,20 @@ impl ClaudeDriver {
         if let Some(model) = &config.model {
             cmd.args(["--model", model]);
         }
+        let ultracode = config.effort.as_deref() == Some("ultracode");
+        let merged_settings = build_chat_settings(&config, dir, ultracode)?;
         if let Some(effort) = &config.effort {
-            if effort == "ultracode" {
-                cmd.args(["--effort", "xhigh"])
-                    .args(["--settings", r#"{"ultracode":true,"enableWorkflows":true}"#]);
+            if ultracode {
+                cmd.args(["--effort", "xhigh"]);
+                if merged_settings.is_none() {
+                    cmd.args(["--settings", r#"{"ultracode":true,"enableWorkflows":true}"#]);
+                }
             } else {
                 cmd.args(["--effort", effort]);
             }
+        }
+        if let Some(settings_path) = merged_settings {
+            cmd.arg("--settings").arg(settings_path);
         }
         if config.chrome {
             cmd.arg("--chrome");
@@ -595,32 +782,11 @@ impl ClaudeDriver {
         }) {
             cmd.args(["--autocompact", &window.to_string()]);
         }
+        if let Some(arg) = agents_arg {
+            cmd.arg("--agents").arg(arg);
+        }
         if let Some(agent) = &config.agent {
-            let mut def = serde_json::json!({
-                "description": agent.description,
-                "prompt": agent.prompt,
-            });
-            if !agent.disallowed_tools.is_empty() {
-                def["disallowedTools"] = agent.disallowed_tools.into();
-            }
-            if let Some(hooks) = &agent.hooks {
-                def["hooks"] = hooks.clone();
-            }
-            let defs = serde_json::json!({ agent.name: def }).to_string();
-            match config.claude_version.filter(|v| *v < AGENTS_FILE_MIN) {
-                None => cmd
-                    .arg("--agents")
-                    .arg(launch_file(dir, "agents.json", &defs)?),
-                Some(found) if cfg!(windows) && defs.len() > INLINE_AGENTS_MAX => {
-                    return Err(CoreError::BinaryTooOld {
-                        name: "claude".into(),
-                        found: found.map(|n| n.to_string()).join("."),
-                        min: AGENTS_FILE_MIN.map(|n| n.to_string()).join("."),
-                    });
-                }
-                Some(_) => cmd.args(["--agents", &defs]),
-            }
-            .args(["--agent", agent.name]);
+            cmd.args(["--agent", agent.name]);
         }
         if config.fresh_system_prompt
             && config

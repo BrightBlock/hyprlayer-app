@@ -21,7 +21,7 @@ use crate::claude::{ExitOutcome, SessionEvent};
 use crate::error::Result as CoreResult;
 use crate::models::Harness;
 use crate::models::session::{ClientRef, QuestionAnswers};
-use crate::opencode::runtime::OpenCodeServer;
+use crate::opencode::runtime::{OpenCodeServer, OpenCodeSessionOpts};
 use crate::opencode::translate::{
     OcEvent, Outcome, Translator, failure_text, form_answer, form_ask, form_fields, permission_ask,
 };
@@ -103,6 +103,9 @@ struct Turn {
     shells: HashMap<String, bool>,
 }
 
+type ModeReply =
+    Arc<StdMutex<Option<tokio::sync::oneshot::Sender<std::result::Result<(), String>>>>>;
+
 #[derive(Clone)]
 enum Post {
     Prompt {
@@ -132,6 +135,11 @@ enum Post {
     Wake,
     Model {
         model: Value,
+    },
+    Permissions {
+        mode: crate::models::PermissionMode,
+        permissions: Vec<Value>,
+        reply: ModeReply,
     },
     PermissionReply {
         owner: String,
@@ -1111,6 +1119,7 @@ pub struct OpenCodeDriver {
     filter_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     core: Shared,
     rewound: bool,
+    permissions_for_mode: Option<crate::opencode::runtime::OpenCodePermissionsForMode>,
 }
 
 impl OpenCodeDriver {
@@ -1120,19 +1129,36 @@ impl OpenCodeDriver {
         model: Option<String>,
         resume: Option<&str>,
         owed_cut: Option<&OwedCut>,
+        opts: OpenCodeSessionOpts,
     ) -> Result<(Arc<Self>, broadcast::Receiver<SessionEvent>), String> {
         let model = model.as_deref().and_then(parse_model);
         let (session_id, lost) = match resume {
             Some(id) => match server.missing_session(id).await? {
                 None => (id.to_string(), None),
                 Some(status) => (
-                    server.create_session(cwd, model.as_ref()).await?,
+                    server.create_session(cwd, model.as_ref(), &opts).await?,
                     Some((id, status)),
                 ),
             },
-            None => (server.create_session(cwd, model.as_ref()).await?, None),
+            None => (
+                server.create_session(cwd, model.as_ref(), &opts).await?,
+                None,
+            ),
         };
         let resumed = lost.is_none() && resume.is_some();
+        let mut agent_prompt_id = None;
+        if resumed && opts.update_permissions {
+            server
+                .patch_permissions(&session_id, &opts.permissions)
+                .await?;
+        }
+        if !resumed && let Some(prompt) = opts.system_prompt.as_deref().filter(|p| !p.is_empty()) {
+            let id = message_id();
+            server
+                .post_synthetic(&session_id, &id, prompt, "agent")
+                .await?;
+            agent_prompt_id = Some(id);
+        }
         let rewound = match owed_cut.filter(|_| resumed) {
             Some(cut) => {
                 stopped_there(&server, &session_id).await;
@@ -1158,6 +1184,7 @@ impl OpenCodeDriver {
         let settled = newest
             .iter()
             .map(|message| stored_id(message).to_string())
+            .chain(agent_prompt_id)
             .collect();
 
         // OpenCode's prompt route does not parse slash commands: a typed `/name` runs through
@@ -1229,9 +1256,11 @@ impl OpenCodeDriver {
             stop: Stop::default(),
         }));
         if let (true, Some(model)) = (resumed, &model) {
-            lock(&core).post(Post::Model {
-                model: model_ref(model),
-            });
+            let mut m = model_ref(model);
+            if let Some(variant) = opts.effort.as_deref().filter(|e| !e.is_empty()) {
+                m["variant"] = json!(variant);
+            }
+            lock(&core).post(Post::Model { model: m });
         }
         let stop_missed = Arc::new(Notify::new());
         spawn_posts(&server, &session_id, &core, stop_missed.clone(), queued);
@@ -1249,6 +1278,7 @@ impl OpenCodeDriver {
             filter_task: Mutex::new(Some(task)),
             core,
             rewound,
+            permissions_for_mode: opts.permissions_for_mode,
         });
         Ok((driver, primary_rx))
     }
@@ -1597,6 +1627,39 @@ async fn send_post(
             let body = json!({ "model": model });
             if let Err(e) = sent(post_json(format!("/session/{session}/model"), body)).await {
                 tracing::warn!("opencode model switch failed: {e}");
+            }
+        }
+        Post::Permissions {
+            mode,
+            permissions,
+            reply,
+        } => {
+            let path = format!("/session/{session}");
+            let change = server.request(reqwest::Method::PATCH, &path);
+            let outcome = match sent(change.json(&json!({ "permissions": permissions }))).await {
+                Ok(_) => {
+                    with_core(&|c| c.emit(SessionEvent::PermissionModeChanged { mode }));
+                    Ok(())
+                }
+                Err(e) => {
+                    tracing::warn!("opencode permission switch failed: {e}");
+                    let detail = format!(
+                        "OpenCode could not change permission mode: {}",
+                        e.without_url()
+                    );
+                    with_core(&|c| {
+                        c.emit(SessionEvent::ProtocolError {
+                            detail: detail.clone(),
+                            raw: String::new(),
+                        });
+                    });
+                    Err(detail)
+                }
+            };
+            if let Ok(mut slot) = reply.lock()
+                && let Some(tx) = slot.take()
+            {
+                let _ = tx.send(outcome);
             }
         }
         Post::PermissionReply {
@@ -2076,6 +2139,51 @@ impl AgentDriver for OpenCodeDriver {
                 model: model_ref(&model),
             });
         }
+    }
+
+    fn set_permission_mode<'a>(
+        &'a self,
+        mode: crate::models::PermissionMode,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CoreResult<()>> + Send + 'a>> {
+        Box::pin(async move {
+            let Some(build) = &self.permissions_for_mode else {
+                return Err(crate::error::CoreError::OutputParse {
+                    program: "opencode".into(),
+                    detail: "this harness cannot change permission mode without a restart".into(),
+                });
+            };
+            let permissions = build(mode);
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let reply = Arc::new(StdMutex::new(Some(tx)));
+            let queued = lock(&self.core)
+                .posts
+                .send(Post::Permissions {
+                    mode,
+                    permissions,
+                    reply,
+                })
+                .is_ok();
+            if !queued {
+                let detail = "OpenCode server is no longer running".to_string();
+                lock(&self.core).emit(SessionEvent::ProtocolError {
+                    detail: detail.clone(),
+                    raw: String::new(),
+                });
+                return Err(crate::error::CoreError::Opencode { detail });
+            }
+            match rx.await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(detail)) => Err(crate::error::CoreError::Opencode { detail }),
+                Err(_) => {
+                    let detail = "OpenCode server is no longer running".to_string();
+                    lock(&self.core).emit(SessionEvent::ProtocolError {
+                        detail: detail.clone(),
+                        raw: String::new(),
+                    });
+                    Err(crate::error::CoreError::Opencode { detail })
+                }
+            }
+        })
     }
 
     fn respond_permission(

@@ -10,6 +10,7 @@ use super::partial_replies::drop_reply_pieces;
 use super::session_event_codec::{decode_raw_event, encode_raw_event};
 use super::{Db, now_ms};
 use crate::agent::Harness;
+use crate::chat_agent::ChatAgentSnapshot;
 use crate::claude::{ExitOutcome, PermissionMode, SessionEvent, SessionState};
 use crate::codex::PriorTurns;
 use crate::error::{CoreError, Result};
@@ -17,7 +18,9 @@ use crate::pipeline::{self, Stage};
 
 use hyprlayer_models::agent_control::AgentCaller;
 use hyprlayer_models::session::ClientRef;
-pub use hyprlayer_models::session::{LogCursor, Session, SessionLogEntry, SessionOrigin};
+pub use hyprlayer_models::session::{
+    LogCursor, PermissionModeOrigin, Session, SessionAgentHelpers, SessionLogEntry, SessionOrigin,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -101,6 +104,10 @@ pub struct SessionStart<'a> {
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
     pub permission_mode: Option<PermissionMode>,
+    pub permission_mode_origin: Option<PermissionModeOrigin>,
+    pub agent_key: Option<&'a str>,
+    pub agent_name: Option<&'a str>,
+    pub agent_snapshot: Option<&'a str>,
     pub first_turn: &'a FirstTurnRecord,
     pub origin: SessionOrigin,
     pub parent_session_id: Option<&'a str>,
@@ -303,6 +310,7 @@ fn apply_row_mutation(
 const COLS: &str = "id, workstream_id, stage, harness, claude_session_id, cwd, state, model, \
                     cost_usd, started_at, ended_at, exit_summary, title, archived_at, \
                     origin, parent_session_id, effort, requested_permission_mode, \
+                    agent_key, agent_name, permission_mode_origin, agent_snapshot, \
                     (SELECT e.kind FROM session_events e
                       WHERE e.session_id = sessions.id
                         AND (e.kind IN ('userMessage', 'turnDone')
@@ -355,6 +363,19 @@ fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Session> {
     let requested_permission_mode = row
         .get::<_, Option<String>>("requested_permission_mode")?
         .and_then(|m| PermissionMode::try_parse(&m));
+    let agent_key: Option<String> = row.get("agent_key")?;
+    let permission_mode_origin = agent_key.as_ref().and_then(|_| {
+        row.get::<_, Option<String>>("permission_mode_origin")
+            .ok()
+            .flatten()
+            .and_then(|o| PermissionModeOrigin::try_parse(&o))
+    });
+    let agent_snapshot: Option<String> = row.get("agent_snapshot")?;
+    let agent_helpers = agent_snapshot
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<ChatAgentSnapshot>(raw).ok())
+        .filter(ChatAgentSnapshot::validate)
+        .map(|snap| snap.session_helpers());
     Ok(Session {
         id: row.get("id")?,
         workstream_id: row.get("workstream_id")?,
@@ -385,6 +406,11 @@ fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Session> {
         ),
         // A Lead is a user's session; `origin = 'lead'` parses as `User` on an older server too.
         lead: origin == LEAD_ORIGIN,
+        agent_key,
+        agent_name: row.get("agent_name")?,
+        agent_exists: None,
+        permission_mode_origin,
+        agent_helpers,
     })
 }
 
@@ -450,6 +476,11 @@ fn new_row(new: &NewSession) -> Session {
         requested_permission_mode: None,
         permission_mode: Some(pipeline::policy_for(new.stage).permission_mode),
         lead: false,
+        agent_key: None,
+        agent_name: None,
+        agent_exists: None,
+        permission_mode_origin: None,
+        agent_helpers: None,
     }
 }
 
@@ -526,7 +557,9 @@ impl Db {
             };
             tx.execute(
                 "UPDATE sessions SET model = ?2, effort = ?3, requested_permission_mode = ?4,
-                        first_turn = ?5, origin = ?6, parent_session_id = ?7
+                        first_turn = ?5, origin = ?6, parent_session_id = ?7,
+                        permission_mode_origin = ?8, agent_key = ?9, agent_name = ?10,
+                        agent_snapshot = ?11
                   WHERE id = ?1",
                 params![
                     session.id,
@@ -536,6 +569,12 @@ impl Db {
                     first_turn,
                     origin,
                     start.parent_session_id,
+                    start
+                        .permission_mode_origin
+                        .map(PermissionModeOrigin::as_str),
+                    start.agent_key,
+                    start.agent_name,
+                    start.agent_snapshot,
                 ],
             )?;
             let handoff = start
@@ -546,8 +585,18 @@ impl Db {
             tx.commit()?;
             Ok(handoff)
         })?;
+        session.model = start.model.map(str::to_string);
+        session.effort = start.effort.map(str::to_string);
         session.requested_permission_mode = start.permission_mode;
         session.permission_mode = start.permission_mode.or(session.permission_mode);
+        session.permission_mode_origin = start.permission_mode_origin;
+        session.agent_key = start.agent_key.map(str::to_string);
+        session.agent_name = start.agent_name.map(str::to_string);
+        session.agent_exists = start.agent_key.map(|_| true);
+        session.agent_helpers = start
+            .agent_snapshot
+            .and_then(|raw| serde_json::from_str::<ChatAgentSnapshot>(raw).ok())
+            .map(|snap| snap.session_helpers());
         session.origin = start.origin;
         session.parent_session_id = start.parent_session_id.map(str::to_string);
         session.lead = start.lead;
@@ -675,11 +724,63 @@ impl Db {
         &self,
         id: &str,
         mode: Option<PermissionMode>,
+        origin: Option<PermissionModeOrigin>,
     ) -> Result<()> {
         self.with(|conn| {
             conn.execute(
-                "UPDATE sessions SET requested_permission_mode = ?2 WHERE id = ?1",
-                params![id, mode.map(PermissionMode::as_str)],
+                "UPDATE sessions
+                 SET requested_permission_mode = ?2,
+                     permission_mode_origin = CASE WHEN agent_key IS NOT NULL THEN ?3 ELSE NULL END
+                 WHERE id = ?1",
+                params![
+                    id,
+                    mode.map(PermissionMode::as_str),
+                    origin.map(PermissionModeOrigin::as_str),
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn require_session_agent_snapshot(
+        &self,
+        id: &str,
+        agent_name: &str,
+    ) -> Result<ChatAgentSnapshot> {
+        let raw: Option<String> = self.with(|conn| {
+            conn.query_row(
+                "SELECT agent_snapshot FROM sessions WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+        })?;
+        let Some(raw) = raw.filter(|s| !s.trim().is_empty()) else {
+            return Err(CoreError::ChatAgentMalformed {
+                name: agent_name.to_string(),
+                detail: "The saved settings for this agent chat are missing.".into(),
+            });
+        };
+        let snap: ChatAgentSnapshot =
+            serde_json::from_str(&raw).map_err(|e| CoreError::ChatAgentMalformed {
+                name: agent_name.to_string(),
+                detail: format!("The saved settings for this agent chat could not be read: {e}"),
+            })?;
+        if !snap.validate() {
+            return Err(CoreError::ChatAgentMalformed {
+                name: agent_name.to_string(),
+                detail: "The saved settings for this agent chat are incomplete.".into(),
+            });
+        }
+        Ok(snap)
+    }
+
+    pub fn set_session_agent_snapshot(&self, id: &str, snapshot_json: &str) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE sessions SET agent_snapshot = ?2 WHERE id = ?1",
+                params![id, snapshot_json],
             )?;
             Ok(())
         })
@@ -699,16 +800,21 @@ impl Db {
             let Some((stage, requested)) = row else {
                 return Ok(true);
             };
-            let auto = requested
-                .as_deref()
-                .and_then(PermissionMode::try_parse)
-                .is_none();
-            if auto && mode == pipeline::policy_for(Stage::parse(&stage)).permission_mode {
+            let parsed_requested = requested.as_deref().and_then(PermissionMode::try_parse);
+            if parsed_requested.is_none()
+                && mode == pipeline::policy_for(Stage::parse(&stage)).permission_mode
+            {
                 return Ok(false);
             }
+            if parsed_requested == Some(mode) {
+                return Ok(true);
+            }
             conn.execute(
-                "UPDATE sessions SET requested_permission_mode = ?2 WHERE id = ?1",
-                params![id, mode.as_str()],
+                "UPDATE sessions
+                 SET requested_permission_mode = ?2,
+                     permission_mode_origin = CASE WHEN agent_key IS NOT NULL THEN ?3 ELSE NULL END
+                 WHERE id = ?1",
+                params![id, mode.as_str(), PermissionModeOrigin::Person.as_str()],
             )?;
             Ok(true)
         })

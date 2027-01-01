@@ -31,7 +31,7 @@ pub struct WatchStatsDisplay {
     rename_all_fields = "camelCase"
 )]
 pub enum WatchLine {
-    Snapshot(WatchSnapshot),
+    Snapshot(Box<WatchSnapshot>),
     Stats(HostStats),
     ServerStats {
         server_id: String,
