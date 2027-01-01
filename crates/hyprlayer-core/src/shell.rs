@@ -938,6 +938,24 @@ fn analyze_raw_shell(command: &str, depth: usize, out: &mut CommandAnalysis) {
     analyze_script(&parse(command), depth, out);
 }
 
+fn is_literal_stdin_feeder(item: &Item) -> bool {
+    let Command::Simple(simple) = &item.command else {
+        return false;
+    };
+    let words: Vec<String> = simple.words.iter().map(walk_word_text).collect();
+    let start = program_start(&words);
+    words
+        .get(start)
+        .is_some_and(|prog| matches!(rule_base_name(prog).as_str(), "echo" | "printf"))
+}
+
+fn has_file_stdin_redirect(simple: &Simple) -> bool {
+    simple.other.iter().any(|w| {
+        !w.literal()
+            .is_some_and(|l| l.trim_end_matches('-').chars().all(|c| c.is_ascii_digit()))
+    })
+}
+
 fn analyze_script(script: &Script, depth: usize, out: &mut CommandAnalysis) {
     if depth > WALK_SHELL_DEPTH {
         out.depth_exceeded = true;
@@ -950,17 +968,39 @@ fn analyze_script(script: &Script, depth: usize, out: &mut CommandAnalysis) {
         .filter(|item| reads_script_from_stdin(&item.command))
         .map(|item| item.pipeline)
         .collect();
-    for item in &script.0 {
+    for (idx, item) in script.0.iter().enumerate() {
+        let in_fed_pipeline = fed.contains(&item.pipeline);
         match &item.command {
             Command::Subshell(inner) => analyze_script(inner, depth + 1, out),
             Command::Simple(simple) => {
-                analyze_simple(simple, fed.contains(&item.pipeline), depth, out)
+                let shell_stdin_verified = if reads_script_from_stdin(&item.command) {
+                    let earlier_in_pipe: Vec<&Item> = script.0[..idx]
+                        .iter()
+                        .filter(|prev| prev.pipeline == item.pipeline)
+                        .collect();
+                    let fed_by_echo = !earlier_in_pipe.is_empty()
+                        && earlier_in_pipe
+                            .iter()
+                            .all(|prev| is_literal_stdin_feeder(prev));
+                    let fed_by_heredoc =
+                        !simple.stdin.is_empty() && !has_file_stdin_redirect(simple);
+                    (fed_by_echo && !has_file_stdin_redirect(simple)) || fed_by_heredoc
+                } else {
+                    in_fed_pipeline
+                };
+                analyze_simple(simple, in_fed_pipeline, shell_stdin_verified, depth, out);
             }
         }
     }
 }
 
-fn analyze_simple(simple: &Simple, fed: bool, depth: usize, out: &mut CommandAnalysis) {
+fn analyze_simple(
+    simple: &Simple,
+    fed: bool,
+    shell_stdin_verified: bool,
+    depth: usize,
+    out: &mut CommandAnalysis,
+) {
     if !simple.writes.is_empty() {
         out.has_writes = true;
     }
@@ -997,13 +1037,21 @@ fn analyze_simple(simple: &Simple, fed: bool, depth: usize, out: &mut CommandAna
         }
     }
     let words: Vec<String> = simple.words.iter().map(walk_word_text).collect();
-    analyze_words(&words, Some(&simple.words), fed, depth, out);
+    analyze_words(
+        &words,
+        Some(&simple.words),
+        fed,
+        shell_stdin_verified,
+        depth,
+        out,
+    );
 }
 
 fn analyze_words(
     words: &[String],
     raw_words: Option<&[Word]>,
     fed: bool,
+    shell_stdin_verified: bool,
     depth: usize,
     out: &mut CommandAnalysis,
 ) {
@@ -1075,7 +1123,15 @@ fn analyze_words(
         analyze_raw_shell(&rest.join(" "), depth + 1, out);
     }
     let rest_raw = raw_words.and_then(|rw| rw.get(start + 1..));
-    analyze_nested_runner(&base, rest, &plain_args_literal, rest_raw, fed, depth, out);
+    analyze_nested_runner(
+        &base,
+        rest,
+        &plain_args_literal,
+        rest_raw,
+        shell_stdin_verified,
+        depth,
+        out,
+    );
 }
 
 fn analyze_nested_runner(
@@ -1083,7 +1139,7 @@ fn analyze_nested_runner(
     rest: &[String],
     plain_args_literal: &[bool],
     rest_raw: Option<&[Word]>,
-    fed: bool,
+    shell_stdin_verified: bool,
     depth: usize,
     out: &mut CommandAnalysis,
 ) {
@@ -1105,7 +1161,7 @@ fn analyze_nested_runner(
                 out.mark_unknown("`xargs` without an explicit command");
             } else {
                 let tail_raw = rest_raw.and_then(|rw| rw.get(taken..));
-                analyze_words(&rest[taken..], tail_raw, false, depth + 1, out);
+                analyze_words(&rest[taken..], tail_raw, false, false, depth + 1, out);
             }
         }
         "find" => {
@@ -1122,7 +1178,7 @@ fn analyze_nested_runner(
                         out.mark_unknown("`find -exec` without a command");
                     } else {
                         let sub_raw = rest_raw.and_then(|rw| rw.get(cmd_start..end));
-                        analyze_words(&rest[cmd_start..end], sub_raw, false, depth + 1, out);
+                        analyze_words(&rest[cmd_start..end], sub_raw, false, false, depth + 1, out);
                     }
                     idx = end + 1;
                 } else {
@@ -1139,7 +1195,7 @@ fn analyze_nested_runner(
                 analyze_raw_shell(inner, depth + 1, out);
             }
             None => {
-                if !fed {
+                if !shell_stdin_verified {
                     out.ununderstood = true;
                     out.mark_unknown(format!("a nested shell (`{sh}`) without `-c`"));
                 }

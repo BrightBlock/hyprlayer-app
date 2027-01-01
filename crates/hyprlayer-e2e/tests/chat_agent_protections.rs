@@ -3372,6 +3372,8 @@ async fn windows_command_rules_table() {
         ("$cmd push", Want::Unknown),
         ("$(echo git) push", Want::Unknown),
         ("git $sub", Want::Unknown),
+        ("bash < script.sh", Want::Unknown),
+        ("cat script.sh | bash", Want::Unknown),
     ];
 
     let mut bypass_failures: Vec<String> = Vec::new();

@@ -32,7 +32,7 @@
         {
           "evidence": {
             "failures": [],
-            "posixCases": 27,
+            "posixCases": 29,
             "psCases": 59
           },
           "guard": "every bypass attempt is denied or blocked/asked as unknown with a specific reason",
