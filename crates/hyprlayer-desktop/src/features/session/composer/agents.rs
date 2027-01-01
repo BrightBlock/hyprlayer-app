@@ -335,10 +335,78 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let had_mentions = complete::has_helper_mentions(text);
         let (restored, tokens) = self.restore_helper_mentions(text, cx);
         let content = Self::content_from_draft(&restored, &tokens);
         self.set_content(content, restored.len(), window, cx);
         self.keep_draft(cx);
+        if had_mentions {
+            self.agents.update(cx, |q, cx| q.invalidate(cx));
+        }
+    }
+
+    pub(super) fn reconcile_running_helper_tokens(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session.is_none() {
+            return;
+        }
+        let spans = self.input.read(cx).tokens().to_vec();
+        if spans.is_empty() {
+            return;
+        }
+        let Some(agents) = self.agent_files(cx) else {
+            return;
+        };
+        let raw = self.text(cx);
+        let mut sorted: Vec<_> = spans
+            .into_iter()
+            .filter(|s| {
+                let r = s.range();
+                r.start < r.end
+                    && r.end <= raw.len()
+                    && raw.is_char_boundary(r.start)
+                    && raw.is_char_boundary(r.end)
+            })
+            .collect();
+        sorted.sort_by_key(|s| s.range().start);
+        if sorted
+            .iter()
+            .all(|s| self.find_agent(agents, s.token().id()).is_some())
+        {
+            return;
+        }
+        let mut next = String::with_capacity(raw.len() + 16);
+        let mut kept: Vec<DraftToken> = Vec::new();
+        let mut cursor = 0;
+        for span in sorted {
+            let range = span.range();
+            if range.start < cursor {
+                continue;
+            }
+            next.push_str(&raw[cursor..range.start]);
+            let id = span.token().id().to_string();
+            let label = span.token().label().to_string();
+            if self.find_agent(agents, &id).is_some() {
+                let start = next.len();
+                next.push_str(&raw[range.start..range.end]);
+                let end = next.len();
+                kept.push(DraftToken {
+                    key: id,
+                    name: label,
+                    start,
+                    end,
+                });
+            } else {
+                next.push_str(&format!("@\"{label} (agent)\""));
+            }
+            cursor = range.end;
+        }
+        next.push_str(&raw[cursor..]);
+        let content = Self::content_from_draft(&next, &kept);
+        self.set_content(content, next.len(), window, cx);
     }
 
     pub(super) fn serialized_running_text(&self, cx: &App) -> String {

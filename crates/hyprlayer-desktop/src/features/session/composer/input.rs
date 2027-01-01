@@ -301,12 +301,18 @@ impl Composer {
             }
             (joined, combined)
         };
+        let had_mentions = returned
+            .iter()
+            .any(|m| complete::has_helper_mentions(&m.text));
         for message in returned {
             self.attachments.extend(message.attachments);
         }
         let caret = text.len();
         let content = Self::content_from_draft(&text, &tokens);
         self.set_content(content, caret, window, cx);
+        if had_mentions {
+            self.agents.update(cx, |q, cx| q.invalidate(cx));
+        }
     }
 
     pub fn take_over(

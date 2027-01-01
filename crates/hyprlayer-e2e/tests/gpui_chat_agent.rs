@@ -1,9 +1,13 @@
 use std::path::Path;
 use std::time::Duration;
 
+use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
 use hyprlayer_core::WorktreeMode;
 use hyprlayer_core::agents::{AgentOverlay, AgentStatus, overlay_key};
+use hyprlayer_core::models::session::ClientRef;
 use hyprlayer_core::settings::AppSettings;
+use hyprlayer_desktop::features::session::rows as transcript_rows;
+use hyprlayer_desktop::features::session::tools::Naming;
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{Shell, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -59,8 +63,7 @@ Offline prompt.
 
 const BROKEN_MD: &str = "\
 ---
-name: [broken
-description: invalid yaml
+- not a yaml mapping
 ---
 Broken prompt.
 ";
@@ -135,11 +138,158 @@ fn menu_rows(dump: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn verify_first_agent_message_rules() {
+    let ctx = transcript_rows::Ctx {
+        self_id: Some("me"),
+        busy: false,
+        naming: Naming {
+            harness: None,
+            mcp_servers: &[],
+            cwd: None,
+            titles: None,
+        },
+        harness_label: "Claude",
+        auth_open: None,
+        compacting: false,
+        agents: None,
+        letters: None,
+        replaced: false,
+    };
+    let make_user = |id: &str,
+                     text: &str,
+                     stage: Option<&str>,
+                     prompt_name: Option<&str>,
+                     author: Option<ClientRef>| TranscriptItem {
+        id: id.into(),
+        seq: None,
+        kind: ItemKind::User {
+            text: text.into(),
+            stage: stage.map(str::to_string),
+            attachments: Vec::new(),
+            created_at: None,
+            prompt_name: prompt_name.map(str::to_string),
+            client_message_id: None,
+            author,
+        },
+    };
+    let make_assistant = |id: &str| TranscriptItem {
+        id: id.into(),
+        seq: None,
+        kind: ItemKind::Assistant {
+            text: "ok".into(),
+            streaming: false,
+            auth_required: false,
+            parent_id: None,
+        },
+    };
+
+    let mut long = Vec::new();
+    for i in 0..70 {
+        long.push(make_user(
+            &format!("u{i}"),
+            &format!("turn {i}"),
+            None,
+            None,
+            None,
+        ));
+        long.push(make_assistant(&format!("a{i}")));
+    }
+    let tail = transcript_rows::build(&long, None, None, ctx);
+    assert!(tail.start > 0, "long transcript slices older turns");
+    assert!(
+        tail.first_agent_message_id.is_none(),
+        "no agent chip when turn 1 is behind Show earlier turns: {:?}",
+        tail.first_agent_message_id
+    );
+    let loaded = transcript_rows::build(&long, Some("u0"), None, ctx);
+    assert_eq!(loaded.start, 0);
+    assert_eq!(
+        loaded.first_agent_message_id.as_deref(),
+        Some("u0"),
+        "agent chip returns once turn 1 is loaded"
+    );
+
+    let from_received = vec![
+        TranscriptItem {
+            id: "r0".into(),
+            seq: None,
+            kind: ItemKind::Received {
+                from: "Lead".into(),
+                text: "do this".into(),
+                agent_id: None,
+                address: None,
+                created_at: None,
+            },
+        },
+        make_user("u1", "follow up", None, None, None),
+    ];
+    assert!(
+        transcript_rows::build(&from_received, None, None, ctx)
+            .first_agent_message_id
+            .is_none(),
+        "first message from another agent (Received) never chips turn 1 or turn 2"
+    );
+
+    let from_agent_user = vec![
+        make_user(
+            "u0",
+            "[from agent \"Lead\" · 123]\n\ndo this",
+            None,
+            None,
+            None,
+        ),
+        make_user("u1", "follow up", None, None, None),
+    ];
+    assert!(
+        transcript_rows::build(&from_agent_user, None, None, ctx)
+            .first_agent_message_id
+            .is_none(),
+        "first message parsed as incoming agent message never chips turn 1 or turn 2"
+    );
+
+    let from_system = vec![
+        make_user("u0", "goal prompt", None, Some("hyprlayer:goal"), None),
+        make_user("u1", "follow up", None, None, None),
+    ];
+    assert!(
+        transcript_rows::build(&from_system, None, None, ctx)
+            .first_agent_message_id
+            .is_none(),
+        "system prompt never chips turn 1 or turn 2"
+    );
+
+    let after_rewound = vec![
+        TranscriptItem {
+            id: "rw0".into(),
+            seq: None,
+            kind: ItemKind::Rewound,
+        },
+        make_user("u1", "after rewind", None, None, None),
+    ];
+    assert!(
+        transcript_rows::build(&after_rewound, None, None, ctx)
+            .first_agent_message_id
+            .is_none(),
+        "message after Rewound boundary with no earlier turn gets no chip"
+    );
+
+    let stage_first = vec![make_user("u0", "plan this", Some("plan"), None, None)];
+    assert_eq!(
+        transcript_rows::build(&stage_first, None, None, ctx)
+            .first_agent_message_id
+            .as_deref(),
+        Some("u0"),
+        "stage prompt started by person keeps agent chip on first message"
+    );
+}
+
 #[test]
 fn gpui_chat_agent() {
+    verify_first_agent_message_rules();
     let io = Io::start();
     let sandbox = Sandbox::new();
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    goal_stub::control(&sandbox, "lifecycle", "");
     let user_agents_dir = sandbox.home.join(".claude").join("agents");
     std::fs::create_dir_all(&user_agents_dir).expect("create user agents dir");
     std::fs::write(user_agents_dir.join("bypass-agent.md"), BYPASS_MD)
@@ -263,8 +413,27 @@ fn gpui_chat_agent() {
         _ => false,
     };
     assert!(agents_above_files, "agents listed above files: {rows:?}");
+    let draft_hidden = !rows.iter().any(|r| r == "@draft-agent");
+    assert!(
+        draft_hidden,
+        "draft agent hidden in new-chat @ list: {rows:?}"
+    );
+    let broken_listed = rows.iter().any(|r| r == "@broken-agent");
+    assert!(
+        broken_listed,
+        "broken agent stays listed in new-chat @ list: {rows:?}"
+    );
 
-    shell.type_text("plan-rev");
+    assert!(shell.click("composer:send"));
+    shell.next_frames(4);
+    assert!(
+        shell.dump()["session"].is_null(),
+        "clicking Send with bare @ does not start a session"
+    );
+
+    assert!(shell.click("composer:input"));
+    shell.clear_field();
+    shell.type_text("@plan-rev");
     let (filtered, _) = shell.wait(SETTLE, |d| {
         menu_rows(d)
             .first()
@@ -286,6 +455,12 @@ fn gpui_chat_agent() {
         d["shell"]["controls"]
     );
     assert!(d["session"].is_null(), "Enter did not send the message");
+    assert!(shell.click("composer:send"));
+    shell.next_frames(4);
+    assert!(
+        shell.dump()["session"].is_null(),
+        "clicking Send with chip only does not start a session"
+    );
 
     assert!(shell.click("status:effort"));
     let (effort_open, _) = shell.wait(SETTLE, |d| painted(d, "status:effort:high"));
@@ -398,19 +573,17 @@ fn gpui_chat_agent() {
     );
 
     shell.clear_field();
-    shell.type_text("@draft-agent");
-    let (draft_menu, _) = shell.wait(SETTLE, |d| {
-        menu_rows(d)
-            .first()
-            .is_some_and(|r| r.contains("draft-agent"))
+    shell.type_text("@broken-agent");
+    let (broken_menu, _) = shell.wait(SETTLE, |d| {
+        menu_rows(d).first().is_some_and(|r| r == "@broken-agent")
     });
-    assert!(draft_menu, "draft agent listed");
+    assert!(broken_menu, "broken agent listed");
     shell.key("enter");
-    let (draft_blocked, d) = shell.wait(SETTLE, |d| {
+    let (broken_blocked, d) = shell.wait(SETTLE, |d| {
         painted(d, "composer:agent-warn")
-            && agent_block_msg(d).is_some_and(|m| m.contains("is a draft"))
+            && agent_block_msg(d).is_some_and(|m| m.contains("broken file"))
     });
-    assert!(draft_blocked, "draft agent blocks Send: {}", composer(&d));
+    assert!(broken_blocked, "broken agent blocks Send: {}", composer(&d));
 
     shell.type_text("@guarded-agent");
     let (guarded_menu, _) = shell.wait(SETTLE, |d| {
@@ -446,6 +619,35 @@ fn gpui_chat_agent() {
                 .is_some_and(|t| t.contains("Check the cache plan"))
     });
     assert!(drafted, "draft with chip ready before restart");
+
+    assert!(shell.click("composer:goal"));
+    let (goal_stripped, d_goal) = shell.wait(SETTLE, |d| {
+        d["shell"]["tabs"]["panes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|p| p["tabs"].as_array().into_iter().flatten())
+            .any(|t| {
+                t["kind"] == "goal"
+                    && t["key"].as_str().is_some_and(|k| {
+                        k.contains("\"text\":\"Check the cache plan\"")
+                            && !k.contains("plan-reviewer")
+                    })
+            })
+    });
+    assert!(
+        goal_stripped,
+        "starting a goal from a new chat strips agent chip name: {}",
+        d_goal["shell"]["tabs"]
+    );
+    shell.chord("tab.close");
+    let (back_after_goal, _) = shell.wait(SETTLE, |d| {
+        chip_names(d) == vec!["plan-reviewer".to_string()]
+    });
+    assert!(
+        back_after_goal,
+        "returned to new chat tab after closing goal"
+    );
 
     let mut shell = shell.relaunch(&io, &sandbox);
     let (reconnected, _) = shell.wait(SETTLE, |d| {
@@ -592,7 +794,9 @@ fn gpui_chat_agent() {
         running_filtered,
         "running Claude chat filters out self, draft, guarded, broken helpers: {running_rows:?}"
     );
-    shell.type_text("caf");
+    assert!(shell.click("composer:input"));
+    shell.clear_field();
+    shell.type_text("Ask @caf");
     let (helper_menu, _) = shell.wait(SETTLE, |d| {
         menu_rows(d)
             .first()
@@ -600,19 +804,134 @@ fn gpui_chat_agent() {
     });
     assert!(helper_menu, "running Claude chat offers runnable helper");
     shell.key("enter");
-    shell.type_text("help with this");
+    shell.type_text("to help with this");
     assert!(shell.click("composer:send"));
     let (helper_sent, _) = shell.wait(SETTLE, |_| {
         let lines = goal_stub::stdin(&sandbox, &session_id);
         lines.iter().any(|v| {
             let s = v.to_string();
-            s.contains("café-рецензент (agent)") && s.contains("help with this")
+            s.contains("Ask @\\\"café-рецензент (agent)\\\" to help with this")
         })
     });
     assert!(
         helper_sent,
-        "running Claude chat serialized helper chip as quoted mention"
+        "running Claude chat serialized mid-sentence helper chip as quoted mention"
     );
+    let (helper_chip_painted, d_helper_row) = shell.wait(SETTLE, |d| {
+        d["painted"].as_array().is_some_and(|p| {
+            p.iter().any(|v| {
+                v.as_str()
+                    .is_some_and(|s| s.starts_with("transcript:helper-chip:"))
+            })
+        })
+    });
+    assert!(
+        helper_chip_painted,
+        "running chat renders helper mention as inline chip in transcript"
+    );
+    let helper_row_id = d_helper_row["session"]["rows"]
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .filter(|r| r["kind"] == "user")
+                .next_back()
+                .and_then(|r| r["id"].as_str())
+                .map(str::to_string)
+        })
+        .expect("helper user row id");
+    assert!(shell.click(&format!("row:{helper_row_id}:copy")));
+    let (helper_copy_raw, d_copy) = shell.wait(SETTLE, |d| {
+        d["effects"].as_array().is_some_and(|e| {
+            e.iter().any(|op| {
+                op["op"] == "copy"
+                    && op["text"] == "Ask @\"café-рецензент (agent)\" to help with this"
+            })
+        })
+    });
+    assert!(
+        helper_copy_raw,
+        "copying helper message copies exact raw sent mention: {}",
+        d_copy["effects"]
+    );
+    let (turn2_idle, _) = shell.wait(SETTLE, |d| {
+        d["session"]["streaming"] == false && !painted(d, "composer:stop")
+    });
+    assert!(turn2_idle, "helper turn settled before slow turn");
+
+    goal_stub::control(&sandbox, "slow", "");
+    assert!(shell.click("composer:input"));
+    shell.type_text("slow turn one");
+    assert!(shell.click("composer:send"));
+    let (slow_one, _) = shell.wait(SETTLE, |d| painted(d, "composer:stop"));
+    assert!(slow_one, "slow turn one running");
+    shell.type_text("@caf");
+    let (q_menu, _) = shell.wait(SETTLE, |d| {
+        menu_rows(d)
+            .first()
+            .is_some_and(|r| r.contains("café-рецензент"))
+    });
+    assert!(q_menu, "helper menu opened during busy turn");
+    shell.key("enter");
+    shell.type_text("queued helper work");
+    assert!(shell.click("composer:send"));
+    let (queued_chip_painted, _) =
+        shell.wait(SETTLE, |d| painted(d, "transcript:helper-chip:queued#0:0"));
+    assert!(
+        queued_chip_painted,
+        "queued message renders helper mention as inline chip"
+    );
+    assert!(shell.click("composer:stop"));
+    goal_stub::clear(&sandbox, "slow");
+    let (handed_back_chip, d_hb1) = shell.wait(SETTLE, |d| {
+        !painted(d, "composer:stop")
+            && chip_names(d) == vec!["café-рецензент".to_string()]
+            && composer(d)["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("queued helper work"))
+    });
+    assert!(
+        handed_back_chip,
+        "stop hand-back restores helper as chip while agent exists: {}",
+        composer(&d_hb1)
+    );
+
+    assert!(shell.click("composer:input"));
+    shell.clear_field();
+    goal_stub::control(&sandbox, "slow", "");
+    shell.type_text("slow turn two");
+    assert!(shell.click("composer:send"));
+    let (slow_two, _) = shell.wait(SETTLE, |d| painted(d, "composer:stop"));
+    assert!(slow_two, "slow turn two running");
+    shell.type_text("@payments-contract");
+    let (q_menu2, _) = shell.wait(SETTLE, |d| {
+        menu_rows(d)
+            .first()
+            .is_some_and(|r| r.contains("payments-contract-and-migration-reviewer-extra-long"))
+    });
+    assert!(q_menu2, "long helper menu opened during busy turn");
+    shell.key("enter");
+    shell.type_text("deleted helper work");
+    assert!(shell.click("composer:send"));
+    let (queued_chip2, _) = shell.wait(SETTLE, |d| painted(d, "transcript:helper-chip:queued#0:0"));
+    assert!(queued_chip2, "second queued helper rendered chip");
+    let wt_path = text(&ws_wt, "/item/worktreePath");
+    let _ = std::fs::remove_file(Path::new(&wt_path).join(".claude/agents/long-agent.md"));
+    let _ = std::fs::remove_file(Path::new(&project).join(".claude/agents/long-agent.md"));
+    assert!(shell.click("composer:stop"));
+    goal_stub::clear(&sandbox, "slow");
+    let (handed_back_plain, d_hb2) = shell.wait(SETTLE, |d| {
+        !painted(d, "composer:stop")
+            && chip_names(d).is_empty()
+            && composer(d)["text"].as_str().is_some_and(|t| {
+                t.contains("@\"payments-contract-and-migration-reviewer-extra-long (agent)\" deleted helper work")
+            })
+    });
+    assert!(
+        handed_back_plain,
+        "stop hand-back falls back to plain text when helper deleted: {}",
+        composer(&d_hb2)
+    );
+    shell.clear_field();
 
     assert!(shell.click("status:agent"));
     let (opened_in_workshop, _) = shell.wait(SETTLE, |d| {
@@ -649,6 +968,60 @@ fn gpui_chat_agent() {
     let _ = std::fs::write(
         Path::new(&project).join(".claude/agents/plan-reviewer.md"),
         REVIEWER_MD,
+    );
+
+    let first_user_id = shell.dump()["session"]["rows"]
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .find(|r| r["kind"] == "user")
+                .and_then(|r| r["id"].as_str())
+                .map(str::to_string)
+        })
+        .expect("first user row id");
+    assert!(shell.click(&format!("row:{first_user_id}:rewind")));
+    let (rewound_first, d_rw) = shell.wait(SETTLE, |d| {
+        d["session"].is_null()
+            && chip_names(d) == vec!["plan-reviewer".to_string()]
+            && composer(d)["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("Check the cache plan"))
+    });
+    assert!(
+        rewound_first,
+        "rewinding first message resets tab and restores agent chip: {}",
+        composer(&d_rw)
+    );
+    let rw_chip = composer(&d_rw)["agentChips"][0]["key"]
+        .as_str()
+        .map(|k| format!("composer:agent-chip:{k}"))
+        .expect("rewound chip key");
+    assert!(shell.click(&rw_chip));
+    let (rw_cleared_chip, _) = shell.wait(SETTLE, |d| chip_names(d).is_empty());
+    assert!(rw_cleared_chip, "removed restored chip after rewind");
+    assert!(shell.click("composer:send"));
+    let (plain_after_rewind, d_plain) = shell.wait(SETTLE, |d| {
+        !d["session"].is_null()
+            && d["session"]["rows"]
+                .as_array()
+                .is_some_and(|r| !r.is_empty())
+    });
+    assert!(
+        plain_after_rewind
+            && !painted(&d_plain, "transcript:agent-chip")
+            && !painted(&d_plain, "status:agent"),
+        "resending without chip after rewind has no agent chip or bar icon"
+    );
+    assert!(shell.click("composer:clear"));
+    let (clear_dlg, _) = shell.wait(SETTLE, |d| painted(d, "clear-context-confirm"));
+    assert!(clear_dlg, "clear context dialog opened");
+    assert!(shell.click("clear-context-confirm"));
+    let (cleared_clean, d_clr) = shell.wait(SETTLE, |d| {
+        d["session"].is_null() && painted(d, "composer:input")
+    });
+    assert!(
+        cleared_clean && chip_names(&d_clr).is_empty() && !painted(&d_clr, "status:agent"),
+        "Clear leaves fresh chat with no stale agent chip or bar badge"
     );
 
     let default_key = io.handle().block_on(async {
@@ -766,15 +1139,18 @@ fn gpui_chat_agent() {
 
     j.step("chat agent");
     j.guard(
-        "chat agent picker, inline tokens, draft persistence, blocks, running bar/transcript, default agent, helper mentions, and older server gate work end-to-end",
+        "chat agent picker, inline tokens, draft persistence, blocks, running bar/transcript, default agent, helper mentions, goal strip, rewind/clear, and older server gate work end-to-end",
         agents_above_files
+            && draft_hidden
+            && broken_listed
             && picked
             && replaced
             && shifted
             && f32::from(long_bounds.size.width) <= 181.0
             && removed_bs
-            && draft_blocked
+            && broken_blocked
             && guarded_blocked
+            && goal_stripped
             && restored
             && bypass_blocked
             && bypass_unblocked
@@ -785,8 +1161,16 @@ fn gpui_chat_agent() {
             && launched_from_flags
             && running_filtered
             && helper_sent
+            && helper_chip_painted
+            && helper_copy_raw
+            && queued_chip_painted
+            && handed_back_chip
+            && handed_back_plain
             && opened_in_workshop
             && missing_toast
+            && rewound_first
+            && plain_after_rewind
+            && cleared_clean
             && default_filled
             && default_stayed_dismissed
             && workshop_open
@@ -795,14 +1179,17 @@ fn gpui_chat_agent() {
             && old_no_agents_in_at,
         json!({
             "agents_above_files": agents_above_files,
+            "draft_hidden": draft_hidden,
+            "broken_listed": broken_listed,
             "picked": picked,
             "replaced_kept_override": replaced,
             "utf8_shifted": shifted,
             "long_capped": f32::from(long_bounds.size.width) <= 181.0,
             "removed_by_backspace": removed_bs,
             "paste_inert": true,
-            "draft_blocked": draft_blocked,
+            "broken_blocked": broken_blocked,
             "guarded_blocked": guarded_blocked,
+            "goal_stripped": goal_stripped,
             "restored_after_restart": restored,
             "bypass_blocked_on_main": bypass_blocked,
             "bypass_unblocked_by_pick": bypass_unblocked,
@@ -812,8 +1199,16 @@ fn gpui_chat_agent() {
             "launched_from_flags": launched_from_flags,
             "running_filtered": running_filtered,
             "helper_mention_sent": helper_sent,
+            "helper_chip_painted": helper_chip_painted,
+            "helper_copy_raw": helper_copy_raw,
+            "queued_chip_painted": queued_chip_painted,
+            "handed_back_chip": handed_back_chip,
+            "handed_back_plain": handed_back_plain,
             "opened_in_workshop": opened_in_workshop,
             "missing_toast": missing_toast,
+            "rewound_first": rewound_first,
+            "plain_after_rewind": plain_after_rewind,
+            "cleared_clean": cleared_clean,
             "default_filled": default_filled,
             "default_stayed_dismissed": default_stayed_dismissed,
             "workshop_open": workshop_open,

@@ -265,7 +265,7 @@ impl Composer {
         });
         let agents = cx.new(|cx| {
             let fetch = fetch(|c, path| async move { c.list_agent_files(path).await });
-            let topics = &[Topic::Bootstrap, Topic::Settings];
+            let topics = &[Topic::Bootstrap, Topic::Settings, Topic::Worktree];
             let mut query = Query::new(
                 Some(workstream.worktree_path.clone()),
                 topics,
@@ -322,6 +322,7 @@ impl Composer {
             }),
             cx.observe_in(&agents, window, |this, _, window, cx| {
                 this.sync_renamed_tokens(window, cx);
+                this.reconcile_running_helper_tokens(window, cx);
                 this.maybe_apply_default_agent(window, cx);
                 this.sync_agent_change(cx);
                 cx.notify();
