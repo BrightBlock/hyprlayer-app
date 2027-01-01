@@ -569,10 +569,11 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
             Harness::Opencode => picks.opencode_model.clone(),
             Harness::Codex => picks.codex_model.clone(),
             Harness::Antigravity => picks.antigravity_model.clone(),
-            Harness::Claude => picks
-                .model
-                .as_deref()
-                .and_then(|k| model_option(k, &catalog).flag),
+            Harness::Claude => picks.model.as_deref().map(|k| {
+                model_option(k, &catalog)
+                    .flag
+                    .unwrap_or_else(|| "default".into())
+            }),
         },
         effort: match harness {
             Harness::Codex => picks
