@@ -94,6 +94,7 @@ pub const ASK_NOTICES: &str = "ask_notices";
 pub const ARCHIVE_ON_MERGE: &str = "archive_on_merge";
 pub const HELPER_AGENT_SETTINGS: &str = "helper_agent_settings";
 pub const CHAT_AGENT: &str = "chat_agent";
+pub const AGENT_PROTECTIONS: &str = "agent_protections";
 
 /// The hello features a peer announced.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -135,6 +136,7 @@ pub struct Features {
     pub archive_on_merge: bool,
     pub helper_agent_settings: bool,
     pub chat_agent: bool,
+    pub agent_protections: bool,
 }
 
 impl Features {
@@ -176,6 +178,7 @@ impl Features {
         archive_on_merge: true,
         helper_agent_settings: true,
         chat_agent: true,
+        agent_protections: true,
     };
 
     /// Unknown names are a newer peer's, so they are ignored.
@@ -219,6 +222,7 @@ impl Features {
             archive_on_merge: has(ARCHIVE_ON_MERGE),
             helper_agent_settings: has(HELPER_AGENT_SETTINGS),
             chat_agent: has(CHAT_AGENT),
+            agent_protections: has(AGENT_PROTECTIONS),
         }
     }
 
@@ -261,6 +265,7 @@ impl Features {
             (self.archive_on_merge, ARCHIVE_ON_MERGE),
             (self.helper_agent_settings, HELPER_AGENT_SETTINGS),
             (self.chat_agent, CHAT_AGENT),
+            (self.agent_protections, AGENT_PROTECTIONS),
         ]
         .into_iter()
         .filter(|&(on, _)| on)
@@ -354,6 +359,15 @@ impl WireError {
         Self {
             code: "chat_agent_unsupported".into(),
             message: "This server doesn't support starting a chat as an agent yet.".into(),
+            remedy: Some("Update the Hyprlayer server on this host.".into()),
+            stale_transcript: None,
+        }
+    }
+
+    pub fn agent_protections_unsupported() -> Self {
+        Self {
+            code: "agent_protections_unsupported".into(),
+            message: "This server doesn't support agent protections yet.".into(),
             remedy: Some("Update the Hyprlayer server on this host.".into()),
             stale_transcript: None,
         }

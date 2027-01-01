@@ -20,12 +20,47 @@ impl Harness {
         }
     }
 
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Harness::Claude => "Claude",
+            Harness::Opencode => "OpenCode",
+            Harness::Codex => "Codex",
+            Harness::Antigravity => "Antigravity",
+        }
+    }
+
     pub fn parse(s: &str) -> Self {
         match s {
             "opencode" => Harness::Opencode,
             "codex" => Harness::Codex,
             "antigravity" | "agy" => Harness::Antigravity,
             _ => Harness::Claude,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentProtectionKind {
+    Network,
+    OutsideWorktree,
+    Rule,
+}
+
+impl AgentProtectionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Network => "network",
+            Self::OutsideWorktree => "outside_worktree",
+            Self::Rule => "rule",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Network => "no network",
+            Self::OutsideWorktree => "stay in the worktree",
+            Self::Rule => "rules",
         }
     }
 }

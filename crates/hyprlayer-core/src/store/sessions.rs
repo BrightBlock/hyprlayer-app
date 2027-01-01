@@ -108,6 +108,7 @@ pub struct SessionStart<'a> {
     pub agent_key: Option<&'a str>,
     pub agent_name: Option<&'a str>,
     pub agent_snapshot: Option<&'a str>,
+    pub allow_network: bool,
     pub first_turn: &'a FirstTurnRecord,
     pub origin: SessionOrigin,
     pub parent_session_id: Option<&'a str>,
@@ -310,7 +311,7 @@ fn apply_row_mutation(
 const COLS: &str = "id, workstream_id, stage, harness, claude_session_id, cwd, state, model, \
                     cost_usd, started_at, ended_at, exit_summary, title, archived_at, \
                     origin, parent_session_id, effort, requested_permission_mode, \
-                    agent_key, agent_name, permission_mode_origin, agent_snapshot, \
+                    agent_key, agent_name, permission_mode_origin, agent_snapshot, allow_network, \
                     (SELECT e.kind FROM session_events e
                       WHERE e.session_id = sessions.id
                         AND (e.kind IN ('userMessage', 'turnDone')
@@ -411,6 +412,7 @@ fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Session> {
         agent_exists: None,
         permission_mode_origin,
         agent_helpers,
+        allow_network: row.get::<_, i64>("allow_network").unwrap_or(0) != 0,
     })
 }
 
@@ -481,6 +483,7 @@ fn new_row(new: &NewSession) -> Session {
         agent_exists: None,
         permission_mode_origin: None,
         agent_helpers: None,
+        allow_network: false,
     }
 }
 
@@ -559,7 +562,7 @@ impl Db {
                 "UPDATE sessions SET model = ?2, effort = ?3, requested_permission_mode = ?4,
                         first_turn = ?5, origin = ?6, parent_session_id = ?7,
                         permission_mode_origin = ?8, agent_key = ?9, agent_name = ?10,
-                        agent_snapshot = ?11
+                        agent_snapshot = ?11, allow_network = ?12
                   WHERE id = ?1",
                 params![
                     session.id,
@@ -575,6 +578,7 @@ impl Db {
                     start.agent_key,
                     start.agent_name,
                     start.agent_snapshot,
+                    i64::from(start.allow_network),
                 ],
             )?;
             let handoff = start
@@ -597,6 +601,7 @@ impl Db {
             .agent_snapshot
             .and_then(|raw| serde_json::from_str::<ChatAgentSnapshot>(raw).ok())
             .map(|snap| snap.session_helpers());
+        session.allow_network = start.allow_network;
         session.origin = start.origin;
         session.parent_session_id = start.parent_session_id.map(str::to_string);
         session.lead = start.lead;

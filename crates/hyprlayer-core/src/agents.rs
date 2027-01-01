@@ -223,7 +223,7 @@ where
     Ok(raw.as_str().and_then(PermissionMode::try_parse))
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentRule {
     pub id: String,

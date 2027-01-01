@@ -52,7 +52,7 @@ const ALLOWED: &str = "the Lead's PowerShell runs only allowlisted read cmdlets,
 New-Item, Remove-Item, Copy-Item and Move-Item on literal paths in its own worktree or scratch";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Verb {
+pub enum Verb {
     SetContent,
     AddContent,
     NewItem,
@@ -62,16 +62,16 @@ pub(crate) enum Verb {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Write {
-    pub(crate) verb: Verb,
-    pub(crate) path: String,
-    pub(crate) destination: Option<String>,
-    pub(crate) recurse: bool,
-    pub(crate) directory: bool,
+pub struct Write {
+    pub verb: Verb,
+    pub path: String,
+    pub destination: Option<String>,
+    pub recurse: bool,
+    pub directory: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Step {
+pub enum Step {
     Native(Vec<String>),
     Script(String),
     Write(Write),
@@ -95,7 +95,7 @@ enum Tok {
     Merge,
 }
 
-pub(crate) fn read(text: &str) -> Result<Vec<Step>, String> {
+pub fn read(text: &str) -> Result<Vec<Step>, String> {
     plain(text)?;
     let (toks, ops) = lex(text)?;
     cmd_agrees(text, &ops)?;

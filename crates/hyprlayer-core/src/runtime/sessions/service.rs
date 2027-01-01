@@ -102,6 +102,7 @@ pub struct StartStageSessionRequest {
     /// A person's link to the session this one follows from, such as a validation's implement session.
     pub parent_session_id: Option<String>,
     pub agent_key: Option<String>,
+    pub allow_network: bool,
 }
 
 /// Who started a session, as its row records it.
@@ -2275,6 +2276,7 @@ impl SessionService<'_> {
             client_message_id,
             parent_session_id: _,
             agent_key,
+            allow_network,
         } = request;
 
         plain_docs(&attached_docs)?;
@@ -2491,6 +2493,7 @@ impl SessionService<'_> {
                         agent_key: resolved_agent_key.as_deref(),
                         agent_name: resolved_agent_name.as_deref(),
                         agent_snapshot: agent_snapshot_json.as_deref(),
+                        allow_network: resolved_agent_key.is_some() && allow_network,
                         first_turn: &first_turn,
                         origin: lineage.origin,
                         parent_session_id: lineage.parent_session_id.as_deref(),

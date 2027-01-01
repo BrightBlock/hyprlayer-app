@@ -5,37 +5,37 @@
 use std::mem::take;
 
 /// Words that open or join a compound command rather than name a program.
-pub(crate) const KEYWORDS: [&str; 10] = [
+pub const KEYWORDS: [&str; 10] = [
     "!", "if", "then", "else", "elif", "do", "while", "until", "{", "}",
 ];
 
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct Script(pub(crate) Vec<Item>);
+pub struct Script(pub Vec<Item>);
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Item {
-    pub(crate) command: Command,
+pub struct Item {
+    pub command: Command,
     /// Items with the same id are one pipeline, each reading the one before.
-    pub(crate) pipeline: usize,
+    pub pipeline: usize,
     /// Runs in a subshell of its own (a pipe or `&`), so a `cd` there does not last.
-    pub(crate) forked: bool,
+    pub forked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Command {
+pub enum Command {
     Simple(Simple),
     Subshell(Script),
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct Simple {
-    pub(crate) words: Vec<Word>,
+pub struct Simple {
+    pub words: Vec<Word>,
     /// The files its redirects open for writing.
-    pub(crate) writes: Vec<Word>,
+    pub writes: Vec<Word>,
     /// Heredoc bodies and here-strings: data, unless a shell reads them.
-    pub(crate) stdin: Vec<Word>,
+    pub stdin: Vec<Word>,
     /// Input redirects and duplicated descriptors, read only for what their substitutions run.
-    pub(crate) other: Vec<Word>,
+    pub other: Vec<Word>,
 }
 
 impl Simple {
@@ -48,14 +48,14 @@ impl Simple {
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct Word {
-    pub(crate) parts: Vec<Part>,
+pub struct Word {
+    pub parts: Vec<Part>,
     /// The source text, for messages.
-    pub(crate) text: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Part {
+pub enum Part {
     Lit {
         text: String,
         quoted: bool,
@@ -74,7 +74,7 @@ pub(crate) enum Part {
 
 impl Word {
     /// Its text when it has no expansions.
-    pub(crate) fn literal(&self) -> Option<String> {
+    pub fn literal(&self) -> Option<String> {
         self.parts
             .iter()
             .map(|part| match part {
@@ -85,7 +85,7 @@ impl Word {
     }
 
     /// The commands its substitutions run.
-    pub(crate) fn subs(&self) -> impl Iterator<Item = &Script> {
+    pub fn subs(&self) -> impl Iterator<Item = &Script> {
         self.parts.iter().filter_map(|part| match part {
             Part::Sub(script) | Part::Opaque(script) => Some(script),
             _ => None,
@@ -97,7 +97,7 @@ impl Word {
     }
 }
 
-pub(crate) fn parse(text: &str) -> Script {
+pub fn parse(text: &str) -> Script {
     let chars: Vec<char> = text.chars().collect();
     Lexer {
         chars: &chars,
@@ -654,7 +654,341 @@ fn tilde_starts(parts: &[Part]) -> bool {
     }
 }
 
-pub(crate) fn is_name(word: &str) -> bool {
+pub fn is_name(word: &str) -> bool {
     word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+const WALK_SHELL_DEPTH: usize = 8;
+const WALK_PREFIXES: [&str; 11] = [
+    "env", "command", "exec", "nohup", "time", "builtin", "timeout", "gtimeout", "nice", "stdbuf",
+    "sudo",
+];
+const WALK_SHELLS: [&str; 5] = ["sh", "bash", "zsh", "dash", "ksh"];
+
+pub fn walk_commands<T>(
+    command: &str,
+    check: &mut impl FnMut(&str, &[&str]) -> Option<T>,
+) -> Option<T> {
+    walk_raw_shell(command, 0, check)
+}
+
+fn walk_raw_shell<T>(
+    command: &str,
+    depth: usize,
+    check: &mut impl FnMut(&str, &[&str]) -> Option<T>,
+) -> Option<T> {
+    if depth > WALK_SHELL_DEPTH {
+        return None;
+    }
+    if let Some(hit) = walk_script(&parse(command), depth, check) {
+        return Some(hit);
+    }
+    if let Ok(steps) = crate::powershell::read(command) {
+        for step in steps {
+            if let crate::powershell::Step::Native(words) = step
+                && let Some(hit) = walk_words(&words, false, depth + 1, check)
+            {
+                return Some(hit);
+            }
+        }
+    }
+    None
+}
+
+fn walk_script<T>(
+    script: &Script,
+    depth: usize,
+    check: &mut impl FnMut(&str, &[&str]) -> Option<T>,
+) -> Option<T> {
+    if depth > WALK_SHELL_DEPTH {
+        return None;
+    }
+    let fed: Vec<usize> = script
+        .0
+        .iter()
+        .filter(|item| walk_reads_stdin(&item.command))
+        .map(|item| item.pipeline)
+        .collect();
+    script.0.iter().find_map(|item| match &item.command {
+        Command::Subshell(inner) => walk_script(inner, depth + 1, check),
+        Command::Simple(simple) => walk_simple(simple, fed.contains(&item.pipeline), depth, check),
+    })
+}
+
+fn walk_simple<T>(
+    simple: &Simple,
+    fed: bool,
+    depth: usize,
+    check: &mut impl FnMut(&str, &[&str]) -> Option<T>,
+) -> Option<T> {
+    let all = simple
+        .words
+        .iter()
+        .chain(&simple.writes)
+        .chain(&simple.stdin)
+        .chain(&simple.other);
+    if let Some(hit) = all
+        .flat_map(Word::subs)
+        .find_map(|sub| walk_script(sub, depth + 1, check))
+    {
+        return Some(hit);
+    }
+    if fed
+        && let Some(hit) = simple
+            .stdin
+            .iter()
+            .find_map(|body| walk_raw_shell(&walk_word_text(body), depth + 1, check))
+    {
+        return Some(hit);
+    }
+    let words: Vec<String> = simple.words.iter().map(walk_word_text).collect();
+    walk_words(&words, fed, depth, check)
+}
+
+fn walk_words<T>(
+    words: &[String],
+    fed: bool,
+    depth: usize,
+    check: &mut impl FnMut(&str, &[&str]) -> Option<T>,
+) -> Option<T> {
+    if depth > WALK_SHELL_DEPTH {
+        return None;
+    }
+    let start = walk_program_start(words);
+    if let Some(env_pos) = words[..start]
+        .iter()
+        .rposition(|word| walk_prefix_name(word) == Some("env"))
+    {
+        let (_, options) = walk_env_options(&words[env_pos + 1..]);
+        if let Some((_, split)) = options.iter().rfind(|(flag, _)| *flag == 'S')
+            && let Some(hit) = walk_raw_shell(split, depth + 1, check)
+        {
+            return Some(hit);
+        }
+    }
+    let (program, rest) = words.get(start..)?.split_first()?;
+    let refs: Vec<&str> = rest.iter().map(String::as_str).collect();
+    if let Some(hit) = check(program, &refs) {
+        return Some(hit);
+    }
+    let base = crate::antigravity::guard::command_base_name(program);
+    if fed && matches!(base.as_str(), "echo" | "printf") {
+        let joined = rest.join(" ");
+        if let Some(hit) = walk_raw_shell(&joined, depth + 1, check) {
+            return Some(hit);
+        }
+    }
+    match base.as_str() {
+        "eval" => walk_raw_shell(&rest.join(" "), depth + 1, check),
+        "xargs" => {
+            let (taken, _) = walk_xargs_options(rest);
+            walk_words(&rest[taken..], false, depth + 1, check)
+        }
+        sh if WALK_SHELLS.contains(&sh) => {
+            walk_shell_command(rest).and_then(|inner| walk_raw_shell(inner, depth + 1, check))
+        }
+        "cmd" => {
+            let flag = rest
+                .iter()
+                .position(|a| a.eq_ignore_ascii_case("/c") || a.eq_ignore_ascii_case("/k"))?;
+            let tail = &rest[flag + 1..];
+            (!tail.is_empty())
+                .then(|| walk_raw_shell(&tail.join(" "), depth + 1, check))
+                .flatten()
+        }
+        "powershell" | "pwsh" => {
+            let flag = rest.iter().position(|a| {
+                a.eq_ignore_ascii_case("-c")
+                    || a.eq_ignore_ascii_case("-command")
+                    || a.eq_ignore_ascii_case("/c")
+                    || a.eq_ignore_ascii_case("/command")
+            })?;
+            let tail = &rest[flag + 1..];
+            (!tail.is_empty())
+                .then(|| walk_raw_shell(&tail.join(" "), depth + 1, check))
+                .flatten()
+        }
+        _ => None,
+    }
+}
+
+fn walk_word_text(word: &Word) -> String {
+    word.parts
+        .iter()
+        .map(|part| match part {
+            Part::Lit { text, .. } => text.clone(),
+            Part::Tilde(user) => format!("~{user}"),
+            Part::Var(name) => format!("${name}"),
+            Part::Digits => "0".into(),
+            Part::Opaque(_) | Part::Sub(_) => String::new(),
+        })
+        .collect()
+}
+
+fn walk_program_start(words: &[String]) -> usize {
+    let mut i = 0;
+    while let Some(word) = words.get(i) {
+        let assignment = word.split_once('=').is_some_and(|(name, _)| is_name(name));
+        let after = i
+            .checked_sub(1)
+            .and_then(|idx| walk_prefix_name(&words[idx]));
+        if let Some(taken) =
+            walk_prefix_name(word).and_then(|name| walk_wrapper_args(name, &words[i + 1..]))
+        {
+            i += 1 + taken;
+        } else if assignment
+            || walk_prefix_name(word).is_some()
+            || KEYWORDS.contains(&word.as_str())
+        {
+            i += 1;
+        } else if (after, word.as_str()) == (Some("exec"), "-a") {
+            i += 2;
+        } else if word.starts_with('-') && after.is_some() {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    i.min(words.len())
+}
+
+fn walk_wrapper_args(name: &str, args: &[String]) -> Option<usize> {
+    let (valued, long): (_, &[(&str, char)]) = match name {
+        "env" => {
+            let (taken, options) = walk_env_options(args);
+            let split = (args[..taken].last())
+                .is_some_and(|word| options.last() == Some(&('S', word.as_str())));
+            return Some(taken - usize::from(split));
+        }
+        "timeout" | "gtimeout" => ("ks", &[("kill-after", 'k'), ("signal", 's')]),
+        "nice" => ("n", &[("adjustment", 'n')]),
+        "stdbuf" => ("ioe", &[("input", 'i'), ("output", 'o'), ("error", 'e')]),
+        "sudo" => (
+            "CDRTUghprtu",
+            &[
+                ("chdir", 'D'),
+                ("chroot", 'R'),
+                ("close-from", 'C'),
+                ("command-timeout", 'T'),
+                ("group", 'g'),
+                ("host", 'h'),
+                ("other-user", 'U'),
+                ("prompt", 'p'),
+                ("user", 'u'),
+            ],
+        ),
+        _ => return None,
+    };
+    let duration = usize::from(name.ends_with("timeout"));
+    Some(walk_leading_options(args, valued, "", long, None).0 + duration)
+}
+
+fn walk_env_options(args: &[String]) -> (usize, Vec<(char, &str)>) {
+    let long = [("chdir", 'C'), ("split-string", 'S'), ("unset", 'u')];
+    walk_leading_options(args, "CSuP", "", &long, Some('S'))
+}
+
+fn walk_xargs_options(args: &[String]) -> (usize, Vec<(char, &str)>) {
+    let long = [
+        ("replace", 'i'),
+        ("arg-file", 'a'),
+        ("delimiter", 'd'),
+        ("max-args", 'n'),
+        ("max-chars", 's'),
+        ("max-procs", 'P'),
+    ];
+    walk_leading_options(args, "EIJLPRSadns", "iel", &long, None)
+}
+
+fn walk_leading_options<'a>(
+    args: &'a [String],
+    valued: &str,
+    glued: &str,
+    long: &[(&str, char)],
+    last: Option<char>,
+) -> (usize, Vec<(char, &'a str)>) {
+    let mut found = Vec::new();
+    let mut i = 0;
+    while args.get(i).is_some_and(|arg| arg.starts_with('-')) {
+        let (taken, option) = walk_option_at(&args[i..], valued, glued, long);
+        i += taken;
+        found.extend(option);
+        if option.is_some_and(|(flag, _)| Some(flag) == last) {
+            break;
+        }
+    }
+    (i, found)
+}
+
+fn walk_option_at<'a>(
+    args: &'a [String],
+    valued: &str,
+    glued: &str,
+    long: &[(&str, char)],
+) -> (usize, Option<(char, &'a str)>) {
+    let arg = args[0].trim_start_matches('-');
+    let option = match args[0].starts_with("--") {
+        true => {
+            let (name, value) = arg
+                .split_once('=')
+                .map_or((arg, None), |(name, value)| (name, Some(value)));
+            let known = long
+                .iter()
+                .find(|(full, _)| !name.is_empty() && full.starts_with(name));
+            known.map(|(_, flag)| (*flag, value))
+        }
+        false => (arg.char_indices())
+            .find(|(_, c)| valued.contains(*c) || glued.contains(*c))
+            .map(|(at, flag)| {
+                (
+                    flag,
+                    Some(&arg[at + flag.len_utf8()..]).filter(|v| !v.is_empty()),
+                )
+            }),
+    };
+    let Some((flag, value)) = option else {
+        return (1, None);
+    };
+    let next = args
+        .get(1)
+        .filter(|_| value.is_none() && valued.contains(flag));
+    let value = value.or(next.map(String::as_str)).unwrap_or_default();
+    (1 + usize::from(next.is_some()), Some((flag, value)))
+}
+
+fn walk_prefix_name(word: &str) -> Option<&'static str> {
+    let name = (!word.contains('=')).then(|| crate::antigravity::guard::command_base_name(word))?;
+    WALK_PREFIXES.into_iter().find(|prefix| *prefix == name)
+}
+
+fn walk_is_command_flag(arg: &str) -> bool {
+    arg.starts_with('-') && !arg.starts_with("--") && arg.contains('c')
+}
+
+fn walk_shell_command(args: &[String]) -> Option<&str> {
+    let flag = args.iter().position(|arg| walk_is_command_flag(arg))?;
+    args[flag + 1..]
+        .iter()
+        .find(|arg| !arg.starts_with('-'))
+        .map(String::as_str)
+}
+
+fn walk_reads_stdin(command: &Command) -> bool {
+    let Command::Simple(simple) = command else {
+        return false;
+    };
+    let words: Vec<String> = simple
+        .words
+        .iter()
+        .map(|w| w.literal().unwrap_or_default())
+        .collect();
+    let words = &words[walk_program_start(&words)..];
+    words.split_first().is_some_and(|(program, args)| {
+        let base = crate::antigravity::guard::command_base_name(program);
+        WALK_SHELLS.contains(&base.as_str())
+            && args
+                .iter()
+                .all(|arg| arg.starts_with('-') && !walk_is_command_flag(arg))
+    })
 }

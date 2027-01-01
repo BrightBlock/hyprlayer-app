@@ -517,6 +517,32 @@ pub enum CoreError {
     #[error("The agent \"{name}\" sets rules or protections that chats cannot enforce yet.")]
     ChatAgentProtectionsUnsupported { name: String },
 
+    #[error("{detail}")]
+    ChatAgentProtectionUnsupported {
+        name: String,
+        protection: hyprlayer_models::AgentProtectionKind,
+        harness: hyprlayer_models::Harness,
+        detail: String,
+    },
+
+    #[error("{detail}")]
+    ChatAgentRuleUntranslatable {
+        name: String,
+        harness: hyprlayer_models::Harness,
+        pattern: String,
+        detail: String,
+    },
+
+    #[error("The sandbox for \"{name}\" on {} could not start: {detail}", .harness.display_name())]
+    ChatAgentSandboxUnavailable {
+        name: String,
+        harness: hyprlayer_models::Harness,
+        detail: String,
+    },
+
+    #[error("{detail}")]
+    ChatAgentClaudeSettingsConflict { detail: String },
+
     #[error(
         "The agent \"{name}\" uses bypass permissions, which is only allowed inside a git worktree."
     )]
@@ -1442,6 +1468,12 @@ impl CoreError {
             CoreError::ChatAgentDraft { .. } => "chat_agent_draft",
             CoreError::ChatAgentProtectionsUnsupported { .. } => {
                 "chat_agent_protections_unsupported"
+            }
+            CoreError::ChatAgentProtectionUnsupported { .. } => "chat_agent_protection_unsupported",
+            CoreError::ChatAgentRuleUntranslatable { .. } => "chat_agent_rule_untranslatable",
+            CoreError::ChatAgentSandboxUnavailable { .. } => "chat_agent_sandbox_unavailable",
+            CoreError::ChatAgentClaudeSettingsConflict { .. } => {
+                "chat_agent_claude_settings_conflict"
             }
             CoreError::ChatAgentBypassOutsideWorktree { .. } => {
                 "chat_agent_bypass_outside_worktree"

@@ -1,0 +1,1205 @@
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+
+use hyprlayer_models::{AgentProtectionKind, Harness, PermissionMode};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::agents::{AgentOverlay, AgentRule, AgentRuleAction};
+use crate::antigravity::guard::{command_base_name, git_subcommand};
+use crate::error::{CoreError, Result};
+use crate::shell;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtectionPolicy {
+    #[serde(default)]
+    pub network_off: bool,
+    #[serde(default)]
+    pub confined: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<AgentRule>,
+}
+
+impl ProtectionPolicy {
+    pub fn from_overlay(overlay: &AgentOverlay, allow_network: bool) -> Self {
+        Self {
+            network_off: overlay.network == Some(false) && !allow_network,
+            confined: overlay.outside_worktree == Some(false),
+            rules: overlay.rules.clone(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !self.network_off && !self.confined && self.rules.is_empty()
+    }
+
+    pub fn has_sandbox(&self) -> bool {
+        self.network_off || self.confined
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuleTarget {
+    Bash { prefix: Option<String>, exact: bool },
+    PowerShell { prefix: Option<String>, exact: bool },
+    Tool { name: String, arg: Option<String> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NormalizedRule {
+    pub action: AgentRuleAction,
+    pub pattern: String,
+    pub target: RuleTarget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuleVerdict {
+    Allow,
+    Ask(String),
+    Deny(String),
+}
+
+pub fn action_rank(action: AgentRuleAction) -> u8 {
+    match action {
+        AgentRuleAction::Allow => 0,
+        AgentRuleAction::Ask => 1,
+        AgentRuleAction::Deny => 2,
+    }
+}
+
+pub fn parse_rule_pattern(raw: &str) -> std::result::Result<RuleTarget, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("rule pattern is empty".into());
+    }
+    if trimmed == "*" || trimmed == "**" {
+        return Err("wildcard '*' alone is not a valid rule pattern".into());
+    }
+    if let Some((tool_part, rest)) = trimmed.split_once('(') {
+        let Some(inner) = rest.strip_suffix(')') else {
+            return Err(format!("rule '{trimmed}' is missing a closing ')'"));
+        };
+        let tool = tool_part.trim();
+        let arg = inner.trim();
+        if tool.is_empty() {
+            return Err(format!("rule '{trimmed}' has no tool name"));
+        }
+        if tool == "*" || tool.contains(char::is_whitespace) || tool.contains(')') {
+            return Err(format!("rule '{trimmed}' has an invalid tool name"));
+        }
+        if arg.is_empty() {
+            return Err(format!("rule '{trimmed}' has empty parentheses"));
+        }
+        if matches!(tool, "Bash" | "PowerShell") {
+            let (prefix, exact) = parse_shell_arg(arg)?;
+            return Ok(if tool == "Bash" {
+                RuleTarget::Bash { prefix, exact }
+            } else {
+                RuleTarget::PowerShell { prefix, exact }
+            });
+        }
+        if arg == "*" || arg == ":*" {
+            return Ok(RuleTarget::Tool {
+                name: tool.to_string(),
+                arg: None,
+            });
+        }
+        Ok(RuleTarget::Tool {
+            name: tool.to_string(),
+            arg: Some(arg.to_string()),
+        })
+    } else {
+        if trimmed.contains(')') || trimmed.contains(char::is_whitespace) {
+            return Err(format!("rule '{trimmed}' is malformed"));
+        }
+        match trimmed {
+            "Bash" => Ok(RuleTarget::Bash {
+                prefix: None,
+                exact: false,
+            }),
+            "PowerShell" => Ok(RuleTarget::PowerShell {
+                prefix: None,
+                exact: false,
+            }),
+            other => Ok(RuleTarget::Tool {
+                name: other.to_string(),
+                arg: None,
+            }),
+        }
+    }
+}
+
+fn parse_shell_arg(arg: &str) -> std::result::Result<(Option<String>, bool), String> {
+    if arg == "*" || arg == ":*" {
+        return Ok((None, false));
+    }
+    if let Some(prefix) = arg.strip_suffix(":*") {
+        let p = prefix.trim();
+        return (!p.is_empty())
+            .then(|| (Some(p.to_string()), false))
+            .ok_or_else(|| format!("shell rule '{arg}' has an empty command prefix"));
+    }
+    if let Some(prefix) = arg.strip_suffix(" *") {
+        let p = prefix.trim();
+        return (!p.is_empty())
+            .then(|| (Some(p.to_string()), false))
+            .ok_or_else(|| format!("shell rule '{arg}' has an empty command prefix"));
+    }
+    if let Some(prefix) = arg.strip_suffix('*') {
+        let p = prefix.trim();
+        return (!p.is_empty())
+            .then(|| (Some(p.to_string()), false))
+            .ok_or_else(|| format!("shell rule '{arg}' has an empty command prefix"));
+    }
+    Ok((Some(arg.to_string()), true))
+}
+
+fn canonical_target_key(target: &RuleTarget) -> String {
+    match target {
+        RuleTarget::Bash { prefix, exact } => match (prefix, exact) {
+            (None, _) => "Bash".into(),
+            (Some(p), true) => format!("Bash({p})"),
+            (Some(p), false) => format!("Bash({p}:*)"),
+        },
+        RuleTarget::PowerShell { prefix, exact } => match (prefix, exact) {
+            (None, _) => "PowerShell".into(),
+            (Some(p), true) => format!("PowerShell({p})"),
+            (Some(p), false) => format!("PowerShell({p}:*)"),
+        },
+        RuleTarget::Tool { name, arg } => match arg {
+            None => name.clone(),
+            Some(a) => format!("{name}({a})"),
+        },
+    }
+}
+
+pub fn rule_supported_on(target: &RuleTarget, harness: Harness) -> bool {
+    match harness {
+        Harness::Codex => matches!(target, RuleTarget::Bash { .. }),
+        Harness::Claude => match target {
+            RuleTarget::Bash { .. } | RuleTarget::PowerShell { .. } => true,
+            RuleTarget::Tool { name, .. } => {
+                name.starts_with("mcp__")
+                    || matches!(
+                        name.as_str(),
+                        "Read"
+                            | "Write"
+                            | "Edit"
+                            | "MultiEdit"
+                            | "NotebookEdit"
+                            | "WebFetch"
+                            | "WebSearch"
+                            | "Skill"
+                            | "Agent"
+                            | "Task"
+                    )
+            }
+        },
+        Harness::Opencode => match target {
+            RuleTarget::Bash { .. } | RuleTarget::PowerShell { .. } => true,
+            RuleTarget::Tool { name, .. } => {
+                name.starts_with("mcp__")
+                    || matches!(
+                        name.as_str(),
+                        "Read"
+                            | "Write"
+                            | "Edit"
+                            | "MultiEdit"
+                            | "NotebookEdit"
+                            | "Glob"
+                            | "Grep"
+                            | "WebFetch"
+                            | "WebSearch"
+                            | "Skill"
+                            | "Agent"
+                            | "Task"
+                    )
+            }
+        },
+        Harness::Antigravity => match target {
+            RuleTarget::Bash { .. } | RuleTarget::PowerShell { .. } => true,
+            RuleTarget::Tool { name, .. } => {
+                name.starts_with("mcp__")
+                    || matches!(
+                        name.as_str(),
+                        "Read"
+                            | "Write"
+                            | "Edit"
+                            | "MultiEdit"
+                            | "NotebookEdit"
+                            | "Glob"
+                            | "Grep"
+                            | "WebFetch"
+                            | "WebSearch"
+                            | "Agent"
+                            | "Task"
+                    )
+            }
+        },
+    }
+}
+
+pub fn validate_and_normalize_rules(
+    rules: &[AgentRule],
+    harness: Harness,
+    agent_name: &str,
+) -> Result<Vec<NormalizedRule>> {
+    let mut by_key: BTreeMap<String, NormalizedRule> = BTreeMap::new();
+    for rule in rules {
+        let target = parse_rule_pattern(&rule.pattern).map_err(|reason| {
+            CoreError::ChatAgentRuleUntranslatable {
+                name: agent_name.to_string(),
+                harness,
+                pattern: rule.pattern.clone(),
+                detail: format!(
+                    "The agent \"{agent_name}\" has an invalid rule \"{}\": {reason}.",
+                    rule.pattern
+                ),
+            }
+        })?;
+        if !rule_supported_on(&target, harness) {
+            if rule.action == AgentRuleAction::Deny {
+                return Err(CoreError::ChatAgentRuleUntranslatable {
+                    name: agent_name.to_string(),
+                    harness,
+                    pattern: rule.pattern.clone(),
+                    detail: format!(
+                        "{} can't enforce the deny rule \"{}\" for \"{agent_name}\".",
+                        harness.display_name(),
+                        rule.pattern.trim()
+                    ),
+                });
+            }
+            continue;
+        }
+        let key = canonical_target_key(&target);
+        let entry = NormalizedRule {
+            action: rule.action,
+            pattern: key.clone(),
+            target,
+        };
+        match by_key.get(&key) {
+            Some(existing) if action_rank(existing.action) >= action_rank(entry.action) => {}
+            _ => {
+                by_key.insert(key, entry);
+            }
+        }
+    }
+    let mut out: Vec<NormalizedRule> = by_key.into_values().collect();
+    out.sort_by(|a, b| {
+        action_rank(b.action)
+            .cmp(&action_rank(a.action))
+            .then_with(|| a.pattern.cmp(&b.pattern))
+    });
+    Ok(out)
+}
+
+pub fn check_provider_protections(
+    agent_name: &str,
+    policy: &ProtectionPolicy,
+    harness: Harness,
+    server_os: &str,
+) -> Result<Vec<NormalizedRule>> {
+    let is_windows = server_os.eq_ignore_ascii_case("windows");
+    if policy.network_off {
+        let detail = match harness {
+            Harness::Opencode | Harness::Antigravity => Some(format!(
+                "{} can't keep this agent offline",
+                harness.display_name()
+            )),
+            Harness::Claude | Harness::Codex if is_windows => Some(format!(
+                "{} on Windows can't keep this agent offline",
+                harness.display_name()
+            )),
+            Harness::Claude | Harness::Codex => None,
+        };
+        if let Some(detail) = detail {
+            return Err(CoreError::ChatAgentProtectionUnsupported {
+                name: agent_name.to_string(),
+                protection: AgentProtectionKind::Network,
+                harness,
+                detail,
+            });
+        }
+    }
+    if policy.confined {
+        let detail = match harness {
+            Harness::Opencode | Harness::Antigravity => Some(format!(
+                "{} can't keep this agent in the worktree",
+                harness.display_name()
+            )),
+            Harness::Claude | Harness::Codex if is_windows => Some(format!(
+                "{} on Windows can't keep this agent in the worktree",
+                harness.display_name()
+            )),
+            Harness::Claude | Harness::Codex => None,
+        };
+        if let Some(detail) = detail {
+            return Err(CoreError::ChatAgentProtectionUnsupported {
+                name: agent_name.to_string(),
+                protection: AgentProtectionKind::OutsideWorktree,
+                harness,
+                detail,
+            });
+        }
+    }
+    validate_and_normalize_rules(&policy.rules, harness, agent_name)
+}
+
+pub fn weaker_protection_reason(
+    target: &ProtectionPolicy,
+    caller: &ProtectionPolicy,
+) -> Option<String> {
+    if caller.network_off && !target.network_off {
+        return Some("this agent has network access turned off".into());
+    }
+    if caller.confined && !target.confined {
+        return Some("this agent must stay in its worktree".into());
+    }
+    let target_map: BTreeMap<String, AgentRuleAction> = target
+        .rules
+        .iter()
+        .filter_map(|r| {
+            parse_rule_pattern(&r.pattern)
+                .ok()
+                .map(|t| (canonical_target_key(&t), r.action))
+        })
+        .fold(BTreeMap::new(), |mut acc, (k, action)| {
+            match acc.get(&k) {
+                Some(&existing) if action_rank(existing) >= action_rank(action) => {}
+                _ => {
+                    acc.insert(k, action);
+                }
+            }
+            acc
+        });
+    for rule in &caller.rules {
+        if rule.action == AgentRuleAction::Allow {
+            continue;
+        }
+        let Ok(parsed) = parse_rule_pattern(&rule.pattern) else {
+            return Some("this agent has rules that the target does not enforce".into());
+        };
+        let key = canonical_target_key(&parsed);
+        let covered = target_map
+            .get(&key)
+            .is_some_and(|&a| action_rank(a) >= action_rank(rule.action));
+        if !covered {
+            return Some(format!(
+                "this agent has a {} rule for \"{}\" that the target does not enforce",
+                rule.action.as_str(),
+                rule.pattern.trim()
+            ));
+        }
+    }
+    None
+}
+
+pub fn evaluate_rules(
+    rules: &[AgentRule],
+    tool_name: &str,
+    tool_input: Option<&Value>,
+    cwd: &Path,
+    live_mode: Option<PermissionMode>,
+) -> Option<RuleVerdict> {
+    if rules.is_empty() {
+        return None;
+    }
+    let parsed: Vec<(AgentRuleAction, String, RuleTarget)> = rules
+        .iter()
+        .filter_map(|r| {
+            parse_rule_pattern(&r.pattern)
+                .ok()
+                .map(|target| (r.action, r.pattern.trim().to_string(), target))
+        })
+        .collect();
+    for want in [
+        AgentRuleAction::Deny,
+        AgentRuleAction::Ask,
+        AgentRuleAction::Allow,
+    ] {
+        for (action, raw, target) in &parsed {
+            if *action != want {
+                continue;
+            }
+            if rule_matches_call(target, tool_name, tool_input, cwd) {
+                return Some(match want {
+                    AgentRuleAction::Deny => {
+                        RuleVerdict::Deny(format!("Blocked by agent deny rule \"{raw}\"."))
+                    }
+                    AgentRuleAction::Ask if live_mode == Some(PermissionMode::DontAsk) => {
+                        RuleVerdict::Deny(format!(
+                            "Blocked by agent ask rule \"{raw}\" in Don't ask mode."
+                        ))
+                    }
+                    AgentRuleAction::Ask => {
+                        RuleVerdict::Ask(format!("Approval required by agent ask rule \"{raw}\"."))
+                    }
+                    AgentRuleAction::Allow => RuleVerdict::Allow,
+                });
+            }
+        }
+    }
+    None
+}
+
+pub fn evaluate_shell_rules(
+    rules: &[AgentRule],
+    command: &str,
+    live_mode: Option<PermissionMode>,
+) -> Option<RuleVerdict> {
+    let input = serde_json::json!({ "command": command });
+    evaluate_rules(rules, "Bash", Some(&input), Path::new("."), live_mode)
+}
+
+fn rule_matches_call(
+    target: &RuleTarget,
+    tool_name: &str,
+    tool_input: Option<&Value>,
+    cwd: &Path,
+) -> bool {
+    match target {
+        RuleTarget::Bash { prefix, exact } => {
+            if !is_shell_tool(tool_name) {
+                return false;
+            }
+            let Some(prefix) = prefix.as_deref() else {
+                return true;
+            };
+            let Some(command) = extract_shell_command(tool_input) else {
+                return false;
+            };
+            shell_command_matches(command, prefix, *exact)
+        }
+        RuleTarget::PowerShell { prefix, exact } => {
+            if !matches!(tool_name, "PowerShell" | "Bash" | "run_command" | "shell") {
+                return false;
+            }
+            let Some(prefix) = prefix.as_deref() else {
+                return true;
+            };
+            let Some(command) = extract_shell_command(tool_input) else {
+                return false;
+            };
+            shell_command_matches(command, prefix, *exact)
+        }
+        RuleTarget::Tool { name, arg } => {
+            if !tool_name_matches(name, tool_name, tool_input) {
+                return false;
+            }
+            let Some(arg) = arg.as_deref() else {
+                return true;
+            };
+            tool_arg_matches(name, arg, tool_input, cwd)
+        }
+    }
+}
+
+fn is_shell_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "Bash" | "PowerShell" | "run_command" | "shell" | "exec_command"
+    )
+}
+
+fn extract_shell_command(tool_input: Option<&Value>) -> Option<&str> {
+    let input = tool_input?;
+    ["command", "CommandLine", "cmd", "script"]
+        .iter()
+        .find_map(|key| input.get(key)?.as_str())
+        .filter(|s| !s.trim().is_empty())
+}
+
+pub fn shell_command_matches(command: &str, prefix: &str, exact: bool) -> bool {
+    let want_words: Vec<String> = shell::parse(prefix)
+        .0
+        .into_iter()
+        .find_map(|item| match item.command {
+            shell::Command::Simple(simple) => Some(
+                simple
+                    .words
+                    .into_iter()
+                    .map(|w| w.literal().unwrap_or(w.text))
+                    .collect::<Vec<_>>(),
+            ),
+            shell::Command::Subshell(_) => None,
+        })
+        .unwrap_or_else(|| prefix.split_whitespace().map(str::to_string).collect());
+    let Some((want_prog, want_args)) = want_words.split_first() else {
+        return false;
+    };
+    let want_base = command_base_name(want_prog);
+    shell::walk_commands(command, &mut |program, args| {
+        let base = command_base_name(program);
+        if base != want_base {
+            return None;
+        }
+        if want_args.is_empty() {
+            return (!exact || args.is_empty()).then_some(());
+        }
+        if want_base == "git" {
+            let sub = git_subcommand(args)?;
+            if sub != want_args[0] {
+                return None;
+            }
+            let pos = args.iter().position(|&a| a == sub)?;
+            let tail = &args[pos + 1..];
+            return tail_matches(tail, &want_args[1..], exact).then_some(());
+        }
+        tail_matches(args, want_args, exact).then_some(())
+    })
+    .is_some()
+}
+
+fn tail_matches(actual: &[&str], wanted: &[String], exact: bool) -> bool {
+    if exact && actual.len() != wanted.len() {
+        return false;
+    }
+    if actual.len() < wanted.len() {
+        return false;
+    }
+    wanted
+        .iter()
+        .zip(actual.iter())
+        .all(|(w, a)| glob_match(w, a))
+}
+
+fn tool_name_matches(rule_tool: &str, call_tool: &str, tool_input: Option<&Value>) -> bool {
+    if rule_tool == call_tool {
+        return true;
+    }
+    if let Some(prefix) = rule_tool.strip_suffix('*')
+        && call_tool.starts_with(prefix)
+    {
+        return true;
+    }
+    if rule_tool.starts_with("mcp__")
+        && call_tool == "call_mcp_tool"
+        && let Some(input) = tool_input
+    {
+        let server = ["ServerName", "server_name", "serverName"]
+            .iter()
+            .find_map(|k| input.get(k)?.as_str());
+        let tool = ["ToolName", "tool_name", "toolName"]
+            .iter()
+            .find_map(|k| input.get(k)?.as_str());
+        if let (Some(s), Some(t)) = (server, tool) {
+            let full = format!("mcp__{s}__{t}");
+            return glob_match(rule_tool, &full);
+        }
+    }
+    let canonical = canonical_tool_category(call_tool);
+    canonical.is_some_and(|cat| {
+        rule_tool == cat
+            || (cat == "Agent" && rule_tool == "Task")
+            || (cat == "Bash" && rule_tool == "PowerShell")
+    })
+}
+
+fn canonical_tool_category(call_tool: &str) -> Option<&'static str> {
+    match call_tool {
+        "Read" | "read" | "read_file" | "view_file" | "view_file_outline" | "view_code_item"
+        | "list_dir" => Some("Read"),
+        "Write" | "write_file" | "write_to_file" => Some("Write"),
+        "Edit"
+        | "MultiEdit"
+        | "edit"
+        | "edit_file"
+        | "replace_file_content"
+        | "multi_replace_file_content" => Some("Edit"),
+        "NotebookEdit" | "notebook_edit" | "edit_notebook" => Some("NotebookEdit"),
+        "Glob" | "glob" | "find_by_name" => Some("Glob"),
+        "Grep" | "grep" | "grep_search" => Some("Grep"),
+        "Bash" | "PowerShell" | "shell" | "run_command" | "exec_command" => Some("Bash"),
+        "WebFetch" | "webfetch" | "read_url_content" => Some("WebFetch"),
+        "WebSearch" | "websearch" | "search_web" => Some("WebSearch"),
+        "Agent" | "Task" | "task" | "invoke_subagent" => Some("Agent"),
+        "Skill" | "skill" => Some("Skill"),
+        _ => None,
+    }
+}
+
+fn tool_arg_matches(
+    rule_tool: &str,
+    pattern: &str,
+    tool_input: Option<&Value>,
+    cwd: &Path,
+) -> bool {
+    let Some(input) = tool_input else {
+        return false;
+    };
+    match rule_tool {
+        "Agent" | "Task" => input
+            .get("subagent_type")
+            .or_else(|| input.get("TypeName"))
+            .and_then(Value::as_str)
+            .is_some_and(|v| glob_match(pattern, v.trim())),
+        "Skill" => input
+            .get("skill")
+            .or_else(|| input.get("name"))
+            .and_then(Value::as_str)
+            .is_some_and(|v| {
+                let norm = v.trim().trim_start_matches('/');
+                glob_match(pattern.trim_start_matches('/'), norm)
+            }),
+        "WebFetch" => input
+            .get("url")
+            .or_else(|| input.get("Url"))
+            .and_then(Value::as_str)
+            .is_some_and(|url| {
+                let want = pattern.strip_prefix("domain:").unwrap_or(pattern);
+                glob_match(want, url) || url.contains(want)
+            }),
+        "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => {
+            let paths = extract_file_paths(input);
+            paths.iter().any(|raw| {
+                let raw_norm = raw.replace('\\', "/");
+                if glob_match(pattern, &raw_norm) {
+                    return true;
+                }
+                let joined = if Path::new(raw).is_absolute() {
+                    PathBuf::from(raw)
+                } else {
+                    cwd.join(raw)
+                };
+                let resolved = resolve_path_strict(&joined);
+                let resolved_str = resolved.to_string_lossy().replace('\\', "/");
+                let pat_path = if Path::new(pattern).is_absolute() {
+                    resolve_path_strict(Path::new(pattern))
+                } else {
+                    resolve_path_strict(&cwd.join(pattern))
+                };
+                let pat_str = pat_path.to_string_lossy().replace('\\', "/");
+                glob_match(&pat_str, &resolved_str)
+            })
+        }
+        _ => false,
+    }
+}
+
+pub fn extract_file_paths(input: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for key in [
+        "file_path",
+        "notebook_path",
+        "path",
+        "Path",
+        "TargetFile",
+        "AbsolutePath",
+    ] {
+        if let Some(s) = input.get(key).and_then(Value::as_str)
+            && !s.is_empty()
+        {
+            out.push(s.to_string());
+        }
+    }
+    if let Some(edits) = input.get("edits").and_then(Value::as_array) {
+        for edit in edits {
+            if let Some(s) = edit.get("file_path").and_then(Value::as_str)
+                && !s.is_empty()
+            {
+                out.push(s.to_string());
+            }
+        }
+    }
+    out
+}
+
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_p, mut star_t) = (None::<usize>, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_p = Some(pi);
+            star_t = ti;
+            pi += 1;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+pub fn resolve_path_strict(path: &Path) -> PathBuf {
+    let mut normal = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                // WHY: unix evaluates `..` from a symlink's target before walking up.
+                if let Some(real) = cfg!(unix)
+                    .then(|| dunce::canonicalize(&normal).ok())
+                    .flatten()
+                {
+                    normal = real;
+                }
+                normal.pop();
+            }
+            Component::CurDir => {}
+            other => normal.push(other),
+        }
+    }
+    let mut missing = Vec::new();
+    let mut base = normal.as_path();
+    loop {
+        if let Ok(real) = dunce::canonicalize(base) {
+            return missing.iter().rev().fold(real, |acc, part| acc.join(part));
+        }
+        match (base.parent(), base.file_name()) {
+            (Some(parent), Some(name)) => {
+                missing.push(name.to_os_string());
+                base = parent;
+            }
+            _ => return normal,
+        }
+    }
+}
+
+pub fn path_within_roots(target: &str, cwd: &Path, roots: &[PathBuf]) -> bool {
+    let raw = Path::new(target);
+    let joined = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        cwd.join(raw)
+    };
+    let resolved = resolve_path_strict(&joined);
+    roots.iter().any(|root| {
+        let root_resolved = resolve_path_strict(root);
+        path_starts_with_os(&resolved, &root_resolved)
+    })
+}
+
+fn path_starts_with_os(path: &Path, root: &Path) -> bool {
+    if path.starts_with(root) {
+        return true;
+    }
+    if cfg!(any(target_os = "macos", windows)) {
+        let p = path.to_string_lossy().to_ascii_lowercase();
+        let r = root.to_string_lossy().to_ascii_lowercase();
+        let r_trimmed = r.trim_end_matches(['/', '\\']);
+        if p == r_trimmed {
+            return true;
+        }
+        let sep = if cfg!(windows) { '\\' } else { '/' };
+        return p
+            .strip_prefix(r_trimmed)
+            .is_some_and(|rest| rest.starts_with(sep) || rest.starts_with('/'));
+    }
+    false
+}
+
+pub fn claude_protected_settings_paths(claude_config_dir: &Path) -> Vec<PathBuf> {
+    let dir = resolve_path_strict(claude_config_dir);
+    let mut out = vec![
+        dir.clone(),
+        dir.join("settings.json"),
+        dir.join("settings.local.json"),
+    ];
+    for managed in managed_claude_settings_paths() {
+        out.push(resolve_path_strict(&managed));
+    }
+    out
+}
+
+fn managed_claude_settings_paths() -> Vec<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        vec![PathBuf::from(
+            "/Library/Application Support/ClaudeCode/managed-settings.json",
+        )]
+    }
+    #[cfg(target_os = "linux")]
+    {
+        vec![PathBuf::from("/etc/claude-code/managed-settings.json")]
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        Vec::new()
+    }
+}
+
+pub fn check_claude_sandbox_settings(
+    claude_config_dir: &Path,
+    policy: &ProtectionPolicy,
+) -> Result<()> {
+    if !policy.has_sandbox() {
+        return Ok(());
+    }
+    let user_settings = claude_config_dir.join("settings.json");
+    check_one_claude_settings_file(&user_settings, policy, "Your Claude settings")?;
+    for managed in managed_claude_settings_paths() {
+        check_one_claude_settings_file(&managed, policy, "Managed Claude settings")?;
+    }
+    Ok(())
+}
+
+fn check_one_claude_settings_file(
+    path: &Path,
+    policy: &ProtectionPolicy,
+    label: &str,
+) -> Result<()> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => {
+            return Err(CoreError::ChatAgentClaudeSettingsConflict {
+                detail: format!("{label} could not be read, so this protected chat did not start."),
+            });
+        }
+    };
+    let parsed: Value =
+        serde_json::from_str(&raw).map_err(|_| CoreError::ChatAgentClaudeSettingsConflict {
+            detail: format!("{label} could not be parsed, so this protected chat did not start."),
+        })?;
+    let Some(root) = parsed.as_object() else {
+        return Err(CoreError::ChatAgentClaudeSettingsConflict {
+            detail: format!("{label} is not a JSON object, so this protected chat did not start."),
+        });
+    };
+    let Some(sandbox_val) = root.get("sandbox") else {
+        return Ok(());
+    };
+    if sandbox_val.is_null() {
+        return Ok(());
+    }
+    let Some(sandbox) = sandbox_val.as_object() else {
+        return Err(CoreError::ChatAgentClaudeSettingsConflict {
+            detail: format!(
+                "{label} has a sandbox setting Hyprlayer doesn't recognize, so this protected chat did not start."
+            ),
+        });
+    };
+    check_sandbox_object(sandbox, policy, label)
+}
+
+fn check_sandbox_object(
+    sandbox: &Map<String, Value>,
+    policy: &ProtectionPolicy,
+    label: &str,
+) -> Result<()> {
+    for (key, value) in sandbox {
+        match key.as_str() {
+            "enabled" => {
+                if value.as_bool() == Some(false) {
+                    return Err(CoreError::ChatAgentClaudeSettingsConflict {
+                        detail: format!("{label} turn the sandbox off."),
+                    });
+                }
+            }
+            "failIfUnavailable" => {
+                if value.as_bool() == Some(false) {
+                    return Err(CoreError::ChatAgentClaudeSettingsConflict {
+                        detail: format!("{label} allow commands to run without a sandbox."),
+                    });
+                }
+            }
+            "allowUnsandboxedCommands" => {
+                if value.as_bool() == Some(true) {
+                    return Err(CoreError::ChatAgentClaudeSettingsConflict {
+                        detail: format!("{label} allow unsandboxed commands."),
+                    });
+                }
+            }
+            "autoAllowBashIfSandboxed" => {}
+            "excludedCommands" => {
+                if !is_empty_array(value) {
+                    return Err(CoreError::ChatAgentClaudeSettingsConflict {
+                        detail: format!("{label} exclude commands from the sandbox."),
+                    });
+                }
+            }
+            "enableWeakerNestedSandbox" => {
+                if value.as_bool() == Some(true) {
+                    return Err(CoreError::ChatAgentClaudeSettingsConflict {
+                        detail: format!("{label} allow a weaker sandbox."),
+                    });
+                }
+            }
+            "enableWeakerNetworkIsolation" => {
+                if policy.network_off && value.as_bool() == Some(true) {
+                    return Err(CoreError::ChatAgentClaudeSettingsConflict {
+                        detail: format!("{label} let commands use the network."),
+                    });
+                }
+            }
+            "network" => check_sandbox_network(value, policy, label)?,
+            "filesystem" => check_sandbox_filesystem(value, policy, label)?,
+            "credentials" => {}
+            _ => {
+                return Err(CoreError::ChatAgentClaudeSettingsConflict {
+                    detail: format!(
+                        "{label} set a sandbox option (\"{key}\") Hyprlayer doesn't recognize."
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_sandbox_network(value: &Value, policy: &ProtectionPolicy, label: &str) -> Result<()> {
+    if value.is_null() {
+        return Ok(());
+    }
+    let Some(net) = value.as_object() else {
+        return Err(CoreError::ChatAgentClaudeSettingsConflict {
+            detail: format!("{label} set a sandbox network option Hyprlayer doesn't recognize."),
+        });
+    };
+    for (key, val) in net {
+        match key.as_str() {
+            "allowedDomains" => {
+                if policy.network_off && !is_empty_array(val) {
+                    return Err(CoreError::ChatAgentClaudeSettingsConflict {
+                        detail: format!("{label} let commands use the network."),
+                    });
+                }
+            }
+            "strictAllowlist" => {
+                if policy.network_off && val.as_bool() == Some(false) {
+                    return Err(CoreError::ChatAgentClaudeSettingsConflict {
+                        detail: format!("{label} let commands use the network."),
+                    });
+                }
+            }
+            "allowLocalBinding" | "allowAllUnixSockets" => {
+                if policy.network_off && val.as_bool() == Some(true) {
+                    return Err(CoreError::ChatAgentClaudeSettingsConflict {
+                        detail: format!("{label} let commands use the network."),
+                    });
+                }
+            }
+            "allowUnixSockets" => {
+                if policy.network_off && !is_empty_array(val) {
+                    return Err(CoreError::ChatAgentClaudeSettingsConflict {
+                        detail: format!("{label} let commands reach local sockets."),
+                    });
+                }
+            }
+            "httpProxyPort" | "socksProxyPort" => {
+                if policy.network_off && !val.is_null() {
+                    return Err(CoreError::ChatAgentClaudeSettingsConflict {
+                        detail: format!("{label} configure a sandbox network proxy."),
+                    });
+                }
+            }
+            "deniedDomains" => {}
+            _ => {
+                return Err(CoreError::ChatAgentClaudeSettingsConflict {
+                    detail: format!(
+                        "{label} set a sandbox network option (\"{key}\") Hyprlayer doesn't recognize."
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_sandbox_filesystem(value: &Value, policy: &ProtectionPolicy, label: &str) -> Result<()> {
+    if value.is_null() {
+        return Ok(());
+    }
+    let Some(fs) = value.as_object() else {
+        return Err(CoreError::ChatAgentClaudeSettingsConflict {
+            detail: format!("{label} set a sandbox filesystem option Hyprlayer doesn't recognize."),
+        });
+    };
+    for (key, val) in fs {
+        match key.as_str() {
+            "allowWrite" => {
+                if policy.confined && !is_empty_array(val) {
+                    return Err(CoreError::ChatAgentClaudeSettingsConflict {
+                        detail: format!("{label} allow commands to write outside the worktree."),
+                    });
+                }
+            }
+            "allowRead" => {
+                if policy.confined && !is_empty_array(val) {
+                    return Err(CoreError::ChatAgentClaudeSettingsConflict {
+                        detail: format!("{label} allow commands to read outside the worktree."),
+                    });
+                }
+            }
+            "denyWrite" | "denyRead" => {}
+            _ => {
+                return Err(CoreError::ChatAgentClaudeSettingsConflict {
+                    detail: format!(
+                        "{label} set a sandbox filesystem option (\"{key}\") Hyprlayer doesn't recognize."
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_empty_array(val: &Value) -> bool {
+    val.is_null() || val.as_array().is_some_and(Vec::is_empty)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ConfinedPaths {
+    pub worktree: PathBuf,
+    pub thoughts: Vec<PathBuf>,
+    pub git_dir: Option<PathBuf>,
+    pub git_common: Option<PathBuf>,
+    pub read_caches: Vec<PathBuf>,
+    pub temp_dirs: Vec<PathBuf>,
+}
+
+impl ConfinedPaths {
+    pub fn file_tool_write_roots(&self) -> Vec<PathBuf> {
+        let mut out = vec![self.worktree.clone()];
+        for dir in &self.thoughts {
+            push_unique_path(&mut out, dir.clone());
+        }
+        out
+    }
+
+    pub fn sandbox_write_roots(&self) -> Vec<PathBuf> {
+        let mut out = self.file_tool_write_roots();
+        if let Some(git_dir) = &self.git_dir {
+            push_unique_path(&mut out, git_dir.clone());
+        }
+        if let Some(common) = &self.git_common {
+            for sub in ["objects", "refs", "logs"] {
+                let p = common.join(sub);
+                if p.exists() {
+                    push_unique_path(&mut out, p);
+                }
+            }
+        }
+        for tmp in &self.temp_dirs {
+            push_unique_path(&mut out, tmp.clone());
+        }
+        out
+    }
+
+    pub fn sandbox_read_roots(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if let Some(common) = &self.git_common {
+            push_unique_path(&mut out, common.clone());
+        }
+        for dir in &self.read_caches {
+            push_unique_path(&mut out, dir.clone());
+        }
+        out
+    }
+}
+
+pub fn resolve_confined_paths(
+    worktree: &Path,
+    thoughts_dirs: &[PathBuf],
+    home: &Path,
+    env_var: impl Fn(&str) -> Option<String>,
+) -> ConfinedPaths {
+    let wt = resolve_path_strict(worktree);
+    let thoughts: Vec<PathBuf> = thoughts_dirs
+        .iter()
+        .map(|p| resolve_path_strict(p))
+        .collect();
+    let (git_dir, git_common) = discover_git_dirs(&wt);
+
+    let mut read_caches = Vec::new();
+    let cargo_home = env_var("CARGO_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".cargo"));
+    let rustup_home = env_var("RUSTUP_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".rustup"));
+    for candidate in [
+        cargo_home,
+        rustup_home,
+        home.join(".npm"),
+        home.join(".cache"),
+        home.join(".gitconfig"),
+        home.join(".config").join("git"),
+    ] {
+        if candidate.exists() {
+            push_unique_path(&mut read_caches, resolve_path_strict(&candidate));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for sys in [
+            PathBuf::from("/opt/homebrew"),
+            PathBuf::from("/usr/local"),
+            PathBuf::from("/Library/Developer"),
+            PathBuf::from("/Applications/Xcode.app"),
+            PathBuf::from("/var/db"),
+        ] {
+            if sys.exists() {
+                push_unique_path(&mut read_caches, resolve_path_strict(&sys));
+            }
+        }
+    }
+
+    let mut temp_dirs = Vec::new();
+    let sys_tmp = std::env::temp_dir();
+    if sys_tmp.exists() {
+        push_unique_path(&mut temp_dirs, resolve_path_strict(&sys_tmp));
+    }
+
+    ConfinedPaths {
+        worktree: wt,
+        thoughts,
+        git_dir,
+        git_common,
+        read_caches,
+        temp_dirs,
+    }
+}
+
+fn discover_git_dirs(worktree: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
+    let dot_git = worktree.join(".git");
+    if dot_git.is_dir() {
+        let dir = resolve_path_strict(&dot_git);
+        return (Some(dir.clone()), Some(dir));
+    }
+    let Ok(text) = std::fs::read_to_string(&dot_git) else {
+        return (None, None);
+    };
+    let Some(raw) = text.trim().strip_prefix("gitdir:").map(str::trim) else {
+        return (None, None);
+    };
+    let git_dir_raw = if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else {
+        worktree.join(raw)
+    };
+    let git_dir = resolve_path_strict(&git_dir_raw);
+    let common = std::fs::read_to_string(git_dir.join("commondir"))
+        .ok()
+        .map(|c| {
+            let trimmed = c.trim();
+            let path = if Path::new(trimmed).is_absolute() {
+                PathBuf::from(trimmed)
+            } else {
+                git_dir.join(trimmed)
+            };
+            resolve_path_strict(&path)
+        })
+        .or_else(|| Some(git_dir.clone()));
+    (Some(git_dir), common)
+}
+
+fn push_unique_path(list: &mut Vec<PathBuf>, path: PathBuf) {
+    if !list.iter().any(|p| p == &path) {
+        list.push(path);
+    }
+}

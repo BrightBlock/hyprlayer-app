@@ -23,7 +23,7 @@ pub mod terminal;
 pub mod watch;
 pub mod workstream;
 
-pub use agent::{Harness, PermissionMode, Stage};
+pub use agent::{AgentProtectionKind, Harness, PermissionMode, Stage};
 pub use agent_control::{
     ActionCount, ActionKind, AgentCaller, AgentControlLevel, AgentSignal, AgentStatusReport,
     AgentTask, AgentWhoami, Asking, ClaudeWorktreeAnswer, ClaudeWorktreeEvent, HostStats,

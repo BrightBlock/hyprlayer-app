@@ -655,6 +655,7 @@ impl GoalService<'_> {
                                 client_message_id: None,
                                 parent_session_id: None,
                                 agent_key: None,
+                                allow_network: false,
                             },
                             lineage,
                         )
