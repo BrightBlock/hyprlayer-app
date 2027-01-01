@@ -707,7 +707,7 @@ impl Render for Composer {
                                         .rounded(zpx(4.))
                                         .px(zpx(2.))
                                         .cursor_pointer()
-                                        .tab_index(0)
+                                        .track_focus(&self.allow_network_focus)
                                         .text_color(t.info)
                                         .focus_visible(move |s| s.bg(t.accent_soft))
                                         .hover(|s| s.underline())
@@ -730,6 +730,7 @@ impl Render for Composer {
                             })
                             .when(!block.can_allow_network && block.removable, |el| {
                                 el.when_some(remove_range, |el, range| {
+                                    let key_range = range.clone();
                                     el.child(tracked(
                                         "composer:agent-warn:remove",
                                         div()
@@ -744,6 +745,21 @@ impl Render for Composer {
                                             .text_color(t.info)
                                             .focus_visible(move |s| s.bg(t.accent_soft))
                                             .hover(|s| s.underline())
+                                            .on_key_down(cx.listener(
+                                                move |this, e: &gpui::KeyDownEvent, window, cx| {
+                                                    if matches!(
+                                                        e.keystroke.key.as_str(),
+                                                        "enter" | "space"
+                                                    ) {
+                                                        cx.stop_propagation();
+                                                        this.remove_token(
+                                                            key_range.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }
+                                                },
+                                            ))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.remove_token(range.clone(), window, cx)
                                             }))

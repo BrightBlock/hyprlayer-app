@@ -461,6 +461,8 @@ impl SessionTab {
 
     /// Kept on the tab's spec, so a relaunch starts on them.
     pub fn set_picks(&mut self, picks: Picks, cx: &mut App) {
+        let new_harness = picks.harness;
+        let harness_changed = self.place.spec.picks.harness != new_harness;
         self.place.spec.picks = picks.clone();
         let update = TabUpdate {
             picks: Some(picks),
@@ -468,7 +470,9 @@ impl SessionTab {
         };
         kinds::update(&self.place, update, cx);
         if let Some(composer) = self.composer(cx) {
-            composer.update(cx, |c, cx| c.on_picks_changed(cx));
+            composer.update(cx, |c, cx| {
+                c.on_picks_changed(new_harness, harness_changed, cx)
+            });
         }
     }
 

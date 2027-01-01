@@ -307,6 +307,29 @@ fn gpui_chat_agent_protections() {
             && composer(d)["agentBlock"].is_null()
             && composer(d)["allowNetwork"] == true
     });
+    assert!(shell.click("status:model"));
+    let (claude_after_allow, _) = shell.wait(SETTLE, |d| painted(d, "status:model:claude:sonnet"));
+    assert!(
+        claude_after_allow,
+        "Claude model listed after Allow network"
+    );
+    assert!(shell.click("status:model:claude:sonnet"));
+    let (cleared_on_switch, _) = shell.wait(SETTLE, |d| composer(d)["allowNetwork"] != true);
+    assert!(shell.click("status:model"));
+    let (oc_after_switch, _) = shell.wait(SETTLE, |d| {
+        painted(d, "status:model:opencode:opencode/stub-free")
+    });
+    assert!(oc_after_switch, "OpenCode model listed after switch back");
+    assert!(shell.click("status:model:opencode:opencode/stub-free"));
+    let (reblocked_after_switch, _) = shell.wait(SETTLE, |d| {
+        painted(d, "composer:agent-warn") && painted(d, "composer:agent-warn:allow-network")
+    });
+    assert!(shell.click("composer:agent-warn:allow-network"));
+    let (reunblocked, _) = shell.wait(SETTLE, |d| {
+        !painted(d, "composer:agent-warn")
+            && composer(d)["agentBlock"].is_null()
+            && composer(d)["allowNetwork"] == true
+    });
     assert!(shell.click("composer:send"));
     let (started, d_started) = shell.wait(SETTLE, |d| !d["session"].is_null());
     let started_id = d_started["session"]["id"]
@@ -350,9 +373,16 @@ fn gpui_chat_agent_protections() {
     });
     j.guard(
         "Allow network starts this chat with allow_network, keeps agent offline, and blocks the next chat",
-        unblocked && started && row_allow_network && overlay_still_offline && blocked_again,
+        unblocked
+            && cleared_on_switch
+            && reblocked_after_switch
+            && reunblocked
+            && started
+            && row_allow_network
+            && overlay_still_offline
+            && blocked_again,
         json!({
-            "unblocked": unblocked,
+            "unblocked": unblocked && cleared_on_switch && reblocked_after_switch && reunblocked,
             "started": started,
             "rowAllowNetwork": row_allow_network,
             "overlayStillOffline": overlay_still_offline,

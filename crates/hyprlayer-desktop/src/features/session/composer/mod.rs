@@ -198,6 +198,7 @@ pub struct Composer {
     had_chat_agent: bool,
     last_active_agent: Option<ResolvedChatAgent>,
     allow_network_for: Option<(String, Harness)>,
+    allow_network_focus: FocusHandle,
     session_row: Option<Session>,
     /// The session row's; the entry learns it only once its stream attaches.
     harness: Option<Harness>,
@@ -376,6 +377,7 @@ impl Composer {
             had_chat_agent: session.is_none() && had_initial_tokens,
             last_active_agent: None,
             allow_network_for: None,
+            allow_network_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             session_row: None,
             harness: None,
             clock: Clock::default(),

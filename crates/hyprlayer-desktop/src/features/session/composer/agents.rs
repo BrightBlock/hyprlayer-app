@@ -64,11 +64,21 @@ impl Composer {
         }
     }
 
-    pub fn on_picks_changed(&mut self, cx: &mut Context<Self>) {
-        if let Some((_, allowed_harness)) = &self.allow_network_for
-            && *allowed_harness != self.harness_for(cx)
-        {
-            self.allow_network_for = None;
+    pub fn on_picks_changed(
+        &mut self,
+        picks_harness: Option<Harness>,
+        harness_changed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((_, allowed_harness)) = &self.allow_network_for {
+            let effective = self.harness.or(picks_harness);
+            let changed_away = match effective {
+                Some(h) => h != *allowed_harness,
+                None => harness_changed,
+            };
+            if changed_away {
+                self.allow_network_for = None;
+            }
         }
         cx.notify();
     }
