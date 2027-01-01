@@ -81,13 +81,20 @@ permissionMode: bypassPermissions
 Bypass prompt.
 ";
 
-const USER_REVIEWER_MD: &str = "\
+const PLUGIN_A_AUDITOR_MD: &str = "\
 ---
-name: plan-reviewer
-description: User-scoped plan reviewer.
-model: haiku
+name: code-auditor
+description: Reviews code style before merge.
 ---
-User review prompt.
+Review code style.
+";
+
+const PLUGIN_B_AUDITOR_MD: &str = "\
+---
+name: code-auditor
+description: Audits release safety before tagging.
+---
+Audit release safety.
 ";
 
 fn composer(dump: &Value) -> Value {
@@ -1173,29 +1180,53 @@ fn gpui_chat_agent() {
         "Clear leaves fresh chat with no stale agent chip or bar badge"
     );
 
-    std::fs::write(user_agents_dir.join("plan-reviewer.md"), USER_REVIEWER_MD)
-        .expect("write colliding user plan-reviewer");
+    let plugins_dir = sandbox.home.join(".claude").join("plugins");
+    let plugin_a_dir = plugins_dir.join("review-pack");
+    let plugin_b_dir = plugins_dir.join("ship-kit");
+    std::fs::create_dir_all(plugin_a_dir.join("agents")).expect("create plugin a agents dir");
+    std::fs::create_dir_all(plugin_b_dir.join("agents")).expect("create plugin b agents dir");
+    std::fs::write(
+        plugin_a_dir.join("agents").join("code-auditor.md"),
+        PLUGIN_A_AUDITOR_MD,
+    )
+    .expect("write plugin a code-auditor");
+    std::fs::write(
+        plugin_b_dir.join("agents").join("code-auditor.md"),
+        PLUGIN_B_AUDITOR_MD,
+    )
+    .expect("write plugin b code-auditor");
+    std::fs::write(
+        plugins_dir.join("installed_plugins.json"),
+        serde_json::to_string_pretty(&json!({
+            "plugins": {
+                "review-pack@local": [{ "installPath": plugin_a_dir.to_string_lossy() }],
+                "ship-kit@local": [{ "installPath": plugin_b_dir.to_string_lossy() }],
+            }
+        }))
+        .expect("serialize installed_plugins.json"),
+    )
+    .expect("write installed_plugins.json");
     assert!(shell.click("composer:input"));
     shell.clear_field();
     shell.type_text("@");
     let (collision_open, d_col) = shell.wait(SETTLE, |d| {
         menu_rows(d)
             .iter()
-            .filter(|r| r.as_str() == "@plan-reviewer")
+            .filter(|r| r.as_str() == "@code-auditor")
             .count()
             == 2
     });
     assert!(
         collision_open,
-        "colliding plan-reviewer listed twice in @ menu: {:?}",
+        "colliding code-auditor listed twice in @ menu: {:?}",
         menu_rows(&d_col)
     );
     let col_rows = menu_rows(&d_col);
     let col_details = menu_details(&d_col);
-    let plan_details: Vec<&str> = col_rows
+    let col_auditor_details: Vec<&str> = col_rows
         .iter()
         .zip(col_details.iter())
-        .filter(|(r, _)| r.as_str() == "@plan-reviewer")
+        .filter(|(r, _)| r.as_str() == "@code-auditor")
         .map(|(_, detail)| detail.as_str())
         .collect();
     let utf8_detail = col_rows
@@ -1204,32 +1235,36 @@ fn gpui_chat_agent() {
         .find(|(r, _)| r.as_str() == "@café-рецензент")
         .map(|(_, detail)| detail.as_str())
         .unwrap_or_default();
-    let collision_disambiguated = plan_details.iter().any(|d| d.starts_with("project · "))
-        && plan_details.iter().any(|d| d.starts_with("user · "))
+    let collision_disambiguated = col_auditor_details
+        .iter()
+        .any(|d| d.starts_with("review-pack · "))
+        && col_auditor_details
+            .iter()
+            .any(|d| d.starts_with("ship-kit · "))
         && !utf8_detail.starts_with("project · ")
         && !utf8_detail.starts_with("user · ")
         && utf8_detail.contains("Checks internationalized strings.");
     assert!(
         collision_disambiguated,
-        "only colliding agents show origin in grey detail: plan={plan_details:?}, unique={utf8_detail:?}"
+        "only colliding agents show origin in grey detail: colliding={col_auditor_details:?}, unique={utf8_detail:?}"
     );
-    let first_plan_idx = col_rows
+    let first_col_idx = col_rows
         .iter()
-        .position(|r| r == "@plan-reviewer")
-        .expect("first plan-reviewer row");
-    let first_plan_is_project = col_details
-        .get(first_plan_idx)
-        .is_some_and(|d| d.starts_with("project · "));
-    let expected_origin = if first_plan_is_project {
-        "project"
+        .position(|r| r == "@code-auditor")
+        .expect("first code-auditor row");
+    let expected_origin = if col_details
+        .get(first_col_idx)
+        .is_some_and(|d| d.starts_with("review-pack · "))
+    {
+        "review-pack"
     } else {
-        "user"
+        "ship-kit"
     };
-    assert!(shell.click(&format!("composer:suggestion:{first_plan_idx}")));
+    assert!(shell.click(&format!("composer:suggestion:{first_col_idx}")));
     let (col_picked, d_col_pick) = shell.wait(SETTLE, |d| {
-        chip_names(d) == vec!["plan-reviewer".to_string()]
+        chip_names(d) == vec!["code-auditor".to_string()]
     });
-    assert!(col_picked, "picked colliding plan-reviewer");
+    assert!(col_picked, "picked colliding code-auditor");
     let col_chip_id = composer(&d_col_pick)["agentChips"][0]["key"]
         .as_str()
         .map(|k| format!("composer:agent-chip:{k}"))
@@ -1237,7 +1272,7 @@ fn gpui_chat_agent() {
     let col_tip = shell.hover_tips(&col_chip_id);
     let col_tip_ok = col_tip
         .iter()
-        .any(|t| t == &format!("plan-reviewer · {expected_origin}"));
+        .any(|t| t == &format!("code-auditor · {expected_origin}"));
     assert!(
         col_tip_ok,
         "colliding chip tooltip includes origin: {col_tip:?}"
@@ -1265,7 +1300,7 @@ fn gpui_chat_agent() {
         uniq_tip_ok,
         "unique chip tooltip stays plain name: {uniq_tip:?}"
     );
-    let _ = std::fs::remove_file(user_agents_dir.join("plan-reviewer.md"));
+    let _ = std::fs::remove_dir_all(&plugins_dir);
     assert!(shell.click(&uniq_chip_id));
     let (uniq_cleared, _) = shell.wait(SETTLE, |d| chip_names(d).is_empty());
     assert!(
@@ -1273,6 +1308,15 @@ fn gpui_chat_agent() {
         "cleared chip before default-model override check"
     );
 
+    shell.chord("tab.new");
+    let (def_tab_ready, _) = shell.wait(SETTLE, |d| {
+        d["session"].is_null() && painted(d, "composer:input") && chip_names(d).is_empty()
+    });
+    assert!(
+        def_tab_ready,
+        "fresh tab opened for default-model override check"
+    );
+    assert!(shell.click("composer:input"));
     shell.clear_field();
     shell.type_text("@plan-rev");
     let (def_menu, _) = shell.wait(SETTLE, |d| {
@@ -1332,10 +1376,10 @@ fn gpui_chat_agent() {
     assert!(def_turn_seen, "default-model turn reached stub");
     let def_argv = goal_stub::launches(&sandbox, &def_session_id);
     let default_model_overrode_agent =
-        !def_argv.is_empty() && def_argv.iter().all(|l| !l.contains("--model sonnet"));
+        !def_argv.is_empty() && def_argv.iter().all(|l| !l.contains("--model"));
     assert!(
         default_model_overrode_agent,
-        "picking Default overrides agent's sonnet model: {def_argv:?}"
+        "picking Default overrides agent's sonnet model and omits --model flag: {def_argv:?}"
     );
     assert!(shell.click("composer:clear"));
     let (clear_dlg2, _) = shell.wait(SETTLE, |d| painted(d, "clear-context-confirm"));
