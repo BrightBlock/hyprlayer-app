@@ -441,7 +441,7 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.clearing {
+        if self.clearing || (self.session.is_none() && self.agent_block(cx).is_some()) {
             return;
         }
         if let Some(arg) = complete::pending_arg(&prompt, "", self.project()) {
@@ -693,6 +693,10 @@ impl Composer {
         let agent_key = (self.session.is_none() && self.panel.is_none())
             .then(|| self.active_chat_token(cx).map(|(_, key, _)| key))
             .flatten();
+        let harness = self.harness_for(cx);
+        let allow_network = agent_key
+            .as_deref()
+            .is_some_and(|key| self.network_allowed_for(key, harness));
         let (workstream, stage) = (self.workstream.clone(), self.stage);
         let draft = self.draft(cx);
         let docs = draft.paths();
@@ -715,6 +719,7 @@ impl Composer {
             stage,
             launch,
             agent_key,
+            allow_network,
             text,
             docs,
             prompt_name,
@@ -731,6 +736,7 @@ impl Composer {
                 match result {
                     Ok((session, stream)) => {
                         this.attempt = None;
+                        this.allow_network_for = None;
                         this.attachments
                             .drain(..attached.min(this.attachments.len()));
                         let now = this.text(cx);
@@ -816,6 +822,7 @@ async fn start(
     stage: Stage,
     launch: Option<ComposerLaunch>,
     agent_key: Option<String>,
+    allow_network: bool,
     input: String,
     attached_docs: Vec<String>,
     prompt_name: Option<String>,
@@ -852,6 +859,7 @@ async fn start(
                 permission_mode: agent_overrides.permission,
                 prompt_name,
                 agent_key: Some(key),
+                allow_network,
                 ..StreamStartOpts::default()
             },
             normal.model,
@@ -861,6 +869,7 @@ async fn start(
             StreamStartOpts {
                 prompt_name,
                 agent_key: Some(key),
+                allow_network,
                 ..StreamStartOpts::default()
             },
             None,

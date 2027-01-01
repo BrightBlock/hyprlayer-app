@@ -197,6 +197,18 @@ impl Connection {
             .is_some_and(|client| client.server_features().chat_agent)
     }
 
+    pub fn agent_protections_supported(&self) -> bool {
+        self.client()
+            .is_some_and(|client| client.server_features().agent_protections)
+    }
+
+    pub fn server_os(&self) -> &str {
+        self.client
+            .as_deref()
+            .and_then(RpcClient::server_os)
+            .unwrap_or(std::env::consts::OS)
+    }
+
     /// The generation reads must match to count as current; `None` unless connected.
     pub fn live_generation(&self) -> Option<u64> {
         self.client.as_ref().map(|_| self.generation)

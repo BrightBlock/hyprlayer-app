@@ -6,14 +6,23 @@ use hyprlayer_core::index::QueryResult;
 use hyprlayer_core::runtime::agent_control::{AgentControlService, AgentIdentity, ProjectScope};
 use hyprlayer_core::runtime::goals::GoalTarget;
 use hyprlayer_core::{CoreError, Result};
-use hyprlayer_models::{PromptAnswer, RevealTarget, ScriptKind, WakeCondition};
+use hyprlayer_models::{AgentCaller, PromptAnswer, RevealTarget, ScriptKind, WakeCondition};
 
 use crate::rpc::{Request, Response};
 
+pub(crate) enum ProtectedAccess {
+    Allow,
+    Block(&'static str),
+    Session(String),
+    SelfOrSession(String),
+    Pty(String),
+}
+
 pub(crate) enum Access {
     Read(Scope),
+    ReadNetwork(Scope, &'static str),
     /// Mutates: `full` only, never report-only or an unasked codex session.
-    Full(Scope),
+    Full(Scope, ProtectedAccess),
     /// Never open to an agent, at any level; the reason names why.
     Excluded(&'static str),
     Denied,
@@ -52,11 +61,14 @@ pub(crate) enum Scope {
     },
 }
 
-fn descendant(session_id: &str) -> Access {
-    Access::Full(Scope::Descendant {
-        session_id: session_id.to_string(),
-        or_self: false,
-    })
+fn descendant(session_id: &str, prot: ProtectedAccess) -> Access {
+    Access::Full(
+        Scope::Descendant {
+            session_id: session_id.to_string(),
+            or_self: false,
+        },
+        prot,
+    )
 }
 
 /// No wildcard arm: a new RPC fails to compile until it is classified here.
@@ -73,20 +85,24 @@ pub(crate) fn access(request: &Request) -> Access {
         | Request::SetLeadRemoteControl { .. }
         | Request::RestartLead { .. }
         | Request::ClearLead { .. } => Access::Excluded("the Lead is the user's own"),
-        Request::ListLeadQueue { project_path }
-        | Request::AddLeadQueueItem { project_path, .. }
+        Request::ListLeadQueue { project_path } => {
+            Access::Full(Scope::Project(project_path.clone()), ProtectedAccess::Allow)
+        }
+        Request::AddLeadQueueItem { project_path, .. }
         | Request::StartLeadQueueItem { project_path, .. }
         | Request::FinishLeadQueueItem { project_path, .. }
         | Request::RemoveLeadQueueItem { project_path, .. }
-        | Request::ReorderLeadQueue { project_path, .. } => {
-            Access::Full(Scope::Project(project_path.clone()))
-        }
+        | Request::ReorderLeadQueue { project_path, .. } => Access::Full(
+            Scope::Project(project_path.clone()),
+            ProtectedAccess::Block("modify the Lead queue"),
+        ),
         Request::ListPeerLeads {} | Request::ReadLeadThread { .. } => {
             Access::Read(Scope::SittingLead)
         }
-        Request::SendLeadMessage { .. } | Request::UpdateLeadHandover { .. } => {
-            Access::Full(Scope::SittingLead)
-        }
+        Request::SendLeadMessage { .. } | Request::UpdateLeadHandover { .. } => Access::Full(
+            Scope::SittingLead,
+            ProtectedAccess::Block("message another project's Lead"),
+        ),
         Request::DecideLeadReview { .. } | Request::AllowLeadThread { .. } => {
             Access::Excluded("only the user approves what one Lead asks of another")
         }
@@ -97,31 +113,40 @@ pub(crate) fn access(request: &Request) -> Access {
         Request::HostStats {} => Access::Excluded("host load is the user's view"),
         Request::SetWatchOpen { .. } => Access::Excluded("watch is not open to agents"),
         Request::LeadWriteScope {} | Request::LeadMemory { .. } => Access::Read(Scope::Caller),
-        Request::CommitWorkstream { workstream_id, .. } => {
-            Access::Full(Scope::Workstream(workstream_id.clone()))
-        }
+        Request::CommitWorkstream { workstream_id, .. } => Access::Full(
+            Scope::Workstream(workstream_id.clone()),
+            ProtectedAccess::Block("commit through the server"),
+        ),
         Request::QueryDocs { .. } => Access::Read(Scope::Filtered),
         Request::GetDoc { id, .. } => Access::Read(Scope::Doc(id.clone())),
-        Request::SaveDoc { id, .. } => Access::Full(Scope::WritableDoc(id.clone())),
+        Request::SaveDoc { id, .. } => {
+            Access::Full(Scope::WritableDoc(id.clone()), ProtectedAccess::Allow)
+        }
         // `create` files a global-scope doc outside the project even when one is named.
         Request::CreateDoc { input } if input.scope == "global" => {
             Access::Excluded("a global document is the user's")
         }
         Request::CreateDoc { input } => match &input.project_repo_path {
-            Some(project) => Access::Full(Scope::Project(project.clone())),
+            Some(project) => Access::Full(Scope::Project(project.clone()), ProtectedAccess::Allow),
             None => Access::Excluded("a document outside every project is the user's"),
         },
         Request::ListWorkstreams { .. } => Access::Read(Scope::Filtered),
         Request::DiscardProjectChanges { .. } => Access::Excluded("it discards uncommitted work"),
         Request::ListWorkstreamDocs { id, .. } => Access::Read(Scope::Workstream(id.clone())),
-        Request::CreateWorkstream { project_path, .. } => {
-            Access::Full(Scope::Project(project_path.clone()))
+        Request::CreateWorkstream { project_path, .. } => Access::Full(
+            Scope::Project(project_path.clone()),
+            ProtectedAccess::Block("create a workstream"),
+        ),
+        Request::SetWorkstreamStage { id, .. } => {
+            Access::Full(Scope::Workstream(id.clone()), ProtectedAccess::Allow)
         }
-        Request::SetWorkstreamStage { id, .. } => Access::Full(Scope::Workstream(id.clone())),
-        Request::AttachWorkstreamDoc { id, doc_path, .. } => Access::Full(Scope::AttachDoc {
-            workstream_id: id.clone(),
-            doc_path: doc_path.clone(),
-        }),
+        Request::AttachWorkstreamDoc { id, doc_path, .. } => Access::Full(
+            Scope::AttachDoc {
+                workstream_id: id.clone(),
+                doc_path: doc_path.clone(),
+            },
+            ProtectedAccess::Allow,
+        ),
         Request::ArchiveWorkstream { .. } => Access::Excluded("it ends a workstream"),
         Request::DeleteArchivedWorkstream { .. } => {
             Access::Excluded("it deletes a workstream for good")
@@ -130,34 +155,55 @@ pub(crate) fn access(request: &Request) -> Access {
         Request::WorktreeDiscard { .. } => Access::Excluded("it discards uncommitted work"),
         Request::GetGoal { goal_id, .. } => Access::Read(Scope::Goal(goal_id.clone())),
         Request::StartGoal { request } => match &request.target {
-            GoalTarget::Session { session_id } => Access::Full(Scope::Descendant {
-                session_id: session_id.clone(),
-                or_self: true,
-            }),
-            GoalTarget::NewSession { workstream_id, .. } => {
-                Access::Full(Scope::Workstream(workstream_id.clone()))
-            }
+            GoalTarget::Session { session_id } => Access::Full(
+                Scope::Descendant {
+                    session_id: session_id.clone(),
+                    or_self: true,
+                },
+                ProtectedAccess::Block("start a goal"),
+            ),
+            GoalTarget::NewSession { workstream_id, .. } => Access::Full(
+                Scope::Workstream(workstream_id.clone()),
+                ProtectedAccess::Block("start a goal"),
+            ),
         },
-        Request::PauseGoal { goal_id } => Access::Full(Scope::OwnGoal(goal_id.clone())),
-        Request::ResumeGoal { goal_id } => Access::Full(Scope::OwnGoal(goal_id.clone())),
-        Request::StopGoal { goal_id } => Access::Full(Scope::OwnGoal(goal_id.clone())),
-        Request::UpdateGoal { goal_id, .. } => Access::Full(Scope::OwnGoal(goal_id.clone())),
+        Request::PauseGoal { goal_id } => Access::Full(
+            Scope::OwnGoal(goal_id.clone()),
+            ProtectedAccess::Block("control a goal"),
+        ),
+        Request::ResumeGoal { goal_id } => Access::Full(
+            Scope::OwnGoal(goal_id.clone()),
+            ProtectedAccess::Block("resume a goal"),
+        ),
+        Request::StopGoal { goal_id } => Access::Full(
+            Scope::OwnGoal(goal_id.clone()),
+            ProtectedAccess::Block("control a goal"),
+        ),
+        Request::UpdateGoal { goal_id, .. } => Access::Full(
+            Scope::OwnGoal(goal_id.clone()),
+            ProtectedAccess::Block("update a goal"),
+        ),
         Request::ListGoals { .. } => Access::Read(Scope::Filtered),
-        Request::WorkstreamPrStatus { id, .. } => Access::Read(Scope::Workstream(id.clone())),
+        Request::WorkstreamPrStatus { id, .. } => {
+            Access::ReadNetwork(Scope::Workstream(id.clone()), "check pull request status")
+        }
         Request::ListMergeLines { project_path } | Request::GetMergeMethod { project_path } => {
             Access::Read(Scope::Project(project_path.clone()))
         }
-        Request::PreviewMergeJoin { workstream_id } => {
-            Access::Read(Scope::Workstream(workstream_id.clone()))
-        }
+        Request::PreviewMergeJoin { workstream_id } => Access::ReadNetwork(
+            Scope::Workstream(workstream_id.clone()),
+            "preview joining the merge line",
+        ),
         Request::JoinMergeLine { workstream_id, .. }
         | Request::MoveMergeEntry { workstream_id, .. }
-        | Request::TakeOutMergeEntry { workstream_id } => {
-            Access::Full(Scope::LeadsWorkstream(workstream_id.clone()))
-        }
-        Request::ResumeMergeLineForLead { project_path, .. } => {
-            Access::Full(Scope::Project(project_path.clone()))
-        }
+        | Request::TakeOutMergeEntry { workstream_id } => Access::Full(
+            Scope::LeadsWorkstream(workstream_id.clone()),
+            ProtectedAccess::Block("use the merge line"),
+        ),
+        Request::ResumeMergeLineForLead { project_path, .. } => Access::Full(
+            Scope::Project(project_path.clone()),
+            ProtectedAccess::Block("use the merge line"),
+        ),
         Request::MergeWorkstreamPr { .. }
         | Request::SetMergeMethod { .. }
         | Request::ApproveMergeGroup { .. }
@@ -187,37 +233,54 @@ pub(crate) fn access(request: &Request) -> Access {
         Request::AnnounceAgent { .. } => Access::Read(Scope::Caller),
         Request::NotifyUser { .. } => Access::Read(Scope::Caller),
         Request::RequestAttention { .. } => Access::Read(Scope::Caller),
-        Request::SpawnSession { request } | Request::SpawnAgent { request } => {
-            Access::Full(Scope::Workstream(request.workstream_id.clone()))
-        }
-        Request::WaitSession { session_id, .. } => Access::Full(Scope::Session(session_id.clone())),
+        Request::SpawnSession { request } | Request::SpawnAgent { request } => Access::Full(
+            Scope::Workstream(request.workstream_id.clone()),
+            ProtectedAccess::Block("spawn an agent"),
+        ),
+        Request::WaitSession { session_id, .. } => Access::Full(
+            Scope::Session(session_id.clone()),
+            ProtectedAccess::Allow,
+        ),
         Request::SendAgentMessage {
             session_id,
             interrupt: true,
             ..
-        } => descendant(session_id),
-        Request::SendAgentMessage { session_id, .. } => {
-            Access::Full(Scope::Session(session_id.clone()))
+        } => descendant(session_id, ProtectedAccess::Session(session_id.clone())),
+        Request::SendAgentMessage { session_id, .. } => Access::Full(
+            Scope::Session(session_id.clone()),
+            ProtectedAccess::Session(session_id.clone()),
+        ),
+        Request::InterruptSession { session_id } => {
+            descendant(session_id, ProtectedAccess::Session(session_id.clone()))
         }
-        Request::InterruptSession { session_id } => descendant(session_id),
         Request::KillSession { session_id } | Request::ForceStopSession { session_id } => {
-            descendant(session_id)
+            descendant(session_id, ProtectedAccess::Session(session_id.clone()))
         }
         Request::WithdrawSessionRelays { .. } => Access::Excluded("closing a tab is the user's"),
-        Request::SetSessionArchived { session_id, .. } => descendant(session_id),
-        Request::AnswerQuestion { session_id, .. } => descendant(session_id),
-        Request::DeleteSession { session_id } => descendant(session_id),
-        Request::SetSessionTitle { session_id, .. } => Access::Full(Scope::Descendant {
-            session_id: session_id.clone(),
-            or_self: true,
-        }),
-        Request::SpawnPtyAgent { request } => {
-            Access::Full(Scope::Workstream(request.workstream_id.clone()))
+        Request::SetSessionArchived { session_id, .. } => {
+            descendant(session_id, ProtectedAccess::Session(session_id.clone()))
         }
-        // Core also refuses a target the caller did not spawn.
-        Request::SendPtyMessage { terminal_id, .. } => {
-            Access::Full(Scope::Terminal(terminal_id.clone()))
+        Request::AnswerQuestion { session_id, .. } => {
+            descendant(session_id, ProtectedAccess::Session(session_id.clone()))
         }
+        Request::DeleteSession { session_id } => {
+            descendant(session_id, ProtectedAccess::Session(session_id.clone()))
+        }
+        Request::SetSessionTitle { session_id, .. } => Access::Full(
+            Scope::Descendant {
+                session_id: session_id.clone(),
+                or_self: true,
+            },
+            ProtectedAccess::SelfOrSession(session_id.clone()),
+        ),
+        Request::SpawnPtyAgent { request } => Access::Full(
+            Scope::Workstream(request.workstream_id.clone()),
+            ProtectedAccess::Block("spawn a terminal agent"),
+        ),
+        Request::SendPtyMessage { terminal_id, .. } => Access::Full(
+            Scope::Terminal(terminal_id.clone()),
+            ProtectedAccess::Pty(terminal_id.clone()),
+        ),
         Request::ReadTerminal { terminal_id, .. } => {
             Access::Read(Scope::Terminal(terminal_id.clone()))
         }
@@ -229,53 +292,76 @@ pub(crate) fn access(request: &Request) -> Access {
             Access::Read(Scope::Terminal(terminal_id.clone()))
         }
         Request::AnswerPrompt { answer } => match answer {
-            PromptAnswer::Permission { session_id, .. } => descendant(session_id),
-            PromptAnswer::Screen { terminal_id, .. } => {
-                Access::Full(Scope::Terminal(terminal_id.clone()))
+            PromptAnswer::Permission { session_id, .. } => {
+                descendant(session_id, ProtectedAccess::Session(session_id.clone()))
             }
+            PromptAnswer::Screen { terminal_id, .. } => Access::Full(
+                Scope::Terminal(terminal_id.clone()),
+                ProtectedAccess::Block("answer a terminal prompt"),
+            ),
         },
-        Request::WaitPtyAgent { terminal_id, .. } => {
-            Access::Full(Scope::Terminal(terminal_id.clone()))
+        Request::WaitPtyAgent { terminal_id, .. } => Access::Full(
+            Scope::Terminal(terminal_id.clone()),
+            ProtectedAccess::Allow,
+        ),
+        Request::InterruptPtyAgent { terminal_id } => Access::Full(
+            Scope::Terminal(terminal_id.clone()),
+            ProtectedAccess::Block("control a terminal agent"),
+        ),
+        Request::KillPtyAgent { terminal_id } => Access::Full(
+            Scope::Terminal(terminal_id.clone()),
+            ProtectedAccess::Block("control a terminal agent"),
+        ),
+        Request::SetPtyAgentTitle { terminal_id, .. } => Access::Full(
+            Scope::Terminal(terminal_id.clone()),
+            ProtectedAccess::Block("control a terminal agent"),
+        ),
+        Request::ArchiveWorkstreamForAgent { workstream_id, .. } => Access::Full(
+            Scope::Workstream(workstream_id.clone()),
+            ProtectedAccess::Block("archive a workstream"),
+        ),
+        Request::RequestReveal { target } => {
+            Access::Full(Scope::Reveal(target.clone()), ProtectedAccess::Allow)
         }
-        Request::InterruptPtyAgent { terminal_id } => {
-            Access::Full(Scope::Terminal(terminal_id.clone()))
-        }
-        Request::KillPtyAgent { terminal_id } => Access::Full(Scope::Terminal(terminal_id.clone())),
-        Request::SetPtyAgentTitle { terminal_id, .. } => {
-            Access::Full(Scope::Terminal(terminal_id.clone()))
-        }
-        Request::ArchiveWorkstreamForAgent { workstream_id, .. } => {
-            Access::Full(Scope::Workstream(workstream_id.clone()))
-        }
-        Request::RequestReveal { target } => Access::Full(Scope::Reveal(target.clone())),
-        Request::WakeWhen { condition, .. } => Access::Read(match condition {
-            WakeCondition::Pr { workstream_id, .. } => Scope::Workstream(workstream_id.clone()),
-            WakeCondition::Session { session_id, .. } => Scope::Session(session_id.clone()),
-            WakeCondition::Terminal { terminal_id, .. } => Scope::Terminal(terminal_id.clone()),
+        Request::WakeWhen { condition, .. } => match condition {
+            WakeCondition::Pr { workstream_id, .. } => Access::ReadNetwork(
+                Scope::Workstream(workstream_id.clone()),
+                "watch a pull request over the network",
+            ),
+            WakeCondition::Session { session_id, .. } => {
+                Access::Read(Scope::Session(session_id.clone()))
+            }
+            WakeCondition::Terminal { terminal_id, .. } => {
+                Access::Read(Scope::Terminal(terminal_id.clone()))
+            }
             // These resolve against the caller's own project.
             WakeCondition::After { .. }
             | WakeCondition::At { .. }
             | WakeCondition::Ref { .. }
-            | WakeCondition::AnyAgent { .. } => Scope::Caller,
-        }),
+            | WakeCondition::AnyAgent { .. } => Access::Read(Scope::Caller),
+        },
         Request::ListWakes { .. } => Access::Read(Scope::Caller),
         Request::CancelWake { .. } => Access::Read(Scope::Caller),
         Request::ScriptStart {
             kind: ScriptKind::Archive,
             ..
         } => Access::Excluded("the archive script is the user's"),
-        Request::ScriptStart { workstream_id, .. } => {
-            Access::Full(Scope::Workstream(workstream_id.clone()))
-        }
-        Request::ScriptStop { workstream_id } => {
-            Access::Full(Scope::Workstream(workstream_id.clone()))
-        }
-        Request::AddReviewComment { req } => {
-            Access::Full(Scope::Workstream(req.workstream_id.clone()))
-        }
-        Request::ResolveReviewComment { workstream_id, .. } => {
-            Access::Full(Scope::Workstream(workstream_id.clone()))
-        }
+        Request::ScriptStart { workstream_id, .. } => Access::Full(
+            Scope::Workstream(workstream_id.clone()),
+            ProtectedAccess::Block("run a host script"),
+        ),
+        Request::ScriptStop { workstream_id } => Access::Full(
+            Scope::Workstream(workstream_id.clone()),
+            ProtectedAccess::Block("stop a host script"),
+        ),
+        Request::AddReviewComment { req } => Access::Full(
+            Scope::Workstream(req.workstream_id.clone()),
+            ProtectedAccess::Allow,
+        ),
+        Request::ResolveReviewComment { workstream_id, .. } => Access::Full(
+            Scope::Workstream(workstream_id.clone()),
+            ProtectedAccess::Allow,
+        ),
         Request::GetScriptRuntime { workstream_id, .. } => {
             Access::Read(Scope::Workstream(workstream_id.clone()))
         }
@@ -518,16 +604,47 @@ pub(crate) async fn authorize(
 ) -> Result<Option<Filter>> {
     let scope = match access(request) {
         Access::Read(scope) => scope,
-        Access::Full(Scope::Caller) => {
+        Access::ReadNetwork(scope, action) => {
+            control.check_not_offline(identity, action).await?;
+            scope
+        }
+        Access::Full(Scope::Caller, _) => {
             return Err(denied(format!(
                 "{} has no target to scope",
                 request.command()
             )));
         }
-        Access::Full(scope) => {
+        Access::Full(scope, prot) => {
             control.require_full(identity).await?;
             if identity.lead {
                 control.check_sitting_lead(identity).await?;
+            }
+            match prot {
+                ProtectedAccess::Allow => {}
+                ProtectedAccess::Block(action) => {
+                    control.check_not_protected(identity, action).await?;
+                }
+                ProtectedAccess::Session(session_id) => {
+                    control
+                        .check_can_hand_work_to_session(identity, &session_id)
+                        .await?;
+                }
+                ProtectedAccess::SelfOrSession(session_id) => {
+                    let is_self = matches!(
+                        &identity.caller,
+                        AgentCaller::Session { session_id: c } if c == &session_id
+                    );
+                    if !is_self {
+                        control
+                            .check_can_hand_work_to_session(identity, &session_id)
+                            .await?;
+                    }
+                }
+                ProtectedAccess::Pty(terminal_id) => {
+                    control
+                        .check_can_hand_work_to_pty(identity, &terminal_id)
+                        .await?;
+                }
             }
             scope
         }

@@ -518,6 +518,7 @@ impl AgentControlService<'_> {
                     client_message_id: nonce.map(str::to_string),
                     parent_session_id: None,
                     agent_key: None,
+                    allow_network: false,
                 },
                 SessionLineage::lead(from.clone()),
             )

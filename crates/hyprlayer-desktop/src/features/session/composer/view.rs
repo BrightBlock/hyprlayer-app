@@ -398,7 +398,7 @@ impl Render for Composer {
         let token_hover = cx.weak_entity();
         let hovered_token = self.hovered_token.clone();
         let colliding_tips = self.colliding_token_tips(cx);
-        let warn_chip = self.session.is_none() && agent_block.is_some();
+        let warn_chip = self.session.is_none() && agent_block.as_ref().is_some_and(|b| b.tint_chip);
         let input = Textarea::new(&self.input)
             .appearance(false)
             .bordered(false)
@@ -688,6 +688,7 @@ impl Render for Composer {
                             .id("composer:agent-warn")
                             .relative()
                             .mb(zpx(6.))
+                            .px(zpx(8.))
                             .flex()
                             .items_center()
                             .gap(zpx(6.))
@@ -695,17 +696,70 @@ impl Render for Composer {
                             .text_color(t.warn_ink)
                             .child(div().flex_shrink_0().child(icon(Key::Warning, Size::Xs)))
                             .child(div().min_w_0().truncate().child(block.message))
-                            .when(block.removable, |el| {
+                            .when(block.can_allow_network, |el| {
+                                el.child(tracked(
+                                    "composer:agent-warn:allow-network",
+                                    div()
+                                        .id("composer:agent-warn:allow-network")
+                                        .relative()
+                                        .ml(zpx(4.))
+                                        .flex_shrink_0()
+                                        .rounded(zpx(4.))
+                                        .px(zpx(2.))
+                                        .cursor_pointer()
+                                        .track_focus(&self.allow_network_focus)
+                                        .text_color(t.info)
+                                        .focus_visible(move |s| s.bg(t.accent_soft))
+                                        .hover(|s| s.underline())
+                                        .on_key_down(cx.listener(
+                                            |this, e: &gpui::KeyDownEvent, window, cx| {
+                                                if matches!(
+                                                    e.keystroke.key.as_str(),
+                                                    "enter" | "space"
+                                                ) {
+                                                    cx.stop_propagation();
+                                                    this.allow_network_for_chat(window, cx);
+                                                }
+                                            },
+                                        ))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.allow_network_for_chat(window, cx);
+                                        }))
+                                        .child("Allow network"),
+                                ))
+                            })
+                            .when(!block.can_allow_network && block.removable, |el| {
                                 el.when_some(remove_range, |el, range| {
+                                    let key_range = range.clone();
                                     el.child(tracked(
                                         "composer:agent-warn:remove",
                                         div()
                                             .id("composer:agent-warn:remove")
                                             .relative()
+                                            .ml(zpx(4.))
                                             .flex_shrink_0()
+                                            .rounded(zpx(4.))
+                                            .px(zpx(2.))
                                             .cursor_pointer()
+                                            .tab_index(0)
                                             .text_color(t.info)
+                                            .focus_visible(move |s| s.bg(t.accent_soft))
                                             .hover(|s| s.underline())
+                                            .on_key_down(cx.listener(
+                                                move |this, e: &gpui::KeyDownEvent, window, cx| {
+                                                    if matches!(
+                                                        e.keystroke.key.as_str(),
+                                                        "enter" | "space"
+                                                    ) {
+                                                        cx.stop_propagation();
+                                                        this.remove_token(
+                                                            key_range.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }
+                                                },
+                                            ))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.remove_token(range.clone(), window, cx)
                                             }))

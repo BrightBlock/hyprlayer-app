@@ -4,6 +4,8 @@ use hyprlayer_models::agent::{PermissionMode, Stage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::agent_protections::{RuleVerdict, evaluate_rules};
+use crate::agents::AgentRule;
 use crate::error::Result;
 use crate::runtime::agent_control::inject;
 use crate::runtime::terminals::sh_quote;
@@ -144,11 +146,13 @@ pub struct AgyGuardPolicy {
     pub allowed_tools: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disallowed_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<AgentRule>,
 }
 
 impl AgyGuardPolicy {
     pub fn has_tool_restrictions(&self) -> bool {
-        self.allowed_tools.is_some() || !self.disallowed_tools.is_empty()
+        self.allowed_tools.is_some() || !self.disallowed_tools.is_empty() || !self.rules.is_empty()
     }
 }
 
@@ -272,13 +276,21 @@ pub fn evaluate_non_shell_tool(
         }
         AgyStageGuard::None => {}
     }
+    if let Some(reason) = agent_tool_denied(policy, tool_name, args) {
+        return GuardVerdict::Deny(reason);
+    }
+    let live_mode = policy.dont_ask.then_some(PermissionMode::DontAsk);
+    if let Some(verdict) = evaluate_rules(&policy.rules, tool_name, args, cwd, live_mode) {
+        return match verdict {
+            RuleVerdict::Deny(reason) => GuardVerdict::Deny(reason),
+            RuleVerdict::Ask(reason) => GuardVerdict::ForceAsk(reason),
+            RuleVerdict::Allow => GuardVerdict::Allow,
+        };
+    }
     if policy.dont_ask && is_mutating_tool(tool_name) {
         return GuardVerdict::ForceAsk(
             "dontAsk mode delegates permission evaluation to the driver".into(),
         );
-    }
-    if let Some(reason) = agent_tool_denied(policy, tool_name, args) {
-        return GuardVerdict::Deny(reason);
     }
     GuardVerdict::Allow
 }
@@ -387,6 +399,14 @@ pub fn evaluate_permission_ask(
         && let GuardVerdict::Deny(reason) = evaluate_non_shell_tool(policy, tool_name, args, cwd)
     {
         return AskAction::AutoDeny(reason);
+    }
+    let live_mode = policy.dont_ask.then_some(PermissionMode::DontAsk);
+    if let Some(verdict) = evaluate_rules(&policy.rules, tool_name, args, cwd, live_mode) {
+        return match verdict {
+            RuleVerdict::Deny(reason) => AskAction::AutoDeny(reason),
+            RuleVerdict::Ask(_) => AskAction::AskUser,
+            RuleVerdict::Allow => AskAction::AutoAllow,
+        };
     }
     if policy.dont_ask {
         return AskAction::AutoDeny("Permission denied in dontAsk mode".into());

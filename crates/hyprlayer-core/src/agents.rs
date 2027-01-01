@@ -223,7 +223,7 @@ where
     Ok(raw.as_str().and_then(PermissionMode::try_parse))
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentRule {
     pub id: String,
@@ -453,12 +453,6 @@ pub fn claude_agent_name(agent: &AgentFile) -> String {
     } else {
         agent.name.clone()
     }
-}
-
-pub fn has_unimplemented_protections(overlay: &AgentOverlay) -> bool {
-    !overlay.rules.is_empty()
-        || overlay.network == Some(false)
-        || overlay.outside_worktree == Some(false)
 }
 
 pub fn permission_mode_rank(mode: PermissionMode) -> u8 {

@@ -4,10 +4,11 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::LazyLock;
 
+use hyprlayer_core::agent_protections::{ProtectionPolicy, protection_block_for_overlay};
 use hyprlayer_core::agents::{
     AgentFile, AgentOverlay, AgentRule, AgentRuleAction, AgentStatus, canonical_claude_model,
-    effective_effort, effective_permission_mode, has_unimplemented_protections, overlay_key,
-    overlay_lookup_keys, remove_overlay_keys, resolve_overlay,
+    effective_effort, effective_permission_mode, overlay_key, overlay_lookup_keys,
+    remove_overlay_keys, resolve_overlay,
 };
 use hyprlayer_core::claude::ClaudeModel;
 use hyprlayer_core::settings::AgentLibrarySettings;
@@ -192,8 +193,32 @@ pub fn is_draft(agent: &AgentFile, overlay: &AgentOverlay) -> bool {
     !is_system(agent) && overlay.status == Some(AgentStatus::Draft)
 }
 
-pub fn helper_blocked(agent: &AgentFile, overlay: &AgentOverlay) -> bool {
-    !is_managed(agent) && has_unimplemented_protections(overlay)
+pub fn protection_issue(
+    agent: &AgentFile,
+    overlay: &AgentOverlay,
+    server_os: &str,
+    protections_supported: bool,
+) -> Option<String> {
+    if is_managed(agent) {
+        return None;
+    }
+    let policy = ProtectionPolicy::from_overlay(overlay, false);
+    if policy.is_empty() {
+        return None;
+    }
+    if !protections_supported {
+        return Some("This server doesn't support agent protections yet.".into());
+    }
+    let harness = effective_harness(overlay);
+    protection_block_for_overlay(
+        &agent.name,
+        overlay,
+        harness,
+        effective_permission_mode(agent, overlay),
+        false,
+        server_os,
+    )
+    .map(|(detail, _)| detail)
 }
 
 use crate::format::plural;

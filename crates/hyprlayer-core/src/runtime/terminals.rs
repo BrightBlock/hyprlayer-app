@@ -1173,6 +1173,12 @@ impl TerminalService<'_> {
             }
         };
 
+        let thoughts_dirs = self
+            .runtime
+            .sessions()
+            .thoughts_add_dirs(&ws.project_path)
+            .await
+            .unwrap_or_default();
         let resolved = {
             let wt = worktree;
             let pr = project_root;
@@ -1188,6 +1194,8 @@ impl TerminalService<'_> {
                     store_root: store.as_deref(),
                     library: &library,
                     parent_mode,
+                    parent_protections: None,
+                    thoughts_dirs: &thoughts_dirs,
                     prompt_vars: &prompt_vars,
                     reserved_agent_name: None,
                     ctl: ctl_copy.as_deref(),

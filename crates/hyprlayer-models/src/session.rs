@@ -538,6 +538,8 @@ pub struct Session {
     pub permission_mode_origin: Option<PermissionModeOrigin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_helpers: Option<SessionAgentHelpers>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_network: bool,
 }
 
 impl Session {

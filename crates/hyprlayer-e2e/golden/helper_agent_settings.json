@@ -145,9 +145,12 @@
         },
         {
           "evidence": {
-            "allDenied": true
+            "draftDenied": true,
+            "netDropsBash": true,
+            "rulesDeniesRm": "deny",
+            "wtDropsBash": true
           },
-          "guard": "drafts and helpers with rules or protections are denied by name and absent from --agents",
+          "guard": "drafts are denied while protected helpers lose Bash and enforce rules through helper-guard",
           "ok": true
         },
         {

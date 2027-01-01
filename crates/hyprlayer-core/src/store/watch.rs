@@ -35,7 +35,7 @@ pub(crate) struct WatchStoreData {
 const SESSION_COLS: &str = "id, workstream_id, stage, harness, claude_session_id, cwd, state, \
     model, cost_usd, started_at, ended_at, exit_summary, title, archived_at, origin, \
     parent_session_id, effort, requested_permission_mode, agent_key, agent_name, \
-    permission_mode_origin, agent_snapshot, \
+    permission_mode_origin, agent_snapshot, allow_network, \
     (SELECT e.kind FROM session_events e
       WHERE e.session_id = sessions.id
         AND (e.kind IN ('userMessage', 'turnDone')
@@ -118,6 +118,7 @@ fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Session> {
         agent_exists: None,
         permission_mode_origin,
         agent_helpers,
+        allow_network: row.get::<_, i64>("allow_network").unwrap_or(0) != 0,
     })
 }
 

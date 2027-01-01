@@ -108,6 +108,7 @@ pub struct SessionStart<'a> {
     pub agent_key: Option<&'a str>,
     pub agent_name: Option<&'a str>,
     pub agent_snapshot: Option<&'a str>,
+    pub allow_network: bool,
     pub first_turn: &'a FirstTurnRecord,
     pub origin: SessionOrigin,
     pub parent_session_id: Option<&'a str>,
@@ -310,7 +311,7 @@ fn apply_row_mutation(
 const COLS: &str = "id, workstream_id, stage, harness, claude_session_id, cwd, state, model, \
                     cost_usd, started_at, ended_at, exit_summary, title, archived_at, \
                     origin, parent_session_id, effort, requested_permission_mode, \
-                    agent_key, agent_name, permission_mode_origin, agent_snapshot, \
+                    agent_key, agent_name, permission_mode_origin, agent_snapshot, allow_network, \
                     (SELECT e.kind FROM session_events e
                       WHERE e.session_id = sessions.id
                         AND (e.kind IN ('userMessage', 'turnDone')
@@ -411,6 +412,7 @@ fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Session> {
         agent_exists: None,
         permission_mode_origin,
         agent_helpers,
+        allow_network: row.get::<_, i64>("allow_network").unwrap_or(0) != 0,
     })
 }
 
@@ -481,6 +483,7 @@ fn new_row(new: &NewSession) -> Session {
         agent_exists: None,
         permission_mode_origin: None,
         agent_helpers: None,
+        allow_network: false,
     }
 }
 
@@ -520,15 +523,26 @@ pub struct Mention {
 }
 
 impl Db {
-    /// Leads that are archived, or that ended with no conversation to resume.
     pub fn finished_lead_session_ids(&self) -> Result<Vec<String>> {
         self.with(|conn| {
             let mut statement = conn.prepare(
-                "SELECT id FROM sessions WHERE origin = 'lead' AND (archived_at IS NOT NULL
-                     OR (ended_at IS NOT NULL AND claude_session_id IS NULL))",
+                "SELECT id FROM sessions
+                 WHERE origin = 'lead'
+                   AND (archived_at IS NOT NULL
+                        OR (ended_at IS NOT NULL AND claude_session_id IS NULL))",
             )?;
 
             statement.query_map([], |row| row.get(0))?.collect()
+        })
+    }
+
+    pub fn session_exists(&self, id: &str) -> Result<bool> {
+        self.with(|conn| {
+            conn.query_row("SELECT 1 FROM sessions WHERE id = ?1", params![id], |_| {
+                Ok(true)
+            })
+            .optional()
+            .map(|row| row.unwrap_or(false))
         })
     }
 
@@ -559,7 +573,7 @@ impl Db {
                 "UPDATE sessions SET model = ?2, effort = ?3, requested_permission_mode = ?4,
                         first_turn = ?5, origin = ?6, parent_session_id = ?7,
                         permission_mode_origin = ?8, agent_key = ?9, agent_name = ?10,
-                        agent_snapshot = ?11
+                        agent_snapshot = ?11, allow_network = ?12
                   WHERE id = ?1",
                 params![
                     session.id,
@@ -575,6 +589,7 @@ impl Db {
                     start.agent_key,
                     start.agent_name,
                     start.agent_snapshot,
+                    i64::from(start.allow_network),
                 ],
             )?;
             let handoff = start
@@ -597,6 +612,7 @@ impl Db {
             .agent_snapshot
             .and_then(|raw| serde_json::from_str::<ChatAgentSnapshot>(raw).ok())
             .map(|snap| snap.session_helpers());
+        session.allow_network = start.allow_network;
         session.origin = start.origin;
         session.parent_session_id = start.parent_session_id.map(str::to_string);
         session.lead = start.lead;
@@ -747,22 +763,23 @@ impl Db {
         id: &str,
         agent_name: &str,
     ) -> Result<ChatAgentSnapshot> {
-        let raw: Option<String> = self.with(|conn| {
+        let row: Option<(Option<String>, i64)> = self.with(|conn| {
             conn.query_row(
-                "SELECT agent_snapshot FROM sessions WHERE id = ?1",
+                "SELECT agent_snapshot, allow_network FROM sessions WHERE id = ?1",
                 params![id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
-            .map(Option::flatten)
         })?;
-        let Some(raw) = raw.filter(|s| !s.trim().is_empty()) else {
+        let Some((Some(raw), allow_network)) =
+            row.filter(|(raw, _)| raw.as_deref().is_some_and(|s| !s.trim().is_empty()))
+        else {
             return Err(CoreError::ChatAgentMalformed {
                 name: agent_name.to_string(),
                 detail: "The saved settings for this agent chat are missing.".into(),
             });
         };
-        let snap: ChatAgentSnapshot =
+        let mut snap: ChatAgentSnapshot =
             serde_json::from_str(&raw).map_err(|e| CoreError::ChatAgentMalformed {
                 name: agent_name.to_string(),
                 detail: format!("The saved settings for this agent chat could not be read: {e}"),
@@ -773,7 +790,71 @@ impl Db {
                 detail: "The saved settings for this agent chat are incomplete.".into(),
             });
         }
+        snap.allow_network = allow_network != 0 || snap.allow_network;
         Ok(snap)
+    }
+
+    pub fn session_agent_protections(
+        &self,
+        id: &str,
+    ) -> Result<crate::agent_protections::ProtectionPolicy> {
+        struct ProtectionRow {
+            agent_key: Option<String>,
+            agent_name: Option<String>,
+            snapshot: Option<String>,
+            allow_network: i64,
+        }
+        let row = self.with(|conn| {
+            conn.query_row(
+                "SELECT agent_key, agent_name, agent_snapshot, allow_network FROM sessions WHERE id = ?1",
+                params![id],
+                |row| {
+                    Ok(ProtectionRow {
+                        agent_key: row.get(0)?,
+                        agent_name: row.get(1)?,
+                        snapshot: row.get(2)?,
+                        allow_network: row.get(3)?,
+                    })
+                },
+            )
+            .optional()
+        })?;
+        let Some(ProtectionRow {
+            agent_key,
+            agent_name,
+            snapshot,
+            allow_network,
+        }) = row
+        else {
+            return Err(CoreError::SessionNotFound {
+                session_id: id.to_string(),
+            });
+        };
+        if agent_key.is_none() && snapshot.is_none() {
+            return Ok(Default::default());
+        }
+        let name = agent_name
+            .or(agent_key)
+            .unwrap_or_else(|| "agent".to_string());
+        let Some(raw) = snapshot else {
+            return Err(CoreError::ChatAgentMalformed {
+                name,
+                detail: "The saved protections for this agent chat are missing.".into(),
+            });
+        };
+        let mut snap: ChatAgentSnapshot =
+            serde_json::from_str(&raw).map_err(|e| CoreError::ChatAgentMalformed {
+                name: name.clone(),
+                detail: format!("The saved protections for this agent chat could not be read: {e}"),
+            })?;
+        if !snap.validate() {
+            return Err(CoreError::ChatAgentMalformed {
+                name,
+                detail: "The saved protections for this agent chat are incomplete.".into(),
+            });
+        }
+        snap.allow_network = allow_network != 0 || snap.allow_network;
+        Ok(snap.protection_policy())
     }
 
     pub fn set_session_agent_snapshot(&self, id: &str, snapshot_json: &str) -> Result<()> {

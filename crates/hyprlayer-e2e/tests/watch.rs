@@ -2341,6 +2341,7 @@ esac
         agent_exists: None,
         permission_mode_origin: None,
         agent_helpers: None,
+        allow_network: false,
     };
 
     let mut title_ws_map = std::collections::HashMap::new();

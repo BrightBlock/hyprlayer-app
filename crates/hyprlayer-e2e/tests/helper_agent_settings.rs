@@ -448,22 +448,14 @@ async fn helper_agent_settings() {
         s.agents.overlays.insert(
             "plugin:alpha/review".into(),
             AgentOverlay {
-                rules: vec![AgentRule {
-                    id: "ar1".into(),
-                    action: AgentRuleAction::Deny,
-                    pattern: "Bash(*)".into(),
-                }],
+                status: Some(AgentStatus::Draft),
                 ..AgentOverlay::default()
             },
         );
         s.agents.overlays.insert(
             "plugin:alpha/hyprlayer-ship".into(),
             AgentOverlay {
-                rules: vec![AgentRule {
-                    id: "as1".into(),
-                    action: AgentRuleAction::Deny,
-                    pattern: "Bash(*)".into(),
-                }],
+                status: Some(AgentStatus::Draft),
                 ..AgentOverlay::default()
             },
         );
@@ -501,7 +493,7 @@ async fn helper_agent_settings() {
                 rules: vec![AgentRule {
                     id: "pr1".into(),
                     action: AgentRuleAction::Deny,
-                    pattern: "Bash(*)".into(),
+                    pattern: "UnsupportedTool".into(),
                 }],
                 ..AgentOverlay::default()
             },
@@ -853,13 +845,36 @@ async fn helper_agent_settings() {
         }),
     );
 
-    let blocked_in_disallowed = ["guarded-rules", "guarded-net", "guarded-wt", "drafty"]
-        .iter()
-        .all(|name| s1_argv.contains(&format!("Agent({name})")) && s1_agents.get(*name).is_none());
+    let draft_denied = s1_argv.contains("Agent(drafty)") && s1_agents.get("drafty").is_none();
+    let net_disallowed = string_list(&s1_agents["guarded-net"]["disallowedTools"]);
+    let wt_disallowed = string_list(&s1_agents["guarded-wt"]["disallowedTools"]);
+    let rules_policy = extract_helper_guard_policy(
+        s1_agents["guarded-rules"]["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap_or_default(),
+    );
+    let rules_rm_denied = run_helper_guard_with_mode(
+        &rules_policy,
+        "Bash",
+        json!({"command": "bash -c 'rm -rf /tmp/x'"}),
+        Some("bypassPermissions"),
+    );
+    let protected_helpers_ok = draft_denied
+        && net_disallowed.contains(&"Bash".to_string())
+        && net_disallowed.contains(&"PowerShell".to_string())
+        && net_disallowed.contains(&"WebFetch".to_string())
+        && wt_disallowed.contains(&"Bash".to_string())
+        && wt_disallowed.contains(&"PowerShell".to_string())
+        && rules_rm_denied == "deny";
     j.guard(
-        "drafts and helpers with rules or protections are denied by name and absent from --agents",
-        blocked_in_disallowed,
-        json!({ "allDenied": blocked_in_disallowed }),
+        "drafts are denied while protected helpers lose Bash and enforce rules through helper-guard",
+        protected_helpers_ok,
+        json!({
+            "draftDenied": draft_denied,
+            "netDropsBash": net_disallowed.contains(&"Bash".to_string()),
+            "wtDropsBash": wt_disallowed.contains(&"Bash".to_string()),
+            "rulesDeniesRm": rules_rm_denied,
+        }),
     );
 
     let orch = &s1_agents["orchestrator"];
@@ -1108,9 +1123,10 @@ async fn helper_agent_settings() {
     let pty_disallowed = arg_after(&pty_args, "--disallowedTools").unwrap_or_default();
     let pty_agents_raw = arg_after(&pty_args, "--agents").unwrap_or_default();
     let pty_agents: Value = serde_json::from_str(&pty_agents_raw).unwrap_or(Value::Null);
-    let pty_denies_all = ["drafty", "guarded-rules", "guarded-net", "guarded-wt"]
-        .iter()
-        .all(|name| pty_disallowed.contains(&format!("Agent({name})")));
+    let pty_denies_all = pty_disallowed.contains("Agent(drafty)")
+        && string_list(&pty_agents["guarded-net"]["disallowedTools"]).contains(&"Bash".to_string())
+        && string_list(&pty_agents["guarded-wt"]["disallowedTools"]).contains(&"Bash".to_string())
+        && pty_agents["guarded-rules"]["hooks"]["PreToolUse"].is_array();
     let merged_ok = agents_flag_count == 1
         && pty_agents["user-only"]["prompt"] == json!("USER_ONLY")
         && pty_agents["special-term"]["prompt"] == json!("USER_WINS_SPECIAL")

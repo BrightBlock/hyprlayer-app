@@ -541,7 +541,7 @@ async fn chat_agent_settings() {
                     rules: vec![AgentRule {
                         id: "r1".into(),
                         action: AgentRuleAction::Deny,
-                        pattern: "Bash(rm:*)".into(),
+                        pattern: "Write".into(),
                     }],
                     ..AgentOverlay::default()
                 },
@@ -620,13 +620,14 @@ async fn chat_agent_settings() {
             "try rules".into(),
             vec![],
             StreamStartOpts {
+                harness: Some(Harness::Codex),
                 agent_key: Some(rules_key),
                 ..Default::default()
             },
         )
         .await
         .err()
-        .expect("rules agent must fail");
+        .expect("non-Bash deny rule on Codex must fail");
     let net_err = c
         .start_stage_session_stream(
             wt_ws.clone(),
@@ -634,13 +635,14 @@ async fn chat_agent_settings() {
             "try net".into(),
             vec![],
             StreamStartOpts {
+                harness: Some(Harness::Opencode),
                 agent_key: Some(net_key),
                 ..Default::default()
             },
         )
         .await
         .err()
-        .expect("network-off agent must fail");
+        .expect("network-off agent on OpenCode must fail");
     let wt_err = c
         .start_stage_session_stream(
             wt_ws.clone(),
@@ -648,24 +650,23 @@ async fn chat_agent_settings() {
             "try confined".into(),
             vec![],
             StreamStartOpts {
+                harness: Some(Harness::Opencode),
                 agent_key: Some(confined_key),
                 ..Default::default()
             },
         )
         .await
         .err()
-        .expect("confined agent must fail");
+        .expect("confined agent on OpenCode must fail");
     let after_sessions = c.list_sessions(wt_ws.clone()).await.expect("list").len();
-    let expected_prot_remedy = "Clear its rules, network and worktree limits in Workshop.";
     j.guard(
-        "missing, malformed, draft, and protected agents return typed errors and create no rows",
+        "missing, malformed, draft, and unsupported protected agents return typed errors and create no rows",
         missing_err.code == "chat_agent_missing"
             && malformed_err.code == "chat_agent_malformed"
             && draft_err.code == "chat_agent_draft"
-            && rules_err.code == "chat_agent_protections_unsupported"
-            && net_err.code == "chat_agent_protections_unsupported"
-            && wt_err.code == "chat_agent_protections_unsupported"
-            && rules_err.remedy.as_deref() == Some(expected_prot_remedy)
+            && rules_err.code == "chat_agent_rule_untranslatable"
+            && net_err.code == "chat_agent_protection_unsupported"
+            && wt_err.code == "chat_agent_protection_unsupported"
             && before_sessions == after_sessions,
         json!({
             "missing": missing_err.code,
@@ -1520,6 +1521,7 @@ async fn chat_agent_settings() {
                     client_message_id: None,
                     parent_session_id: None,
                     agent_key: Some(full_key.clone()),
+                    allow_network: false,
                 },
             )
             .await

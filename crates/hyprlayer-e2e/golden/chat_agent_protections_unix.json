@@ -1,0 +1,144 @@
+{
+  "scenario": "chat_agent_protections_unix",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "addDirConfined": "chat_agent_claude_settings_conflict",
+            "broken": "chat_agent_claude_settings_conflict",
+            "conflict": "chat_agent_claude_settings_conflict",
+            "editAllowConfined": "chat_agent_claude_settings_conflict",
+            "projReadAllow": "chat_agent_claude_settings_conflict",
+            "switchRefused": "chat_agent_protection_unsupported",
+            "tamperedGitClaude": "chat_agent_sandbox_unavailable",
+            "tamperedGitCodex": "chat_agent_sandbox_unavailable",
+            "unknown": "chat_agent_claude_settings_conflict"
+          },
+          "guard": "Claude preflight refuses conflicting sandbox/permissions settings, allows neutralised WebFetch(domain:...), and refuses tampered .git on Claude/Codex",
+          "ok": true
+        }
+      ],
+      "step": "Claude preflight refuses conflicting user sandbox settings and allows clean settings"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "denyReadSecrets": true,
+            "denyWriteSettingsAndGit": true,
+            "hookAskBypass": "ask",
+            "hookAskDontAsk": "deny",
+            "hookBashCDeny": "deny",
+            "hookCargoCredRead": "deny",
+            "hookDotDotWrite": "deny",
+            "hookDotGitWrite": "deny",
+            "hookEqualDelegate": "allow",
+            "hookOutWrite": "deny",
+            "hookProjSettingsWrite": "deny",
+            "hookSettingsWrite": "deny",
+            "hookSymWrite": "deny",
+            "hookThoughtsWrite": "allow",
+            "hookWeakerDelegate": "deny",
+            "hookWtWrite": "allow",
+            "mcpOnlyHyprlayer": true,
+            "noDotCache": true,
+            "strictMcp": true
+          },
+          "guard": "Claude protected chat enforces sandbox, strict MCP, denyWrite on settings/git, denyRead on secrets, write/rule hooks, and delegate strictness",
+          "ok": true
+        }
+      ],
+      "step": "Claude protected chat emits sandbox settings, strict MCP, guard hook, and helper restrictions"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "allowWrite": [
+              "/"
+            ],
+            "allowsOutside": "allow",
+            "blocksSettings": "deny"
+          },
+          "guard": "offline-only Claude allows outside writes but still protects user Claude settings",
+          "ok": true
+        }
+      ],
+      "step": "offline-only Claude keeps allowWrite:['/'] while denying writes to user Claude settings"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "settingsAfterRestart": true,
+            "strictMcpAfterRestart": true
+          },
+          "guard": "protections stay active after live bypass, agent edit, and server restart",
+          "ok": true
+        }
+      ],
+      "step": "protected session survives live bypass switch, agent edits, and server restart"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "chatRestoreResumed": true,
+            "codexHookAllow": "allow",
+            "codexHookDeny": "deny",
+            "defaultRefused": true,
+            "dirRemovedOnDelete": true,
+            "dirRemovedOnPurge": true,
+            "guardsGitAndSecrets": true,
+            "hasNetOff": true,
+            "hasProfile": true,
+            "liveDefaultRefused": true,
+            "offlineBypassOk": true,
+            "planStaysReadOnly": true,
+            "rebuiltClean": true,
+            "unverifiedCode": "chat_agent_sandbox_unavailable",
+            "wsRestoreResumed": true
+          },
+          "guard": "Codex applies hyprlayer-agent profile + git/secret guards + Bash hook and refuses startup if profile is ignored",
+          "ok": true
+        }
+      ],
+      "step": "Codex applies permission profile, Bash rule hook, and fails closed when profile is ignored"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "corruptGateCode": "chat_agent_malformed",
+            "msgPlainCode": "agent_control_denied",
+            "prNetCode": "agent_control_denied",
+            "queueCode": "agent_control_denied",
+            "scriptCode": "agent_control_denied",
+            "spawnCode": "agent_control_denied"
+          },
+          "guard": "protected agent is refused spawn, weaker message, host scripts, lead queue, offline PR status, and fails closed on corrupt snapshot",
+          "ok": true
+        }
+      ],
+      "step": "protected agent cannot hand work to unprotected agents or host scripts"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "bareRepoWorktree": true,
+            "externalWorktree": true,
+            "inplace": true,
+            "nonGit": true,
+            "submodule": true,
+            "symlinkProject": true
+          },
+          "guard": "confined git verification accepts non-git, inplace, external worktree, bare-repo worktree, symlinked project, and submodule repos",
+          "ok": true
+        }
+      ],
+      "step": "confined git verification allows normal git and non-git setups"
+    }
+  ]
+}

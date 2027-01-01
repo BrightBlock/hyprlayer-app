@@ -59,15 +59,15 @@
       "guards": [
         {
           "evidence": {
-            "confined": "chat_agent_protections_unsupported",
+            "confined": "chat_agent_protection_unsupported",
             "draft": "chat_agent_draft",
             "malformed": "chat_agent_malformed",
             "missing": "chat_agent_missing",
-            "net": "chat_agent_protections_unsupported",
+            "net": "chat_agent_protection_unsupported",
             "rowsCreated": 0,
-            "rules": "chat_agent_protections_unsupported"
+            "rules": "chat_agent_rule_untranslatable"
           },
-          "guard": "missing, malformed, draft, and protected agents return typed errors and create no rows",
+          "guard": "missing, malformed, draft, and unsupported protected agents return typed errors and create no rows",
           "ok": true
         }
       ],

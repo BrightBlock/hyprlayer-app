@@ -247,6 +247,91 @@ impl AgentControlService<'_> {
         Ok(())
     }
 
+    pub async fn caller_protections(
+        &self,
+        identity: &AgentIdentity,
+    ) -> Result<crate::agent_protections::ProtectionPolicy> {
+        match &identity.caller {
+            AgentCaller::Session { session_id } => self.session_protections(session_id).await,
+            AgentCaller::Terminal { .. } => Ok(Default::default()),
+        }
+    }
+
+    pub async fn session_protections(
+        &self,
+        session_id: &str,
+    ) -> Result<crate::agent_protections::ProtectionPolicy> {
+        let (db, id) = (self.runtime.db.clone(), session_id.to_string());
+        blocking(move || db.session_agent_protections(&id)).await
+    }
+
+    pub async fn check_not_protected(&self, identity: &AgentIdentity, action: &str) -> Result<()> {
+        let caller = self.caller_protections(identity).await?;
+        if let Some(reason) = crate::agent_protections::weaker_protection_reason(
+            &crate::agent_protections::ProtectionPolicy::default(),
+            &caller,
+        ) {
+            return Err(denied(&format!("cannot {action}: {reason}")));
+        }
+        Ok(())
+    }
+
+    pub async fn check_not_offline(&self, identity: &AgentIdentity, action: &str) -> Result<()> {
+        let caller = self.caller_protections(identity).await?;
+        if caller.network_off {
+            return Err(denied(&format!(
+                "cannot {action}: this agent is not allowed network access"
+            )));
+        }
+        Ok(())
+    }
+
+    pub async fn check_can_hand_work_to_session(
+        &self,
+        identity: &AgentIdentity,
+        target_session_id: &str,
+    ) -> Result<()> {
+        let caller = self.caller_protections(identity).await?;
+        if caller.is_empty() {
+            return Ok(());
+        }
+        if matches!(&identity.parent, Some(AgentCaller::Session { session_id }) if session_id == target_session_id)
+        {
+            return Ok(());
+        }
+        let target = self.session_protections(target_session_id).await?;
+        if let Some(reason) = crate::agent_protections::weaker_protection_reason(&target, &caller) {
+            return Err(denied(&format!(
+                "cannot message session {target_session_id}: {reason}"
+            )));
+        }
+        Ok(())
+    }
+
+    pub async fn check_can_hand_work_to_pty(
+        &self,
+        identity: &AgentIdentity,
+        terminal_id: &str,
+    ) -> Result<()> {
+        let caller = self.caller_protections(identity).await?;
+        if caller.is_empty() {
+            return Ok(());
+        }
+        if matches!(&identity.parent, Some(AgentCaller::Terminal { terminal_id: p }) if p == terminal_id)
+        {
+            return Ok(());
+        }
+        if let Some(reason) = crate::agent_protections::weaker_protection_reason(
+            &crate::agent_protections::ProtectionPolicy::default(),
+            &caller,
+        ) {
+            return Err(denied(&format!(
+                "cannot message a terminal agent: {reason}"
+            )));
+        }
+        Ok(())
+    }
+
     /// A command check is a shell on the server, which only a bypass caller already has.
     pub async fn check_goal_checks(
         &self,

@@ -52,6 +52,8 @@ pub struct OpenCodeSessionOpts {
     pub update_permissions: bool,
     pub permissions_for_mode: Option<OpenCodePermissionsForMode>,
     pub system_prompt: Option<String>,
+    pub agent_rules: Vec<crate::agents::AgentRule>,
+    pub permission_mode: Option<crate::models::PermissionMode>,
 }
 
 pub(crate) fn now_ms() -> u64 {

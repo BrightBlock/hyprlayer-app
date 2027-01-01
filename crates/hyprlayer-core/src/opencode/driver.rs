@@ -244,6 +244,8 @@ struct Core {
     settled: HashSet<String>,
     known_items: HashSet<String>,
     stop: Stop,
+    agent_rules: Vec<crate::agents::AgentRule>,
+    permission_mode: Option<crate::models::PermissionMode>,
 }
 
 type Shared = Arc<StdMutex<Core>>;
@@ -762,6 +764,61 @@ impl Core {
         }
     }
 
+    fn handle_permission_ask(&mut self, id: &str, owner: &str, data: &Value) {
+        if !self.agent_rules.is_empty()
+            && !id.is_empty()
+            && data.get("action").and_then(Value::as_str) == Some("shell")
+        {
+            let cmd: String = data
+                .get("resources")
+                .and_then(Value::as_array)
+                .map(|r| {
+                    r.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .unwrap_or_default();
+            let verdict = crate::agent_protections::evaluate_shell_rules(
+                &self.agent_rules,
+                &cmd,
+                self.permission_mode,
+            );
+            let auto_decision =
+                if self.permission_mode == Some(crate::models::PermissionMode::DontAsk) {
+                    Some("reject")
+                } else {
+                    match verdict {
+                        Some(crate::agent_protections::RuleVerdict::Deny(_)) => Some("reject"),
+                        Some(crate::agent_protections::RuleVerdict::Allow) => {
+                            match self.permission_mode {
+                                Some(crate::models::PermissionMode::Plan) => None,
+                                _ => Some("once"),
+                            }
+                        }
+                        Some(crate::agent_protections::RuleVerdict::Ask(_)) => None,
+                        None => match self.permission_mode {
+                            Some(
+                                crate::models::PermissionMode::BypassPermissions
+                                | crate::models::PermissionMode::Auto,
+                            ) => Some("once"),
+                            _ => None,
+                        },
+                    }
+                };
+            if let Some(decision) = auto_decision {
+                self.post(Post::PermissionReply {
+                    owner: owner.to_string(),
+                    id: id.to_string(),
+                    decision,
+                });
+                return;
+            }
+        }
+        let ask = permission_ask(data);
+        self.asked(id, owner, AskKind::Permission, ask);
+    }
+
     fn asked(&mut self, id: &str, owner: &str, kind: AskKind, ask: SessionEvent) {
         if id.is_empty() || self.asks.contains_key(id) {
             return;
@@ -834,8 +891,7 @@ impl Core {
         match ev.kind.as_str() {
             "permission.asked" | "form.created" if no_run => return,
             "permission.asked" => {
-                let ask = permission_ask(&ev.data);
-                self.asked(ev.str("id"), &from, AskKind::Permission, ask);
+                self.handle_permission_ask(ev.str("id"), &from, &ev.data);
                 return;
             }
             "permission.replied" => {
@@ -1000,8 +1056,7 @@ impl Core {
         for (id, owner, ask) in asks {
             match ask {
                 Listed::Permission(data) => {
-                    let ask = permission_ask(&data);
-                    self.asked(&id, &owner, AskKind::Permission, ask);
+                    self.handle_permission_ask(&id, &owner, &data);
                 }
                 Listed::Form(form) => {
                     let kind = AskKind::Form(form_fields(&form));
@@ -1254,6 +1309,8 @@ impl OpenCodeDriver {
             settled,
             known_items: HashSet::new(),
             stop: Stop::default(),
+            agent_rules: opts.agent_rules,
+            permission_mode: opts.permission_mode,
         }));
         if let (true, Some(model)) = (resumed, &model) {
             let mut m = model_ref(model);
@@ -2172,7 +2229,10 @@ impl AgentDriver for OpenCodeDriver {
                 return Err(crate::error::CoreError::Opencode { detail });
             }
             match rx.await {
-                Ok(Ok(())) => Ok(()),
+                Ok(Ok(())) => {
+                    lock(&self.core).permission_mode = Some(mode);
+                    Ok(())
+                }
                 Ok(Err(detail)) => Err(crate::error::CoreError::Opencode { detail }),
                 Err(_) => {
                     let detail = "OpenCode server is no longer running".to_string();

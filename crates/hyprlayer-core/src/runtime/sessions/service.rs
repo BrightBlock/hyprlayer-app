@@ -13,6 +13,9 @@ use tokio::sync::{broadcast, mpsc};
 
 use crate::AgentControlEndpoint;
 use crate::agent::{self, AgentDriver, Harness, LiveRewind, Message, OwedCut};
+use crate::agent_protections::{
+    check_claude_sandbox_settings, check_provider_protections_for_mode, resolve_confined_paths,
+};
 use crate::antigravity::{
     AgyDriver, AgyGuardPolicy, Debt, SpawnConfig as AgySpawnConfig, guard as agy_guard,
     stop_note::debt_after,
@@ -28,8 +31,8 @@ use crate::claude::{
     ClaudeDriver, ExitOutcome, PermissionMode, SessionEvent, SessionState, SpawnConfig, memory,
 };
 use crate::codex::{
-    self, CodexDriver, CollabMode, LeadSandbox, PriorTurns, SpawnConfig as CodexSpawnConfig,
-    config_sets_developer_instructions,
+    self, AgentSandbox, CodexDriver, CollabMode, LeadSandbox, PriorTurns,
+    SpawnConfig as CodexSpawnConfig, config_sets_developer_instructions,
 };
 use crate::error::{CoreError, Result};
 use crate::lead;
@@ -102,6 +105,7 @@ pub struct StartStageSessionRequest {
     /// A person's link to the session this one follows from, such as a validation's implement session.
     pub parent_session_id: Option<String>,
     pub agent_key: Option<String>,
+    pub allow_network: bool,
 }
 
 /// Who started a session, as its row records it.
@@ -1002,6 +1006,21 @@ impl SessionService<'_> {
         }
         let (model, effort, updated_snapshot) = match snapshot {
             Some(mut snap) => {
+                let effective_mode = row
+                    .as_ref()
+                    .and_then(|r| r.requested_permission_mode)
+                    .or_else(|| snap.permission_mode_for(harness))
+                    .unwrap_or_else(|| {
+                        let stage = row.as_ref().map_or(Stage::General, |r| r.stage);
+                        pipeline::policy_for(stage).permission_mode
+                    });
+                check_provider_protections_for_mode(
+                    &snap.name,
+                    &snap.protection_policy(),
+                    harness,
+                    Some(effective_mode),
+                    std::env::consts::OS,
+                )?;
                 let settings = self.runtime.settings.get().await;
                 let explicit_default = is_explicit_default_model(model.as_deref());
                 let resolved_model = if explicit_default {
@@ -1077,6 +1096,17 @@ impl SessionService<'_> {
     ) -> Result<()> {
         let driver = self.require_live(session_id).await?;
         let row = self.require_row(session_id).await?;
+        let effective_mode =
+            mode.unwrap_or_else(|| pipeline::policy_for(row.stage).permission_mode);
+        if let Some(snap) = self.require_chat_agent_snapshot(&row).await? {
+            check_provider_protections_for_mode(
+                &snap.name,
+                &snap.protection_policy(),
+                row.harness,
+                Some(effective_mode),
+                std::env::consts::OS,
+            )?;
+        }
         let prev_requested = row.requested_permission_mode;
         let prev_origin = row.permission_mode_origin;
         let next_origin = row
@@ -1320,7 +1350,9 @@ impl SessionService<'_> {
                 .session_actors
                 .sent_docs
                 .forget_session(session_id);
-            self.remove_lead_dirs(&session).await;
+            if session.lead {
+                self.remove_lead_dirs(&session).await;
+            }
         }
         self.announce(session);
         Ok(())
@@ -1384,7 +1416,7 @@ impl SessionService<'_> {
 
     /// A harness still running holds its directories; the next start prunes them instead.
     async fn remove_lead_dirs(&self, session: &Session) {
-        if !session.lead || self.is_live(&session.id).await {
+        if (!session.lead && session.agent_key.is_none()) || self.is_live(&session.id).await {
             return;
         }
         let (data, id) = (self.runtime.paths.app_data_dir.clone(), session.id.clone());
@@ -1906,7 +1938,7 @@ impl SessionService<'_> {
         self.launch_if_exited_held(params, held).await.map(drop)
     }
 
-    async fn thoughts_add_dirs(&self, project_path: &str) -> Result<Vec<PathBuf>> {
+    pub(crate) async fn thoughts_add_dirs(&self, project_path: &str) -> Result<Vec<PathBuf>> {
         let loaded = self.runtime.config.load().await?;
         let thoughts = loaded
             .config
@@ -2022,39 +2054,13 @@ impl SessionService<'_> {
             .await?;
         // An app-owned home: the user's exec-policy rules would run commands outside the sandbox,
         // and codex has no switch to ignore them. Only the sign-in is shared.
-        let LeadCodexHome {
-            path: home,
-            own_sign_in,
-        } = self.place_lead_codex_home(session).await?;
-        let own_auth = if own_sign_in {
-            self.sync_lead_codex_config(&home).await?;
-            self.require_lead_codex_sign_in(&home).await?;
-            let started_at = SystemTime::now();
-            let launch_seq = self.runtime.lead_codex_sign_in.next_seq();
-            let auth_home = home.clone();
-            let lead_dir = lead_dirs::codex_home(&self.runtime.paths.app_data_dir, &session.id);
-            let auth_mtime = blocking(move || {
-                record_last_launch(&lead_dir, started_at);
-                Ok(auth_mtime(&auth_home))
+        let (home, own_auth) = self
+            .prepare_isolated_codex_home(session, || {
+                refused(
+                    "the codex Lead needs file-based codex credentials (auth.json); sign in with file storage",
+                )
             })
             .await?;
-            Some(CodexLeadAuth {
-                home: home.clone(),
-                started_at,
-                auth_mtime,
-                launch_seq,
-            })
-        } else {
-            let user_config = self.runtime.paths.codex_home.join("config.toml");
-            let config = home.join("config.toml");
-            blocking(move || Ok(copy_codex_safe_config(&user_config, &config)?)).await?;
-            if !home.join("auth.json").is_file() {
-                return Err(refused(
-                    "the codex Lead needs file-based codex credentials (auth.json); sign in with file storage",
-                ));
-            }
-            None
-        };
         let text = |path: &Path| path.to_string_lossy().into_owned();
         Ok(CodexLead {
             env: vec![
@@ -2078,6 +2084,97 @@ impl SessionService<'_> {
             },
             own_auth,
         })
+    }
+
+    async fn prepare_isolated_codex_home(
+        &self,
+        session: &Session,
+        missing_auth: impl FnOnce() -> CoreError,
+    ) -> Result<(PathBuf, Option<CodexLeadAuth>)> {
+        let protected_agent = (!session.lead).then(|| {
+            session
+                .agent_name
+                .clone()
+                .unwrap_or_else(|| "agent".to_string())
+        });
+        if let Some(agent_name) = protected_agent.as_deref() {
+            let home = lead_dirs::codex_home(&self.runtime.paths.app_data_dir, &session.id);
+            let user_auth = self.runtime.paths.codex_home.join("auth.json");
+            let name = agent_name.to_string();
+            blocking(move || {
+                prepare_protected_codex_dir(&home, &user_auth).map_err(|e| {
+                    CoreError::ChatAgentSandboxUnavailable {
+                        name,
+                        harness: Harness::Codex,
+                        detail: format!("could not prepare the chat's Codex folder: {e}"),
+                    }
+                })
+            })
+            .await?;
+        }
+        let LeadCodexHome {
+            path: home,
+            own_sign_in,
+        } = self.place_lead_codex_home(session).await?;
+        let own_auth = if own_sign_in {
+            if let Some(agent_name) = protected_agent.as_deref() {
+                let home_for_clean = home.clone();
+                let name = agent_name.to_string();
+                blocking(move || {
+                    sanitize_isolated_codex_home(&home_for_clean, true).map_err(|e| {
+                        CoreError::ChatAgentSandboxUnavailable {
+                            name,
+                            harness: Harness::Codex,
+                            detail: format!("could not sanitize the chat's Codex folder: {e}"),
+                        }
+                    })
+                })
+                .await?;
+            }
+            self.sync_lead_codex_config(&home).await?;
+            self.require_lead_codex_sign_in(&home).await?;
+            let started_at = SystemTime::now();
+            let launch_seq = self.runtime.lead_codex_sign_in.next_seq();
+            let auth_home = home.clone();
+            let lead_dir = lead_dirs::codex_home(&self.runtime.paths.app_data_dir, &session.id);
+            let auth_mtime = blocking(move || {
+                record_last_launch(&lead_dir, started_at);
+                Ok(auth_mtime(&auth_home))
+            })
+            .await?;
+            Some(CodexLeadAuth {
+                home: home.clone(),
+                started_at,
+                auth_mtime,
+                launch_seq,
+            })
+        } else {
+            let user_config = self.runtime.paths.codex_home.join("config.toml");
+            let home_for_sync = home.clone();
+            let agent_name = protected_agent.clone();
+            blocking(move || {
+                let run = || -> std::io::Result<()> {
+                    if agent_name.is_some() {
+                        sanitize_isolated_codex_home(&home_for_sync, false)?;
+                    }
+                    sync_codex_safe_config(&user_config, &home_for_sync)
+                };
+                run().map_err(|e| match agent_name {
+                    Some(name) => CoreError::ChatAgentSandboxUnavailable {
+                        name,
+                        harness: Harness::Codex,
+                        detail: format!("could not prepare the chat's Codex folder: {e}"),
+                    },
+                    None => CoreError::Io(e),
+                })
+            })
+            .await?;
+            if !home.join("auth.json").is_file() {
+                return Err(missing_auth());
+            }
+            None
+        };
+        Ok((home, own_auth))
     }
 
     pub(super) async fn sync_lead_codex_config(&self, home: &Path) -> Result<()> {
@@ -2275,6 +2372,7 @@ impl SessionService<'_> {
             client_message_id,
             parent_session_id: _,
             agent_key,
+            allow_network,
         } = request;
 
         plain_docs(&attached_docs)?;
@@ -2359,6 +2457,7 @@ impl SessionService<'_> {
                             store_root: store.as_deref(),
                             library: &library,
                             prompt_vars: &prompt_vars,
+                            allow_network,
                         })
                     })
                     .await?
@@ -2374,6 +2473,31 @@ impl SessionService<'_> {
                             .map(Harness::parse)
                     })
                     .unwrap_or_default();
+                let (resolved_mode, mode_origin) = match permission_mode {
+                    Some(person_mode) => (Some(person_mode), Some(PermissionModeOrigin::Person)),
+                    None => match snapshot.permission_mode_for(resolved_harness) {
+                        Some(agent_mode) => {
+                            if agent_mode == PermissionMode::BypassPermissions {
+                                self.require_agent_bypass_worktree(
+                                    &snapshot.name,
+                                    Path::new(&workstream.worktree_path),
+                                )
+                                .await?;
+                            }
+                            (Some(agent_mode), Some(PermissionModeOrigin::Agent))
+                        }
+                        None => (None, None),
+                    },
+                };
+                let effective_mode =
+                    resolved_mode.unwrap_or_else(|| pipeline::policy_for(stage).permission_mode);
+                check_provider_protections_for_mode(
+                    &snapshot.name,
+                    &snapshot.protection_policy(),
+                    resolved_harness,
+                    Some(effective_mode),
+                    std::env::consts::OS,
+                )?;
                 let explicit_default = is_explicit_default_model(model.as_deref());
                 snapshot.use_default_model = explicit_default;
                 let resolved_model = if explicit_default {
@@ -2394,22 +2518,6 @@ impl SessionService<'_> {
                             resolved_model.as_deref(),
                         )
                     });
-                let (resolved_mode, mode_origin) = match permission_mode {
-                    Some(person_mode) => (Some(person_mode), Some(PermissionModeOrigin::Person)),
-                    None => match snapshot.permission_mode_for(resolved_harness) {
-                        Some(agent_mode) => {
-                            if agent_mode == PermissionMode::BypassPermissions {
-                                self.require_agent_bypass_worktree(
-                                    &snapshot.name,
-                                    Path::new(&workstream.worktree_path),
-                                )
-                                .await?;
-                            }
-                            (Some(agent_mode), Some(PermissionModeOrigin::Agent))
-                        }
-                        None => (None, None),
-                    },
-                };
                 let snapshot_json = serde_json::to_string(&snapshot)
                     .map_err(|e| CoreError::Io(std::io::Error::other(e)))?;
                 ResolvedStart {
@@ -2491,6 +2599,7 @@ impl SessionService<'_> {
                         agent_key: resolved_agent_key.as_deref(),
                         agent_name: resolved_agent_name.as_deref(),
                         agent_snapshot: agent_snapshot_json.as_deref(),
+                        allow_network: resolved_agent_key.is_some() && allow_network,
                         first_turn: &first_turn,
                         origin: lineage.origin,
                         parent_session_id: lineage.parent_session_id.as_deref(),
@@ -3121,6 +3230,21 @@ impl SessionService<'_> {
             .repair_links(Path::new(&workstream.worktree_path))
             .await;
         let chat_agent = self.require_chat_agent_snapshot(&params.session).await?;
+        if let Some(snap) = chat_agent.as_ref() {
+            let effective_mode = launch_policy(
+                params.session.harness,
+                params.session.stage,
+                params.permission_mode,
+            )
+            .permission_mode();
+            check_provider_protections_for_mode(
+                &snap.name,
+                &snap.protection_policy(),
+                params.session.harness,
+                Some(effective_mode),
+                std::env::consts::OS,
+            )?;
+        }
         // A relaunch that names no model keeps the session's model and effort, not the harness defaults.
         if params.resume && params.model.is_none() {
             if !chat_agent.as_ref().is_some_and(|s| s.use_default_model) {
@@ -3507,6 +3631,8 @@ impl SessionService<'_> {
                             update_permissions: true,
                             permissions_for_mode: Some(build_permissions),
                             system_prompt: snap.system_prompt_appendix(false),
+                            agent_rules: snap.rules.clone(),
+                            permission_mode: Some(permission_mode),
                         }
                     }
                     None => OpenCodeSessionOpts::default(),
@@ -3567,12 +3693,159 @@ impl SessionService<'_> {
                     env.extend(lead.env.clone());
                     extra_args.extend(lead.args.clone());
                 }
-                let codex_mcp_servers = if lead.is_none() {
+                let chat_policy = chat_agent
+                    .map(ChatAgentSnapshot::protection_policy)
+                    .unwrap_or_default();
+                let mut protected_own_auth = None;
+                let agent_sandbox = if lead.is_none()
+                    && !chat_policy.is_empty()
+                    && let Some(snap) = chat_agent
+                {
+                    let (isolated_home, agent_own_auth) = self
+                        .prepare_isolated_codex_home(session, || {
+                            CoreError::ChatAgentSandboxUnavailable {
+                                name: snap.name.clone(),
+                                harness: Harness::Codex,
+                                detail: "protected Codex chats need file-based codex credentials (auth.json); sign in with file storage".into(),
+                            }
+                        })
+                        .await?;
+                    protected_own_auth = agent_own_auth;
+                    env.push((
+                        "CODEX_HOME".into(),
+                        isolated_home.to_string_lossy().into_owned(),
+                    ));
+                    let trust_key = |p: &str| {
+                        inject::toml_literal(p)
+                            .unwrap_or_else(|| toml::Value::String(p.to_string()).to_string())
+                    };
+                    extra_args.push("-c".into());
+                    extra_args.push(format!(
+                        "projects.{}.trust_level='untrusted'",
+                        trust_key(&session.cwd)
+                    ));
+                    if *project_path != session.cwd {
+                        extra_args.push("-c".into());
+                        extra_args.push(format!(
+                            "projects.{}.trust_level='untrusted'",
+                            trust_key(project_path)
+                        ));
+                    }
+                    extra_args.push("-c".into());
+                    extra_args.push(codex::FILE_SIGN_IN.to_string());
+                    let confined_paths = if chat_policy.confined {
+                        Some(resolve_confined_paths(
+                            Path::new(&session.cwd),
+                            Path::new(project_path),
+                            &add_dirs,
+                            &self.runtime.environment.home_dir,
+                            |k| {
+                                self.runtime
+                                    .environment
+                                    .var(k)
+                                    .map(|v| v.to_string_lossy().into_owned())
+                            },
+                            &snap.name,
+                            Harness::Codex,
+                        )?)
+                    } else {
+                        None
+                    };
+                    let (writable, readable, mut read_only_subpaths, mut deny_read) =
+                        match &confined_paths {
+                            Some(paths) => (
+                                paths.sandbox_write_roots(),
+                                paths.sandbox_read_roots(),
+                                paths.git_read_only_paths(),
+                                paths.secret_deny_read_paths(),
+                            ),
+                            None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+                        };
+                    if chat_policy.confined {
+                        deny_read.push(isolated_home);
+                        deny_read.push(self.runtime.paths.codex_home.clone());
+                        let default_codex = self.runtime.environment.home_dir.join(".codex");
+                        if default_codex != self.runtime.paths.codex_home {
+                            deny_read.push(default_codex);
+                        }
+                    } else {
+                        read_only_subpaths.push(isolated_home);
+                        read_only_subpaths.push(self.runtime.paths.codex_home.clone());
+                    }
+                    let (guard, launch_dir) = if !chat_policy.rules.is_empty() {
+                        let ctl_endpoint = self
+                            .runtime
+                            .agent_control_endpoint
+                            .as_ref()
+                            .ok_or_else(|| CoreError::ChatAgentSandboxUnavailable {
+                                name: snap.name.clone(),
+                                harness: Harness::Codex,
+                                detail: "the rule guard hook binary is unavailable".into(),
+                            })?;
+                        let dir = self.runtime.pty_agents.chat_launch_dir();
+                        let guard_policy = crate::agent_helpers::HelperGuardPolicy {
+                            helper_name: snap.name.clone(),
+                            permission_mode: None,
+                            parent_mode: permission_mode,
+                            allowed_delegates: None,
+                            allowed_skills: None,
+                            safe_delegates: None,
+                            deny_all: false,
+                            rules: chat_policy.rules.clone(),
+                            confined_write_roots: None,
+                            confined_read_roots: None,
+                            protected_write_paths: Vec::new(),
+                            protected_read_paths: Vec::new(),
+                            network_off: false,
+                            strict_mcp: true,
+                        };
+                        let policy_json = serde_json::to_string(&guard_policy)
+                            .map_err(|e| CoreError::Io(std::io::Error::other(e)))?;
+                        let policy_path = write_private_launch_file(
+                            &dir,
+                            "codex-agent-guard.json",
+                            policy_json.as_bytes(),
+                        )?;
+                        let cmd =
+                            inject::codex_helper_guard_command(&ctl_endpoint.ctl, &policy_path);
+                        if cfg!(windows) && inject::toml_literal(&cmd).is_none() {
+                            return Err(CoreError::ChatAgentSandboxUnavailable {
+                                name: snap.name.clone(),
+                                harness: Harness::Codex,
+                                detail: "the rule guard hook path could not be quoted for Codex on Windows".into(),
+                            });
+                        }
+                        (Some(cmd), Some(dir))
+                    } else {
+                        (None, None)
+                    };
+                    Some(AgentSandbox {
+                        agent_name: snap.name.clone(),
+                        base_posture: posture,
+                        worktree: PathBuf::from(&session.cwd),
+                        add_dirs: add_dirs.clone(),
+                        network_off: chat_policy.network_off,
+                        confined: chat_policy.confined,
+                        writable,
+                        readable,
+                        read_only_subpaths,
+                        deny_read,
+                        guard,
+                        launch_dir,
+                    })
+                } else {
+                    None
+                };
+                if chat_policy.network_off {
+                    env.push(("RUSTC_WRAPPER".into(), String::new()));
+                }
+                let codex_mcp_servers = if lead.is_none() && chat_policy.is_empty() {
                     chat_agent.and_then(ChatAgentSnapshot::codex_mcp_servers)
                 } else {
                     None
                 };
                 if lead.is_none()
+                    && agent_sandbox.is_none()
                     && let Some(snap) = chat_agent
                     && snap.codex_disable_agents()
                 {
@@ -3614,7 +3887,10 @@ impl SessionService<'_> {
                     PriorTurns::default()
                 };
 
-                let own_auth = lead.as_ref().and_then(|lead| lead.own_auth.clone());
+                let own_auth = lead
+                    .as_ref()
+                    .and_then(|lead| lead.own_auth.clone())
+                    .or(protected_own_auth);
                 let (driver, rx) = CodexDriver::spawn(CodexSpawnConfig {
                     codex_bin: bin,
                     cwd: PathBuf::from(&session.cwd),
@@ -3630,6 +3906,7 @@ impl SessionService<'_> {
                     env,
                     developer_instructions,
                     lead: lead.map(|lead| lead.sandbox),
+                    agent_sandbox,
                     mcp_servers: codex_mcp_servers,
                     extra_args,
                 })
@@ -3649,7 +3926,10 @@ impl SessionService<'_> {
             Harness::Claude => {
                 let claude = self.runtime.binaries.require(BinaryKind::Claude).await?;
                 let claude_version = self.claude_version().await;
-                if session.lead
+                let chat_policy = chat_agent
+                    .map(ChatAgentSnapshot::protection_policy)
+                    .unwrap_or_default();
+                if (session.lead || !chat_policy.is_empty())
                     && !claude_version
                         .is_some_and(|version| version >= inject::CLAUDE_HOOK_FAILURE_MIN)
                 {
@@ -3663,7 +3943,15 @@ impl SessionService<'_> {
                             .join("."),
                     });
                 }
+                if chat_policy.has_sandbox() {
+                    check_claude_sandbox_settings(
+                        &self.runtime.paths.claude_config_dir,
+                        Path::new(&session.cwd),
+                        &chat_policy,
+                    )?;
+                }
                 let mut add_dirs = self.thoughts_add_dirs(project_path).await?;
+                let thoughts_for_helpers = add_dirs.clone();
                 let LaunchPolicy::Claude {
                     permission_mode,
                     mut allowed_tools,
@@ -3742,12 +4030,14 @@ impl SessionService<'_> {
                 let skill_home = self.runtime.skills().skill_home();
                 let reserved_name = agent.as_ref().map(|a| a.name);
                 let resolved_helpers = {
-                    let wt = worktree_path;
+                    let wt = worktree_path.clone();
                     let pr = project_root;
-                    let home = home_dir;
+                    let home = home_dir.clone();
                     let store = store_root;
                     let lib = library.clone();
                     let ctl = helper_ctl.clone();
+                    let parent_protections = (!chat_policy.is_empty()).then(|| chat_policy.clone());
+                    let thoughts = thoughts_for_helpers.clone();
                     blocking(move || {
                         Ok(crate::agent_helpers::resolve_claude_helpers(
                             &crate::agent_helpers::HelperResolveInput {
@@ -3758,6 +4048,8 @@ impl SessionService<'_> {
                                 store_root: store.as_deref(),
                                 library: &lib,
                                 parent_mode: permission_mode,
+                                parent_protections: parent_protections.as_ref(),
+                                thoughts_dirs: &thoughts,
                                 prompt_vars: &prompt_vars,
                                 reserved_agent_name: reserved_name,
                                 ctl: ctl.as_deref(),
@@ -3788,8 +4080,30 @@ impl SessionService<'_> {
                     tools: Option<Vec<String>>,
                     hooks: Option<serde_json::Value>,
                     guard_policy: Option<crate::agent_helpers::HelperGuardPolicy>,
+                    extra_settings: Option<serde_json::Map<String, serde_json::Value>>,
+                    strict_mcp_config: bool,
                     prompt: Option<String>,
                 }
+                let confined_paths = if chat_policy.confined
+                    && let Some(snap) = chat_agent
+                {
+                    Some(resolve_confined_paths(
+                        &worktree_path,
+                        Path::new(project_path),
+                        &thoughts_for_helpers,
+                        &home_dir,
+                        |k| {
+                            self.runtime
+                                .environment
+                                .var(k)
+                                .map(|v| v.to_string_lossy().into_owned())
+                        },
+                        &snap.name,
+                        Harness::Claude,
+                    )?)
+                } else {
+                    None
+                };
                 let chat_cfg = match chat_agent {
                     Some(snap) => {
                         allowed_tools.extend(snap.claude_mcp_allowed_tools());
@@ -3797,10 +4111,30 @@ impl SessionService<'_> {
                         if let Some(merged) = snap.claude_merged_mcp_config(mcp_config.as_deref()) {
                             mcp_config = Some(merged);
                         }
+                        let guard_policy = snap.claude_guard_policy(
+                            permission_mode,
+                            confined_paths.as_ref(),
+                            &self.runtime.paths.claude_config_dir,
+                            &worktree_path,
+                        );
+                        if !chat_policy.is_empty() && guard_policy.is_some() && helper_ctl.is_none()
+                        {
+                            return Err(CoreError::ChatAgentSandboxUnavailable {
+                                name: snap.name.clone(),
+                                harness: Harness::Claude,
+                                detail: "the guard hook binary is unavailable".into(),
+                            });
+                        }
                         ClaudeChatConfig {
                             tools: snap.claude_tools_flag(),
                             hooks: snap.hooks.clone(),
-                            guard_policy: snap.claude_guard_policy(permission_mode),
+                            guard_policy,
+                            extra_settings: snap.claude_sandbox_settings(
+                                confined_paths.as_ref(),
+                                &self.runtime.paths.claude_config_dir,
+                                &worktree_path,
+                            ),
+                            strict_mcp_config: !chat_policy.is_empty(),
                             prompt: snap.system_prompt_appendix(true),
                         }
                     }
@@ -3810,6 +4144,8 @@ impl SessionService<'_> {
                     tools: chat_tools,
                     hooks: chat_hooks,
                     guard_policy: chat_guard_policy,
+                    extra_settings: chat_extra_settings,
+                    strict_mcp_config,
                     prompt: chat_prompt,
                 } = chat_cfg;
 
@@ -3821,6 +4157,9 @@ impl SessionService<'_> {
                 // agent's own `git push` fails where a terminal's succeeds (ADR-0009 §7).
                 env.extend(self.runtime.environment.overlay_env());
                 env.extend(identity_env);
+                if chat_policy.network_off {
+                    env.push(("RUSTC_WRAPPER".into(), String::new()));
+                }
                 if session.lead {
                     let scratch = self
                         .runtime
@@ -3875,6 +4214,8 @@ impl SessionService<'_> {
                     tools: chat_tools,
                     chat_hooks,
                     chat_guard_policy,
+                    extra_settings: chat_extra_settings,
+                    strict_mcp_config,
                     add_dirs,
                     resume: (resume && known).then(|| session.id.clone()),
                     resume_at,
@@ -3948,6 +4289,9 @@ impl SessionService<'_> {
                 let (agy_allowed_tools, agy_disallowed_tools) = chat_agent
                     .map(ChatAgentSnapshot::agy_tool_restrictions)
                     .unwrap_or((None, Vec::new()));
+                let agy_rules = chat_agent
+                    .map(|snap| snap.rules.clone())
+                    .unwrap_or_default();
                 let mut guard_policy = AgyGuardPolicy {
                     stage_guard: posture.stage_guard,
                     dont_ask: posture.dont_ask,
@@ -3956,6 +4300,7 @@ impl SessionService<'_> {
                     protected_roots: Vec::new(),
                     allowed_tools: agy_allowed_tools,
                     disallowed_tools: agy_disallowed_tools,
+                    rules: agy_rules,
                 };
                 let plugin_dir = endpoint.and_then(|e| e.plugin_dir.as_deref());
                 let posture = posture.with_tool_guard(guard_policy.has_tool_restrictions());
@@ -4381,19 +4726,87 @@ fn safe_config_text(source: &Path) -> std::io::Result<Option<String>> {
         .transpose()
 }
 
-fn copy_codex_safe_config(source: &Path, destination: &Path) -> std::io::Result<()> {
-    match safe_config_text(source)? {
-        Some(text) => std::fs::write(destination, text),
-        None => Ok(()),
+fn is_codex_resume_state_file(name: &str) -> bool {
+    name == "history.jsonl"
+        || [
+            "state_",
+            "thread_history_",
+            "turn_metadata_",
+            "logs_",
+            "goals_",
+            "memories_",
+            "queue_",
+        ]
+        .iter()
+        .any(|prefix| {
+            name.starts_with(prefix)
+                && (name.ends_with(".sqlite")
+                    || name.ends_with(".sqlite-wal")
+                    || name.ends_with(".sqlite-shm")
+                    || name.ends_with(".sqlite-journal"))
+        })
+}
+
+fn prepare_protected_codex_dir(home: &Path, user_auth: &Path) -> std::io::Result<()> {
+    let meta = match std::fs::symlink_metadata(home) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        lead_dirs::remove_path_force(home)?;
+        return Ok(());
     }
+    lead_dirs::ensure_dir_writable(home)?;
+    if home.join("own-sign-in").is_file() {
+        return Ok(());
+    }
+    let auth = home.join("auth.json");
+    if let Ok(auth_meta) = std::fs::symlink_metadata(&auth) {
+        let valid_link = auth_meta.file_type().is_symlink()
+            && (std::fs::read_link(&auth).is_ok_and(|target| target == user_auth)
+                || std::fs::canonicalize(&auth)
+                    .and_then(|a| Ok(a == std::fs::canonicalize(user_auth)?))
+                    .unwrap_or(false));
+        if !valid_link {
+            lead_dirs::remove_path_force(&auth)?;
+        }
+    }
+    Ok(())
+}
+
+fn sanitize_isolated_codex_home(home: &Path, own_sign_in: bool) -> std::io::Result<()> {
+    lead_dirs::ensure_dir_writable(home)?;
+    for entry in std::fs::read_dir(home)? {
+        let entry = entry?;
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path)?;
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            lead_dirs::remove_path_force(&path)?;
+            continue;
+        };
+        let keep = match name.as_str() {
+            "auth.json" => true,
+            "sessions" | "archived_sessions" => !meta.file_type().is_symlink() && meta.is_dir(),
+            "own-sign-in" | "last-launch" | "settled-press.json" => {
+                own_sign_in && !meta.file_type().is_symlink() && meta.is_file()
+            }
+            other if is_codex_resume_state_file(other) => {
+                !meta.file_type().is_symlink() && meta.is_file()
+            }
+            _ => false,
+        };
+        if !keep {
+            lead_dirs::remove_path_force(&path)?;
+        }
+    }
+    Ok(())
 }
 
 fn sync_codex_safe_config(source: &Path, home: &Path) -> std::io::Result<()> {
+    lead_dirs::ensure_dir_writable(home)?;
     let wanted = safe_config_text(source)?.unwrap_or_default();
     let config = home.join("config.toml");
-    if std::fs::read_to_string(&config).unwrap_or_default() == wanted {
-        return Ok(());
-    }
     let next = home.join(format!(".config-{}.toml", uuid::Uuid::new_v4()));
     let replaced = std::fs::write(&next, wanted).and_then(|()| std::fs::rename(&next, &config));
     if replaced.is_err() {
@@ -4761,4 +5174,29 @@ fn owes_first_turn(log: &[SessionLogEntry]) -> bool {
         failed,
         Some(ExitOutcome::SpawnFailed | ExitOutcome::Crashed)
     )
+}
+
+fn write_private_launch_file(dir: &Path, name: &str, contents: &[u8]) -> Result<PathBuf> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    let path = dir.join(name);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+        builder.mode(0o700);
+        options.mode(0o600);
+        builder.create(dir)?;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        let mut file = options.open(&path)?;
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+        std::io::Write::write_all(&mut file, contents)?;
+    }
+    #[cfg(not(unix))]
+    {
+        builder.create(dir)?;
+        std::io::Write::write_all(&mut options.open(&path)?, contents)?;
+    }
+    Ok(path)
 }
