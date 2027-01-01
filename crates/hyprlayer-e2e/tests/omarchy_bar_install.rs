@@ -27,7 +27,10 @@ fi
 
 case "$1 ${2:-}" in
   "plugin list")
-    if [ -f "$STATE_DIR/enabled" ]; then
+    if [ -f "$STATE_DIR/miss_once" ]; then
+      rm -f "$STATE_DIR/miss_once"
+      printf '[{"id":"hyprlayer.status","enabled":false}]\n'
+    elif [ -f "$STATE_DIR/enabled" ]; then
       printf '[{"id":"hyprlayer.status","enabled":true}]\n'
     else
       printf '[{"id":"hyprlayer.status","enabled":false}]\n'
@@ -37,6 +40,11 @@ case "$1 ${2:-}" in
     if [ -f "$STATE_DIR/fail_validate" ]; then
       echo "omarchy-plugin-validate: rejected" >&2
       exit 1
+    fi
+    if [ -f "$STATE_DIR/edit_during_validate" ]; then
+      target="$(cat "$STATE_DIR/edit_during_validate")"
+      rm -f "$STATE_DIR/edit_during_validate"
+      printf '// edited during validate\n' > "$target/Panel.qml"
     fi
     dir="${3:-}"
     [ -d "$dir" ] || exit 1
@@ -104,6 +112,7 @@ async fn omarchy_bar_install() {
     let mut cfg = ManagerConfig::new(omarchy_dir.clone(), app_data.clone(), omarchy_bin, "0.11.0");
     cfg.command_timeout = Duration::from_millis(400);
     cfg.put_timeout = Duration::from_millis(600);
+    cfg.confirm_off_delay = Duration::from_millis(60);
 
     j.step("first run installs and places widget with no shell.json");
     let first = sync_on_startup(&cfg).await;
@@ -402,5 +411,175 @@ async fn omarchy_bar_install() {
         json!({ "status": silent_put }),
     );
 
+    j.step("edit during validate is preserved and restored");
+    let _ = set_enabled(&cfg_v4, true).await;
+    let mut cfg_v5 = cfg_v4.clone();
+    cfg_v5.assets = PluginAssets::bundled("0.11.4");
+    std::fs::write(
+        state_dir.join("edit_during_validate"),
+        plugin_dir.display().to_string(),
+    )
+    .expect("arm edit during validate");
+    let race_sync = sync_on_startup(&cfg_v5).await;
+    let race_content = std::fs::read_to_string(plugin_dir.join("Panel.qml")).unwrap_or_default();
+    let race_leftovers = std::fs::read_dir(cfg_v5.plugins_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| {
+            let n = e.file_name();
+            let s = n.to_string_lossy();
+            s.contains(".tmp.") || s.contains(".old.")
+        });
+    j.guard(
+        "edit_during_validate_is_preserved_and_restored",
+        race_sync.on
+            && race_sync.can_toggle
+            && !race_sync.note_is_error
+            && race_sync.note.is_some()
+            && race_content == "// edited during validate\n"
+            && !race_leftovers,
+        json!({
+            "status": race_sync,
+            "contentPreserved": race_content == "// edited during validate\n",
+            "leftovers": race_leftovers,
+        }),
+    );
+
+    j.step("crash between renames restores old folder and cleans dead verified leftovers");
+    std::fs::remove_dir_all(&plugin_dir).expect("reset plugin dir");
+    let _ = set_enabled(&cfg_v5, true).await;
+    std::fs::write(
+        &shell_json,
+        r#"{"version":1,"bar":{"layout":{"right":[{"id":"hyprlayer.status"}]}}}"#,
+    )
+    .expect("write placed shell.json");
+    let plugins_dir = cfg_v5.plugins_dir();
+    let dead_old = plugins_dir.join(".hyprlayer.status.old.999999.crashed");
+    std::fs::rename(&plugin_dir, &dead_old).expect("simulate crash between renames");
+
+    let dead_tmp_verified = plugins_dir.join(".hyprlayer.status.tmp.999999.verified");
+    copy_dir(&dead_old, &dead_tmp_verified);
+
+    let dead_old_edited = plugins_dir.join(".hyprlayer.status.old.999998.edited");
+    copy_dir(&dead_old, &dead_old_edited);
+    std::fs::write(dead_old_edited.join("Panel.qml"), "// user leftover edit\n")
+        .expect("edit leftover");
+
+    let dead_tmp_foreign = plugins_dir.join(".hyprlayer.status.tmp.999997.foreign");
+    std::fs::create_dir_all(&dead_tmp_foreign).expect("create foreign leftover");
+    std::fs::write(dead_tmp_foreign.join("notes.txt"), "keep me\n").expect("write foreign file");
+
+    let live_tmp = plugins_dir.join(format!(".hyprlayer.status.tmp.{}.live", std::process::id()));
+    copy_dir(&dead_old, &live_tmp);
+
+    let recovered = sync_on_startup(&cfg_v5).await;
+    let restored_main = plugin_dir.join(MARKER_FILE).is_file() && !dead_old.exists();
+    let cleaned_verified_tmp = !dead_tmp_verified.exists();
+    let kept_edited_old = dead_old_edited.is_dir();
+    let kept_foreign_tmp = dead_tmp_foreign.is_dir();
+    let kept_live_tmp = live_tmp.is_dir();
+    let _ = std::fs::remove_dir_all(&dead_old_edited);
+    let _ = std::fs::remove_dir_all(&dead_tmp_foreign);
+    let _ = std::fs::remove_dir_all(&live_tmp);
+    j.guard(
+        "crash_between_renames_restores_old_and_cleans_dead_leftovers",
+        recovered.on
+            && recovered.record == RecordState::Placed
+            && restored_main
+            && cleaned_verified_tmp
+            && kept_edited_old
+            && kept_foreign_tmp
+            && kept_live_tmp,
+        json!({
+            "status": recovered,
+            "restoredMain": restored_main,
+            "cleanedVerifiedTmp": cleaned_verified_tmp,
+            "keptEditedOld": kept_edited_old,
+            "keptForeignTmp": kept_foreign_tmp,
+            "keptLiveTmp": kept_live_tmp,
+        }),
+    );
+
+    j.step("slow bar at login: transient list miss confirmed against shell.json and second list");
+    std::fs::remove_file(state_dir.join("enabled")).expect("simulate list miss");
+    let guarded_by_layout = sync_on_startup(&cfg_v5).await;
+    let refresh_guarded_by_layout = refresh_status(&cfg_v5).await;
+
+    std::fs::remove_file(&shell_json).expect("remove shell.json so layout cannot answer");
+    std::fs::write(state_dir.join("enabled"), "1").expect("mark enabled for second list");
+    std::fs::write(state_dir.join("miss_once"), "1").expect("miss first list once");
+    clear_calls(&state_dir);
+    let guarded_by_relist = sync_on_startup(&cfg_v5).await;
+    let relist_calls = read_calls(&state_dir)
+        .iter()
+        .filter(|c| *c == "plugin list --json")
+        .count();
+
+    std::fs::remove_file(state_dir.join("enabled")).expect("actually remove from bar");
+    let confirmed_removed = sync_on_startup(&cfg_v5).await;
+    j.guard(
+        "transient_list_miss_confirmed_against_shell_json_and_relist",
+        guarded_by_layout.on
+            && guarded_by_layout.record == RecordState::Placed
+            && refresh_guarded_by_layout.on
+            && refresh_guarded_by_layout.record == RecordState::Placed
+            && guarded_by_relist.on
+            && guarded_by_relist.record == RecordState::Placed
+            && relist_calls == 2
+            && !confirmed_removed.on
+            && confirmed_removed.record == RecordState::Off,
+        json!({
+            "guardedByLayout": guarded_by_layout,
+            "refreshGuardedByLayout": refresh_guarded_by_layout,
+            "guardedByRelist": guarded_by_relist,
+            "relistCalls": relist_calls,
+            "confirmedRemoved": confirmed_removed,
+        }),
+    );
+
+    j.step("slow bar at login: transient startup failure signals retry and places once ready");
+    let retry_omarchy = sandbox.root.join("retry-home/.config/omarchy");
+    let retry_data = sandbox.root.join("retry-data");
+    std::fs::create_dir_all(&retry_omarchy).expect("create retry omarchy");
+    std::fs::create_dir_all(&retry_data).expect("create retry data");
+    let mut cfg_retry = ManagerConfig::new(
+        retry_omarchy,
+        retry_data.clone(),
+        cfg_v5.omarchy_bin.clone(),
+        "0.11.4",
+    );
+    cfg_retry.command_timeout = Duration::from_millis(400);
+    cfg_retry.put_timeout = Duration::from_millis(600);
+    cfg_retry.confirm_off_delay = Duration::from_millis(60);
+    std::fs::write(state_dir.join("shell_down"), "1").expect("mark shell down at login");
+    let login_down = sync_on_startup(&cfg_retry).await;
+    let record_while_down = load_record(&retry_data);
+    std::fs::remove_file(state_dir.join("shell_down")).expect("bring shell up");
+    let login_recovered = sync_on_startup(&cfg_retry).await;
+    j.guard(
+        "transient_startup_failure_retries_and_places_once_bar_ready",
+        login_down.transient_failure
+            && !login_down.can_toggle
+            && record_while_down == Ok(RecordState::NeverPlaced)
+            && !login_recovered.transient_failure
+            && login_recovered.on
+            && login_recovered.can_toggle
+            && login_recovered.record == RecordState::Placed,
+        json!({
+            "loginDownTransient": login_down.transient_failure,
+            "loginRecovered": login_recovered,
+        }),
+    );
+
     j.finish();
+}
+
+fn copy_dir(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).expect("create dst dir");
+    for entry in std::fs::read_dir(src).expect("read src dir").flatten() {
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        std::fs::copy(from, to).expect("copy file");
+    }
 }

@@ -390,6 +390,7 @@
 "crates/hyprlayer-e2e/golden/worktree_seed_links.json" = ["worktree_links"]
 "crates/hyprlayer-client/src/omarchy_bar.rs" = ["omarchy_bar_install", "gpui_open_target"]
 "crates/hyprlayer-desktop/src/omarchy_bar.rs" = ["gpui_open_target", "gpui_settings"]
+"crates/hyprlayer-desktop/src/relaunch.rs" = ["gpui_open_target", "gpui_updates"]
 "packaging/omarchy/hyprlayer.status/*" = ["omarchy_bar_install"]
 "crates/hyprlayer-e2e/tests/omarchy_bar_install.rs" = ["omarchy_bar_install"]
 "crates/hyprlayer-e2e/golden/omarchy_bar_install.json" = ["omarchy_bar_install"]

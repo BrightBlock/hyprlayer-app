@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use gpui::{Context, Task};
 use hyprlayer_client::omarchy_bar::{self, BarStatus, ManagerConfig, RecordState};
@@ -8,6 +9,29 @@ use serde_json::{Value, json};
 
 use crate::config::Launch;
 use crate::io::Io;
+
+const DEFAULT_STARTUP_RETRY_DELAYS: [Duration; 4] = [
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(20),
+];
+
+fn startup_retry_delays() -> Vec<Duration> {
+    if cfg!(any(debug_assertions, feature = "drive-bridge"))
+        && let Ok(raw) = std::env::var("HYPRLAYER_OMARCHY_RETRY_MS")
+    {
+        let parsed: Vec<Duration> = raw
+            .split(',')
+            .filter_map(|part| part.trim().parse::<u64>().ok())
+            .map(Duration::from_millis)
+            .collect();
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+    DEFAULT_STARTUP_RETRY_DELAYS.to_vec()
+}
 
 #[derive(Clone, Debug, Default)]
 pub enum OmarchyBarConfig {
@@ -74,14 +98,18 @@ pub struct OmarchyBar {
     io: Io,
     pub status: BarStatus,
     busy: bool,
+    startup_done: bool,
+    startup_retries: usize,
+    retry_delays: Vec<Duration>,
     queue: VecDeque<Op>,
     last_logged: Option<String>,
     _task: Option<Task<()>>,
+    _retry_task: Option<Task<()>>,
 }
 
 impl OmarchyBar {
     pub fn new(config: OmarchyBarConfig, io: Io, cx: &mut Context<Self>) -> Self {
-        let (status, start_op) = match &config {
+        let (status, start_op, startup_done) = match &config {
             OmarchyBarConfig::Disabled => (
                 BarStatus {
                     on: false,
@@ -89,10 +117,12 @@ impl OmarchyBar {
                     record: RecordState::NeverPlaced,
                     note: None,
                     note_is_error: false,
+                    transient_failure: false,
                 },
                 None,
+                true,
             ),
-            OmarchyBarConfig::DevBuild => (BarStatus::dev_build(), None),
+            OmarchyBarConfig::DevBuild => (BarStatus::dev_build(), None, true),
             OmarchyBarConfig::Managed(cfg) => {
                 let record =
                     omarchy_bar::load_record(&cfg.app_data_dir).unwrap_or(RecordState::NeverPlaced);
@@ -103,8 +133,10 @@ impl OmarchyBar {
                         record,
                         note: None,
                         note_is_error: false,
+                        transient_failure: false,
                     },
                     Some(Op::Startup),
+                    false,
                 )
             }
         };
@@ -113,9 +145,13 @@ impl OmarchyBar {
             io,
             status,
             busy: false,
+            startup_done,
+            startup_retries: 0,
+            retry_delays: startup_retry_delays(),
             queue: VecDeque::new(),
             last_logged: None,
             _task: None,
+            _retry_task: None,
         };
         if let Some(op) = start_op {
             this.enqueue(op, cx);
@@ -133,7 +169,18 @@ impl OmarchyBar {
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if matches!(self.config, OmarchyBarConfig::Managed(_)) {
-            self.enqueue(Op::Refresh, cx);
+            let op = if self.startup_done {
+                Op::Refresh
+            } else {
+                Op::Startup
+            };
+            self.enqueue(op, cx);
+        }
+    }
+
+    pub fn retry_startup_if_needed(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.config, OmarchyBarConfig::Managed(_)) && !self.startup_done {
+            self.enqueue(Op::Startup, cx);
         }
     }
 
@@ -149,13 +196,31 @@ impl OmarchyBar {
     }
 
     fn enqueue(&mut self, op: Op, cx: &mut Context<Self>) {
-        if matches!(op, Op::Refresh) && self.queue.contains(&Op::Refresh) {
+        if matches!(op, Op::Refresh | Op::Startup) && self.queue.contains(&op) {
             return;
         }
         self.queue.push_back(op);
         if !self.busy {
             self.pump(cx);
         }
+    }
+
+    fn schedule_startup_retry(&mut self, cx: &mut Context<Self>) {
+        if self.startup_done || self.startup_retries >= self.retry_delays.len() {
+            return;
+        }
+        let delay = self.retry_delays[self.startup_retries];
+        self.startup_retries += 1;
+        let wait = self.io.spawn(async move {
+            tokio::time::sleep(delay).await;
+        });
+        self._retry_task = Some(cx.spawn(async move |this, cx| {
+            let _ = wait.await;
+            let _ = this.update(cx, |this, cx| {
+                this._retry_task = None;
+                this.retry_startup_if_needed(cx);
+            });
+        }));
     }
 
     fn pump(&mut self, cx: &mut Context<Self>) {
@@ -183,7 +248,16 @@ impl OmarchyBar {
             let result = fut.await;
             let _ = this.update(cx, |this, cx| {
                 if let Ok(status) = result {
+                    let transient = status.transient_failure;
                     this.apply_status(status);
+                    if matches!(op, Op::Startup | Op::SetEnabled(_)) {
+                        if !transient {
+                            this.startup_done = true;
+                            this._retry_task = None;
+                        } else if matches!(op, Op::Startup) && this._retry_task.is_none() {
+                            this.schedule_startup_retry(cx);
+                        }
+                    }
                 }
                 this.busy = false;
                 this.pump(cx);

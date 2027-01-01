@@ -264,6 +264,108 @@
         }
       ],
       "step": "shell not running, timeout, missing binary, validation, read-only, and silent put failures"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "contentPreserved": true,
+            "leftovers": false,
+            "status": {
+              "canToggle": true,
+              "note": "Plugin files were edited and are not overwritten.",
+              "noteIsError": false,
+              "on": true,
+              "record": "placed"
+            }
+          },
+          "guard": "edit_during_validate_is_preserved_and_restored",
+          "ok": true
+        }
+      ],
+      "step": "edit during validate is preserved and restored"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "cleanedVerifiedTmp": true,
+            "keptEditedOld": true,
+            "keptForeignTmp": true,
+            "keptLiveTmp": true,
+            "restoredMain": true,
+            "status": {
+              "canToggle": true,
+              "note": null,
+              "noteIsError": false,
+              "on": true,
+              "record": "placed"
+            }
+          },
+          "guard": "crash_between_renames_restores_old_and_cleans_dead_leftovers",
+          "ok": true
+        }
+      ],
+      "step": "crash between renames restores old folder and cleans dead verified leftovers"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "confirmedRemoved": {
+              "canToggle": true,
+              "note": null,
+              "noteIsError": false,
+              "on": false,
+              "record": "off"
+            },
+            "guardedByLayout": {
+              "canToggle": true,
+              "note": null,
+              "noteIsError": false,
+              "on": true,
+              "record": "placed"
+            },
+            "guardedByRelist": {
+              "canToggle": true,
+              "note": null,
+              "noteIsError": false,
+              "on": true,
+              "record": "placed"
+            },
+            "refreshGuardedByLayout": {
+              "canToggle": true,
+              "note": null,
+              "noteIsError": false,
+              "on": true,
+              "record": "placed"
+            },
+            "relistCalls": 2
+          },
+          "guard": "transient_list_miss_confirmed_against_shell_json_and_relist",
+          "ok": true
+        }
+      ],
+      "step": "slow bar at login: transient list miss confirmed against shell.json and second list"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "loginDownTransient": true,
+            "loginRecovered": {
+              "canToggle": true,
+              "note": null,
+              "noteIsError": false,
+              "on": true,
+              "record": "placed"
+            }
+          },
+          "guard": "transient_startup_failure_retries_and_places_once_bar_ready",
+          "ok": true
+        }
+      ],
+      "step": "slow bar at login: transient startup failure signals retry and places once ready"
     }
   ]
 }

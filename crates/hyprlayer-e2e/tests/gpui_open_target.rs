@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use hyprlayer_client::hosts::{Host, HostsFile, save as save_hosts};
+use hyprlayer_client::ssh::{SshPrompt, SshPromptKind};
 use hyprlayer_core::models::{WatchClickTarget, WatchTargetKind};
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_desktop::config::{Config, Launch};
@@ -416,6 +417,143 @@ fn gpui_open_target() {
             && dev_bar["canToggle"] == json!(false)
             && dev_bar["note"].as_str().is_some_and(|s| !s.is_empty()),
         json!({ "omarchyBar": dev_bar }),
+    );
+
+    j.step("notification vs bar targets while disconnected, user nav, timeout, and sign-in pause");
+    shell.nav(|n, _, cx| n.go(Route::Home, cx));
+    let _ = shell.wait(SETTLE, |d| d["shell"]["route"]["page"] == json!("home"));
+
+    drop(server);
+    let (disconnected, _) = shell.wait(SETTLE, |d| d["connection"]["state"] != json!("connected"));
+
+    notify::click(notify::Target {
+        server_id: None,
+        project_path: None,
+        workstream_id: ws2_id.clone(),
+        about: notify::About::Workstream,
+        ask: None,
+    });
+    let (notif_moved_immediately, d_notif) = shell.wait(SETTLE, |d| {
+        d["shell"]["route"]["page"] == json!("workstream")
+            && d["shell"]["route"]["workstream"] == json!(ws2_id)
+    });
+    j.guard(
+        "notification_click_navigates_immediately_while_disconnected",
+        disconnected
+            && notif_moved_immediately
+            && d_notif["connection"]["state"] != json!("connected"),
+        json!({
+            "disconnected": disconnected,
+            "movedImmediately": notif_moved_immediately,
+            "connectionState": d_notif["connection"]["state"],
+        }),
+    );
+
+    let bar_ws1 = parse_open_target(&encode_target(&WatchClickTarget {
+        server_id: "local".into(),
+        project_path: Some(project.clone()),
+        workstream_id: Some(ws1_id.clone()),
+        target: WatchTargetKind::Workstream {
+            workstream_id: ws1_id.clone(),
+        },
+    }))
+    .expect("valid bar ws1 target");
+    notify::click(bar_ws1.clone());
+    let _ = shell.wait(Duration::from_millis(150), |d| {
+        d["shell"]["route"]["workstream"] == json!(ws1_id)
+    });
+    shell.nav(|n, _, cx| n.go(Route::Home, cx));
+    let _ = shell.wait(SETTLE, |d| d["shell"]["route"]["page"] == json!("home"));
+
+    let server2 = io.handle().block_on(Server::start(&sandbox));
+    let (reconnected_after_nav, _) = shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected")
+            && !d["lists"]["workstreams"]
+                .as_array()
+                .is_none_or(Vec::is_empty)
+    });
+    let (yanked_after_nav, d_after_nav) = shell.wait(Duration::from_millis(400), |d| {
+        d["shell"]["route"]["workstream"] == json!(ws1_id)
+    });
+    j.guard(
+        "bar_target_dropped_when_user_navigates_away",
+        reconnected_after_nav
+            && !yanked_after_nav
+            && d_after_nav["shell"]["route"]["page"] == json!("home"),
+        json!({
+            "reconnected": reconnected_after_nav,
+            "page": d_after_nav["shell"]["route"]["page"],
+        }),
+    );
+
+    drop(server2);
+    let _ = shell.wait(SETTLE, |d| d["connection"]["state"] != json!("connected"));
+    shell.nav(|n, _, _| n.bar_target_wait_limit = Duration::from_millis(600));
+    notify::click(bar_ws1.clone());
+    let _ = shell.wait(Duration::from_millis(800), |_| false);
+    let server3 = io.handle().block_on(Server::start(&sandbox));
+    let (reconnected_after_expire, _) = shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected")
+            && !d["lists"]["workstreams"]
+                .as_array()
+                .is_none_or(Vec::is_empty)
+    });
+    let (yanked_after_expire, d_after_expire) = shell.wait(Duration::from_millis(400), |d| {
+        d["shell"]["route"]["workstream"] == json!(ws1_id)
+    });
+    j.guard(
+        "bar_target_expires_after_wait_limit",
+        reconnected_after_expire
+            && !yanked_after_expire
+            && d_after_expire["shell"]["route"]["page"] == json!("home"),
+        json!({
+            "reconnected": reconnected_after_expire,
+            "page": d_after_expire["shell"]["route"]["page"],
+        }),
+    );
+
+    drop(server3);
+    let _ = shell.wait(SETTLE, |d| d["connection"]["state"] != json!("connected"));
+    shell.nav(|n, _, cx| {
+        n.hosts.update(cx, |h, cx| {
+            h.prompts.push(SshPrompt {
+                id: "signin-1".into(),
+                host: Host {
+                    destination: "staging".into(),
+                    label: "Staging".into(),
+                },
+                kind: SshPromptKind::Secret,
+                message: "Password:".into(),
+                key_type: None,
+                fingerprint: None,
+                key_host: None,
+                retry: false,
+            });
+            cx.notify();
+        });
+    });
+    notify::click(bar_ws1);
+    notify::click(ws2_target);
+    let _ = shell.wait(Duration::from_millis(800), |_| false);
+    let _server4 = io.handle().block_on(Server::start(&sandbox));
+    shell.nav(|n, _, cx| {
+        n.hosts.update(cx, |h, cx| {
+            h.prompts.clear();
+            cx.notify();
+        });
+    });
+    let (opened_after_signin, d_after_signin) = shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected")
+            && d["shell"]["route"]["page"] == json!("workstream")
+            && d["shell"]["route"]["workstream"] == json!(ws2_id)
+    });
+    j.guard(
+        "bar_target_pauses_during_sign_in_and_newer_click_wins",
+        opened_after_signin,
+        json!({
+            "page": d_after_signin["shell"]["route"]["page"],
+            "matchesWs2": d_after_signin["shell"]["route"]["workstream"] == json!(ws2_id),
+        }),
     );
 
     j.step("different server switches hosts.json and relaunches with --open");

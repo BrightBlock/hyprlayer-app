@@ -18,6 +18,7 @@ const MARKER_FORMAT: u32 = 1;
 const OUTPUT_CAP: usize = 64 * 1024;
 const DEFAULT_CMD_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_PUT_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_CONFIRM_OFF_DELAY: Duration = Duration::from_secs(3);
 const RESCAN_RETRY_DELAY: Duration = Duration::from_millis(200);
 
 const NOTE_MISSING_BIN: &str = "The omarchy command was not found.";
@@ -97,6 +98,8 @@ pub struct BarStatus {
     pub record: RecordState,
     pub note: Option<String>,
     pub note_is_error: bool,
+    #[serde(skip)]
+    pub transient_failure: bool,
 }
 
 impl BarStatus {
@@ -107,6 +110,7 @@ impl BarStatus {
             record: RecordState::NeverPlaced,
             note: Some("Development builds do not manage the Omarchy bar.".into()),
             note_is_error: false,
+            transient_failure: false,
         }
     }
 }
@@ -146,6 +150,7 @@ pub struct ManagerConfig {
     pub assets: PluginAssets,
     pub command_timeout: Duration,
     pub put_timeout: Duration,
+    pub confirm_off_delay: Duration,
 }
 
 impl ManagerConfig {
@@ -162,6 +167,7 @@ impl ManagerConfig {
             assets: PluginAssets::bundled(app_version),
             command_timeout: DEFAULT_CMD_TIMEOUT,
             put_timeout: DEFAULT_PUT_TIMEOUT,
+            confirm_off_delay: DEFAULT_CONFIRM_OFF_DELAY,
         }
     }
 
@@ -282,6 +288,132 @@ pub fn validate_shell_json(path: &Path) -> Result<(), &'static str> {
         return Err(NOTE_SHELL_JSON_INVALID);
     }
     Ok(())
+}
+
+pub fn shell_json_contains_plugin(path: &Path) -> Option<bool> {
+    let bytes = std::fs::read(path).ok()?;
+    let value = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
+    let obj = value.as_object()?;
+    if obj.get("version").and_then(|v| v.as_i64()) != Some(1) {
+        return None;
+    }
+    let layout = obj.get("bar")?.as_object()?.get("layout")?.as_object()?;
+    let mut saw_array = false;
+    for section in layout.values() {
+        let Some(entries) = section.as_array() else {
+            continue;
+        };
+        saw_array = true;
+        for entry in entries {
+            let id = entry
+                .as_str()
+                .or_else(|| entry.as_object().and_then(|m| m.get("id")?.as_str()));
+            if id == Some(PLUGIN_ID) {
+                return Some(true);
+            }
+        }
+    }
+    saw_array.then_some(false)
+}
+
+fn parse_leftover_pid(name: &str, prefix: &str) -> Option<u32> {
+    name.strip_prefix(prefix)?
+        .split('.')
+        .next()?
+        .parse::<u32>()
+        .ok()
+}
+
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    if pid == std::process::id() {
+        return true;
+    }
+    if pid == 0 {
+        return false;
+    }
+    let Ok(pid) = i32::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: kill(pid, 0) sends no signal and only checks whether the process exists.
+    let rc = unsafe { kill(pid, 0) };
+    rc == 0 || io::Error::last_os_error().kind() == io::ErrorKind::PermissionDenied
+}
+
+#[cfg(not(unix))]
+fn process_alive(pid: u32) -> bool {
+    pid == std::process::id()
+}
+
+fn recover_leftovers(cfg: &ManagerConfig) {
+    let plugins_dir = cfg.plugins_dir();
+    let Ok(entries) = std::fs::read_dir(&plugins_dir) else {
+        return;
+    };
+    let old_prefix = format!(".{PLUGIN_ID}.old.");
+    let tmp_prefix = format!(".{PLUGIN_ID}.tmp.");
+    let mut old_candidates = Vec::new();
+    let mut tmp_candidates = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if let Some(pid) = parse_leftover_pid(name, &old_prefix) {
+            if !process_alive(pid) {
+                let modified = entry.metadata().ok().and_then(|m| m.modified().ok());
+                old_candidates.push((modified, name.to_string(), entry.path()));
+            }
+        } else if let Some(pid) = parse_leftover_pid(name, &tmp_prefix)
+            && !process_alive(pid)
+        {
+            tmp_candidates.push(entry.path());
+        }
+    }
+    old_candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+
+    let plugin_dir = cfg.plugin_dir();
+    let missing = matches!(
+        std::fs::symlink_metadata(&plugin_dir),
+        Err(e) if e.kind() == io::ErrorKind::NotFound
+    );
+    let mut restored_path: Option<PathBuf> = None;
+    if missing {
+        for (_, _, path) in &old_candidates {
+            if matches!(
+                inspect_folder(path, &cfg.assets),
+                FolderState::ManagedUnmodified { .. }
+            ) {
+                if std::fs::rename(path, &plugin_dir).is_ok() {
+                    restored_path = Some(path.clone());
+                }
+                break;
+            }
+        }
+    }
+
+    for (_, _, path) in old_candidates {
+        if restored_path.as_ref() == Some(&path) {
+            continue;
+        }
+        if matches!(
+            inspect_folder(&path, &cfg.assets),
+            FolderState::ManagedUnmodified { .. }
+        ) {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+    for path in tmp_candidates {
+        if matches!(
+            inspect_folder(&path, &cfg.assets),
+            FolderState::ManagedUnmodified { .. }
+        ) {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
 }
 
 fn inspect_folder(plugin_dir: &Path, assets: &PluginAssets) -> FolderState {
@@ -525,16 +657,29 @@ fn write_staging_dir(plugins_dir: &Path, assets: &PluginAssets) -> Result<PathBu
     Ok(staging)
 }
 
+enum SwapError {
+    WriteFailed,
+    Edited,
+    Foreign,
+}
+
+enum InstallError {
+    Message(String),
+    Edited,
+    Foreign,
+}
+
 fn swap_staging_dir(
     plugins_dir: &Path,
     staging: &Path,
     target: &Path,
+    assets: &PluginAssets,
     replace_existing: bool,
-) -> Result<(), String> {
+) -> Result<(), SwapError> {
     if !replace_existing {
         if std::fs::rename(staging, target).is_err() {
             let _ = std::fs::remove_dir_all(staging);
-            return Err(NOTE_WRITE_FAILED.to_string());
+            return Err(SwapError::WriteFailed);
         }
         return Ok(());
     }
@@ -545,12 +690,25 @@ fn swap_staging_dir(
     ));
     if std::fs::rename(target, &backup).is_err() {
         let _ = std::fs::remove_dir_all(staging);
-        return Err(NOTE_WRITE_FAILED.to_string());
+        return Err(SwapError::WriteFailed);
+    }
+    match inspect_folder(&backup, assets) {
+        FolderState::ManagedUnmodified { .. } => {}
+        FolderState::ManagedEdited => {
+            let _ = std::fs::rename(&backup, target);
+            let _ = std::fs::remove_dir_all(staging);
+            return Err(SwapError::Edited);
+        }
+        FolderState::Foreign | FolderState::Absent => {
+            let _ = std::fs::rename(&backup, target);
+            let _ = std::fs::remove_dir_all(staging);
+            return Err(SwapError::Foreign);
+        }
     }
     if std::fs::rename(staging, target).is_err() {
         let _ = std::fs::rename(&backup, target);
         let _ = std::fs::remove_dir_all(staging);
-        return Err(NOTE_WRITE_FAILED.to_string());
+        return Err(SwapError::WriteFailed);
     }
     let _ = std::fs::remove_dir_all(&backup);
     Ok(())
@@ -559,15 +717,28 @@ fn swap_staging_dir(
 async fn install_or_refresh_files(
     cfg: &ManagerConfig,
     replace_existing: bool,
-) -> Result<(), String> {
+) -> Result<(), InstallError> {
     let plugins_dir = cfg.plugins_dir();
-    let staging = write_staging_dir(&plugins_dir, &cfg.assets)?;
+    let staging = write_staging_dir(&plugins_dir, &cfg.assets).map_err(InstallError::Message)?;
     if let Err(err) = validate_plugin_dir(cfg, &staging).await {
         let _ = std::fs::remove_dir_all(&staging);
-        return Err(err);
+        return Err(InstallError::Message(err));
     }
-    swap_staging_dir(&plugins_dir, &staging, &cfg.plugin_dir(), replace_existing)?;
-    rescan_plugins(cfg).await?;
+    match swap_staging_dir(
+        &plugins_dir,
+        &staging,
+        &cfg.plugin_dir(),
+        &cfg.assets,
+        replace_existing,
+    ) {
+        Ok(()) => {}
+        Err(SwapError::WriteFailed) => {
+            return Err(InstallError::Message(NOTE_WRITE_FAILED.to_string()));
+        }
+        Err(SwapError::Edited) => return Err(InstallError::Edited),
+        Err(SwapError::Foreign) => return Err(InstallError::Foreign),
+    }
+    rescan_plugins(cfg).await.map_err(InstallError::Message)?;
     Ok(())
 }
 
@@ -608,13 +779,45 @@ async fn disable_on_bar(cfg: &ManagerConfig) -> Result<(), String> {
     Ok(())
 }
 
+fn is_transient_reason(reason: &str) -> bool {
+    reason == NOTE_SHELL_NOT_RUNNING || reason == NOTE_SHELL_TIMEOUT
+}
+
 fn blocked_status(on: bool, record: RecordState, reason: String) -> BarStatus {
+    let transient_failure = is_transient_reason(&reason);
     BarStatus {
         on,
         can_toggle: false,
         record,
         note: Some(reason),
         note_is_error: true,
+        transient_failure,
+    }
+}
+
+fn install_error_status(on: bool, record: RecordState, err: InstallError) -> BarStatus {
+    match err {
+        InstallError::Message(reason) => blocked_status(on, record, reason),
+        InstallError::Edited => BarStatus {
+            on,
+            can_toggle: true,
+            record,
+            note: Some(NOTE_EDITED_NOT_OVERWRITTEN.to_string()),
+            note_is_error: false,
+            transient_failure: false,
+        },
+        InstallError::Foreign => blocked_status(on, record, NOTE_FOREIGN_PLUGIN.to_string()),
+    }
+}
+
+async fn confirm_removed_from_bar(cfg: &ManagerConfig) -> Result<bool, String> {
+    match shell_json_contains_plugin(&cfg.shell_json_path()) {
+        Some(true) => Ok(false),
+        Some(false) => Ok(true),
+        None => {
+            tokio::time::sleep(cfg.confirm_off_delay).await;
+            Ok(!query_bar_enabled(cfg).await?)
+        }
     }
 }
 
@@ -625,6 +828,7 @@ fn persist_record_or_warn(cfg: &ManagerConfig, state: RecordState) {
 }
 
 pub async fn sync_on_startup(cfg: &ManagerConfig) -> BarStatus {
+    recover_leftovers(cfg);
     let record = match load_record(&cfg.app_data_dir) {
         Ok(state) => state,
         Err(e) => {
@@ -646,29 +850,34 @@ pub async fn sync_on_startup(cfg: &ManagerConfig) -> BarStatus {
     match inspect_folder(&cfg.plugin_dir(), &cfg.assets) {
         FolderState::Foreign => blocked_status(on_bar, record, NOTE_FOREIGN_PLUGIN.to_string()),
         FolderState::ManagedEdited => {
-            let next_record = match (record, on_bar) {
-                (RecordState::Placed, false) => {
-                    persist_record_or_warn(cfg, RecordState::Off);
-                    RecordState::Off
-                }
+            let (effective_on, next_record) = match (record, on_bar) {
+                (RecordState::Placed, false) => match confirm_removed_from_bar(cfg).await {
+                    Ok(true) => {
+                        persist_record_or_warn(cfg, RecordState::Off);
+                        (false, RecordState::Off)
+                    }
+                    Ok(false) => (true, RecordState::Placed),
+                    Err(reason) => return blocked_status(true, record, reason),
+                },
                 (RecordState::Off, true) => {
                     persist_record_or_warn(cfg, RecordState::Placed);
-                    RecordState::Placed
+                    (true, RecordState::Placed)
                 }
-                _ => record,
+                _ => (on_bar, record),
             };
             BarStatus {
-                on: on_bar,
+                on: effective_on,
                 can_toggle: true,
                 record: next_record,
                 note: Some(NOTE_EDITED_NOT_OVERWRITTEN.to_string()),
                 note_is_error: false,
+                transient_failure: false,
             }
         }
         FolderState::Absent => match record {
             RecordState::NeverPlaced => {
-                if let Err(reason) = install_or_refresh_files(cfg, false).await {
-                    return blocked_status(false, record, reason);
+                if let Err(err) = install_or_refresh_files(cfg, false).await {
+                    return install_error_status(false, record, err);
                 }
                 if !on_bar && let Err(reason) = put_on_bar(cfg).await {
                     return blocked_status(false, record, reason);
@@ -680,21 +889,29 @@ pub async fn sync_on_startup(cfg: &ManagerConfig) -> BarStatus {
                     record: RecordState::Placed,
                     note: None,
                     note_is_error: false,
+                    transient_failure: false,
                 }
             }
             RecordState::Placed => {
                 if !on_bar {
-                    persist_record_or_warn(cfg, RecordState::Off);
-                    return BarStatus {
-                        on: false,
-                        can_toggle: true,
-                        record: RecordState::Off,
-                        note: None,
-                        note_is_error: false,
-                    };
+                    match confirm_removed_from_bar(cfg).await {
+                        Ok(true) => {
+                            persist_record_or_warn(cfg, RecordState::Off);
+                            return BarStatus {
+                                on: false,
+                                can_toggle: true,
+                                record: RecordState::Off,
+                                note: None,
+                                note_is_error: false,
+                                transient_failure: false,
+                            };
+                        }
+                        Ok(false) => {}
+                        Err(reason) => return blocked_status(true, record, reason),
+                    }
                 }
-                if let Err(reason) = install_or_refresh_files(cfg, false).await {
-                    return blocked_status(true, record, reason);
+                if let Err(err) = install_or_refresh_files(cfg, false).await {
+                    return install_error_status(true, record, err);
                 }
                 BarStatus {
                     on: true,
@@ -702,6 +919,7 @@ pub async fn sync_on_startup(cfg: &ManagerConfig) -> BarStatus {
                     record: RecordState::Placed,
                     note: None,
                     note_is_error: false,
+                    transient_failure: false,
                 }
             }
             RecordState::Off => BarStatus {
@@ -710,12 +928,13 @@ pub async fn sync_on_startup(cfg: &ManagerConfig) -> BarStatus {
                 record: RecordState::Off,
                 note: None,
                 note_is_error: false,
+                transient_failure: false,
             },
         },
         FolderState::ManagedUnmodified { up_to_date } => match record {
             RecordState::NeverPlaced => {
-                if !up_to_date && let Err(reason) = install_or_refresh_files(cfg, true).await {
-                    return blocked_status(on_bar, record, reason);
+                if !up_to_date && let Err(err) = install_or_refresh_files(cfg, true).await {
+                    return install_error_status(on_bar, record, err);
                 }
                 if !on_bar {
                     if up_to_date && let Err(reason) = rescan_plugins(cfg).await {
@@ -732,21 +951,29 @@ pub async fn sync_on_startup(cfg: &ManagerConfig) -> BarStatus {
                     record: RecordState::Placed,
                     note: None,
                     note_is_error: false,
+                    transient_failure: false,
                 }
             }
             RecordState::Placed => {
                 if !on_bar {
-                    persist_record_or_warn(cfg, RecordState::Off);
-                    return BarStatus {
-                        on: false,
-                        can_toggle: true,
-                        record: RecordState::Off,
-                        note: None,
-                        note_is_error: false,
-                    };
+                    match confirm_removed_from_bar(cfg).await {
+                        Ok(true) => {
+                            persist_record_or_warn(cfg, RecordState::Off);
+                            return BarStatus {
+                                on: false,
+                                can_toggle: true,
+                                record: RecordState::Off,
+                                note: None,
+                                note_is_error: false,
+                                transient_failure: false,
+                            };
+                        }
+                        Ok(false) => {}
+                        Err(reason) => return blocked_status(true, record, reason),
+                    }
                 }
-                if !up_to_date && let Err(reason) = install_or_refresh_files(cfg, true).await {
-                    return blocked_status(true, record, reason);
+                if !up_to_date && let Err(err) = install_or_refresh_files(cfg, true).await {
+                    return install_error_status(true, record, err);
                 }
                 BarStatus {
                     on: true,
@@ -754,12 +981,13 @@ pub async fn sync_on_startup(cfg: &ManagerConfig) -> BarStatus {
                     record: RecordState::Placed,
                     note: None,
                     note_is_error: false,
+                    transient_failure: false,
                 }
             }
             RecordState::Off => {
                 if on_bar {
-                    if !up_to_date && let Err(reason) = install_or_refresh_files(cfg, true).await {
-                        return blocked_status(true, RecordState::Placed, reason);
+                    if !up_to_date && let Err(err) = install_or_refresh_files(cfg, true).await {
+                        return install_error_status(true, RecordState::Placed, err);
                     }
                     persist_record_or_warn(cfg, RecordState::Placed);
                     return BarStatus {
@@ -768,6 +996,7 @@ pub async fn sync_on_startup(cfg: &ManagerConfig) -> BarStatus {
                         record: RecordState::Placed,
                         note: None,
                         note_is_error: false,
+                        transient_failure: false,
                     };
                 }
                 BarStatus {
@@ -776,6 +1005,7 @@ pub async fn sync_on_startup(cfg: &ManagerConfig) -> BarStatus {
                     record: RecordState::Off,
                     note: None,
                     note_is_error: false,
+                    transient_failure: false,
                 }
             }
         },
@@ -801,34 +1031,40 @@ pub async fn refresh_status(cfg: &ManagerConfig) -> BarStatus {
         Ok(on) => on,
         Err(reason) => return blocked_status(record == RecordState::Placed, record, reason),
     };
-    let next_record = match (record, on_bar) {
-        (RecordState::Placed, false) => {
-            persist_record_or_warn(cfg, RecordState::Off);
-            RecordState::Off
-        }
+    let (effective_on, next_record) = match (record, on_bar) {
+        (RecordState::Placed, false) => match confirm_removed_from_bar(cfg).await {
+            Ok(true) => {
+                persist_record_or_warn(cfg, RecordState::Off);
+                (false, RecordState::Off)
+            }
+            Ok(false) => (true, RecordState::Placed),
+            Err(reason) => return blocked_status(true, record, reason),
+        },
         (RecordState::Off, true) => {
             persist_record_or_warn(cfg, RecordState::Placed);
-            RecordState::Placed
+            (true, RecordState::Placed)
         }
-        _ => record,
+        _ => (on_bar, record),
     };
     match inspect_folder(&cfg.plugin_dir(), &cfg.assets) {
         FolderState::Foreign => {
-            blocked_status(on_bar, next_record, NOTE_FOREIGN_PLUGIN.to_string())
+            blocked_status(effective_on, next_record, NOTE_FOREIGN_PLUGIN.to_string())
         }
         FolderState::ManagedEdited => BarStatus {
-            on: on_bar,
+            on: effective_on,
             can_toggle: true,
             record: next_record,
             note: Some(NOTE_EDITED_NOT_OVERWRITTEN.to_string()),
             note_is_error: false,
+            transient_failure: false,
         },
         FolderState::Absent | FolderState::ManagedUnmodified { .. } => BarStatus {
-            on: on_bar,
+            on: effective_on,
             can_toggle: true,
             record: next_record,
             note: None,
             note_is_error: false,
+            transient_failure: false,
         },
     }
 }
@@ -852,11 +1088,40 @@ pub async fn set_enabled(cfg: &ManagerConfig, enabled: bool) -> BarStatus {
         }
         let note = match inspect_folder(&cfg.plugin_dir(), &cfg.assets) {
             FolderState::ManagedUnmodified { .. } => {
-                if std::fs::remove_dir_all(cfg.plugin_dir()).is_err() {
+                let backup = cfg.plugins_dir().join(format!(
+                    ".{PLUGIN_ID}.old.{}.{}",
+                    std::process::id(),
+                    uuid::Uuid::new_v4()
+                ));
+                if std::fs::rename(cfg.plugin_dir(), &backup).is_err() {
                     return blocked_status(false, RecordState::Off, NOTE_WRITE_FAILED.to_string());
                 }
-                let _ = rescan_plugins(cfg).await;
-                None
+                match inspect_folder(&backup, &cfg.assets) {
+                    FolderState::ManagedUnmodified { .. } => {
+                        if std::fs::remove_dir_all(&backup).is_err() {
+                            let _ = std::fs::rename(&backup, cfg.plugin_dir());
+                            return blocked_status(
+                                false,
+                                RecordState::Off,
+                                NOTE_WRITE_FAILED.to_string(),
+                            );
+                        }
+                        let _ = rescan_plugins(cfg).await;
+                        None
+                    }
+                    FolderState::ManagedEdited => {
+                        let _ = std::fs::rename(&backup, cfg.plugin_dir());
+                        Some(NOTE_EDITED_KEPT.to_string())
+                    }
+                    FolderState::Foreign | FolderState::Absent => {
+                        let _ = std::fs::rename(&backup, cfg.plugin_dir());
+                        return blocked_status(
+                            false,
+                            RecordState::Off,
+                            NOTE_FOREIGN_PLUGIN.to_string(),
+                        );
+                    }
+                }
             }
             FolderState::ManagedEdited => Some(NOTE_EDITED_KEPT.to_string()),
             FolderState::Absent | FolderState::Foreign => None,
@@ -868,6 +1133,7 @@ pub async fn set_enabled(cfg: &ManagerConfig, enabled: bool) -> BarStatus {
             record: RecordState::Off,
             note,
             note_is_error: false,
+            transient_failure: false,
         };
     }
 
@@ -879,9 +1145,14 @@ pub async fn set_enabled(cfg: &ManagerConfig, enabled: bool) -> BarStatus {
             return blocked_status(on_bar, record, NOTE_FOREIGN_PLUGIN.to_string());
         }
     };
+    let mut final_note = note;
     if write_files {
-        if let Err(reason) = install_or_refresh_files(cfg, replace_existing).await {
-            return blocked_status(on_bar, record, reason);
+        match install_or_refresh_files(cfg, replace_existing).await {
+            Ok(()) => {}
+            Err(InstallError::Edited) => {
+                final_note = Some(NOTE_EDITED_NOT_OVERWRITTEN.to_string());
+            }
+            Err(err) => return install_error_status(on_bar, record, err),
         }
     } else {
         if let Err(reason) = validate_plugin_dir(cfg, &cfg.plugin_dir()).await {
@@ -899,7 +1170,8 @@ pub async fn set_enabled(cfg: &ManagerConfig, enabled: bool) -> BarStatus {
         on: true,
         can_toggle: true,
         record: RecordState::Placed,
-        note,
+        note: final_note,
         note_is_error: false,
+        transient_failure: false,
     }
 }

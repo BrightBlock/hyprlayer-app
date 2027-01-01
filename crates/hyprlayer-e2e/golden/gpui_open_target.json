@@ -125,6 +125,44 @@
       "guards": [
         {
           "evidence": {
+            "connectionState": "lost",
+            "disconnected": true,
+            "movedImmediately": true
+          },
+          "guard": "notification_click_navigates_immediately_while_disconnected",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "page": "home",
+            "reconnected": true
+          },
+          "guard": "bar_target_dropped_when_user_navigates_away",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "page": "home",
+            "reconnected": true
+          },
+          "guard": "bar_target_expires_after_wait_limit",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "matchesWs2": true,
+            "page": "workstream"
+          },
+          "guard": "bar_target_pauses_during_sign_in_and_newer_click_wins",
+          "ok": true
+        }
+      ],
+      "step": "notification vs bar targets while disconnected, user nav, timeout, and sign-in pause"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "activeHost": "remote-box",
             "relaunchSeen": true,
             "relaunchedOpen": "{\"serverId\":\"remote-box\",\"target\":{\"kind\":\"server\"}}"

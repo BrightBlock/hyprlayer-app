@@ -2,7 +2,7 @@
 //! `notify_user`, `request_attention` and asks (`agentControlBridge.ts`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{App, Context, Entity, Global, Task};
 use hyprlayer_client::client::RpcClient;
@@ -540,11 +540,91 @@ impl Navigation {
             None => row.is_none() && !has_tab,
         }
     }
+}
+
+pub(crate) struct PendingTarget {
+    target: Target,
+    elapsed: Duration,
+    waiting_since: Option<Instant>,
+    _timer: Option<Task<()>>,
+}
+
+impl PendingTarget {
+    fn notification(target: Target) -> Self {
+        Self {
+            target,
+            elapsed: Duration::ZERO,
+            waiting_since: None,
+            _timer: None,
+        }
+    }
+
+    fn bar(target: Target) -> Self {
+        Self {
+            target,
+            elapsed: Duration::ZERO,
+            waiting_since: None,
+            _timer: None,
+        }
+    }
+}
+
+impl Navigation {
+    pub(crate) fn cancel_pending_bar_target(&mut self) {
+        if !self.applying_target
+            && self
+                .early_target
+                .as_ref()
+                .is_some_and(|pending| pending.target.server_id.is_some())
+        {
+            self.early_target = None;
+        }
+    }
 
     pub(crate) fn open_early_target(&mut self, cx: &mut Context<Self>) {
-        if let Some(target) = self.early_target.take() {
-            self.open_target(target, cx);
+        let Some(pending) = self.early_target.take() else {
+            return;
+        };
+        if pending.target.server_id.is_none() {
+            self.open_notification_target(pending.target, cx);
+        } else {
+            self.try_open_bar_target(pending, cx);
         }
+    }
+
+    fn waiting_for_sign_in(&self, cx: &App) -> bool {
+        self.hosts.read(cx).prompt().is_some()
+            || self.services.connection.read(cx).halted() == Some(crate::connection::Halt::SignIn)
+    }
+
+    fn park_bar_target(&mut self, mut pending: PendingTarget, cx: &mut Context<Self>) {
+        if self.waiting_for_sign_in(cx) {
+            if let Some(since) = pending.waiting_since.take() {
+                pending.elapsed += since.elapsed();
+            }
+            pending._timer = None;
+            self.early_target = Some(pending);
+            return;
+        }
+        let limit = self.bar_target_wait_limit;
+        let since = *pending.waiting_since.get_or_insert_with(Instant::now);
+        let total = pending.elapsed + since.elapsed();
+        if total >= limit {
+            log::info!(
+                "dropping pending bar open target after {}ms",
+                total.as_millis()
+            );
+            return;
+        }
+        let remaining = limit - total;
+        let wait = self.services.io.spawn(async move {
+            tokio::time::sleep(remaining).await;
+        });
+        pending._timer = Some(cx.spawn(async move |this, cx| {
+            let _ = wait.await;
+            let _ = this.update(cx, |this, cx| this.open_early_target(cx));
+        }));
+        self.early_target = Some(pending);
     }
 
     fn query_ready<K: Clone + PartialEq + Send + 'static, T: Send + 'static>(
@@ -673,13 +753,75 @@ impl Navigation {
     }
 
     pub(crate) fn open_target(&mut self, target: Target, cx: &mut Context<Self>) {
-        if let Some(wanted) = target.server_id.as_deref()
-            && !self.server_matches_target(wanted, cx)
-        {
-            self.switch_server_for_target(wanted.to_string(), target, cx);
+        self.early_target = None;
+        if target.server_id.is_none() {
+            self.open_notification_target(target, cx);
+        } else {
+            self.try_open_bar_target(PendingTarget::bar(target), cx);
+        }
+    }
+
+    fn open_notification_target(&mut self, target: Target, cx: &mut Context<Self>) {
+        if self.workstreams.read(cx).last().is_none() {
+            self.early_target = Some(PendingTarget::notification(target));
             return;
         }
-        if matches!(target.about, About::Server) {
+        self.applying_target = true;
+        let ws = target.workstream_id;
+        match target.about {
+            About::MergeQueue { project_path } => {
+                self.open_queue_item(&project_path, &ws, cx);
+            }
+            About::Queue {
+                project_path,
+                queue_item_id,
+            } => {
+                self.open_lead_queue(&project_path, queue_item_id.as_deref(), &ws, cx);
+            }
+            About::Server => {}
+            about => {
+                if self.workstream(&ws, cx).is_some() {
+                    self.uncover();
+                    match about {
+                        About::Session { session_id } => {
+                            self.open_asking_session(&ws, session_id, cx);
+                        }
+                        About::Terminal { terminal_id } => {
+                            self.open_asking_terminal(&ws, &terminal_id, cx);
+                        }
+                        About::Goal { session_id } => {
+                            self.open_asking_session(&ws, session_id, cx);
+                            if !self.is_lead_workstream(&ws, cx) {
+                                self.show_goal(cx);
+                            }
+                        }
+                        About::Review { message_id } => {
+                            self.open_workstream(&ws, cx);
+                            (self.lead_reviews).update(cx, |r, cx| r.open_at(message_id, cx));
+                        }
+                        About::Workstream
+                        | About::MergeQueue { .. }
+                        | About::Queue { .. }
+                        | About::Server => {
+                            self.open_workstream(&ws, cx);
+                            (self.lead_reviews).update(cx, |r, cx| r.open_for(&ws, cx));
+                        }
+                    }
+                    cx.notify();
+                }
+            }
+        }
+        self.applying_target = false;
+    }
+
+    fn try_open_bar_target(&mut self, pending: PendingTarget, cx: &mut Context<Self>) {
+        if let Some(wanted) = pending.target.server_id.as_deref()
+            && !self.server_matches_target(wanted, cx)
+        {
+            self.switch_server_for_target(wanted.to_string(), pending.target, cx);
+            return;
+        }
+        if matches!(pending.target.about, About::Server) {
             let show_hosts = {
                 let conn = self.services.connection.read(cx);
                 conn.halted().is_some()
@@ -694,10 +836,12 @@ impl Navigation {
             cx.notify();
             return;
         }
-        if !self.target_ready(&target, cx) {
-            self.early_target = Some(target);
+        if !self.target_ready(&pending.target, cx) {
+            self.park_bar_target(pending, cx);
             return;
         }
+        let target = pending.target;
+        self.applying_target = true;
         let mut ws = target.workstream_id;
         let fallback_project = target.project_path;
         match target.about {
@@ -782,6 +926,7 @@ impl Navigation {
             }
             About::Server => {}
         }
+        self.applying_target = false;
     }
 
     fn open_lead_queue(
