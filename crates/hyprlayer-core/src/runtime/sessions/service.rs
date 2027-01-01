@@ -2093,8 +2093,16 @@ impl SessionService<'_> {
             })
         } else {
             let user_config = self.runtime.paths.codex_home.join("config.toml");
-            let config = home.join("config.toml");
-            blocking(move || Ok(copy_codex_safe_config(&user_config, &config)?)).await?;
+            let home_for_sync = home.clone();
+            blocking(move || {
+                let _ = std::fs::remove_dir_all(home_for_sync.join("rules"));
+                let _ = std::fs::remove_file(home_for_sync.join("hooks.json"));
+                Ok(copy_codex_safe_config(
+                    &user_config,
+                    &home_for_sync.join("config.toml"),
+                )?)
+            })
+            .await?;
             if !home.join("auth.json").is_file() {
                 return Err(missing_auth());
             }
@@ -4641,6 +4649,8 @@ fn copy_codex_safe_config(source: &Path, destination: &Path) -> std::io::Result<
 }
 
 fn sync_codex_safe_config(source: &Path, home: &Path) -> std::io::Result<()> {
+    let _ = std::fs::remove_dir_all(home.join("rules"));
+    let _ = std::fs::remove_file(home.join("hooks.json"));
     let wanted = safe_config_text(source)?.unwrap_or_default();
     let config = home.join("config.toml");
     if std::fs::read_to_string(&config).unwrap_or_default() == wanted {

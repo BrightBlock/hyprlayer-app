@@ -1409,6 +1409,8 @@ fn build_codex_agent_profile(sandbox: &AgentSandbox) -> Option<CodexProfilePlan>
         }
         (false, true, false) => {
             filesystem.insert(":root".into(), "write".into());
+            // WHY: Linux Codex bubblewrap fails with EACCES scanning `/` when `:root=write` has any read-only carveout.
+            #[cfg(not(target_os = "linux"))]
             for p in &sandbox.read_only_subpaths {
                 filesystem.insert(p.to_string_lossy().into_owned(), "read".into());
             }
