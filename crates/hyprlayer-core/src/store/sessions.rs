@@ -752,22 +752,23 @@ impl Db {
         id: &str,
         agent_name: &str,
     ) -> Result<ChatAgentSnapshot> {
-        let raw: Option<String> = self.with(|conn| {
+        let row: Option<(Option<String>, i64)> = self.with(|conn| {
             conn.query_row(
-                "SELECT agent_snapshot FROM sessions WHERE id = ?1",
+                "SELECT agent_snapshot, allow_network FROM sessions WHERE id = ?1",
                 params![id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
-            .map(Option::flatten)
         })?;
-        let Some(raw) = raw.filter(|s| !s.trim().is_empty()) else {
+        let Some((Some(raw), allow_network)) =
+            row.filter(|(raw, _)| raw.as_deref().is_some_and(|s| !s.trim().is_empty()))
+        else {
             return Err(CoreError::ChatAgentMalformed {
                 name: agent_name.to_string(),
                 detail: "The saved settings for this agent chat are missing.".into(),
             });
         };
-        let snap: ChatAgentSnapshot =
+        let mut snap: ChatAgentSnapshot =
             serde_json::from_str(&raw).map_err(|e| CoreError::ChatAgentMalformed {
                 name: agent_name.to_string(),
                 detail: format!("The saved settings for this agent chat could not be read: {e}"),
@@ -778,7 +779,30 @@ impl Db {
                 detail: "The saved settings for this agent chat are incomplete.".into(),
             });
         }
+        snap.allow_network = allow_network != 0 || snap.allow_network;
         Ok(snap)
+    }
+
+    pub fn session_agent_protections(
+        &self,
+        id: &str,
+    ) -> Result<crate::agent_protections::ProtectionPolicy> {
+        let row: Option<(Option<String>, i64)> = self.with(|conn| {
+            conn.query_row(
+                "SELECT agent_snapshot, allow_network FROM sessions WHERE id = ?1",
+                params![id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+        })?;
+        let Some((Some(raw), allow_network)) = row else {
+            return Ok(Default::default());
+        };
+        let Ok(mut snap) = serde_json::from_str::<ChatAgentSnapshot>(&raw) else {
+            return Ok(Default::default());
+        };
+        snap.allow_network = allow_network != 0 || snap.allow_network;
+        Ok(snap.protection_policy())
     }
 
     pub fn set_session_agent_snapshot(&self, id: &str, snapshot_json: &str) -> Result<()> {

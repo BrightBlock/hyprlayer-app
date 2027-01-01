@@ -358,6 +358,7 @@ impl AgentControlService<'_> {
         identity: &AgentIdentity,
         request: SpawnSessionRequest,
     ) -> Result<Session> {
+        self.check_not_protected(identity, "spawn an agent").await?;
         let SpawnSessionRequest {
             workstream_id,
             stage,
@@ -527,6 +528,8 @@ impl AgentControlService<'_> {
             })?;
         self.check_workstream(identity, &target.workstream_id)
             .await?;
+        self.check_can_hand_work_to_session(identity, session_id)
+            .await?;
         self.check_message_rank(identity, &target).await?;
         let to_spawner = matches!(&identity.parent, Some(AgentCaller::Session { session_id: p }) if p == session_id);
         let counted = !(to_spawner
@@ -669,6 +672,7 @@ impl AgentControlService<'_> {
         identity: &AgentIdentity,
         request: SpawnSessionRequest,
     ) -> Result<SpawnedAgent> {
+        self.check_not_protected(identity, "spawn an agent").await?;
         let Some(engine_id) = self.action_engine(identity, &request).await else {
             let session = self.spawn_session(identity, request).await?;
             return Ok(SpawnedAgent::Session { session });
@@ -762,6 +766,8 @@ impl AgentControlService<'_> {
         identity: &AgentIdentity,
         request: SpawnPtyAgentRequest,
     ) -> Result<PtyAgent> {
+        self.check_not_protected(identity, "spawn a terminal agent")
+            .await?;
         let SpawnPtyAgentRequest {
             workstream_id,
             engine_id,
@@ -1019,6 +1025,8 @@ impl AgentControlService<'_> {
         interrupt: bool,
     ) -> Result<MessageDelivery> {
         self.require_full(identity).await?;
+        self.check_not_protected(identity, "message a terminal agent")
+            .await?;
         if let Some(row) = self.stored(terminal_id).await?
             && let Some(delivery) = self.resume_with(identity, &row, text).await?
         {
@@ -1321,6 +1329,7 @@ impl AgentControlService<'_> {
         request: StartGoalRequest,
     ) -> Result<Goal> {
         self.require_full(identity).await?;
+        self.check_not_protected(identity, "start a goal").await?;
         let StartGoalRequest { target, spec } = request;
         let label = self.caller_label(identity).await;
         let author = Some(author(identity, label));

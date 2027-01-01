@@ -529,6 +529,54 @@ pub(crate) async fn authorize(
             if identity.lead {
                 control.check_sitting_lead(identity).await?;
             }
+            match request {
+                Request::SpawnSession { .. } | Request::SpawnAgent { .. } => {
+                    control
+                        .check_not_protected(identity, "spawn an agent")
+                        .await?;
+                }
+                Request::SpawnPtyAgent { .. } => {
+                    control
+                        .check_not_protected(identity, "spawn a terminal agent")
+                        .await?;
+                }
+                Request::SendAgentMessage { session_id, .. } => {
+                    control
+                        .check_can_hand_work_to_session(identity, session_id)
+                        .await?;
+                }
+                Request::SendPtyMessage { .. } => {
+                    control
+                        .check_not_protected(identity, "message a terminal agent")
+                        .await?;
+                }
+                Request::ScriptStart { .. } => {
+                    control
+                        .check_not_protected(identity, "run a host script")
+                        .await?;
+                }
+                Request::StartGoal { .. } => {
+                    control
+                        .check_not_protected(identity, "start a goal")
+                        .await?;
+                }
+                Request::CreateWorkstream { .. } => {
+                    control
+                        .check_not_protected(identity, "create a workstream")
+                        .await?;
+                }
+                Request::CommitWorkstream { .. } => {
+                    control
+                        .check_not_protected(identity, "commit through the server")
+                        .await?;
+                }
+                Request::SendLeadMessage { .. } | Request::UpdateLeadHandover { .. } => {
+                    control
+                        .check_not_protected(identity, "message another project's Lead")
+                        .await?;
+                }
+                _ => {}
+            }
             scope
         }
         Access::Excluded(reason) => {
