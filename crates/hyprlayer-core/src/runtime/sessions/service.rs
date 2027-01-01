@@ -3640,7 +3640,7 @@ impl SessionService<'_> {
                         "projects.{}.trust_level='untrusted'",
                         trust_key(&session.cwd)
                     ));
-                    if project_path != session.cwd {
+                    if *project_path != session.cwd {
                         extra_args.push("-c".into());
                         extra_args.push(format!(
                             "projects.{}.trust_level='untrusted'",

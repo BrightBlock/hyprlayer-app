@@ -433,8 +433,9 @@ impl ChatAgentSnapshot {
         } else {
             Vec::new()
         };
+        let strict_mcp = !policy.is_empty();
         let needs_guard =
-            allowed_delegates.is_some() || allowed_skills.is_some() || !policy.is_empty();
+            allowed_delegates.is_some() || allowed_skills.is_some() || strict_mcp;
         if !needs_guard {
             return None;
         }
@@ -444,7 +445,7 @@ impl ChatAgentSnapshot {
             parent_mode,
             allowed_delegates,
             allowed_skills,
-            safe_delegates: (!policy.is_empty())
+            safe_delegates: strict_mcp
                 .then(|| self.resolved_delegates.clone().unwrap_or_default()),
             deny_all: false,
             rules: policy.rules,
@@ -453,7 +454,7 @@ impl ChatAgentSnapshot {
             protected_write_paths,
             protected_read_paths,
             network_off: policy.network_off,
-            strict_mcp: !policy.is_empty(),
+            strict_mcp,
         })
     }
 
