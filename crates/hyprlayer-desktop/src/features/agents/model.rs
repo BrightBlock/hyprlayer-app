@@ -1023,24 +1023,15 @@ pub struct HarnessCaps {
     pub outside_worktree: Option<&'static str>,
 }
 
-pub fn harness_caps(harness: Harness, server_os: &str) -> HarnessCaps {
-    let win_note = server_os
-        .eq_ignore_ascii_case("windows")
-        .then_some("Not on Windows");
+pub fn harness_caps(harness: Harness) -> HarnessCaps {
     match harness {
-        Harness::Claude => HarnessCaps {
-            network: win_note,
-            outside_worktree: win_note,
-            ..HarnessCaps::default()
-        },
+        Harness::Claude => HarnessCaps::default(),
         Harness::Codex => HarnessCaps {
             tools: Some("Not on Codex"),
             skills_preload: Some("Not on Codex"),
             skills_restrict: Some("Not on Codex"),
             delegates: Some("On/off only on Codex"),
             memory: Some("Not on Codex"),
-            network: win_note,
-            outside_worktree: win_note,
             ..HarnessCaps::default()
         },
         Harness::Opencode => HarnessCaps {

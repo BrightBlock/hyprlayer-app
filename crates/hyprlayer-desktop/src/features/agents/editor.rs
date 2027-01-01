@@ -472,7 +472,7 @@ impl AgentLibrary {
 
         let catalog = self.catalog(cx);
         let active_harness = effective_harness(&now.overlay);
-        let caps = harness_caps(active_harness, self.server_os(cx));
+        let caps = harness_caps(active_harness);
         let models: Vec<AnyElement> = match active_harness {
             Harness::Claude => {
                 let inherit = agent
@@ -1005,7 +1005,7 @@ impl AgentLibrary {
         let t = tokens(cx);
         let agent = now.agent.clone();
         let active_harness = effective_harness(&now.overlay);
-        let caps = harness_caps(active_harness, self.server_os(cx));
+        let caps = harness_caps(active_harness);
         let tools_disabled = ro || caps.tools.is_some();
         let mcp_disabled = ro || caps.mcp.is_some();
         let skills_disabled = ro || caps.skills_preload.is_some();
@@ -1522,7 +1522,7 @@ impl AgentLibrary {
         let agent = &now.agent;
         let overlay = &now.overlay;
         let active_harness = effective_harness(overlay);
-        let caps = harness_caps(active_harness, self.server_os(cx));
+        let caps = harness_caps(active_harness);
         let blocked_notice = self
             .helper_settings_supported(cx)
             .then(|| {
@@ -1774,6 +1774,10 @@ impl AgentLibrary {
 
         let network = overlay.network.unwrap_or(true);
         let outside = overlay.outside_worktree.unwrap_or(true);
+        let win_hint = self
+            .server_os(cx)
+            .eq_ignore_ascii_case("windows")
+            .then_some("Not on Windows");
         let reach_section = editor_section(false, Some("Reach"), None, None, cx)
             .child(form_row(
                 "Network access",
@@ -1788,7 +1792,7 @@ impl AgentLibrary {
                         })
                     },
                 ),
-                caps.network.map(IntoElement::into_any_element),
+                caps.network.or(win_hint).map(IntoElement::into_any_element),
                 cx,
             ))
             .child(form_row(
@@ -1804,7 +1808,9 @@ impl AgentLibrary {
                         })
                     },
                 ),
-                caps.outside_worktree.map(IntoElement::into_any_element),
+                caps.outside_worktree
+                    .or(win_hint)
+                    .map(IntoElement::into_any_element),
                 cx,
             ))
             .into_any_element();
