@@ -3442,6 +3442,8 @@ while [ ! -f "$HOME/release-terminal" ]; do sleep 0.1; done"#,
         gh.push(&sandbox, branch, "main", &[(branch, "work\n")]);
         open_pr(&gh.state, branch, ready(number));
         let id = workstream(&mut j, &c, &project, branch).await;
+        let open = json!({ "number": number, "state": "open" });
+        assert_eq!(kicked_until(&c, &project, &id, &open).await, open);
         let (terminal, _, stream) = c
             .terminal_open_stream(id.clone(), 80, 24)
             .await

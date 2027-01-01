@@ -32,7 +32,8 @@ happens from that check on: stopping agents and moving the worktree.
 
 It prints `PASS`/`FAIL` per config and rule and exits non-zero when they differ from `expected.txt`.
 `now` is the code with two links and an unlink, `now_toggled` with one link, an archive by hand and the
-setting flipped twice. They have 4 M and 24 M states and take under ten seconds together.
+setting flipped twice. They have 4 M and 24 M states and take about six seconds; every config together takes
+about a minute on 6 threads.
 
 `before` is the code as it was before this model (through #814). Each other config is the code now without one guard,
 so it is the planted bug for the rules it fails, and it must keep failing them:
@@ -78,7 +79,8 @@ A broken rule's shortest path goes to `target/verify/pr-follow/<config>.<Rule>.t
 - One workstream, two pull requests (the branch's own and another), one app merge, one failed archive, one
   rename and one switch.
 - A link that lands after `ArchiveRechecks`: the archive has started to stop agents and carries on, as one by hand does.
-- A pull request opened and merged before the app first looked at its branch never archives. That is `first_look_queues`
+- A pull request opened and merged before the app first looked at its branch never archives. A changed branch is due
+  on the next tick, so that window is a minute at most while GitHub answers. That is `first_look_queues`
   the other way round: the app can't tell it from one that merged long ago.
 - **Open:** after a `git switch`, a stage picked before the next lookup makes `advance_workstream_stage` write the new branch
   as already seen, so a pull request of it that merged long ago counts as new.
