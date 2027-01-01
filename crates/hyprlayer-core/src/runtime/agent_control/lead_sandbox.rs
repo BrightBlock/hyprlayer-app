@@ -9,6 +9,9 @@ use std::time::Duration;
 use super::blocking;
 use crate::process::Exec;
 
+pub(crate) const SANDBOX_CARGO_ENV: [(&str, &str); 2] =
+    [("RUSTC_WRAPPER", ""), ("RUSTC_WORKSPACE_WRAPPER", "")];
+
 const PROFILE: &str = "hyprlayer-lead";
 #[cfg(unix)]
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -194,12 +197,16 @@ impl Sandbox {
         self.scratch.join("run")
     }
 
-    pub fn env(&self) -> [(&'static str, OsString); 4] {
+    pub fn env(&self) -> [(&'static str, OsString); 7] {
+        let [(wrapper_key, wrapper_val), (ws_key, ws_val)] = SANDBOX_CARGO_ENV;
         [
             ("PATH", self.search.clone()),
             ("CODEX_HOME", self.home.clone().into()),
             ("TMPDIR", self.scratch.join("tmp").into()),
+            ("TMPPREFIX", self.scratch.join("tmp").join("zsh").into()),
             ("XDG_CACHE_HOME", self.cache().into()),
+            (wrapper_key, wrapper_val.into()),
+            (ws_key, ws_val.into()),
         ]
     }
 

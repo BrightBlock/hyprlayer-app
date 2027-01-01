@@ -118,3 +118,11 @@ PASS off_keeps_queue MergeNotLost
 PASS off_keeps_queue RowRecordsOwnPr
 PASS off_keeps_queue CacheFollowsRow
 FAIL off_keeps_queue OffEmptiesQueue
+PASS stage_marks_ref_seen TypeOK
+PASS stage_marks_ref_seen ArchivesOwnPr
+FAIL stage_marks_ref_seen MergedBeforeStays
+PASS stage_marks_ref_seen MergedLinkStays
+PASS stage_marks_ref_seen MergeNotLost
+PASS stage_marks_ref_seen RowRecordsOwnPr
+PASS stage_marks_ref_seen CacheFollowsRow
+PASS stage_marks_ref_seen OffEmptiesQueue
