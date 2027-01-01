@@ -2068,13 +2068,35 @@ fn gpui_antigravity_lead() {
             .await
             .expect("switch back to antigravity");
     });
+    let ps_path = project.clone();
+    shell.nav(move |n, window, cx| n.project_settings(&ps_path, window, cx));
+    shell.wait(SETTLE, |d| painted(d, "psettings-nav:lead"));
+    shell.click("psettings-nav:lead");
+    let (ps_off_for_agy, d_ps_rc) = shell.wait(SETTLE, |d| {
+        painted(d, "psettings-lead:remote") && psettings(d)["lead"]["remoteControl"] == json!(false)
+    });
+    shell.click("psettings-lead:remote");
+    shell.next_frames(3);
+    let rc_still_saved_for_claude = io
+        .handle()
+        .block_on(client.list_leads())
+        .expect("list_leads")
+        .into_iter()
+        .find(|l| l.project_path == project)
+        .is_some_and(|l| l.remote_control);
+    shell.click("psettings-close");
+    shell.wait(PAINT, |d| psettings(d).is_null());
+
     shell.click(&format!("projects:{project}"));
     let (dock_ready, d_dock) = shell.wait(SETTLE, |d| {
         painted(d, "lead-dock")
             && painted(d, "lead-dock-input")
             && lead_dock(d)["harness"] == json!("antigravity")
     });
-    let dock_remote_hidden = !painted(&d_dock, "lead-dock-remote");
+    let dock_remote_hidden = !painted(&d_dock, "lead-dock-remote")
+        && !painted(&d_dock, "lead-dock-open")
+        && lead_dock(&d_dock)["remoteControl"] == json!(false)
+        && lead_dock(&d_dock)["remoteUrl"].is_null();
     shell.click("lead-dock-input");
     shell.type_text("E2E_STREAM");
     shell.click("lead-ask-send");
@@ -2095,12 +2117,26 @@ fn gpui_antigravity_lead() {
             && painted(d, "status:effort")
             && painted(d, "status:ctx")
     });
-    let panel_remote_hidden =
-        !painted(&d_open, "lead-dock-remote") && !painted(&d_open, "lead-dock-panel-remote");
+    let panel_remote_hidden = !painted(&d_open, "lead-dock-remote")
+        && !painted(&d_open, "lead-dock-panel-remote")
+        && !painted(&d_open, "lead-dock-open")
+        && !painted(&d_open, "lead-dock-panel-open")
+        && lead_dock(&d_open)["remoteControl"] == json!(false)
+        && lead_dock(&d_open)["remoteUrl"].is_null()
+        && lead_dock(&d_open)["error"].is_null()
+        && d_open["shell"]["toast"].is_null();
     j.guard(
-        "Antigravity Lead replies cleanly in the dock panel with model, effort, and context meter, and no Remote Control buttons",
-        dock_ready && dock_remote_hidden && agy_lead_open && panel_remote_hidden,
+        "Antigravity Lead replies cleanly in the dock panel with model, effort, and context meter, no Remote Control or error even when saved on",
+        ps_off_for_agy
+            && psettings(&d_ps_rc)["lead"]["remoteControl"] == json!(false)
+            && rc_still_saved_for_claude
+            && dock_ready
+            && dock_remote_hidden
+            && agy_lead_open
+            && panel_remote_hidden,
         json!({
+            "projectSettingsRemoteOff": ps_off_for_agy,
+            "remoteSavedForClaude": rc_still_saved_for_claude,
             "dockRemoteHidden": dock_remote_hidden,
             "panelRemoteHidden": panel_remote_hidden,
             "harness": controls(&d_open)["harness"],
@@ -2189,6 +2225,12 @@ fn gpui_antigravity_lead() {
                 .is_some_and(|s| !s.is_empty() && s != first_agy_sid)
             && lead_view(d)["link"] == json!("attached")
             && lead_view(d)["streaming"] == json!(false)
+            && lead_dock(d)["remoteControl"] == json!(true)
+            && lead_dock(d)["remoteUrl"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("https://claude.ai/code/"))
+            && painted(d, "lead-dock-panel-remote")
+            && painted(d, "lead-dock-panel-open")
     });
     let claude_sid = lead_dock(&d_claude)["session"]
         .as_str()
@@ -2200,9 +2242,13 @@ fn gpui_antigravity_lead() {
     io.handle()
         .block_on(client.set_lead_harness(project.clone(), Some(Harness::Antigravity)))
         .expect("switch running lead back to antigravity");
-    let (agy_pending, _) = shell.wait(SETTLE, |d| {
+    let (agy_pending, d_agy_pending) = shell.wait(SETTLE, |d| {
         painted(d, "lead-dock-harness-pending") && lead_dock(d)["harness"] == json!("antigravity")
     });
+    let agy_pending_hides_remote = !painted(&d_agy_pending, "lead-dock-remote")
+        && !painted(&d_agy_pending, "lead-dock-open")
+        && lead_dock(&d_agy_pending)["remoteControl"] == json!(false)
+        && lead_dock(&d_agy_pending)["remoteUrl"].is_null();
     shell.click("lead-dock-input");
     shell.type_text("E2E_SWITCH_BACK_AGY");
     shell.click("lead-ask-send");
@@ -2215,14 +2261,29 @@ fn gpui_antigravity_lead() {
             && lead_view(d)["link"] == json!("attached")
             && lead_view(d)["streaming"] == json!(false)
     });
+    let agy_back_clean = !painted(&d_agy_back, "lead-dock-panel-remote")
+        && !painted(&d_agy_back, "lead-dock-panel-open")
+        && lead_dock(&d_agy_back)["remoteControl"] == json!(false)
+        && lead_dock(&d_agy_back)["remoteUrl"].is_null()
+        && lead_dock(&d_agy_back)["error"].is_null()
+        && d_agy_back["shell"]["toast"].is_null();
     j.guard(
-        "both Antigravity -> Claude and Claude -> Antigravity show the pending banner and hand off cleanly in the same panel",
-        claude_pending && claude_open && agy_pending && agy_back_open,
+        "both Antigravity -> Claude and Claude -> Antigravity hand off cleanly while preserving and hiding Remote Control appropriately",
+        claude_pending
+            && claude_open
+            && agy_pending
+            && agy_pending_hides_remote
+            && agy_back_open
+            && agy_back_clean,
         json!({
             "claudePending": claude_pending,
             "claudeHarness": controls(&d_claude)["harness"],
+            "claudeRemoteRestored": lead_dock(&d_claude)["remoteControl"],
+            "claudeHasRemoteUrl": lead_dock(&d_claude)["remoteUrl"].is_string(),
             "agyPending": agy_pending,
+            "agyPendingHidesRemote": agy_pending_hides_remote,
             "agyBackHarness": controls(&d_agy_back)["harness"],
+            "agyBackClean": agy_back_clean,
         }),
     );
 

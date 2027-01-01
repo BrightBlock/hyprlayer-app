@@ -1195,7 +1195,7 @@ impl ProjectSettings {
             "lead": {
                 "harness": self.own_harness(cx),
                 "globalHarness": self.global_harness(cx),
-                "remoteControl": self.lead_view(cx).map(|l| l.remote_control),
+                "remoteControl": self.lead_view(cx).map(|l| l.remote_control && l.harness == Harness::Claude),
                 "followsRulesFile": self.follows_rules_file(cx),
                 "saving": self.lead.save.pending(),
                 "saveError": error(self.lead.save.error()),

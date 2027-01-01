@@ -416,6 +416,9 @@ impl ProjectSettings {
         // Remote Control is Claude Code's; another harness has none to turn on.
         let lead_harness = lead.map(|l| l.harness);
         let remote_copy = match lead_harness {
+            Some(Harness::Antigravity) => {
+                "Antigravity can't share a chat that runs inside Hyprlayer yet.".into()
+            }
             Some(h) if h != Harness::Claude => format!(
                 "Needs the Claude Code harness. This Lead runs on {}.",
                 harness_label(h)
@@ -425,8 +428,8 @@ impl ProjectSettings {
         let unsupported = lead_harness.is_some_and(|h| h != Harness::Claude);
         let switch = hyprlayer_ui::switch::switch(
             "psettings-lead:remote",
-            remote.unwrap_or(false),
-            remote.is_none() || saving || (unsupported && remote != Some(true)),
+            remote.unwrap_or(false) && !unsupported,
+            remote.is_none() || saving || unsupported,
             self.on(move |this, window, cx| {
                 this.set_remote_control(!remote.unwrap_or(false), window, cx)
             }),

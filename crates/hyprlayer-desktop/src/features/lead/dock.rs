@@ -1053,11 +1053,9 @@ impl LeadDockView {
             .pl(zpx(24.0))
             .child(title)
             .children((expanded && started).then(|| self.restart_button(cx)))
-            .when(
-                lead.harness == Harness::Claude
-                    || (lead.session_harness == Some(Harness::Claude) && lead.remote_control),
-                |el| el.child(self.remote_control(lead, prefix, cx)),
-            )
+            .when(lead.harness == Harness::Claude, |el| {
+                el.child(self.remote_control(lead, prefix, cx))
+            })
             .children(chevron);
         let header_id = if expanded {
             "lead-dock-panel-header"
@@ -1071,7 +1069,10 @@ impl LeadDockView {
     fn remote_control(&self, lead: &LeadView, prefix: &str, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let on = lead.remote_control;
-        let link = lead.remote_control_url.clone().filter(|_| on);
+        let link = lead
+            .remote_control_url
+            .clone()
+            .filter(|_| on && lead.session_harness == Some(Harness::Claude));
         let link_shown = link.is_some();
         let pending = self.dock.remote_pending;
         let actions = link.map(|url| {

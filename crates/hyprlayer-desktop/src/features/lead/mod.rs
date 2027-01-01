@@ -18,7 +18,7 @@ use gpui::{
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity,
     Window, div,
 };
-use hyprlayer_models::{LeadQueueItem, LeadQueueState, LeadView};
+use hyprlayer_models::{Harness, LeadQueueItem, LeadQueueState, LeadView};
 use hyprlayer_ui::button::{Look, Scale, web_button_state};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
@@ -399,8 +399,11 @@ impl LeadDockView {
             "running": driving.iter().map(|w| w.item.id.clone()).collect::<Vec<_>>(),
             "runningSteps": running_steps,
             "host": self.host_dump(cx),
-            "remoteControl": lead.remote_control,
-            "remoteUrl": lead.remote_control_url,
+            "remoteControl": lead.harness == Harness::Claude && lead.remote_control,
+            "remoteUrl": lead
+                .remote_control_url
+                .as_ref()
+                .filter(|_| lead.harness == Harness::Claude && lead.session_harness == Some(Harness::Claude)),
             "harness": lead.harness.as_str(),
             "withOthers": self.threads.read(cx).dump(project, cx),
             "collapsedSections": self.props.lead_state.collapsed_sections,
