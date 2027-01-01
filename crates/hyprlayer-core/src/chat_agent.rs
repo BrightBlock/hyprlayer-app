@@ -453,6 +453,7 @@ impl ChatAgentSnapshot {
             protected_read_paths,
             network_off: policy.network_off,
             strict_mcp,
+            harness: Some(Harness::Claude),
         })
     }
 

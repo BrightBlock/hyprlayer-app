@@ -126,6 +126,8 @@
             "askOnlyUnknownAsks": true,
             "clHook": [
               "deny",
+              "allow",
+              "allow",
               "allow"
             ],
             "clStrictMcp": true,
@@ -134,10 +136,13 @@
             "codexConfinedNetOffOk": true,
             "codexConfinedNetOnRefused": true,
             "codexDefaultSandboxRefused": true,
+            "cxDisguisedHasReason": true,
             "cxHook": [
               "deny",
               "allow",
               "deny",
+              "allow",
+              "allow",
               "allow",
               "allow",
               "allow"

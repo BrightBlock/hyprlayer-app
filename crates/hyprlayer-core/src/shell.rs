@@ -637,12 +637,19 @@ pub const PREFIXES: [&str; 11] = [
 ];
 pub const SHELLS: [&str; 5] = ["sh", "bash", "zsh", "dash", "ksh"];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellDialect {
+    Posix,
+    PowerShell,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalyzedCommand {
     pub program: String,
     pub args: Vec<String>,
     pub plain_for_allow: bool,
     pub plain_args_literal: Vec<bool>,
+    pub has_splat: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -651,7 +658,17 @@ pub struct CommandAnalysis {
     pub has_writes: bool,
     pub ununderstood: bool,
     pub unknown_command: bool,
+    pub unknown_reason: Option<String>,
     pub depth_exceeded: bool,
+}
+
+impl CommandAnalysis {
+    fn mark_unknown(&mut self, reason: impl Into<String>) {
+        self.unknown_command = true;
+        if self.unknown_reason.is_none() {
+            self.unknown_reason = Some(reason.into());
+        }
+    }
 }
 
 pub fn analyze_commands(command: &str) -> CommandAnalysis {
@@ -659,108 +676,193 @@ pub fn analyze_commands(command: &str) -> CommandAnalysis {
 }
 
 pub fn analyze_shell_command(command: &str, windows_shell: bool) -> CommandAnalysis {
+    let dialect = if windows_shell {
+        ShellDialect::PowerShell
+    } else {
+        ShellDialect::Posix
+    };
+    analyze_shell_command_with_dialect(command, dialect)
+}
+
+pub fn analyze_shell_command_with_dialect(command: &str, dialect: ShellDialect) -> CommandAnalysis {
     let mut out = CommandAnalysis::default();
-    if windows_shell || looks_like_windows_shell(command) {
-        analyze_windows_shell(command, &mut out);
-        return out;
+    match dialect {
+        ShellDialect::PowerShell => analyze_windows_shell_depth(command, 0, &mut out),
+        ShellDialect::Posix => {
+            if has_unclosed_syntax(command) {
+                out.ununderstood = true;
+                out.mark_unknown("unclosed quotes or parentheses");
+            }
+            analyze_raw_shell(command, 0, &mut out);
+        }
     }
-    if has_unclosed_syntax(command) {
-        out.ununderstood = true;
-        out.unknown_command = true;
-    }
-    analyze_raw_shell(command, 0, &mut out);
     out
 }
 
-fn has_cmd_env_var(command: &str) -> bool {
-    let bytes = command.as_bytes();
-    let mut i = 0;
-    while i + 2 < bytes.len() {
-        if bytes[i] == b'%' && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'_') {
-            let mut j = i + 2;
-            while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
-                j += 1;
-            }
-            if j < bytes.len() && bytes[j] == b'%' {
-                return true;
-            }
-        }
-        i += 1;
-    }
-    false
+fn rule_base_name(program: &str) -> String {
+    let name = program
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(program)
+        .to_uppercase()
+        .to_lowercase();
+    [".exe", ".com", ".bat", ".cmd"]
+        .iter()
+        .find_map(|ext| name.strip_suffix(ext))
+        .map_or_else(|| name.clone(), str::to_string)
 }
 
-fn looks_like_windows_shell(command: &str) -> bool {
-    let trimmed = command.trim_start();
-    if trimmed.starts_with("& ") || trimmed.starts_with("&'") || trimmed.starts_with("&\"") {
-        return true;
-    }
-    if has_cmd_env_var(command) {
-        return true;
-    }
-    let lower = command.to_ascii_lowercase();
-    for needle in [
-        "invoke-expression",
-        "invoke-webrequest",
-        "invoke-restmethod",
-        "start-process",
-        "set-content",
-        "add-content",
-        "remove-item",
-        "cmd.exe",
-        "powershell.exe",
-        "pwsh.exe",
-    ] {
-        if lower.contains(needle) {
-            return true;
+fn windows_dynamic_runner_reason(base: &str) -> Option<&'static str> {
+    match base {
+        "invoke-expression" | "iex" => Some("dynamic execution (`Invoke-Expression` / `iex`)"),
+        "invoke-command" | "icm" => Some("dynamic execution (`Invoke-Command` / `icm`)"),
+        "start-process" | "saps" | "start" => {
+            Some("a process launcher (`Start-Process` / `saps` / `start`)")
         }
+        "start-job" | "sajb" | "start-threadjob" => Some("a background job launcher"),
+        "invoke-item" | "ii" => Some("an indirect launcher (`Invoke-Item`)"),
+        "invoke-history" | "ihy" | "r" => Some("history re-execution (`Invoke-History`)"),
+        "invoke-cimmethod" | "invoke-wmimethod" | "iwmi" => Some("a WMI/CIM method invocation"),
+        "set-alias" | "sal" | "new-alias" | "nal" => Some("defining a shell alias"),
+        "foreach-object" | "foreach" | "%" => Some("a dynamic iterator (`ForEach-Object`)"),
+        "add-type" | "new-object" => Some("dynamic .NET execution"),
+        "call" => Some("cmd `call` indirection"),
+        "wscript" | "cscript" | "mshta" | "rundll32" | "regsvr32" | "forfiles" | "pcalua" => {
+            Some("an indirect Windows launcher")
+        }
+        "eval" | "exec" => Some("dynamic shell execution"),
+        "for" | "while" | "do" | "until" | "if" | "switch" | "function" | "filter" | "workflow"
+        | "class" | "trap" | "try" => Some("a PowerShell control-flow block"),
+        _ => None,
     }
-    let first = trimmed.split_whitespace().next().unwrap_or("");
-    matches!(
-        first.to_ascii_lowercase().as_str(),
-        "iex" | "iwr" | "irm" | "saps" | "del" | "rmdir" | "rd"
-    )
 }
 
-fn analyze_windows_shell(command: &str, out: &mut CommandAnalysis) {
-    match crate::powershell::read(command) {
-        Ok(steps) => {
-            if steps.is_empty() {
+fn is_ps_encoded_flag(arg: &str) -> bool {
+    let Some(rest) = arg.strip_prefix('-').or_else(|| arg.strip_prefix('/')) else {
+        return false;
+    };
+    let lower = rest.to_ascii_lowercase();
+    lower == "e"
+        || lower == "ec"
+        || (lower.starts_with("en") && "encodedcommand".starts_with(&lower))
+}
+
+fn is_ps_command_flag(arg: &str) -> bool {
+    let Some(rest) = arg.strip_prefix('-').or_else(|| arg.strip_prefix('/')) else {
+        return false;
+    };
+    let lower = rest.to_ascii_lowercase();
+    !lower.is_empty() && "command".starts_with(&lower)
+}
+
+fn extract_cmd_payload(rest: &[String]) -> Option<(usize, String)> {
+    for (idx, arg) in rest.iter().enumerate() {
+        let Some(flag) = arg.strip_prefix('/') else {
+            continue;
+        };
+        if flag.eq_ignore_ascii_case("c")
+            || flag.eq_ignore_ascii_case("k")
+            || flag.eq_ignore_ascii_case("r")
+        {
+            let tail = &rest[idx + 1..];
+            if !tail.is_empty() {
+                return Some((idx, tail.join(" ")));
+            }
+            return None;
+        }
+        if flag.len() > 1 && matches!(flag.as_bytes()[0], b'c' | b'C' | b'k' | b'K' | b'r' | b'R') {
+            let first = &flag[1..];
+            let mut joined = first.to_string();
+            for extra in &rest[idx + 1..] {
+                joined.push(' ');
+                joined.push_str(extra);
+            }
+            return Some((idx, joined));
+        }
+    }
+    None
+}
+
+fn analyze_windows_shell_depth(command: &str, depth: usize, out: &mut CommandAnalysis) {
+    if depth > WALK_SHELL_DEPTH {
+        out.depth_exceeded = true;
+        out.ununderstood = true;
+        return;
+    }
+    match crate::powershell::read_for_rules(command) {
+        Ok(script) => {
+            if script.depth_exceeded {
+                out.depth_exceeded = true;
                 out.ununderstood = true;
-                out.unknown_command = true;
                 return;
             }
-            for step in steps {
-                match step {
-                    crate::powershell::Step::Native(words) => {
-                        analyze_words(&words, None, false, 0, out);
-                    }
-                    crate::powershell::Step::Script(script) => {
-                        out.has_writes = true;
-                        out.unknown_command = true;
-                        out.commands.push(AnalyzedCommand {
-                            program: script,
-                            args: Vec::new(),
-                            plain_for_allow: false,
-                            plain_args_literal: Vec::new(),
-                        });
-                    }
-                    crate::powershell::Step::Write(_) => {
-                        out.has_writes = true;
-                    }
-                }
+            out.has_writes |= script.has_writes;
+            for cmd in script.commands {
+                analyze_windows_command(cmd, script.has_assignments, depth, out);
             }
         }
-        Err(_) => {
+        Err(why) => {
             out.ununderstood = true;
-            out.unknown_command = true;
+            out.mark_unknown(why);
             let before = out.commands.len();
-            analyze_raw_shell(command, 0, out);
+            analyze_raw_shell(command, depth, out);
             for cmd in &mut out.commands[before..] {
                 cmd.plain_for_allow = false;
             }
         }
     }
+}
+
+fn analyze_windows_command(
+    cmd: crate::powershell::RuleCommand,
+    has_assignments: bool,
+    depth: usize,
+    out: &mut CommandAnalysis,
+) {
+    if depth > WALK_SHELL_DEPTH {
+        out.depth_exceeded = true;
+        out.ununderstood = true;
+        out.mark_unknown("shell nesting depth exceeded");
+        return;
+    }
+    let rest: Vec<String> = cmd.args.iter().map(|a| a.text.clone()).collect();
+    let plain_args_literal: Vec<bool> = cmd.args.iter().map(|a| a.literal).collect();
+    let base = rule_base_name(&cmd.program);
+    let dynamic_reason = windows_dynamic_runner_reason(&base);
+    let is_meta_runner = dynamic_reason.is_some()
+        || matches!(
+            base.as_str(),
+            "xargs" | "cmd" | "powershell" | "pwsh" | "wsl"
+        )
+        || SHELLS.contains(&base.as_str())
+        || (base == "find"
+            && rest
+                .iter()
+                .any(|a| matches!(a.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir")));
+    let plain_for_allow = depth == 0
+        && !has_assignments
+        && !cmd.via_call_op
+        && !cmd.quoted_program
+        && !cmd.has_comma_split
+        && !cmd.has_splat
+        && !is_meta_runner;
+    out.commands.push(AnalyzedCommand {
+        program: cmd.program,
+        args: rest.clone(),
+        plain_for_allow,
+        plain_args_literal: plain_args_literal.clone(),
+        has_splat: cmd.has_splat,
+    });
+    if base == "git"
+        && let Some(why) = git_unknown_subcommand_reason(&rest, &plain_args_literal)
+    {
+        out.mark_unknown(why);
+    }
+    if let Some(why) = dynamic_reason {
+        out.ununderstood = true;
+        out.mark_unknown(why);
+    }
+    analyze_nested_runner(&base, &rest, &plain_args_literal, None, false, depth, out);
 }
 
 fn has_unclosed_syntax(command: &str) -> bool {
@@ -889,7 +991,7 @@ fn analyze_simple(simple: &Simple, fed: bool, depth: usize, out: &mut CommandAna
         for body in &simple.stdin {
             if body.literal().is_none() {
                 out.ununderstood = true;
-                out.unknown_command = true;
+                out.mark_unknown("a non-literal script piped to a shell");
             }
             analyze_raw_shell(&walk_word_text(body), depth + 1, out);
         }
@@ -908,7 +1010,7 @@ fn analyze_words(
     if depth > WALK_SHELL_DEPTH {
         out.depth_exceeded = true;
         out.ununderstood = true;
-        out.unknown_command = true;
+        out.mark_unknown("shell nesting depth exceeded");
         return;
     }
     let start = program_start(words);
@@ -923,7 +1025,7 @@ fn analyze_words(
                     .is_some_and(|slice| slice.iter().any(|w| w.literal().is_none()))
             }) {
                 out.ununderstood = true;
-                out.unknown_command = true;
+                out.mark_unknown("non-literal arguments to `env -S`");
             }
             analyze_raw_shell(split, depth + 1, out);
         }
@@ -936,16 +1038,16 @@ fn analyze_words(
         .is_none_or(|w| w.literal().is_some());
     if !program_is_literal {
         out.ununderstood = true;
-        out.unknown_command = true;
+        out.mark_unknown("a variable or substitution as the command");
     }
     let plain_args_literal: Vec<bool> = match raw_words.and_then(|rw| rw.get(start + 1..)) {
         Some(slice) => slice.iter().map(|w| w.literal().is_some()).collect(),
         None => vec![true; rest.len()],
     };
-    let base = base_name(program);
+    let base = rule_base_name(program);
     let is_meta_runner = matches!(
         base.as_str(),
-        "eval" | "xargs" | "cmd" | "powershell" | "pwsh"
+        "eval" | "xargs" | "cmd" | "powershell" | "pwsh" | "wsl"
     ) || SHELLS.contains(&base.as_str())
         || (base == "find"
             && rest
@@ -957,23 +1059,40 @@ fn analyze_words(
         args: rest.to_vec(),
         plain_for_allow,
         plain_args_literal: plain_args_literal.clone(),
+        has_splat: false,
     });
-    if base == "git" && git_has_unknown_subcommand(rest, &plain_args_literal) {
-        out.unknown_command = true;
+    if base == "git"
+        && let Some(why) = git_unknown_subcommand_reason(rest, &plain_args_literal)
+    {
+        out.mark_unknown(why);
     }
     let rest_has_non_literal = plain_args_literal.iter().any(|&lit| !lit);
     if fed && matches!(base.as_str(), "echo" | "printf") {
         if rest_has_non_literal {
             out.ununderstood = true;
-            out.unknown_command = true;
+            out.mark_unknown("a non-literal script piped to a shell");
         }
         analyze_raw_shell(&rest.join(" "), depth + 1, out);
     }
-    match base.as_str() {
+    let rest_raw = raw_words.and_then(|rw| rw.get(start + 1..));
+    analyze_nested_runner(&base, rest, &plain_args_literal, rest_raw, fed, depth, out);
+}
+
+fn analyze_nested_runner(
+    base: &str,
+    rest: &[String],
+    plain_args_literal: &[bool],
+    rest_raw: Option<&[Word]>,
+    fed: bool,
+    depth: usize,
+    out: &mut CommandAnalysis,
+) {
+    let rest_has_non_literal = plain_args_literal.iter().any(|&lit| !lit);
+    match base {
         "eval" => {
             if rest.is_empty() || rest_has_non_literal {
                 out.ununderstood = true;
-                out.unknown_command = true;
+                out.mark_unknown("dynamic `eval` arguments");
             }
             if !rest.is_empty() {
                 analyze_raw_shell(&rest.join(" "), depth + 1, out);
@@ -983,9 +1102,9 @@ fn analyze_words(
             let (taken, _) = xargs_options(rest);
             if taken >= rest.len() {
                 out.ununderstood = true;
-                out.unknown_command = true;
+                out.mark_unknown("`xargs` without an explicit command");
             } else {
-                let tail_raw = raw_words.and_then(|rw| rw.get(start + 1 + taken..));
+                let tail_raw = rest_raw.and_then(|rw| rw.get(taken..));
                 analyze_words(&rest[taken..], tail_raw, false, depth + 1, out);
             }
         }
@@ -1000,10 +1119,9 @@ fn analyze_words(
                     }
                     if cmd_start >= end {
                         out.ununderstood = true;
-                        out.unknown_command = true;
+                        out.mark_unknown("`find -exec` without a command");
                     } else {
-                        let sub_raw =
-                            raw_words.and_then(|rw| rw.get(start + 1 + cmd_start..start + 1 + end));
+                        let sub_raw = rest_raw.and_then(|rw| rw.get(cmd_start..end));
                         analyze_words(&rest[cmd_start..end], sub_raw, false, depth + 1, out);
                     }
                     idx = end + 1;
@@ -1016,54 +1134,62 @@ fn analyze_words(
             Some(inner) => {
                 if rest_has_non_literal {
                     out.ununderstood = true;
-                    out.unknown_command = true;
+                    out.mark_unknown(format!("a nested shell (`{sh}`) with dynamic arguments"));
                 }
                 analyze_raw_shell(inner, depth + 1, out);
             }
             None => {
                 if !fed {
                     out.ununderstood = true;
-                    out.unknown_command = true;
+                    out.mark_unknown(format!("a nested shell (`{sh}`) without `-c`"));
                 }
             }
         },
-        "cmd" => {
-            let flag = rest
-                .iter()
-                .position(|a| a.eq_ignore_ascii_case("/c") || a.eq_ignore_ascii_case("/k"));
+        "cmd" => match extract_cmd_payload(rest) {
+            Some((_, payload)) => {
+                if rest_has_non_literal {
+                    out.ununderstood = true;
+                    out.mark_unknown("a nested shell (`cmd`) with dynamic arguments");
+                }
+                analyze_windows_shell_depth(&payload, depth + 1, out);
+            }
+            None => {
+                out.ununderstood = true;
+                out.mark_unknown("a nested shell (`cmd`) without `/c`");
+            }
+        },
+        "powershell" | "pwsh" => {
+            if rest.iter().any(|a| is_ps_encoded_flag(a)) {
+                out.ununderstood = true;
+                out.mark_unknown("an encoded PowerShell command");
+                return;
+            }
+            let flag = rest.iter().position(|a| is_ps_command_flag(a));
             match flag {
-                Some(idx) if idx + 1 < rest.len() => {
-                    if rest_has_non_literal {
+                Some(idx) if idx + 1 < rest.len() && rest[idx + 1] != "-" => {
+                    if plain_args_literal[idx + 1..].iter().any(|&lit| !lit) {
                         out.ununderstood = true;
-                        out.unknown_command = true;
+                        out.mark_unknown(format!(
+                            "a nested shell (`{base}`) with dynamic arguments"
+                        ));
                     }
-                    analyze_raw_shell(&rest[idx + 1..].join(" "), depth + 1, out);
+                    analyze_windows_shell_depth(&rest[idx + 1..].join(" "), depth + 1, out);
                 }
                 _ => {
                     out.ununderstood = true;
-                    out.unknown_command = true;
+                    out.mark_unknown(format!("a nested shell (`{base}`) without `-Command`"));
                 }
             }
         }
-        "powershell" | "pwsh" => {
-            let flag = rest.iter().position(|a| {
-                a.eq_ignore_ascii_case("-c")
-                    || a.eq_ignore_ascii_case("-command")
-                    || a.eq_ignore_ascii_case("/c")
-                    || a.eq_ignore_ascii_case("/command")
-            });
-            match flag {
-                Some(idx) if idx + 1 < rest.len() => {
-                    if rest_has_non_literal {
-                        out.ununderstood = true;
-                        out.unknown_command = true;
-                    }
-                    analyze_raw_shell(&rest[idx + 1..].join(" "), depth + 1, out);
-                }
-                _ => {
-                    out.ununderstood = true;
-                    out.unknown_command = true;
-                }
+        "wsl" => {
+            out.ununderstood = true;
+            out.mark_unknown("a nested shell (`wsl`)");
+            if let Some(pos) = rest
+                .iter()
+                .position(|a| matches!(a.as_str(), "-e" | "--exec" | "--"))
+                && pos + 1 < rest.len()
+            {
+                analyze_raw_shell(&rest[pos + 1..].join(" "), depth + 1, out);
             }
         }
         _ => {}
@@ -1102,7 +1228,7 @@ fn is_safe_git_config_override(spec: &str) -> bool {
         )
 }
 
-fn git_has_unknown_subcommand(args: &[String], literal: &[bool]) -> bool {
+fn git_unknown_subcommand_reason(args: &[String], literal: &[bool]) -> Option<&'static str> {
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -1111,21 +1237,23 @@ fn git_has_unknown_subcommand(args: &[String], literal: &[bool]) -> bool {
             || arg == "--exec-path"
             || arg.starts_with("--exec-path=")
         {
-            return true;
+            return Some(
+                "a `git` flag (`--config-env` / `--exec-path`) that can redirect commands",
+            );
         }
         if arg == "-c" {
             let Some(spec) = args.get(i + 1) else {
-                return true;
+                return Some("an incomplete `git -c` override");
             };
             if literal.get(i + 1).copied() != Some(true) || !is_safe_git_config_override(spec) {
-                return true;
+                return Some("a `git -c` override that can alias or run commands");
             }
             i += 2;
             continue;
         }
         if let Some(spec) = arg.strip_prefix("-c") {
             if literal.get(i).copied() != Some(true) || !is_safe_git_config_override(spec) {
-                return true;
+                return Some("a `git -c` override that can alias or run commands");
             }
             i += 1;
             continue;
@@ -1141,9 +1269,12 @@ fn git_has_unknown_subcommand(args: &[String], literal: &[bool]) -> bool {
             i += 1;
             continue;
         }
-        return literal.get(i).copied() == Some(false);
+        if literal.get(i).copied() == Some(false) {
+            return Some("a non-literal `git` subcommand");
+        }
+        return None;
     }
-    false
+    None
 }
 
 pub fn walk_commands<T>(
@@ -1164,11 +1295,14 @@ fn walk_raw_shell<T>(
     if let Some(hit) = walk_script(&parse(command), depth, check) {
         return Some(hit);
     }
-    if let Ok(steps) = crate::powershell::read(command) {
-        for step in steps {
-            if let crate::powershell::Step::Native(words) = step
-                && let Some(hit) = walk_words(&words, false, depth + 1, check)
-            {
+    if cfg!(windows)
+        && let Ok(script) = crate::powershell::read_for_rules(command)
+    {
+        for cmd in script.commands {
+            let words: Vec<String> = std::iter::once(cmd.program)
+                .chain(cmd.args.into_iter().map(|a| a.text))
+                .collect();
+            if let Some(hit) = walk_words(&words, false, depth + 1, check) {
                 return Some(hit);
             }
         }

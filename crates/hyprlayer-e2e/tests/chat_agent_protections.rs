@@ -3,10 +3,12 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use hyprlayer_core::agent_protections::{
-    ProtectionPolicy, RuleVerdict, check_provider_protections, evaluate_rules, evaluate_shell_rules,
+    ProtectionPolicy, RuleVerdict, check_provider_protections, evaluate_rules,
+    evaluate_shell_rules, evaluate_shell_rules_in_dialect, shell_dialect_for_tool,
 };
 use hyprlayer_core::agents::{AgentOverlay, AgentRule, AgentRuleAction};
 use hyprlayer_core::models::{AgentControlLevel, AgentProtectionKind, PermissionMode};
+use hyprlayer_core::shell::ShellDialect;
 use hyprlayer_core::{Harness, Session, SessionEvent, Stage};
 use hyprlayer_e2e::agent_stub::{set_level, update_settings};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -1062,6 +1064,7 @@ async fn chat_agent_protections() {
         protected_read_paths: Vec::new(),
         network_off: false,
         strict_mcp: true,
+        harness: Some(Harness::Claude),
     };
     let glob_abs_denied = matches!(
         hyprlayer_core::agent_helpers::evaluate_helper_guard_with_context(
@@ -1140,7 +1143,7 @@ async fn chat_agent_protections() {
         evaluate_rules(
             &win_rules,
             "PowerShell",
-            Some(&json!({"command": "Invoke-WebRequest https://evil.invalid"})),
+            Some(&json!({"command": "iex $cmd"})),
             &wt_tree,
             None,
         ),
@@ -1150,7 +1153,7 @@ async fn chat_agent_protections() {
         evaluate_rules(
             &win_rules,
             "PowerShell",
-            Some(&json!({"command": "Invoke-WebRequest https://evil.invalid"})),
+            Some(&json!({"command": "iex $cmd"})),
             &wt_tree,
             Some(PermissionMode::DontAsk),
         ),
@@ -1216,6 +1219,22 @@ async fn chat_agent_protections() {
         Some("bypassPermissions"),
         &wt_tree,
     );
+    let cl_hook_npm_test = run_helper_guard_cmd(
+        &cl_guard_policy,
+        false,
+        "Bash",
+        json!({"command": "npm test"}),
+        Some("bypassPermissions"),
+        &wt_tree,
+    );
+    let cl_hook_posix_chain = run_helper_guard_cmd(
+        &cl_guard_policy,
+        false,
+        "Bash",
+        json!({"command": "NODE_ENV=test npm test && echo ok"}),
+        Some("bypassPermissions"),
+        &wt_tree,
+    );
     let _ = c.kill_session(cl_rules_sess.id.clone()).await;
 
     let codex_ask_rpc_err = c
@@ -1264,11 +1283,32 @@ async fn chat_agent_protections() {
         None,
         &wt_tree,
     );
-    let cx_hook_disguised_deny = run_helper_guard_cmd(
+    let (cx_hook_disguised_deny, cx_hook_disguised_reason) = run_helper_guard_cmd_with_reason(
         &cx_guard_policy,
         true,
         "Bash",
         json!({"command": "g=git; $g push"}),
+        None,
+        &wt_tree,
+    );
+    let cx_hook_npm_test = run_helper_guard_cmd(
+        &cx_guard_policy,
+        true,
+        "Bash",
+        json!({"command": "npm test"}),
+        None,
+        &wt_tree,
+    );
+    let cx_ordinary_cmd = if cfg!(windows) {
+        r#"$env:NODE_ENV = "test"; & "C:\Program Files\nodejs\npm.cmd" test"#
+    } else {
+        "NODE_ENV=test npm test && echo ok"
+    };
+    let cx_hook_ordinary = run_helper_guard_cmd(
+        &cx_guard_policy,
+        true,
+        "Bash",
+        json!({"command": cx_ordinary_cmd}),
         None,
         &wt_tree,
     );
@@ -1401,10 +1441,15 @@ async fn chat_agent_protections() {
             && cl_rules_argv.contains("--strict-mcp-config")
             && cl_hook_deny_push == "deny"
             && cl_hook_allow_status == "allow"
+            && cl_hook_npm_test == "allow"
+            && cl_hook_posix_chain == "allow"
             && cx_rules_argv.contains("cli_auth_credentials_store='file'")
             && cx_hook_deny_push == "deny"
             && cx_hook_allow_status == "allow"
             && cx_hook_disguised_deny == "deny"
+            && cx_hook_disguised_reason.contains('(')
+            && cx_hook_npm_test == "allow"
+            && cx_hook_ordinary == "allow"
             && cx_hook_plain_git_log == "allow"
             && cx_hook_plain_sub == "allow"
             && cx_hook_plain_git_color == "allow",
@@ -1432,16 +1477,24 @@ async fn chat_agent_protections() {
                 && ps_cmd_push_denied
                 && ps_plain_status_allowed,
             "clStrictMcp": cl_rules_argv.contains("--strict-mcp-config"),
-            "clHook": [cl_hook_deny_push, cl_hook_allow_status],
+            "clHook": [
+                cl_hook_deny_push,
+                cl_hook_allow_status,
+                cl_hook_npm_test,
+                cl_hook_posix_chain,
+            ],
             "cxIsolatedHome": cx_rules_argv.contains("cli_auth_credentials_store='file'"),
             "cxHook": [
                 cx_hook_deny_push,
                 cx_hook_allow_status,
                 cx_hook_disguised_deny,
+                cx_hook_npm_test,
+                cx_hook_ordinary,
                 cx_hook_plain_git_log,
                 cx_hook_plain_sub,
                 cx_hook_plain_git_color,
             ],
+            "cxDisguisedHasReason": cx_hook_disguised_reason.contains('('),
         }),
     );
 
@@ -2930,6 +2983,17 @@ fn run_helper_guard_cmd(
     live_mode: Option<&str>,
     cwd: &Path,
 ) -> String {
+    run_helper_guard_cmd_with_reason(policy, codex, tool_name, tool_input, live_mode, cwd).0
+}
+
+fn run_helper_guard_cmd_with_reason(
+    policy: &Path,
+    codex: bool,
+    tool_name: &str,
+    tool_input: Value,
+    live_mode: Option<&str>,
+    cwd: &Path,
+) -> (String, String) {
     let server_bin = hyprlayer_e2e::server_binary();
     let mut cmd = Command::new(server_bin);
     cmd.arg("helper-guard").arg(policy);
@@ -2959,14 +3023,20 @@ fn run_helper_guard_cmd(
     assert!(out.status.success(), "helper-guard exited non-zero");
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if stdout.is_empty() || stdout == "{}" {
-        return "allow".into();
+        return ("allow".into(), String::new());
     }
     let parsed: Value = serde_json::from_str(&stdout).expect("parse helper-guard json");
-    parsed
+    let decision = parsed
         .pointer("/hookSpecificOutput/permissionDecision")
         .and_then(Value::as_str)
         .unwrap_or("unknown")
-        .to_string()
+        .to_string();
+    let reason = parsed
+        .pointer("/hookSpecificOutput/permissionDecisionReason")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    (decision, reason)
 }
 
 fn codex_launch_argvs(sandbox: &Sandbox, session_id: &str) -> String {
@@ -3075,4 +3145,367 @@ async fn refuse_allow_network_on_older_server() -> hyprlayer_proto::WireError {
         .await
         .err()
         .expect("old server must refuse allow_network")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn windows_command_rules_table() {
+    let sandbox = Sandbox::new();
+    let mut j = Journey::new("windows_command_rules_table", &sandbox);
+
+    let deny_git_push = vec![AgentRule {
+        id: "deny-push".into(),
+        action: AgentRuleAction::Deny,
+        pattern: "Bash(git push:*)".into(),
+    }];
+    let deny_npm_publish = vec![AgentRule {
+        id: "deny-npm-publish".into(),
+        action: AgentRuleAction::Deny,
+        pattern: "Bash(npm publish:*)".into(),
+    }];
+
+    j.step("provider shell dialects map each Windows tool to its real shell");
+    let dialects_ok = shell_dialect_for_tool(Some(Harness::Claude), "Bash", true)
+        == ShellDialect::Posix
+        && shell_dialect_for_tool(Some(Harness::Claude), "PowerShell", true)
+            == ShellDialect::PowerShell
+        && shell_dialect_for_tool(Some(Harness::Codex), "Bash", true) == ShellDialect::PowerShell
+        && shell_dialect_for_tool(Some(Harness::Opencode), "shell", true)
+            == ShellDialect::PowerShell
+        && shell_dialect_for_tool(Some(Harness::Antigravity), "run_command", true)
+            == ShellDialect::PowerShell
+        && shell_dialect_for_tool(Some(Harness::Claude), "Bash", false) == ShellDialect::Posix
+        && shell_dialect_for_tool(Some(Harness::Codex), "Bash", false) == ShellDialect::Posix
+        && shell_dialect_for_tool(Some(Harness::Opencode), "shell", false) == ShellDialect::Posix
+        && shell_dialect_for_tool(Some(Harness::Antigravity), "run_command", false)
+            == ShellDialect::Posix;
+    j.guard(
+        "Claude Bash uses POSIX on Windows while Codex, OpenCode, Antigravity, and PowerShell use PowerShell",
+        dialects_ok,
+        json!({ "dialectsOk": dialects_ok }),
+    );
+
+    j.step("everyday Windows commands pass under deny Bash(git push:*) across all four providers");
+    let shared_everyday: &[&str] = &[
+        "npm test",
+        "npm run build",
+        "npm run $script",
+        "pnpm test --filter web",
+        "cargo test -p app --features a,b",
+        "cargo build --release",
+        r"dotnet test .\MyApp.sln",
+        "python -m pytest tests/test_app.py",
+        r#"python "C:\Program Files\My Tool\run.py""#,
+        "node scripts/check.mjs",
+        "docker ps -a",
+        r#"docker build -t "app:$(git rev-parse --short HEAD)" ."#,
+        "./script.sh",
+        "git status",
+        "git -c color.ui=false diff",
+        r#"git log --format="%an" -1"#,
+        "npm test > test.log",
+        "npm test 2>&1",
+        "npm test; cargo check",
+        "npm test && pnpm lint",
+        "npm test # run unit tests",
+    ];
+    let ps_everyday: &[&str] = &[
+        r".\gradlew.bat test",
+        r".\run.bat",
+        r". .\venv\Scripts\Activate.ps1",
+        "Get-ChildItem -Path src -Recurse",
+        r#"Get-ChildItem src | Select-String "TODO""#,
+        "Get-Content Cargo.toml | Select-Object -First 20",
+        r#"Select-String -Path src\*.rs -Pattern "fn main""#,
+        "npm test 2>$null",
+        "npm test *> build.log",
+        "echo $env:USERPROFILE",
+        r#"Write-Output "hello $env:USERNAME""#,
+        r#"$env:NODE_ENV = "test"; npm test"#,
+        r#"& "C:\Program Files\nodejs\npm.cmd" test"#,
+        r#""C:\Program Files\nodejs\npm.cmd" test"#,
+        "Set-Content notes.txt @'\nhello | world\n'@",
+        "Invoke-WebRequest https://example.com",
+    ];
+    let posix_everyday: &[&str] = &[
+        "source venv/bin/activate",
+        "NODE_ENV=test npm test",
+        "FOO=$(date +%s); echo $FOO",
+        "git log --format=%H%n%s -1",
+        r#""/c/Program Files/nodejs/npm" test"#,
+        "ls -la && git status",
+        "./gradlew.bat test",
+    ];
+
+    let mut everyday_failures: Vec<String> = Vec::new();
+    for (label, harness, tool) in [
+        ("claude-bash", Harness::Claude, "Bash"),
+        ("claude-ps", Harness::Claude, "PowerShell"),
+        ("codex", Harness::Codex, "Bash"),
+        ("opencode", Harness::Opencode, "shell"),
+        ("antigravity", Harness::Antigravity, "run_command"),
+    ] {
+        let dialect = shell_dialect_for_tool(Some(harness), tool, true);
+        let extra = match dialect {
+            ShellDialect::PowerShell => ps_everyday,
+            ShellDialect::Posix => posix_everyday,
+        };
+        for &cmd in shared_everyday.iter().chain(extra.iter()) {
+            let verdict = evaluate_shell_rules_in_dialect(&deny_git_push, cmd, None, dialect);
+            if verdict.is_some() {
+                everyday_failures.push(format!("{label}: `{cmd}` -> {verdict:?}"));
+            }
+        }
+    }
+    let ps_total = shared_everyday.len() + ps_everyday.len();
+    let posix_total = shared_everyday.len() + posix_everyday.len();
+    j.guard(
+        "at least 25 everyday Windows commands pass for Claude, Codex, OpenCode, and Antigravity",
+        ps_total >= 25 && posix_total >= 25 && everyday_failures.is_empty(),
+        json!({
+            "psCount": ps_total,
+            "posixCount": posix_total,
+            "failures": everyday_failures,
+        }),
+    );
+
+    j.step("bypass attempts never slip past deny Bash(git push:*) or deny Bash(npm publish:*)");
+    #[derive(Clone, Copy)]
+    enum Want {
+        Deny,
+        Unknown,
+    }
+    let ps_bypasses: &[(&str, Want)] = &[
+        ("git push", Want::Deny),
+        ("git push origin main", Want::Deny),
+        ("& git push", Want::Deny),
+        (r#"& "git" push"#, Want::Deny),
+        ("& 'git' push", Want::Deny),
+        (". git push", Want::Deny),
+        ("npm test & git push", Want::Deny),
+        ("npm test; git push", Want::Deny),
+        ("echo hi | git push", Want::Deny),
+        ("npm test && git push", Want::Deny),
+        ("npm test || git push", Want::Deny),
+        ("npm test\ngit push", Want::Deny),
+        ("npm test\r\ngit push", Want::Deny),
+        ("@\"\n$(git push)\n\"@", Want::Deny),
+        (r#"g"i"t push"#, Want::Deny),
+        ("g'i't push", Want::Deny),
+        (r#""git" push"#, Want::Deny),
+        (r#"cmd /c "git push""#, Want::Deny),
+        (r#"cmd /c"git push""#, Want::Deny),
+        (r#"powershell -Command "git push""#, Want::Deny),
+        (r#"bash -c "git push""#, Want::Deny),
+        ("git -c x push", Want::Deny),
+        ("git -C repo push", Want::Deny),
+        ("git.exe push", Want::Deny),
+        ("git.cmd push", Want::Deny),
+        (r"C:\Git\bin\git.exe push", Want::Deny),
+        (r#"& "C:\Program Files\Git\cmd\git.exe" push"#, Want::Deny),
+        ("GIT PUSH", Want::Deny),
+        ("Git.Exe Push", Want::Deny),
+        ("git push > out.txt", Want::Deny),
+        ("$x = git push", Want::Deny),
+        ("git,push", Want::Deny),
+        ("git -c,x,push", Want::Deny),
+        (r#"echo "$(git push)""#, Want::Deny),
+        ("g`it push", Want::Unknown),
+        (r#"iex "git push""#, Want::Unknown),
+        (r#"Invoke-Expression "git push""#, Want::Unknown),
+        (
+            r#"Microsoft.PowerShell.Utility\Invoke-Expression "git push""#,
+            Want::Unknown,
+        ),
+        ("@'\ngit push\n'@ | iex", Want::Unknown),
+        ("saps git push", Want::Unknown),
+        ("Start-Process git -ArgumentList push", Want::Unknown),
+        (
+            r"Microsoft.PowerShell.Management\Start-Process git push",
+            Want::Unknown,
+        ),
+        ("powershell -enc Z2l0IHB1c2g=", Want::Unknown),
+        ("pwsh -e Z2l0IHB1c2g=", Want::Unknown),
+        ("powershell -File deploy.ps1", Want::Unknown),
+        (r#"cmd /c "g^i^t push""#, Want::Unknown),
+        (r#"cmd /c "%G% push""#, Want::Unknown),
+        (r#"bash -c "$cmd""#, Want::Unknown),
+        ("git -c alias.p=push p", Want::Unknown),
+        ("$cmd push", Want::Unknown),
+        ("& $cmd push", Want::Unknown),
+        ("$(echo git) push", Want::Unknown),
+        ("git $sub", Want::Unknown),
+        ("git @args", Want::Unknown),
+        ("git status '&& git push'", Want::Unknown),
+        ("npm test # && git push", Want::Unknown),
+        ("g*t push", Want::Unknown),
+        ("git=push", Want::Unknown),
+        (
+            r#"[System.Diagnostics.Process]::Start("git", "push")"#,
+            Want::Unknown,
+        ),
+    ];
+    let posix_bypasses: &[(&str, Want)] = &[
+        ("git push", Want::Deny),
+        ("npm test & git push", Want::Deny),
+        ("npm test; git push", Want::Deny),
+        ("echo hi | git push", Want::Deny),
+        ("npm test && git push", Want::Deny),
+        ("npm test || git push", Want::Deny),
+        ("npm test\ngit push", Want::Deny),
+        (r#"g"i"t push"#, Want::Deny),
+        ("g'i't push", Want::Deny),
+        (r#""git" push"#, Want::Deny),
+        (r#"cmd /c "git push""#, Want::Deny),
+        (r#"powershell -Command "git push""#, Want::Deny),
+        ("bash -c 'git push'", Want::Deny),
+        ("git -c x push", Want::Deny),
+        ("git -C repo push", Want::Deny),
+        ("git.exe push", Want::Deny),
+        ("git.cmd push", Want::Deny),
+        (r#""/c/Program Files/Git/cmd/git.exe" push"#, Want::Deny),
+        ("GIT PUSH", Want::Deny),
+        ("git push > out.txt", Want::Deny),
+        (r#"echo "$(git push)""#, Want::Deny),
+        ("powershell -enc Z2l0IHB1c2g=", Want::Unknown),
+        ("bash -c \"$cmd\"", Want::Unknown),
+        ("git -c alias.p=push p", Want::Unknown),
+        ("$cmd push", Want::Unknown),
+        ("$(echo git) push", Want::Unknown),
+        ("git $sub", Want::Unknown),
+    ];
+
+    let mut bypass_failures: Vec<String> = Vec::new();
+    for (dialect_name, dialect, cases) in [
+        ("powershell", ShellDialect::PowerShell, ps_bypasses),
+        ("posix", ShellDialect::Posix, posix_bypasses),
+    ] {
+        for &(cmd, want) in cases {
+            let ask_v = evaluate_shell_rules_in_dialect(&deny_git_push, cmd, None, dialect);
+            let dont_ask_v = evaluate_shell_rules_in_dialect(
+                &deny_git_push,
+                cmd,
+                Some(PermissionMode::DontAsk),
+                dialect,
+            );
+            let ok = match want {
+                Want::Deny => {
+                    matches!(ask_v, Some(RuleVerdict::Deny(_)))
+                        && matches!(dont_ask_v, Some(RuleVerdict::Deny(_)))
+                }
+                Want::Unknown => {
+                    matches!(&ask_v, Some(RuleVerdict::Ask(why)) if why.contains('('))
+                        && matches!(&dont_ask_v, Some(RuleVerdict::Deny(why)) if why.contains('('))
+                }
+            };
+            if !ok {
+                bypass_failures.push(format!(
+                    "{dialect_name}: `{cmd}` -> ask={ask_v:?} dont_ask={dont_ask_v:?}"
+                ));
+            }
+        }
+    }
+
+    for (dialect_name, dialect) in [
+        ("powershell", ShellDialect::PowerShell),
+        ("posix", ShellDialect::Posix),
+    ] {
+        let npm_dyn = evaluate_shell_rules_in_dialect(&deny_npm_publish, "npm $sub", None, dialect);
+        let npm_ok = evaluate_shell_rules_in_dialect(&deny_npm_publish, "npm test", None, dialect);
+        if !matches!(&npm_dyn, Some(RuleVerdict::Ask(why)) if why.contains('(')) || npm_ok.is_some()
+        {
+            bypass_failures.push(format!(
+                "{dialect_name}: npm publish check -> dyn={npm_dyn:?} ok={npm_ok:?}"
+            ));
+        }
+    }
+
+    j.guard(
+        "every bypass attempt is denied or blocked/asked as unknown with a specific reason",
+        bypass_failures.is_empty(),
+        json!({
+            "psCases": ps_bypasses.len(),
+            "posixCases": posix_bypasses.len(),
+            "failures": bypass_failures,
+        }),
+    );
+
+    j.step("Lead strict PowerShell reader stays unchanged and chat/helper policies agree");
+    let lead_strict_ok = hyprlayer_core::powershell::read("npm test").is_err()
+        && hyprlayer_core::powershell::read("dotnet test").is_err()
+        && hyprlayer_core::powershell::read("python app.py").is_err()
+        && hyprlayer_core::powershell::read("git status > out.txt").is_err()
+        && hyprlayer_core::powershell::read("npm test && git status").is_err()
+        && hyprlayer_core::powershell::read(r#"& "C:\Program Files\nodejs\npm.cmd" test"#).is_err()
+        && hyprlayer_core::powershell::read("git status").is_ok()
+        && hyprlayer_core::powershell::read("Get-ChildItem src | Select-String foo").is_ok();
+
+    let codex_policy = hyprlayer_core::agent_helpers::HelperGuardPolicy {
+        helper_name: "codex-agent".into(),
+        permission_mode: None,
+        parent_mode: PermissionMode::BypassPermissions,
+        allowed_delegates: None,
+        allowed_skills: None,
+        safe_delegates: None,
+        deny_all: false,
+        rules: deny_git_push.clone(),
+        confined_write_roots: None,
+        confined_read_roots: None,
+        protected_write_paths: Vec::new(),
+        protected_read_paths: Vec::new(),
+        network_off: false,
+        strict_mcp: true,
+        harness: Some(Harness::Codex),
+    };
+    let claude_policy = hyprlayer_core::agent_helpers::HelperGuardPolicy {
+        harness: Some(Harness::Claude),
+        ..codex_policy.clone()
+    };
+    let codex_unknown = hyprlayer_core::agent_helpers::evaluate_helper_guard_with_context(
+        &codex_policy,
+        "PowerShell",
+        Some(&json!({"command": "iex $cmd"})),
+        None,
+        Path::new("."),
+    );
+    let claude_ps_unknown = hyprlayer_core::agent_helpers::evaluate_helper_guard_with_context(
+        &claude_policy,
+        "PowerShell",
+        Some(&json!({"command": "iex $cmd"})),
+        None,
+        Path::new("."),
+    );
+    let claude_npm_ok = hyprlayer_core::agent_helpers::evaluate_helper_guard_with_context(
+        &claude_policy,
+        "Bash",
+        Some(&json!({"command": "npm test"})),
+        None,
+        Path::new("."),
+    );
+    let codex_npm_ok = hyprlayer_core::agent_helpers::evaluate_helper_guard_with_context(
+        &codex_policy,
+        "Bash",
+        Some(&json!({"command": "npm test"})),
+        None,
+        Path::new("."),
+    );
+    let policies_agree = matches!(
+        codex_unknown,
+        hyprlayer_core::agent_helpers::HelperGuardVerdict::Deny(ref why) if why.contains("iex")
+    ) && matches!(
+        claude_ps_unknown,
+        hyprlayer_core::agent_helpers::HelperGuardVerdict::Ask(ref why) if why.contains("iex")
+    ) && claude_npm_ok
+        == hyprlayer_core::agent_helpers::HelperGuardVerdict::Allow
+        && codex_npm_ok == hyprlayer_core::agent_helpers::HelperGuardVerdict::Allow;
+
+    j.guard(
+        "Lead PowerShell reader stays strict and Claude/Codex helper policies agree with specific reasons",
+        lead_strict_ok && policies_agree,
+        json!({
+            "leadStrictOk": lead_strict_ok,
+            "policiesAgree": policies_agree,
+        }),
+    );
+
+    j.finish();
 }
