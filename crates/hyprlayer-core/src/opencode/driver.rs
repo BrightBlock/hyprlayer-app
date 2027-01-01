@@ -784,19 +784,28 @@ impl Core {
                 &cmd,
                 self.permission_mode,
             );
-            let auto_decision = match verdict {
-                Some(crate::agent_protections::RuleVerdict::Deny(_)) => Some("reject"),
-                Some(crate::agent_protections::RuleVerdict::Allow) => Some("once"),
-                Some(crate::agent_protections::RuleVerdict::Ask(_)) => None,
-                None => match self.permission_mode {
-                    Some(
-                        crate::models::PermissionMode::BypassPermissions
-                        | crate::models::PermissionMode::Auto,
-                    ) => Some("once"),
-                    Some(crate::models::PermissionMode::DontAsk) => Some("reject"),
-                    _ => None,
-                },
-            };
+            let auto_decision =
+                if self.permission_mode == Some(crate::models::PermissionMode::DontAsk) {
+                    Some("reject")
+                } else {
+                    match verdict {
+                        Some(crate::agent_protections::RuleVerdict::Deny(_)) => Some("reject"),
+                        Some(crate::agent_protections::RuleVerdict::Allow) => {
+                            match self.permission_mode {
+                                Some(crate::models::PermissionMode::Plan) => None,
+                                _ => Some("once"),
+                            }
+                        }
+                        Some(crate::agent_protections::RuleVerdict::Ask(_)) => None,
+                        None => match self.permission_mode {
+                            Some(
+                                crate::models::PermissionMode::BypassPermissions
+                                | crate::models::PermissionMode::Auto,
+                            ) => Some("once"),
+                            _ => None,
+                        },
+                    }
+                };
             if let Some(decision) = auto_decision {
                 self.post(Post::PermissionReply {
                     owner: owner.to_string(),

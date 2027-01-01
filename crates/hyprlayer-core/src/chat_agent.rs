@@ -285,6 +285,7 @@ impl ChatAgentSnapshot {
         &self,
         confined_paths: Option<&ConfinedPaths>,
         claude_config_dir: &Path,
+        worktree: &Path,
     ) -> Option<Map<String, Value>> {
         let policy = self.protection_policy();
         if policy.is_empty() {
@@ -304,13 +305,15 @@ impl ChatAgentSnapshot {
                     json!({
                         "strictAllowlist": true,
                         "allowedDomains": [],
+                        "deniedDomains": ["*"],
                     }),
                 );
             }
-            let mut deny_write: Vec<String> = claude_protected_settings_paths(claude_config_dir)
-                .into_iter()
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect();
+            let mut deny_write: Vec<String> =
+                claude_protected_settings_paths(claude_config_dir, worktree)
+                    .into_iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
             let mut deny_read = Vec::new();
             let mut fs = Map::new();
             if policy.confined {
@@ -353,6 +356,9 @@ impl ChatAgentSnapshot {
         let mut perm_deny: Vec<String> = Vec::new();
         let mut perm_ask: Vec<String> = Vec::new();
         let mut perm_allow: Vec<String> = Vec::new();
+        if policy.network_off {
+            perm_deny.push("WebFetch(domain:*)".into());
+        }
         if policy.confined
             && let Some(paths) = confined_paths
         {
@@ -398,6 +404,7 @@ impl ChatAgentSnapshot {
         parent_mode: PermissionMode,
         confined_paths: Option<&ConfinedPaths>,
         claude_config_dir: &Path,
+        worktree: &Path,
     ) -> Option<HelperGuardPolicy> {
         let policy = self.protection_policy();
         let allowed_delegates = self.resolved_delegates.clone();
@@ -408,7 +415,7 @@ impl ChatAgentSnapshot {
                 .unwrap_or_default()
         });
         let mut protected_write_paths = if policy.has_sandbox() {
-            claude_protected_settings_paths(claude_config_dir)
+            claude_protected_settings_paths(claude_config_dir, worktree)
         } else {
             Vec::new()
         };
@@ -592,6 +599,15 @@ impl ChatAgentSnapshot {
             validate_and_normalize_rules(&self.rules, Harness::Opencode, &self.name)
             && !normalized.is_empty()
         {
+            let user_shell_denies: Vec<Value> = rules
+                .iter()
+                .filter(|r| {
+                    r.get("action").and_then(Value::as_str) == Some("shell")
+                        && r.get("effect").and_then(Value::as_str) == Some("deny")
+                })
+                .cloned()
+                .collect();
+            let shell_already_denied = opencode_action_blanket_denied(&rules, "shell");
             let mut blanket_shell_deny = false;
             let mut has_shell_rules = false;
             // WHY: OpenCode evaluates permissions last-match-wins, so emit Allow, then Ask, then Deny.
@@ -610,6 +626,18 @@ impl ChatAgentSnapshot {
                         }
                         RuleTarget::Tool { name, arg } => {
                             if let Some(action) = map_tool_to_opencode_action(name) {
+                                if want == AgentRuleAction::Allow
+                                    && (mode == Some(PermissionMode::DontAsk)
+                                        || (mode == Some(PermissionMode::Plan) && action == "edit")
+                                        || opencode_action_blanket_denied(&rules, &action))
+                                {
+                                    continue;
+                                }
+                                if want == AgentRuleAction::Ask
+                                    && opencode_action_blanket_denied(&rules, &action)
+                                {
+                                    continue;
+                                }
                                 let resource = arg.as_deref().unwrap_or("*");
                                 let effect = match want {
                                     AgentRuleAction::Allow => "allow",
@@ -629,8 +657,9 @@ impl ChatAgentSnapshot {
             }
             if blanket_shell_deny {
                 push_rule(&mut rules, "shell", "*", "deny");
-            } else if has_shell_rules {
+            } else if has_shell_rules && !shell_already_denied {
                 push_rule(&mut rules, "shell", "*", "ask");
+                rules.extend(user_shell_denies);
             }
         }
         rules
@@ -1023,4 +1052,16 @@ fn mapped_opencode_actions(tools: &[String]) -> Vec<String> {
         }
     }
     out
+}
+
+fn opencode_action_blanket_denied(rules: &[Value], action: &str) -> bool {
+    rules
+        .iter()
+        .rev()
+        .find(|r| {
+            let a = r.get("action").and_then(Value::as_str);
+            let res = r.get("resource").and_then(Value::as_str);
+            (a == Some(action) || a == Some("*")) && res == Some("*")
+        })
+        .is_some_and(|r| r.get("effect").and_then(Value::as_str) == Some("deny"))
 }

@@ -3791,6 +3791,7 @@ impl SessionService<'_> {
                 if chat_policy.has_sandbox() {
                     check_claude_sandbox_settings(
                         &self.runtime.paths.claude_config_dir,
+                        Path::new(&session.cwd),
                         &chat_policy,
                     )?;
                 }
@@ -3959,6 +3960,7 @@ impl SessionService<'_> {
                             permission_mode,
                             confined_paths.as_ref(),
                             &self.runtime.paths.claude_config_dir,
+                            &worktree_path,
                         );
                         if !chat_policy.is_empty() && guard_policy.is_some() && helper_ctl.is_none()
                         {
@@ -3975,6 +3977,7 @@ impl SessionService<'_> {
                             extra_settings: snap.claude_sandbox_settings(
                                 confined_paths.as_ref(),
                                 &self.runtime.paths.claude_config_dir,
+                                &worktree_path,
                             ),
                             strict_mcp_config: chat_policy.network_off,
                             prompt: snap.system_prompt_appendix(true),
