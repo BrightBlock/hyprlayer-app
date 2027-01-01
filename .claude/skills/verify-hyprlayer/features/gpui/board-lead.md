@@ -78,7 +78,7 @@ Take the env from the session's own `<gc>/<sid>/agent-env`: the top-level `<gc>/
 
 ## Attach PR
 - **Drive.** `menu:attach-pr`, then type into `attach-pr-input` and `click attach-pr-row:<n>`.
-- **Pass.** `list_workstreams` `item.prNumber`. If Settings → Git → Archive on merge is on, a merge archives it: the route returns to the board and the toast reads "Archived".
+- **Pass.** `list_workstreams` `item.prNumber`. If Settings → Git → Archive on merge is on, the server archives any workstream once its PR merges, shown or not, unless it has uncommitted or unmerged work or a busy agent (#799): the row leaves the sidebar, and a shown one returns to the board.
 - **Visual.** Size Md, with an `attach-pr-loading` spinner.
 - **Reach.** `gh`.
 

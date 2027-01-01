@@ -10,10 +10,10 @@ branch. It has the line's rows, the runner that tests and merges the front of it
 people and agents who change things meanwhile, and server crashes. klaw checks every order of their
 steps, up to the bounds in the model's `checks()`.
 
-The model matches the code at commit `289bf5a9f5b2d66e9274cff9e486a37657e9d597`. To see what changed since:
+The model matches the code at commit `6a4d09c34ffb5173294a34c6acb40f27ae031641`. To see what changed since:
 
 ```sh
-cargo xtask verify diff merge-line 289bf5a9f5b2d66e9274cff9e486a37657e9d597
+cargo xtask verify diff merge-line 6a4d09c34ffb5173294a34c6acb40f27ae031641
 ```
 
 ## The rules
@@ -215,7 +215,7 @@ GitHub, or a section under the registry's lock.
 | `Watch::Back` | puts a fixed entry back at the end, a refused one when GitHub's reason is gone, and a held one once its base is back; a stacked entry that kept its place waits there again. One that comes back with a failing check is held in the same look |
 | `Join`, `Move`, `ChangeMethod`, `TakeOut`, `Approve`, `StartAgain` | the RPCs, one transaction each |
 | `LeadStarts` | the Lead's own RPC: in bypass, and only while the file holds the approved command |
-| `Archive` | archiving, and changing or detaching the pull request. Neither waits: an entry whose merge was asked for is settled as any other |
+| `Archive` | archiving, and changing or detaching the pull request. Neither waits: an entry whose merge was asked for is settled as any other. An entry that has merged keeps its record (`pr_changed`), also when its workstream is archived on its own after the merge |
 
 | Action | Code (at the sync commit) |
 |---|---|

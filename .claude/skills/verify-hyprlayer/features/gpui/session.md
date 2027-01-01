@@ -91,6 +91,41 @@ Start a session from the UI (an Agent tab, then type and Enter), or with `$C rpc
 - **Visual.** The menu floats above the box, and its rows aren't clipped by the transcript. The clear dialog is size Md. The mode menu is 288 px wide with a purpose line under each mode; started, the other modes are greyed and the footer reads "A chat keeps its mode once it starts. Start a new chat to switch." The tooltip has a bold label, the purpose, then the rules muted.
 - **Reach.** here. Another harness's rules string needs codex or opencode (shared).
 
+## Chat as a Workshop agent (#804)
+- **Setup.** Put `<name>.md` agents in the repo's `.claude/agents/` before the client opens it. Use one good one with a `model`, `effort` and `permissionMode`, one with broken YAML, and one set to Draft in the Workshop.
+- **Drive.**
+  - Pick, before the start: type `@`, or `composer:attach` then `composer:attach:agent`. Type part of the name and `enter`, or click `composer:suggestion:<n>`. `composer:menu:edit-agents` opens the Workshop.
+  - Override: after the pick, `status:effort` then `status:effort:<key>`.
+  - Remove: click `composer:agent-chip:<key>`, or `backspace` right after the chip.
+  - Blocked: pick the broken agent.
+  - Start: type a message, then `composer:send`. `hover status:agent`, then click it.
+  - Helper, in a started Claude chat: type `Ask @<name>`, `enter`, the rest, then `composer:send`.
+- **Pass.**
+  - Menu: `composer.menu.rows` lists agents above files. The draft is absent, and the broken one is listed.
+  - Pick: `composer.agentChips` is `[{key, name, start, end}]`, and `state.shell.controls` takes the agent's `model`, `effort` and `permission`. An override stays. Nothing is sent, and Send with only a chip or a bare `@` starts nothing.
+  - Blocked: `composer:agent-warn` is painted, `composer.agentBlock.message` says why, and Send starts nothing.
+  - Started: `status:agent` and `transcript:agent-chip` are painted, `state.shell.controls.agent.name` is the agent, the tooltip names it, and the click opens it in the Workshop.
+  - Helper: `transcript:helper-chip:…` is painted, and `<gc>/<sid>/stdin.log` has the name as `@"<name> (agent)"`.
+- **Visual.** A chip is at most 180 px wide and cuts a long name with an ellipsis.
+- **Reach.** here, on the stub claude. Whether the model follows the agent's prompt needs a real login (shared). A server without the feature lists only files.
+
+## Chat as a limited agent (#808)
+- **Setup.** In the Workshop's Permissions ([settings.md](settings.md#agents-library-and-editor)), turn off `agent-network` on one agent, `agent-outside` on a second and both on a third, give a fourth an Ask rule on `Bash(git push:*)`, and a fifth a Deny rule on `Glob`.
+- **Drive.**
+  - Blocked on Claude: pick the agent with the `Glob` rule, type a message, then `composer:send` and `enter`.
+  - Blocked on OpenCode: pick the offline agent with `@`, switch to an OpenCode model with `status:model:<key>`, type a message, then `composer:send` and `enter`.
+  - Allow: click `composer:agent-warn:allow-network`, then `composer:send`. Open a new tab and pick the agent again.
+  - Another provider: switch the model back to Claude before the start.
+  - Codex: pick the agent with the Ask rule. Then pick the offline one, and change `status:permission` from Default to `acceptEdits`.
+- **Pass.** `composer.agentBlock` is `{message, removable, canAllowNetwork}`.
+  - Blocked: `composer:agent-warn` is painted, and `list_sessions` gains no row. `message` is `Claude can't enforce the deny rule "Glob" for "<name>".`, or `OpenCode can't keep this agent offline`. Antigravity reads the same with its own name.
+  - Allow: the line goes, `composer.allowNetwork` is true, and the chat starts. The agent stays offline in the Workshop, and the new tab is blocked again. Changing provider before the start drops the choice.
+  - Worktree only, or both limits, on OpenCode: blocked, with no Allow network.
+  - Claude and Codex on macOS or Linux: the offline agent isn't blocked. On Windows they can't keep either limit, and the line says so.
+  - Codex: blocked with an Ask rule, in Default mode with either limit, and when kept in its worktree with the network on. Accept edits clears only the second.
+- **Visual.** One line above the composer, with Allow network at its end. The agent's chip isn't tinted for a limit.
+- **Reach.** here for the Claude block and the Workshop. Allow network and the other lines need OpenCode and Codex, which the container lacks (shared). `cargo nextest run -p hyprlayer-e2e --features gpui --test e2e_gpui -E 'test(/^gpui_chat_agent_protections::/)'` covers the lines, and `chat_agent_protections` the limits. Whether a real CLI's sandbox holds needs a login (shared).
+
 ## Attachments and doc chips
 - **Drive.**
   - Files: `{"op":"pick","path":…}` first, then `composer:attach` and `composer:attach:files`.

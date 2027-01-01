@@ -108,7 +108,7 @@ When one of these is fixed in the code, change the model to match, run
 Run this from the repo root:
 
 ```sh
-cargo xtask verify diff goal-runners 289bf5a9f5b2d66e9274cff9e486a37657e9d597
+cargo xtask verify diff goal-runners 6a4d09c34ffb5173294a34c6acb40f27ae031641
 ```
 
 Anything listed means: read the diff against the table below. A change to the
@@ -182,4 +182,4 @@ what you changed.
    forward only after you have read the covered code at the new commit and
    confirmed the model describes it.
 
-Last confirmed against: `289bf5a9f5b2d66e9274cff9e486a37657e9d597`.
+Last confirmed against: `6a4d09c34ffb5173294a34c6acb40f27ae031641`.

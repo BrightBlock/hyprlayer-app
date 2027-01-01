@@ -1,6 +1,61 @@
 {
   "versions": [
     {
+      "version": "0.11.0-rc.2.4",
+      "date": "2027-01-01",
+      "summary": "This release lets you start a chat as one of your Workshop agents by typing @, and holds that agent to the limits you set for it. On Omarchy, a panel in the bar shows what your agents are doing on all your servers, and a click opens the exact chat.",
+      "headline": "Start a chat as an agent",
+      "accent": "by typing @ and a name.",
+      "improvements": [
+        "Start a chat as one of your Workshop agents by typing @ or choosing Add agent… in the + menu, with its prompt, model, permissions, tools and helpers",
+        "Ask an agent to help with one message by typing @ in a running Claude chat",
+        "Keep an agent offline or inside its worktree in Claude and Codex on macOS and Linux, though Codex keeps it inside only when it's offline too",
+        "Hold an agent to its Deny rules in every provider's chats and its Ask rules in all but Codex, also when Claude runs it as a helper",
+        "Block Send and say why when a provider can't keep an agent's limits, such as Ask rules on Codex, or asking first there with an offline or worktree-only agent",
+        "Ask before any command but git, gh, rg, cargo and simple file commands on Windows when an agent has Ask or Deny rules for commands, or refuse it on Codex",
+        "Give helpers in Claude chats and terminals the effort, permission mode, context files, skills and agents you set in Workshop",
+        "Show in Workshop what an agent's file says, and save only the fields you edit",
+        "Show what needs you, what's running and what's queued on all your servers in a panel on the Omarchy bar, whose logo changes color when an agent needs you",
+        "Open the exact chat, terminal or queue when you click it in the Omarchy panel, also on another server",
+        "Add the panel the first time the app starts on Omarchy, with a switch for it in Settings > Appearance",
+        "Draw agents in Volt as rings in their stage's color, red when one needs you, and let you pick Classic or Sci-fi in Settings > Appearance",
+        "Archive any workstream once its pull request merges when Archive on merge is on, even with the app closed, and keep those with unfinished work"
+      ],
+      "fixes": [
+        "End an agent's process when you archive it, so it stops counting against the agent limit",
+        "Send the messages you type while an agent works in the order you typed them",
+        "Tell an agent once, not twice or never, when an agent it started asks a question or finishes",
+        "Show \"needs you\" on a terminal agent exactly while a prompt waits",
+        "Deliver a message between Leads once, even when the server crashes right after it's read",
+        "Keep the double quotes in a terminal agent's arguments on Windows, such as --settings JSON, when the agent is an .exe",
+        "Say the Hyprlayer CLI is missing when you add a project without it",
+        "Use the fonts you chose in Settings everywhere, and mark the chosen row the same way in every list"
+      ],
+      "notes": [
+        "Start a chat as one of your Workshop agents by typing @ or choosing Add agent… in the + menu, with its prompt, model, permissions, tools and helpers",
+        "Ask an agent to help with one message by typing @ in a running Claude chat",
+        "Keep an agent offline or inside its worktree in Claude and Codex on macOS and Linux, though Codex keeps it inside only when it's offline too",
+        "Hold an agent to its Deny rules in every provider's chats and its Ask rules in all but Codex, also when Claude runs it as a helper",
+        "Block Send and say why when a provider can't keep an agent's limits, such as Ask rules on Codex, or asking first there with an offline or worktree-only agent",
+        "Ask before any command but git, gh, rg, cargo and simple file commands on Windows when an agent has Ask or Deny rules for commands, or refuse it on Codex",
+        "Give helpers in Claude chats and terminals the effort, permission mode, context files, skills and agents you set in Workshop",
+        "Show in Workshop what an agent's file says, and save only the fields you edit",
+        "Show what needs you, what's running and what's queued on all your servers in a panel on the Omarchy bar, whose logo changes color when an agent needs you",
+        "Open the exact chat, terminal or queue when you click it in the Omarchy panel, also on another server",
+        "Add the panel the first time the app starts on Omarchy, with a switch for it in Settings > Appearance",
+        "Draw agents in Volt as rings in their stage's color, red when one needs you, and let you pick Classic or Sci-fi in Settings > Appearance",
+        "Archive any workstream once its pull request merges when Archive on merge is on, even with the app closed, and keep those with unfinished work",
+        "End an agent's process when you archive it, so it stops counting against the agent limit",
+        "Send the messages you type while an agent works in the order you typed them",
+        "Tell an agent once, not twice or never, when an agent it started asks a question or finishes",
+        "Show \"needs you\" on a terminal agent exactly while a prompt waits",
+        "Deliver a message between Leads once, even when the server crashes right after it's read",
+        "Keep the double quotes in a terminal agent's arguments on Windows, such as --settings JSON, when the agent is an .exe",
+        "Say the Hyprlayer CLI is missing when you add a project without it",
+        "Use the fonts you chose in Settings everywhere, and mark the chosen row the same way in every list"
+      ]
+    },
+    {
       "version": "0.11.0-rc.2.3",
       "date": "2026-12-30",
       "summary": "This release adds a merge queue that tests finished pull requests together and merges them in order, and Volt, a new default look in dark and light. The Lead's chat now lives only in the board's panel, and notifications say what an agent needs and open it.",
