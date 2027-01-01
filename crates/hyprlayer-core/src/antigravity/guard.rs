@@ -495,15 +495,26 @@ pub fn agent_tool_denied(
                 target.unwrap_or("unknown")
             ));
         }
-        if let Some(target) = target
-            && policy.denied_delegates.iter().any(|d| d == target)
-        {
-            return Some(format!(
-                "Subagent '{target}' is disallowed by this agent's settings"
-            ));
+        if !policy.denied_delegates.is_empty() {
+            match target {
+                None => {
+                    return Some(
+                        "Subagent target could not be read against this agent's delegate restrictions"
+                            .into(),
+                    );
+                }
+                Some(target) if policy.denied_delegates.iter().any(|d| d == target) => {
+                    return Some(format!(
+                        "Subagent '{target}' is disallowed by this agent's settings"
+                    ));
+                }
+                Some(_) => {}
+            }
         }
     }
-    if matches!(tool_name, "define_subagent" | "swarm") && policy.allowed_delegates.is_some() {
+    if matches!(tool_name, "define_subagent" | "swarm")
+        && (policy.allowed_delegates.is_some() || !policy.denied_delegates.is_empty())
+    {
         return Some(format!(
             "Tool {tool_name} is disallowed when this agent restricts delegates"
         ));
