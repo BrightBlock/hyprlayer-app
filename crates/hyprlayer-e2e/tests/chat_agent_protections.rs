@@ -1272,11 +1272,16 @@ async fn chat_agent_protections() {
         None,
         &wt_tree,
     );
+    let (plain_git_log, plain_sub) = if cfg!(windows) {
+        ("git log --format=\"%an\" -1", "git status; echo ok")
+    } else {
+        ("git log --format=%an -1", "FOO=$(date +%s); echo $FOO")
+    };
     let cx_hook_plain_git_log = run_helper_guard_cmd(
         &cx_guard_policy,
         true,
         "Bash",
-        json!({"command": "git log --format=%an -1"}),
+        json!({"command": plain_git_log}),
         None,
         &wt_tree,
     );
@@ -1284,7 +1289,7 @@ async fn chat_agent_protections() {
         &cx_guard_policy,
         true,
         "Bash",
-        json!({"command": "FOO=$(date +%s); echo $FOO"}),
+        json!({"command": plain_sub}),
         None,
         &wt_tree,
     );
@@ -1359,12 +1364,10 @@ async fn chat_agent_protections() {
         evaluate_shell_rules(&ask_only_rules, "t=rm; $t x", None),
         Some(RuleVerdict::Ask(_))
     );
-    let plain_cmds_not_flagged =
-        evaluate_shell_rules(&deny_shell_rules, "git log --format=%an", None).is_none()
-            && evaluate_shell_rules(&deny_shell_rules, "FOO=$(date +%s); echo $FOO", None)
-                .is_none()
-            && evaluate_shell_rules(&deny_shell_rules, "git -c color.ui=false diff", None)
-                .is_none();
+    let plain_cmds_not_flagged = evaluate_shell_rules(&deny_shell_rules, plain_git_log, None)
+        .is_none()
+        && evaluate_shell_rules(&deny_shell_rules, plain_sub, None).is_none()
+        && evaluate_shell_rules(&deny_shell_rules, "git -c color.ui=false diff", None).is_none();
 
     j.guard(
         "strict allow, find -exec/unknown-command checks, Glob pattern guard, Windows rules, and cross-platform Claude/Codex hooks hold",
