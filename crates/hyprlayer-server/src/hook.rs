@@ -1096,6 +1096,69 @@ fn emit_stage_guard_verdict(verdict: &GuardVerdict) -> i32 {
     0
 }
 
+pub fn run_helper_guard(policy_path: &Path) -> i32 {
+    use hyprlayer_core::agent_helpers::{
+        HelperGuardPolicy, HelperGuardVerdict, evaluate_helper_guard_with_mode,
+    };
+    use hyprlayer_models::PermissionMode;
+
+    let policy: HelperGuardPolicy = match std::fs::read_to_string(policy_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+    {
+        Some(policy) => policy,
+        None => {
+            return emit_helper_guard_verdict(&HelperGuardVerdict::Deny(
+                "Helper guard policy could not be read".into(),
+            ));
+        }
+    };
+    let payload: Value = match read_stdin().and_then(|raw| serde_json::from_slice(&raw).ok()) {
+        Some(payload) => payload,
+        None => {
+            return emit_helper_guard_verdict(&HelperGuardVerdict::Deny(
+                "Helper guard could not read the hook payload".into(),
+            ));
+        }
+    };
+    let Some(tool_name) = payload
+        .get("tool_name")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+    else {
+        return emit_helper_guard_verdict(&HelperGuardVerdict::Deny(
+            "Helper guard payload is missing tool_name".into(),
+        ));
+    };
+    let live_mode = payload
+        .get("permission_mode")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .and_then(PermissionMode::try_parse);
+    let verdict =
+        evaluate_helper_guard_with_mode(&policy, tool_name, payload.get("tool_input"), live_mode);
+    emit_helper_guard_verdict(&verdict)
+}
+
+fn emit_helper_guard_verdict(verdict: &hyprlayer_core::agent_helpers::HelperGuardVerdict) -> i32 {
+    use hyprlayer_core::agent_helpers::HelperGuardVerdict;
+
+    let (decision, reason) = match verdict {
+        HelperGuardVerdict::Allow => return 0,
+        HelperGuardVerdict::Ask(reason) => ("ask", reason.as_str()),
+        HelperGuardVerdict::Deny(reason) => ("deny", reason.as_str()),
+    };
+    let answer = serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": decision,
+            "permissionDecisionReason": reason,
+        }
+    });
+    let _ = writeln!(std::io::stdout(), "{answer}");
+    0
+}
+
 fn stage_guard_command(policy: &AgyGuardPolicy, command: &str) -> GuardVerdict {
     if policy.stage_guard != AgyStageGuard::None {
         if let Some(reason) = denied_shell(policy, command) {
