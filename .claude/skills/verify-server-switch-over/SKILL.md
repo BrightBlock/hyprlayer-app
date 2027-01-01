@@ -58,7 +58,7 @@ stands for it:
 | `keeps_replaced` | This machine keeps a copy of its server, so a target that fails to serve, even one that passed `--version`, rolls back to it; the connect path records its swap and does not replace a server again for a target that failed. | `keep_own_server` (supervisor.rs:1487) from `connect_own` (supervisor.rs:259) copies the binary into `kept_server::keep` (kept_server.rs:53) when the attached server's build is this app's, dropping any other kept version; `server_to_start` (supervisor.rs:1397) reaches it through `kept_server::find`; `start_own` (supervisor.rs:1916) starts it once its target fails; `replace_own_server` and `evict_and_respawn` write the record (`record_swap`, supervisor.rs:1469) and `replacement` (from `connect_own`) refuses a second replacement of a too-old server once `own_update_failed`; an older server that still fits is used, flagged outdated. |
 | `toast_checks_version` | "Server updated" is shown only when the server that answers is the version the update installed. | `Swap::landed` (hosts mod.rs:90) from `reconnected` (mod.rs:404). |
 | `spawn_takes_lock` | A new server cannot start while a stopping one still holds the profile lock (`runtime_in_use`). The desktop's `spawn_server` retries it (supervisor.rs:1984) and so does the relay's `start_server`, which starts the server again until one listens. |
-| `stop_hangs_up` | A stopped server hangs up its connections (`SocketServer::run`, server lib.rs:786) and the relay ends when either side does (relay.rs:26). |
+| `stop_hangs_up` | A stopped server hangs up its connections (`SocketServer::run`, server lib.rs:791) and the relay ends when either side does (relay.rs:26). |
 
 Four more describe the service manager. Configs without a service set `service: false`.
 The host reboots and its server crashes there too, but only a desktop starts the next one:
@@ -254,12 +254,12 @@ The names are the variants of `Action` and `DesktopStep`; `(c)` marks a step of 
 | `Swap(c)` | `swap_server` (mod.rs:1026) → `stop_server` (mod.rs:1167): `stop_local` (mod.rs:1280) runs the preflight, writes the record and calls `shutdown_when_idle`; or `provision::update` (provision.rs:366), whose `stop_script` (provision.rs:163) reads the running server's version from `status` (falling back to caller/installed `newest_older_usable`), writes the record and runs `stop --if-idle`. A refused stop restores the record and retries after `BUSY_RETRY` |
 | `ConfirmedUpdate(c)` | the dialog's or bar's update after its confirm (layer.rs:638), offered only over an outdated server (menu.rs:168). It runs the preflight and writes the record like `Swap`, and stops whatever runs |
 | `Restart(c)` | Settings' Restart server under its warning (storage.rs:415): on an outdated server (except a same-version dev rebuild where `release == SERVER_VERSION`), runs preflight (locally) and writes the same swap record as an update (`StopFor::Update { when_idle: false, running }`); otherwise plain `StopFor::Restart` with no record |
-| `stop_for` | `Control::Shutdown` (server lib.rs:1275) or `hyprlayer-server stop`: `SocketServer::run` ends and drops every connection (lib.rs:786); the runtime then shuts down holding the profile lock |
+| `stop_for` | `Control::Shutdown` (server lib.rs:1280) or `hyprlayer-server stop`: `SocketServer::run` ends and drops every connection (lib.rs:791); the runtime then shuts down holding the profile lock |
 | `ServerExits` | that process freeing the profile lock: `Runtime::release_profile` after `HyprlayerRuntime::shutdown`, whose teardown is held to `TEARDOWN_BUDGET` (runtime/shutdown.rs), before it finishes the runs its stop let go on |
 | `LingerEnds` | a stopped server's run in a repo ending: it finished, or met its own timeout. A thoughts sync that is only waiting on its remote ends at the stop's window, one mid-write runs to its timeout (`Exec::writing_while`) |
 | `StartGit`, `GitResumes`, `EndGit` | the running server's run in one repo: `Exec::in_repo`, which waits first while an older server holds a run there. That wait outlasts any of their timeouts, so it ends only once they have. A run still waiting belongs to a request the stop ends, so it never starts |
 | `StartWork`, `EndWork`, `StartShell`, `EndShell` | agents start and finish on their own: another desktop's message, a goal's next turn, a hook. Scripts and plain shells run in a PTY |
-| `Ended(c)` | `Msg::Ended` (connection.rs:489) |
+| `Ended(c)` | `Msg::Ended` (connection.rs:501) |
 | `RetryElapses(c)` | `auto.retry_after` passing (`RETRY`, update.rs:27) |
 | `Attach(c)` | `supervisor::connect` onto a listening server; `reconnected` (mod.rs:404) toasts per `Swap::landed` (mod.rs:90); on this machine `keep_own_server` (supervisor.rs:1487) keeps a server of the desktop's own build |
 | `ReplaceTooOld(c)` | `replace_own_server` from `connect_own` (supervisor.rs:259), declined by `replacement` once `own_update_failed` |
@@ -337,7 +337,7 @@ The names are the variants of `Action` and `DesktopStep`; `(c)` marks a step of 
 A change to any of these files since the sync commit may move the model:
 
 ```sh
-cargo xtask verify diff server-switch-over 87f49a381bc118c624ed6641738a893a63b263ed
+cargo xtask verify diff server-switch-over 6a4d09c34ffb5173294a34c6acb40f27ae031641
 ```
 
 ## When a change is intended
@@ -350,4 +350,4 @@ cargo xtask verify diff server-switch-over 87f49a381bc118c624ed6641738a893a63b26
 4. Move the sync commit forward only after confirming the model still describes the code
    at the new commit.
 
-Last confirmed against: `87f49a381bc118c624ed6641738a893a63b263ed`.
+Last confirmed against: `6a4d09c34ffb5173294a34c6acb40f27ae031641`.

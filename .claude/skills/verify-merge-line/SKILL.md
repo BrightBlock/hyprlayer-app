@@ -10,10 +10,10 @@ branch. It has the line's rows, the runner that tests and merges the front of it
 people and agents who change things meanwhile, and server crashes. klaw checks every order of their
 steps, up to the bounds in the model's `checks()`.
 
-The model matches the code at commit `87f49a381bc118c624ed6641738a893a63b263ed`. To see what changed since:
+The model matches the code at commit `6a4d09c34ffb5173294a34c6acb40f27ae031641`. To see what changed since:
 
 ```sh
-cargo xtask verify diff merge-line 87f49a381bc118c624ed6641738a893a63b263ed
+cargo xtask verify diff merge-line 6a4d09c34ffb5173294a34c6acb40f27ae031641
 ```
 
 ## The rules

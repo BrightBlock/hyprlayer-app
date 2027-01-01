@@ -1543,7 +1543,7 @@ against the models at that commit:
   to `native-unsent.json` (`Kept`, kept.rs) after every step and the open read
   (`SessionModel::keep_unsent`, model/actions.rs:575), dropping them once both lists are empty, and
   `Desktop`'s quit handler flushes a pending write. A close of either kind
-  leaves that copy. The session's next tab (`SessionTab::open`, tab.rs:1333,
+  leaves that copy. The session's next tab (`SessionTab::open`, tab.rs:1337,
   after a close, a relaunch or a failed open) hands the saved sends to `restore`
   (store/restore.rs:133) in `Meta.unsent`, whose `settle_folded` settles each against
   the folded log. That is `ClientRestart`, which `NoLostUserMessage` covers. A
@@ -1577,7 +1577,7 @@ against the models at that commit:
 Run this from the repo root (the sync commit):
 
 ```sh
-cargo xtask verify diff native-chat 87f49a381bc118c624ed6641738a893a63b263ed
+cargo xtask verify diff native-chat 6a4d09c34ffb5173294a34c6acb40f27ae031641
 ```
 
 Anything listed means: read the diff against the tables below. A change to
@@ -1754,7 +1754,7 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 | `ClientNowWaiting` | `OpenCodeDriver::send_waiting_now` → `Core::recall`: a `DELETE /inbox/:id` for each waiting message of a person's (`Turn.recalled`, the model's `asked_for_now`). One that comes back joins `Turn.returned` (`brought_back_for_now`); one that was read is dropped from the set |
 | `ClientTakeBack`, `OcTake`, `TakeEnds` | `OpenCodeDriver::cancel_queued_message`: the message joins `Turn.withdrawing` (`taking`) and its `DELETE` goes out beside the queue; a command with no name yet is withdrawn by `adopt_or_withdraw`. It returns once the message is withdrawn or read, at `STOP_WAIT`, or as the `DELETE` fails, and `Core::taken_back` sends the wake held for it (`Turn.wake_held`). The model lets the deadline pass at any time, and takes a failed `DELETE` for one OpenCode never got |
 | `ClientAnswer` | `respond_permission` / `answer_question` → `Core::take_ask` (closes a held ask at once), then the reply under the ask's owner session on the queue |
-| `AgentAnswer` | `OpenCodeDriver::reply_as`, opencode/driver.rs:2219, called as claude's is: only an ask `Core.asks` holds is taken (`take_ask`) and replied to (`reply_permission`, `reply_form`) |
+| `AgentAnswer` | `OpenCodeDriver::reply_as`, opencode/driver.rs:2279, called as claude's is: only an ask `Core.asks` holds is taken (`take_ask`) and replied to (`reply_permission`, `reply_form`) |
 | `resend_now`, `renew_ids` (in `DriverRead` and `Resync`) | `Core::resend_recalled`: once no withdrawal is outstanding, cuts for the messages that came back and posts them again under new ids (`Post::renewed`), so nothing said of the old id matches |
 | `Interrupt` | `OpenCodeDriver::interrupt` → `Core::stop`: hands back what a send now had brought back, withdraws every held ask (`withdrawal`: `PermissionResolved` or `QuestionAnswered` with `withdrawn: true`), marks the stop (`Turn.stopping`, whenever a turn, a run or an undelivered message exists), queues `DELETE /inbox/:id` for every undelivered message (held ones join `stop_cancels`), then `/interrupt?resume=false` for the session and for each subagent that holds an ask |
 | `OcPost`, `OcPostReply` | `spawn_posts` and `send_post`: one queue per driver, each POST once the one before is answered; the first waits for a stop an ended driver of the session still has in flight (`OpenCodeServer::stop_in_flight`). A dead server fails a prompt (`Core::post_failed`: a held echo is handed back, an echoed one's turn fails); `interrupted: false` → a read-back, then `Core::stop_missed`; a failed DELETE → `cancel_failed`. `cancel` of a command with no known name asks for the inbox and the stored messages first (`waiting` → `Core::name_commands`, the model's `look_up_commands`); `wake` is `Post::Wake`: the same, then the newest item the inbox holds that is ours to run (`Core::wakes`), `PATCH` to `queue`, then to `steer`, and the next one if that is refused |
@@ -2495,5 +2495,5 @@ wrong: fix the action, re-run, and say what you changed.
    confirmed the models describe it. The Rust commit moves the same way, for
    the GPUI client's files.
 
-Last confirmed against: `87f49a381bc118c624ed6641738a893a63b263ed`, the server side and the GPUI
+Last confirmed against: `6a4d09c34ffb5173294a34c6acb40f27ae031641`, the server side and the GPUI
 client's desktop side alike.

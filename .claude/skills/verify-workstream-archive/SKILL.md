@@ -165,7 +165,7 @@ What the steps assume, where the names don't say it:
 A change to any of these files since the sync commit may move the model:
 
 ```sh
-cargo xtask verify diff workstream-archive 87f49a381bc118c624ed6641738a893a63b263ed
+cargo xtask verify diff workstream-archive 6a4d09c34ffb5173294a34c6acb40f27ae031641
 ```
 
 ## When a change is intended
@@ -176,4 +176,4 @@ cargo xtask verify diff workstream-archive 87f49a381bc118c624ed6641738a893a63b26
    which fails `GitMeetsNoLink` and `OutsideFilesStay`) and see `check.sh` report it, then undo the break.
 3. Run `check.sh`, and update `expected.txt` only for verdicts the change meant to move.
 
-Last confirmed against: `87f49a381bc118c624ed6641738a893a63b263ed`.
+Last confirmed against: `6a4d09c34ffb5173294a34c6acb40f27ae031641`.

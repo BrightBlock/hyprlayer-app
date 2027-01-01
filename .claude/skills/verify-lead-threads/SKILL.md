@@ -121,7 +121,7 @@ rules still fail on that unrecoverable path:
 Run this from the repo root:
 
 ```sh
-cargo xtask verify diff lead-threads 87f49a381bc118c624ed6641738a893a63b263ed
+cargo xtask verify diff lead-threads 6a4d09c34ffb5173294a34c6acb40f27ae031641
 ```
 
 Anything listed means: read the diff against the table below.
@@ -208,4 +208,4 @@ Each action is one step where the code makes it one: a transaction, or what one 
 4. Move the commit in the `verify diff` above and the line below forward only once the model describes the code at
    the new commit.
 
-Last confirmed against: `87f49a381bc118c624ed6641738a893a63b263ed`.
+Last confirmed against: `6a4d09c34ffb5173294a34c6acb40f27ae031641`.

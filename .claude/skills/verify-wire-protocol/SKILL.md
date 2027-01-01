@@ -100,7 +100,7 @@ When one of these is fixed in the code, change the model to match, run
 Run this from the repo root:
 
 ```sh
-cargo xtask verify diff wire-protocol 87f49a381bc118c624ed6641738a893a63b263ed
+cargo xtask verify diff wire-protocol 6a4d09c34ffb5173294a34c6acb40f27ae031641
 ```
 
 Anything listed means: read the diff against the tables below. A change to an
@@ -162,7 +162,7 @@ while the forwarder is between them lets it push once more (`aborting`).
   (`STREAM_QUEUE_BYTES`, refilled as frames are written), the client's
   `STREAM_QUEUE_LIMIT` cancel (unreachable while the server honours credit),
   connection close and `abort_all`, the request gate (`Admission::enter`, server
-  lib.rs:1168, which only holds a `StreamRequest` before `prepare_stream`, ahead of
+  lib.rs:1173, which only holds a `StreamRequest` before `prepare_stream`, ahead of
   `SrvRespond`), a client without `FLOW_CONTROL` (no credit
   window and no cancel on drop), and several streams sharing a connection.
 - Left out of `EventGaps`: superseded revisions and glances (`superseded`,
@@ -205,4 +205,4 @@ is wrong: fix the action, re-run, and say what you changed.
    forward only after you have read the covered code at the new commit and
    confirmed the models describe it.
 
-Last confirmed against: `87f49a381bc118c624ed6641738a893a63b263ed`.
+Last confirmed against: `6a4d09c34ffb5173294a34c6acb40f27ae031641`.

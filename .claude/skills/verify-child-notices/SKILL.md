@@ -406,7 +406,7 @@ behind by that restart, `forget_closed_asks` takes the new ask for the old one a
 Run this from the repo root:
 
 ```sh
-cargo xtask verify diff child-notices 87f49a381bc118c624ed6641738a893a63b263ed
+cargo xtask verify diff child-notices 6a4d09c34ffb5173294a34c6acb40f27ae031641
 ```
 
 Anything listed means: read the diff against the tables below. These changes
@@ -642,4 +642,4 @@ action, re-run, and say what you changed.
    forward only after you have read the covered code at the new commit and
    confirmed the models describe it.
 
-Last confirmed against: `87f49a381bc118c624ed6641738a893a63b263ed`.
+Last confirmed against: `6a4d09c34ffb5173294a34c6acb40f27ae031641`.
