@@ -363,13 +363,18 @@ fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Session> {
     let requested_permission_mode = row
         .get::<_, Option<String>>("requested_permission_mode")?
         .and_then(|m| PermissionMode::try_parse(&m));
-    let permission_mode_origin = row
-        .get::<_, Option<String>>("permission_mode_origin")?
-        .and_then(|o| PermissionModeOrigin::try_parse(&o));
+    let agent_key: Option<String> = row.get("agent_key")?;
+    let permission_mode_origin = agent_key.as_ref().and_then(|_| {
+        row.get::<_, Option<String>>("permission_mode_origin")
+            .ok()
+            .flatten()
+            .and_then(|o| PermissionModeOrigin::try_parse(&o))
+    });
     let agent_snapshot: Option<String> = row.get("agent_snapshot")?;
     let agent_helpers = agent_snapshot
         .as_deref()
         .and_then(|raw| serde_json::from_str::<ChatAgentSnapshot>(raw).ok())
+        .filter(ChatAgentSnapshot::validate)
         .map(|snap| snap.session_helpers());
     Ok(Session {
         id: row.get("id")?,
@@ -401,7 +406,7 @@ fn row_to_session(row: &Row<'_>) -> rusqlite::Result<Session> {
         ),
         // A Lead is a user's session; `origin = 'lead'` parses as `User` on an older server too.
         lead: origin == LEAD_ORIGIN,
-        agent_key: row.get("agent_key")?,
+        agent_key,
         agent_name: row.get("agent_name")?,
         agent_exists: None,
         permission_mode_origin,
@@ -723,7 +728,10 @@ impl Db {
     ) -> Result<()> {
         self.with(|conn| {
             conn.execute(
-                "UPDATE sessions SET requested_permission_mode = ?2, permission_mode_origin = ?3 WHERE id = ?1",
+                "UPDATE sessions
+                 SET requested_permission_mode = ?2,
+                     permission_mode_origin = CASE WHEN agent_key IS NOT NULL THEN ?3 ELSE NULL END
+                 WHERE id = ?1",
                 params![
                     id,
                     mode.map(PermissionMode::as_str),
@@ -734,20 +742,38 @@ impl Db {
         })
     }
 
-    pub fn session_agent_snapshot(&self, id: &str) -> Result<Option<ChatAgentSnapshot>> {
-        self.with(|conn| {
-            let raw: Option<String> = conn
-                .query_row(
-                    "SELECT agent_snapshot FROM sessions WHERE id = ?1",
-                    params![id],
-                    |row| row.get(0),
-                )
-                .optional()?
-                .flatten();
-            Ok(raw
-                .as_deref()
-                .and_then(|json| serde_json::from_str::<ChatAgentSnapshot>(json).ok()))
-        })
+    pub fn require_session_agent_snapshot(
+        &self,
+        id: &str,
+        agent_name: &str,
+    ) -> Result<ChatAgentSnapshot> {
+        let raw: Option<String> = self.with(|conn| {
+            conn.query_row(
+                "SELECT agent_snapshot FROM sessions WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+        })?;
+        let Some(raw) = raw.filter(|s| !s.trim().is_empty()) else {
+            return Err(CoreError::ChatAgentMalformed {
+                name: agent_name.to_string(),
+                detail: "The saved settings for this agent chat are missing.".into(),
+            });
+        };
+        let snap: ChatAgentSnapshot =
+            serde_json::from_str(&raw).map_err(|e| CoreError::ChatAgentMalformed {
+                name: agent_name.to_string(),
+                detail: format!("The saved settings for this agent chat could not be read: {e}"),
+            })?;
+        if !snap.validate() {
+            return Err(CoreError::ChatAgentMalformed {
+                name: agent_name.to_string(),
+                detail: "The saved settings for this agent chat are incomplete.".into(),
+            });
+        }
+        Ok(snap)
     }
 
     /// A mode the harness reports switching to. `false`, and nothing written, when the session
@@ -774,7 +800,10 @@ impl Db {
                 return Ok(false);
             }
             conn.execute(
-                "UPDATE sessions SET requested_permission_mode = ?2, permission_mode_origin = ?3 WHERE id = ?1",
+                "UPDATE sessions
+                 SET requested_permission_mode = ?2,
+                     permission_mode_origin = CASE WHEN agent_key IS NOT NULL THEN ?3 ELSE NULL END
+                 WHERE id = ?1",
                 params![id, mode.as_str(), PermissionModeOrigin::Person.as_str()],
             )?;
             Ok(true)

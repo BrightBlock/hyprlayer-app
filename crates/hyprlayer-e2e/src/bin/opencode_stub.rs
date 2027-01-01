@@ -513,6 +513,19 @@ impl Stub {
                 }
                 respond_empty(stream);
             }
+            ("PATCH", ["session", id]) => {
+                if let Some(perms) = request.body.get("permissions").cloned() {
+                    let _ = self.commit(id, |session, _| {
+                        session["permissions"] = perms.clone();
+                        if !session["patchedPermissions"].is_array() {
+                            session["patchedPermissions"] = json!([]);
+                        }
+                        list(session, "patchedPermissions").push(perms);
+                        Some((Value::Null, ()))
+                    });
+                }
+                respond_empty(stream);
+            }
             ("POST", ["session", id, "background"]) => {
                 if let Some(session) = self.live.lock().unwrap().get(*id) {
                     session.moved.store(true, Ordering::SeqCst);

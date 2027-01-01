@@ -1161,7 +1161,7 @@ fn emit_helper_guard_verdict(verdict: &hyprlayer_core::agent_helpers::HelperGuar
 
 fn stage_guard_command(policy: &AgyGuardPolicy, command: &str) -> GuardVerdict {
     if let Some(reason) =
-        hyprlayer_core::antigravity::guard::agent_tool_denied(policy, "run_command")
+        hyprlayer_core::antigravity::guard::agent_tool_denied(policy, "run_command", None)
     {
         return GuardVerdict::Deny(reason);
     }

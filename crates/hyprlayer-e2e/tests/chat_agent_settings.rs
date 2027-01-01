@@ -29,7 +29,7 @@ async fn chat_agent_settings() {
     goal_stub::control(&sandbox, "idle-turn", "");
     codex_lead_stub::stage(&sandbox, env!("CARGO_BIN_EXE_codex_lead"));
     sandbox.stage_binary("opencode", Path::new(env!("CARGO_BIN_EXE_opencode_stub")));
-    agy_stub::stage(&sandbox, env!("CARGO_BIN_EXE_agy_stub"));
+    let staged_agy_bin = agy_stub::stage(&sandbox, env!("CARGO_BIN_EXE_agy_stub"));
 
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let mut j = Journey::new("chat_agent_settings", &sandbox);
@@ -159,12 +159,30 @@ async fn chat_agent_settings() {
         && base_claude_json.get("agentExists").is_none()
         && base_claude_json.get("permissionModeOrigin").is_none()
         && base_claude_json.get("agentHelpers").is_none();
+    let base_claude_id = base_claude_sess.id.clone();
+    {
+        let db_path = sandbox.app_data.join("hyprlayer.db");
+        let db = hyprlayer_core::store::Db::open(&db_path).expect("open db for item 1");
+        let _ = db
+            .record_reported_permission_mode(&base_claude_id, PermissionMode::Plan)
+            .expect("record reported mode on ordinary chat");
+    }
+    let after_reported = c
+        .list_sessions(wt_ws.clone())
+        .await
+        .expect("list after reported mode")
+        .into_iter()
+        .find(|s| s.id == base_claude_id)
+        .expect("ordinary row after reported mode");
+    let after_reported_json = serde_json::to_value(&after_reported).expect("serialize ordinary");
+    let ordinary_origin_stays_none = after_reported.permission_mode_origin.is_none()
+        && after_reported_json.get("permissionModeOrigin").is_none();
     j.guard(
-        "no-agent Claude chat keeps baseline argv and omits agent fields on Session",
-        base_claude_clean,
-        json!({ "clean": base_claude_clean }),
+        "no-agent Claude chat keeps baseline argv and omits agent fields and permissionModeOrigin even after reported mode",
+        base_claude_clean && ordinary_origin_stays_none,
+        json!({ "clean": base_claude_clean, "originStaysNone": ordinary_origin_stays_none }),
     );
-    let _ = c.kill_session(base_claude_sess.id).await;
+    let _ = c.kill_session(base_claude_id).await;
 
     let (base_codex_sess, _, _, mut base_codex_ev) = start_and_launch(
         &c,
@@ -298,7 +316,7 @@ async fn chat_agent_settings() {
             "model: opus-4-8\n",
             "effort: low\n",
             "permissionMode: acceptEdits\n",
-            "tools: Read, Edit, Agent, mcp__docs__*\n",
+            "tools: Read, Edit, Agent, Skill, mcp__docs__*\n",
             "disallowedTools: WebFetch\n",
             "skills: commit\n",
             "memory: local\n",
@@ -399,7 +417,7 @@ async fn chat_agent_settings() {
     let no_agent_tool = user_agents.join("no-subagents.md");
     write_file(
         &no_agent_tool,
-        "---\nname: no-subagents\ndescription: Codex no agents\ntools: Read\n---\nCODEX_NO_AGENTS\n",
+        "---\nname: no-subagents\ndescription: Codex no agents\ntools: Read\nskills: commit\n---\nCODEX_NO_AGENTS\n",
     );
 
     let full_key = full_agent.to_string_lossy().into_owned();
@@ -451,6 +469,8 @@ async fn chat_agent_settings() {
                 AgentOverlay {
                     harness: Some(Harness::Codex),
                     harness_models: BTreeMap::from([("codex".into(), "gpt-5.4-codex".into())]),
+                    restrict_skills: Some(true),
+                    delegates: vec![helper_a_key.clone()],
                     ..AgentOverlay::default()
                 },
             );
@@ -664,7 +684,8 @@ async fn chat_agent_settings() {
             && claude_argv.contains("--model claude-opus-4-8")
             && claude_argv.contains("--effort low")
             && claude_argv.contains("--permission-mode acceptEdits")
-            && claude_argv.contains("--tools Read,Edit,Agent")
+            && claude_argv.contains("--tools Read,Edit,Agent,Skill")
+            && !claude_argv.contains("SECRET_TOKEN_XYZ")
             && claude_argv.contains("WebFetch")
             && claude_argv.contains("Skill(other-skill)")
             && claude_argv.contains("Agent(helper-b)")
@@ -693,7 +714,7 @@ async fn chat_agent_settings() {
             "modelOk": claude_argv.contains("--model claude-opus-4-8"),
             "effortOk": claude_argv.contains("--effort low"),
             "modeOk": claude_argv.contains("--permission-mode acceptEdits"),
-            "toolsOk": claude_argv.contains("--tools Read,Edit,Agent"),
+            "toolsOk": claude_argv.contains("--tools Read,Edit,Agent,Skill") && !claude_argv.contains("SECRET_TOKEN_XYZ"),
             "promptOk": claude_prompt.contains("CHAT_PROMPT_V1") && claude_prompt.contains("SAFE_CONTEXT_MARKER") && claude_prompt.contains("COMMIT_SKILL_BODY_MARKER"),
             "settingsOk": claude_settings.contains("file-hook-ok") && claude_settings.contains("helper-guard") && claude_settings.contains("Agent|Task|Skill"),
             "guardEnforced": claude_guard_checks,
@@ -928,6 +949,31 @@ async fn chat_agent_settings() {
         .pointer("/params/developerInstructions")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    let _ = c.kill_session(codex_sess.id.clone()).await;
+    let (_, _, _, mut codex_resumed_ev) = c
+        .resume_session_stream(
+            codex_sess.id.clone(),
+            None,
+            None,
+            codex_sess.requested_permission_mode,
+            None,
+        )
+        .await
+        .expect("resume codex");
+    c.send_user_message(
+        codex_sess.id.clone(),
+        "codex resumed turn".into(),
+        vec![],
+        None,
+        Some(uuid::Uuid::new_v4().to_string()),
+        None,
+    )
+    .await
+    .expect("send codex resumed");
+    wait_turn_done(&mut codex_resumed_ev).await;
+    let codex_reqs_after = codex_requests(&sandbox, &codex_sess.id);
+    let codex_resume_req = find_codex_method(&codex_reqs_after, "thread/resume");
+    let codex_launches_after = codex_launch_argvs(&sandbox, &codex_sess.id);
     let _ = c.kill_session(codex_sess.id).await;
 
     let (codex_no_ag_sess, _, _, mut codex_no_ag_ev) = start_and_launch(
@@ -936,7 +982,7 @@ async fn chat_agent_settings() {
         Stage::Validate,
         "codex no agents validate",
         StreamStartOpts {
-            agent_key: Some(no_subagents_key),
+            agent_key: Some(no_subagents_key.clone()),
             ..Default::default()
         },
     )
@@ -947,21 +993,41 @@ async fn chat_agent_settings() {
     let codex_val_start =
         find_codex_method(&codex_no_ag_reqs, "thread/start").expect("codex validate start");
     let _ = c.kill_session(codex_no_ag_sess.id).await;
+    let codex_mcp_in_start = codex_start
+        .pointer("/params/config/mcp_servers/docs/command")
+        .and_then(Value::as_str)
+        == Some("echo")
+        && codex_start
+            .pointer("/params/config/mcp_servers/docs/env/API_TOKEN")
+            .and_then(Value::as_str)
+            == Some("SECRET_TOKEN_XYZ");
+    let codex_mcp_in_resume = codex_resume_req
+        .and_then(|r| r.pointer("/params/config/mcp_servers/docs/command"))
+        .and_then(Value::as_str)
+        == Some("echo");
+    let codex_argv_has_no_mcp = !codex_launches.contains("mcp_servers.docs")
+        && !codex_launches.contains("SECRET_TOKEN_XYZ")
+        && !codex_launches_after.contains("mcp_servers.docs")
+        && !codex_launches_after.contains("SECRET_TOKEN_XYZ");
     j.guard(
-        "Codex gets harness_model (not Claude model), effort, developerInstructions, mcpServers, agents.enabled=false, and Validate read-only",
+        "Codex gets harness_model (not Claude model), effort, developerInstructions, mcp_servers via stdin config (never argv), agents.enabled=false, and Validate read-only",
         codex_start.pointer("/params/model").and_then(Value::as_str) == Some("gpt-5.4-codex")
             && codex_turn.pointer("/params/effort").and_then(Value::as_str) == Some("low")
             && codex_dev.contains("CHAT_PROMPT_V1")
             && codex_dev.contains("SAFE_CONTEXT_MARKER")
             && !codex_dev.contains("COMMIT_SKILL_BODY_MARKER")
-            && codex_launches.contains("mcp_servers.docs.command='echo'")
+            && codex_mcp_in_start
+            && codex_mcp_in_resume
+            && codex_argv_has_no_mcp
             && codex_no_ag_argv.contains("agents.enabled=false")
             && codex_val_start.pointer("/params/sandbox").and_then(Value::as_str) == Some("read-only"),
         json!({
             "model": codex_start.pointer("/params/model"),
             "effort": codex_turn.pointer("/params/effort"),
             "devPrompt": codex_dev.contains("CHAT_PROMPT_V1"),
-            "mcpArg": codex_launches.contains("mcp_servers.docs.command='echo'"),
+            "mcpInStartConfig": codex_mcp_in_start,
+            "mcpInResumeConfig": codex_mcp_in_resume,
+            "argvHasNoMcp": codex_argv_has_no_mcp,
             "agentsOff": codex_no_ag_argv.contains("agents.enabled=false"),
             "validateReadOnly": codex_val_start.pointer("/params/sandbox"),
         }),
@@ -1011,6 +1077,24 @@ async fn chat_agent_settings() {
             p["action"] == "task" && p["resource"] == "helper-a" && p["effect"] == "allow"
         });
     let oc_count_start = oc_data_1["agentPrompts"].as_array().map_or(0, Vec::len);
+    let oc_live_mode_ok = c
+        .set_session_permission_mode(oc_sess.id.clone(), Some(PermissionMode::Plan))
+        .await
+        .is_ok();
+    c.send_user_message(
+        oc_sess.id.clone(),
+        "opencode after live mode switch".into(),
+        vec![],
+        None,
+        Some(uuid::Uuid::new_v4().to_string()),
+        None,
+    )
+    .await
+    .expect("opencode turn after live mode switch");
+    wait_turn_done(&mut oc_ev).await;
+    let oc_patched_live = read_opencode_session(&sandbox, &oc_pid_1)["patchedPermissions"]
+        .as_array()
+        .is_some_and(|arr| !arr.is_empty());
 
     drop(oc_ev);
     let _ = c.kill_session(oc_sess.id.clone()).await;
@@ -1019,14 +1103,52 @@ async fn chat_agent_settings() {
             oc_sess.id.clone(),
             None,
             None,
-            oc_sess.requested_permission_mode,
+            Some(PermissionMode::BypassPermissions),
             None,
         )
         .await
-        .expect("resume opencode");
-    let oc_count_resumed = read_opencode_session(&sandbox, &oc_pid_1)["agentPrompts"]
+        .expect("resume opencode with new mode");
+    let oc_after_resume = read_opencode_session(&sandbox, &oc_pid_1);
+    let oc_count_resumed = oc_after_resume["agentPrompts"]
         .as_array()
         .map_or(0, Vec::len);
+    let oc_patched_on_resume = oc_after_resume["patchedPermissions"]
+        .as_array()
+        .is_some_and(|arr| arr.len() >= 2);
+
+    let (oc_no_skill_sess, _, _, mut oc_no_skill_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "opencode no skill tool",
+        StreamStartOpts {
+            harness: Some(Harness::Opencode),
+            model: Some("opencode/stub-free".into()),
+            agent_key: Some(no_subagents_key),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut oc_no_skill_ev).await;
+    let oc_no_skill_pid = provider_session_id(&c, &wt_ws, &oc_no_skill_sess.id).await;
+    let oc_no_skill_perms = read_opencode_session(&sandbox, &oc_no_skill_pid)
+        .pointer("/createBody/permissions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let oc_denied_tools_not_reallowed = oc_no_skill_perms
+        .iter()
+        .any(|p| p["action"] == "skill" && p["resource"] == "*" && p["effect"] == "deny")
+        && !oc_no_skill_perms
+            .iter()
+            .any(|p| p["action"] == "skill" && p["effect"] == "allow")
+        && oc_no_skill_perms
+            .iter()
+            .any(|p| p["action"] == "task" && p["resource"] == "*" && p["effect"] == "deny")
+        && !oc_no_skill_perms
+            .iter()
+            .any(|p| p["action"] == "task" && p["effect"] == "allow");
+    let _ = c.kill_session(oc_no_skill_sess.id).await;
 
     drop(oc_resumed_ev);
     let (_, _, _, oc_rew2_ev) = c
@@ -1049,11 +1171,15 @@ async fn chat_agent_settings() {
     let _ = c.kill_session(oc_sess.id).await;
 
     j.guard(
-        "OpenCode gets harness_model + variant + permissions, and synthetic agent prompt is present once after start, resume, rewind-to-2, and rewind-to-1",
+        "OpenCode gets harness_model + variant + permissions, PATCHes permissions on live switch and resume, never re-allows denied skill/task tools, and posts synthetic prompt once",
         oc_data_1.pointer("/createBody/model/id").and_then(Value::as_str) == Some("stub-other-free")
             && oc_data_1.pointer("/createBody/model/variant").and_then(Value::as_str) == Some("low")
             && oc_has_skill_restrict
             && oc_has_delegate_restrict
+            && oc_live_mode_ok
+            && oc_patched_live
+            && oc_patched_on_resume
+            && oc_denied_tools_not_reallowed
             && oc_count_start == 1
             && oc_count_resumed == 1
             && oc_count_rew2 == 1
@@ -1063,6 +1189,9 @@ async fn chat_agent_settings() {
             "model": oc_data_1.pointer("/createBody/model"),
             "skillRestrict": oc_has_skill_restrict,
             "delegateRestrict": oc_has_delegate_restrict,
+            "liveModePatched": oc_live_mode_ok && oc_patched_live,
+            "resumePatched": oc_patched_on_resume,
+            "deniedToolsNotReallowed": oc_denied_tools_not_reallowed,
             "counts": [oc_count_start, oc_count_resumed, oc_count_rew2, oc_count_rew1],
             "freshAfterRewind1": oc_pid_fresh != oc_pid_1,
         }),
@@ -1121,9 +1250,127 @@ async fn chat_agent_settings() {
         run_agy_stage_guard(p, "read_url_content", json!({})) == Some("deny".to_string())
             && run_agy_stage_guard(p, "run_command", json!({ "CommandLine": "echo hi" }))
                 == Some("deny".to_string())
+            && run_agy_stage_guard(p, "custom_unknown_tool", json!({})) == Some("deny".to_string())
+            && run_agy_stage_guard(
+                p,
+                "call_mcp_tool",
+                json!({ "ServerName": "hyprlayer", "ToolName": "list_workstreams" }),
+            ) == Some("allow".to_string())
             && run_agy_stage_guard(p, "read_file", json!({ "Path": "README.md" }))
                 == Some("allow".to_string())
     });
+    let agy_no_ctl_refused = {
+        let no_ctl_root = sandbox.root.join("no-ctl-runtime");
+        let paths = hyprlayer_core::runtime::RuntimePaths {
+            hyprlayer_config_file: sandbox.cli_config(),
+            app_config_dir: no_ctl_root.join("app-config"),
+            app_data_dir: no_ctl_root.join("app-data"),
+            default_worktree_root: no_ctl_root.join("worktrees"),
+            default_repos_root: no_ctl_root.join("repos"),
+            opencode_config_file: no_ctl_root.join("opencode/opencode.json"),
+            opencode_auth_file: no_ctl_root.join("opencode/auth.json"),
+            opencode_data_dir: no_ctl_root.join("opencode/data"),
+            claude_config_dir: sandbox.home.join(".claude"),
+            claude_managed_settings_files: Vec::new(),
+            codex_home: no_ctl_root.join("codex"),
+            agent_roots: Vec::new(),
+            download_dir: no_ctl_root.join("downloads"),
+        };
+        for dir in [
+            &paths.app_config_dir,
+            &paths.app_data_dir,
+            paths.opencode_config_file.parent().unwrap(),
+        ] {
+            std::fs::create_dir_all(dir).expect("mkdir no-ctl");
+        }
+        std::fs::write(paths.app_config_dir.join("settings.json"), "{}").expect("settings");
+        let mut rt_env = hyprlayer_core::runtime::RuntimeEnvironment::detect();
+        rt_env.home_dir = sandbox.home.clone();
+        let rt = hyprlayer_core::runtime::HyprlayerRuntime::open(
+            hyprlayer_core::runtime::RuntimeOptions::new(rt_env, paths),
+        )
+        .await
+        .expect("open no-ctl runtime");
+        let agy_bin = staged_agy_bin.to_string_lossy().into_owned();
+        let _ = rt
+            .settings()
+            .update({
+                let agy_bin = agy_bin.clone();
+                let git_bin = sandbox.git.to_string_lossy().into_owned();
+                move |s: &mut hyprlayer_core::settings::AppSettings| {
+                    s.providers.antigravity.binary_path = Some(agy_bin.clone());
+                    s.binary_overrides.insert(
+                        hyprlayer_core::process::binaries::BinaryKind::Antigravity,
+                        agy_bin,
+                    );
+                    s.binary_overrides
+                        .insert(hyprlayer_core::process::binaries::BinaryKind::Git, git_bin);
+                }
+            })
+            .await;
+        rt.start().await.expect("start no-ctl runtime");
+        let ws = hyprlayer_core::models::Workstream {
+            id: "ws-no-ctl".into(),
+            project_path: project.clone(),
+            title: "No Ctl".into(),
+            slug: "no-ctl".into(),
+            branch: wt_branch.clone(),
+            worktree_path: wt_tree.to_string_lossy().into_owned(),
+            base_branch: "main".into(),
+            worktree_mode: WorktreeMode::Isolated,
+            stage: Stage::General,
+            status: hyprlayer_core::models::WorkstreamStatus::Active,
+            pr_number: None,
+            observed_pr: None,
+            observed_ref: None,
+            observed_pr_head: None,
+            observed_pr_tip: None,
+            created_at: 0.0,
+            updated_at: 0.0,
+            archived_at: None,
+            parent_workstream_id: None,
+            lead: false,
+        };
+        {
+            let conn = rusqlite::Connection::open(no_ctl_root.join("app-data/hyprlayer.db"))
+                .expect("open no-ctl db");
+            conn.execute(
+                "INSERT INTO workstreams (id, project_path, title, slug, branch, worktree_path, base_branch, worktree_mode, stage, status, pr_number, created_at, updated_at, archived_at, parent_workstream_id, lead)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,'isolated','general','active',NULL,0.0,0.0,NULL,NULL,0)",
+                rusqlite::params![ws.id, ws.project_path, ws.title, ws.slug, ws.branch, ws.worktree_path, ws.base_branch],
+            )
+            .expect("insert no-ctl workstream");
+        }
+        let prepared = rt
+            .sessions()
+            .prepare_start(
+                hyprlayer_core::runtime::sessions::StartStageSessionRequest {
+                    workstream: ws,
+                    stage: Stage::General,
+                    input: "no ctl agy".into(),
+                    attached_docs: vec![],
+                    harness: Some(Harness::Antigravity),
+                    model: None,
+                    effort: None,
+                    permission_mode: Some(PermissionMode::BypassPermissions),
+                    prompt_name: None,
+                    client_message_id: None,
+                    parent_session_id: None,
+                    agent_key: Some(full_key.clone()),
+                },
+            )
+            .await
+            .expect("prepare no-ctl agy");
+        let launch_res = rt
+            .sessions()
+            .launch_and_converse(prepared.launch, None)
+            .await;
+        rt.shutdown().await;
+        launch_res.err().is_some_and(|e| {
+            e.to_string()
+                .contains("requires the hyprlayer-server binary")
+        })
+    };
     let sessions_json = serde_json::to_string(
         &c.list_sessions(wt_ws.clone())
             .await
@@ -1133,7 +1380,7 @@ async fn chat_agent_settings() {
     let snapshot_secret_absent = !sessions_json.contains("SECRET_TOKEN_XYZ");
     let _ = c.kill_session(agy_sess.id).await;
     j.guard(
-        "Antigravity gets harness_model, thought_level, systemPrompt append, mode, enforced tool guard, and snapshot secrets stay off Session",
+        "Antigravity gets harness_model, thought_level, systemPrompt append, mode, enforced tool guard (denying unknown tools, refusing without control endpoint), and snapshot secrets stay off Session",
         agy_prompt.contains("CHAT_PROMPT_V1")
             && agy_prompt.contains("SAFE_CONTEXT_MARKER")
             && agy_model_set
@@ -1141,6 +1388,7 @@ async fn chat_agent_settings() {
             && agy_mode_set
             && agy_policy_has_tools
             && agy_guard_denies_webfetch
+            && agy_no_ctl_refused
             && snapshot_secret_absent,
         json!({
             "promptOk": agy_prompt.contains("CHAT_PROMPT_V1"),
@@ -1149,6 +1397,7 @@ async fn chat_agent_settings() {
             "modeSet": agy_mode_set,
             "policyHasTools": agy_policy_has_tools,
             "guardEnforced": agy_guard_denies_webfetch,
+            "noCtlRefused": agy_no_ctl_refused,
             "secretAbsent": snapshot_secret_absent,
         }),
     );
@@ -1591,6 +1840,49 @@ async fn chat_agent_settings() {
         .await
         .err()
         .expect("agent bypass resume after worktree lost must refuse");
+
+    let saved_snapshot: String = {
+        let conn = rusqlite::Connection::open(&db_path).expect("open db for snapshot corrupt");
+        conn.query_row(
+            "SELECT agent_snapshot FROM sessions WHERE id = ?1",
+            rusqlite::params![wt2_sess.id],
+            |r| r.get(0),
+        )
+        .expect("read saved snapshot")
+    };
+    let mut corrupt_codes = Vec::new();
+    for bad in [None::<&str>, Some("{bad-json"), Some("{}")] {
+        {
+            let conn = rusqlite::Connection::open(&db_path).expect("open db for corrupt");
+            conn.execute(
+                "UPDATE sessions SET agent_snapshot = ?2 WHERE id = ?1",
+                rusqlite::params![wt2_sess.id, bad],
+            )
+            .expect("corrupt snapshot");
+        }
+        let code = c
+            .resume_session_stream(
+                wt2_sess.id.clone(),
+                None,
+                None,
+                Some(PermissionMode::Default),
+                None,
+            )
+            .await
+            .err()
+            .map(|e| e.code)
+            .unwrap_or_else(|| "unexpected_ok".into());
+        corrupt_codes.push(code);
+    }
+    {
+        let conn = rusqlite::Connection::open(&db_path).expect("open db for restore");
+        conn.execute(
+            "UPDATE sessions SET agent_snapshot = ?2 WHERE id = ?1",
+            rusqlite::params![wt2_sess.id, saved_snapshot],
+        )
+        .expect("restore snapshot");
+    }
+
     let (_, _, _, mut recovered_ev) = c
         .resume_session_stream(
             wt2_sess.id.clone(),
@@ -1605,10 +1897,14 @@ async fn chat_agent_settings() {
     let recovered_stdin = read_claude_log(&sandbox, &wt2_sess.id, "stdin.log");
     let _ = c.kill_session(wt2_sess.id).await;
 
+    let corrupt_all_malformed = corrupt_codes
+        .iter()
+        .all(|code| code == "chat_agent_malformed");
     j.guard(
-        "item 27 keeps person mode, item 29 refuses lost-worktree agent bypass and replays unsent first turn after mode change, set_harness switches to Codex model",
+        "item 27 keeps person mode, item 29 refuses lost-worktree agent bypass and corrupt snapshots while preserving unsent first turn, set_harness switches to Codex model",
         !item27_argv.contains("--permission-mode bypassPermissions")
             && moved_resume_err.code == "chat_agent_bypass_outside_worktree"
+            && corrupt_all_malformed
             && recovered_stdin.contains("UNSENT_FIRST_TURN_ITEM29")
             && after_swap.harness == Harness::Codex
             && after_swap.model.as_deref() == Some("gpt-5.4-codex")
@@ -1616,6 +1912,7 @@ async fn chat_agent_settings() {
         json!({
             "item27NoBypassReturn": !item27_argv.contains("--permission-mode bypassPermissions"),
             "movedWorktreeRefused": moved_resume_err.code,
+            "corruptSnapshotCodes": corrupt_codes,
             "item29Replayed": recovered_stdin.contains("UNSENT_FIRST_TURN_ITEM29"),
             "swapHarness": after_swap.harness.as_str(),
             "swapModel": after_swap.model,

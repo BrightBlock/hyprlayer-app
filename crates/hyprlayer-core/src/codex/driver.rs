@@ -92,6 +92,7 @@ pub struct SpawnConfig {
     pub env: Vec<(String, String)>,
     pub developer_instructions: Option<String>,
     pub lead: Option<LeadSandbox>,
+    pub mcp_servers: Option<serde_json::Map<String, Value>>,
     /// Per-spawn `-c` pairs after the fixed app-server args.
     pub extra_args: Vec<String>,
 }
@@ -1082,18 +1083,26 @@ fn thread_params(config: &SpawnConfig) -> (&'static str, Value) {
     if let Some(instructions) = &config.developer_instructions {
         params["developerInstructions"] = json!(instructions);
     }
+    let mut thread_config = serde_json::Map::new();
     if config.lead.is_none() && sandbox == "workspace-write" {
         let roots: Vec<String> = config
             .add_dirs
             .iter()
             .map(|d| d.to_string_lossy().into_owned())
             .collect();
-        params["config"] = json!({
-            "sandbox_workspace_write": {
+        thread_config.insert(
+            "sandbox_workspace_write".into(),
+            json!({
                 "network_access": network_access,
                 "writable_roots": roots,
-            }
-        });
+            }),
+        );
+    }
+    if let Some(servers) = config.mcp_servers.as_ref().filter(|m| !m.is_empty()) {
+        thread_config.insert("mcp_servers".into(), Value::Object(servers.clone()));
+    }
+    if !thread_config.is_empty() {
+        params["config"] = Value::Object(thread_config);
     }
     match &config.resume {
         Some(thread_id) => {

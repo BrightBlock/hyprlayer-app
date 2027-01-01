@@ -19,7 +19,6 @@ use crate::agents::{
 use crate::error::{CoreError, Result};
 use crate::pipeline::PromptVars;
 use crate::process::Exec;
-use crate::runtime::agent_control::inject::toml_literal;
 use crate::settings::AgentLibrarySettings;
 use crate::skills::{self, SkillHome};
 
@@ -33,14 +32,16 @@ pub struct PreloadedSkill {
     pub body: String,
 }
 
-#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChatAgentSnapshot {
     pub key: String,
     pub name: String,
+    #[serde(default)]
     pub source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<String>,
+    #[serde(default)]
     pub file_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<Harness>,
@@ -123,6 +124,10 @@ impl ChatAgentSnapshot {
         } else {
             self.name.clone()
         }
+    }
+
+    pub fn validate(&self) -> bool {
+        !self.key.trim().is_empty() && !self.name.trim().is_empty()
     }
 
     pub fn has_agent_tool(&self) -> bool {
@@ -288,62 +293,15 @@ impl ChatAgentSnapshot {
         !self.has_agent_tool()
     }
 
-    pub fn codex_mcp_args(&self) -> Vec<String> {
-        let Some(servers) = self.mcp_servers.as_ref() else {
-            return Vec::new();
-        };
-        let mut args = Vec::new();
+    pub fn codex_mcp_servers(&self) -> Option<Map<String, Value>> {
+        let servers = self.mcp_servers.as_ref()?;
+        let mut out = Map::new();
         for (name, cfg) in servers {
-            if name == "hyprlayer" || !is_toml_bare_key(name) {
-                continue;
-            }
-            let Some(obj) = cfg.as_object() else {
-                continue;
-            };
-            let key = format!("mcp_servers.{name}");
-            let mut pairs = Vec::new();
-            if let Some(cmd) = obj.get("command").and_then(Value::as_str)
-                && let Some(lit) = toml_literal(cmd)
-            {
-                pairs.push(format!("{key}.command={lit}"));
-            }
-            if let Some(url) = obj.get("url").and_then(Value::as_str)
-                && let Some(lit) = toml_literal(url)
-            {
-                pairs.push(format!("{key}.url={lit}"));
-            }
-            if let Some(arr) = obj.get("args").and_then(Value::as_array) {
-                let encoded: Option<Vec<String>> = arr
-                    .iter()
-                    .map(|v| v.as_str().and_then(toml_literal))
-                    .collect();
-                if let Some(encoded) = encoded {
-                    pairs.push(format!("{key}.args=[{}]", encoded.join(",")));
-                }
-            }
-            if let Some(env_map) = obj.get("env").and_then(Value::as_object) {
-                let encoded: Option<Vec<String>> = env_map
-                    .iter()
-                    .map(|(k, v)| {
-                        if !is_toml_bare_key(k) {
-                            return None;
-                        }
-                        let lit = toml_literal(v.as_str()?)?;
-                        Some(format!("{k}={lit}"))
-                    })
-                    .collect();
-                if let Some(encoded) = encoded
-                    && !encoded.is_empty()
-                {
-                    pairs.push(format!("{key}.env={{{}}}", encoded.join(",")));
-                }
-            }
-            for pair in pairs {
-                args.push("-c".into());
-                args.push(pair);
+            if name != "hyprlayer" && cfg.is_object() {
+                out.insert(name.clone(), cfg.clone());
             }
         }
-        args
+        (!out.is_empty()).then_some(out)
     }
 
     pub fn opencode_permissions(
@@ -364,8 +322,13 @@ impl ChatAgentSnapshot {
                 "effect": effect,
             }));
         };
-        if self.tools_explicit || !self.tools.is_empty() {
-            let allowed_actions = mapped_opencode_actions(&self.tools);
+        let tools_limited = self.tools_explicit || !self.tools.is_empty();
+        let allowed_actions = if tools_limited {
+            mapped_opencode_actions(&self.tools)
+        } else {
+            Vec::new()
+        };
+        if tools_limited {
             for standard in [
                 "read",
                 "edit",
@@ -385,23 +348,57 @@ impl ChatAgentSnapshot {
                 push_rule(&mut rules, &format!("mcp__{server}__*"), "*", "deny");
             }
         }
+        let mut whole_disallowed = Vec::new();
+        let mut denied_skill_names = Vec::new();
+        let mut denied_task_names = Vec::new();
         for tool in &self.disallowed_tools {
-            if let Some(action) = map_tool_to_opencode_action(tool) {
+            if let Some((base, rest)) = tool.split_once('(') {
+                let target = rest.trim_end_matches(')').trim();
+                match base.trim() {
+                    "Skill" if !target.is_empty() => {
+                        push_unique(&mut denied_skill_names, target.into())
+                    }
+                    "Agent" | "Task" if !target.is_empty() => {
+                        push_unique(&mut denied_task_names, target.into())
+                    }
+                    _ => {}
+                }
+            } else if let Some(action) = map_tool_to_opencode_action(tool) {
+                push_unique(&mut whole_disallowed, action.clone());
                 push_rule(&mut rules, &action, "*", "deny");
             }
         }
+        let skill_tool_enabled = (!tools_limited || allowed_actions.iter().any(|a| a == "skill"))
+            && !whole_disallowed.iter().any(|a| a == "skill");
         if self.restrict_skills {
             push_rule(&mut rules, "skill", "*", "deny");
-            for skill in &self.skills {
-                push_rule(&mut rules, "skill", skill, "allow");
+            if skill_tool_enabled {
+                for skill in &self.skills {
+                    if !denied_skill_names.iter().any(|d| d == skill) {
+                        push_rule(&mut rules, "skill", skill, "allow");
+                    }
+                }
+            }
+        } else if skill_tool_enabled {
+            for skill in &denied_skill_names {
+                push_rule(&mut rules, "skill", skill, "deny");
             }
         }
-        if !self.has_agent_tool() {
+        let task_tool_enabled = self.has_agent_tool()
+            && (!tools_limited || allowed_actions.iter().any(|a| a == "task"))
+            && !whole_disallowed.iter().any(|a| a == "task");
+        if !task_tool_enabled {
             push_rule(&mut rules, "task", "*", "deny");
         } else if let Some(allowed) = &self.resolved_delegates {
             push_rule(&mut rules, "task", "*", "deny");
             for name in allowed {
-                push_rule(&mut rules, "task", name, "allow");
+                if !denied_task_names.iter().any(|d| d == name) {
+                    push_rule(&mut rules, "task", name, "allow");
+                }
+            }
+        } else {
+            for name in &denied_task_names {
+                push_rule(&mut rules, "task", name, "deny");
             }
         }
         rules
@@ -760,12 +757,6 @@ fn load_preloaded_skills(
         });
     }
     out
-}
-
-fn is_toml_bare_key(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 fn map_tool_to_opencode_action(tool: &str) -> Option<String> {

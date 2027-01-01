@@ -133,6 +133,9 @@ enum Post {
     Model {
         model: Value,
     },
+    Permissions {
+        permissions: Vec<Value>,
+    },
     PermissionReply {
         owner: String,
         id: String,
@@ -1111,6 +1114,7 @@ pub struct OpenCodeDriver {
     filter_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     core: Shared,
     rewound: bool,
+    permissions_for_mode: Option<crate::opencode::runtime::OpenCodePermissionsForMode>,
 }
 
 impl OpenCodeDriver {
@@ -1138,6 +1142,11 @@ impl OpenCodeDriver {
         };
         let resumed = lost.is_none() && resume.is_some();
         let mut agent_prompt_id = None;
+        if resumed && opts.update_permissions {
+            server
+                .patch_permissions(&session_id, &opts.permissions)
+                .await?;
+        }
         if !resumed && let Some(prompt) = opts.system_prompt.as_deref().filter(|p| !p.is_empty()) {
             let id = message_id();
             server
@@ -1264,6 +1273,7 @@ impl OpenCodeDriver {
             filter_task: Mutex::new(Some(task)),
             core,
             rewound,
+            permissions_for_mode: opts.permissions_for_mode,
         });
         Ok((driver, primary_rx))
     }
@@ -1612,6 +1622,13 @@ async fn send_post(
             let body = json!({ "model": model });
             if let Err(e) = sent(post_json(format!("/session/{session}/model"), body)).await {
                 tracing::warn!("opencode model switch failed: {e}");
+            }
+        }
+        Post::Permissions { permissions } => {
+            let path = format!("/session/{session}");
+            let change = server.request(reqwest::Method::PATCH, &path);
+            if let Err(e) = sent(change.json(&json!({ "permissions": permissions }))).await {
+                tracing::warn!("opencode permission switch failed: {e}");
             }
         }
         Post::PermissionReply {
@@ -2091,6 +2108,18 @@ impl AgentDriver for OpenCodeDriver {
                 model: model_ref(&model),
             });
         }
+    }
+
+    fn set_permission_mode(&self, mode: crate::models::PermissionMode) -> CoreResult<()> {
+        let Some(build) = &self.permissions_for_mode else {
+            return Err(crate::error::CoreError::OutputParse {
+                program: "opencode".into(),
+                detail: "this harness cannot change permission mode without a restart".into(),
+            });
+        };
+        let permissions = build(mode);
+        lock(&self.core).post(Post::Permissions { permissions });
+        Ok(())
     }
 
     fn respond_permission(

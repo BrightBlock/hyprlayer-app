@@ -5,9 +5,10 @@
       "guards": [
         {
           "evidence": {
-            "clean": true
+            "clean": true,
+            "originStaysNone": true
           },
-          "guard": "no-agent Claude chat keeps baseline argv and omits agent fields on Session",
+          "guard": "no-agent Claude chat keeps baseline argv and omits agent fields and permissionModeOrigin even after reported mode",
           "ok": true
         },
         {
@@ -139,13 +140,15 @@
         {
           "evidence": {
             "agentsOff": true,
+            "argvHasNoMcp": true,
             "devPrompt": true,
             "effort": "low",
-            "mcpArg": true,
+            "mcpInResumeConfig": true,
+            "mcpInStartConfig": true,
             "model": "gpt-5.4-codex",
             "validateReadOnly": "read-only"
           },
-          "guard": "Codex gets harness_model (not Claude model), effort, developerInstructions, mcpServers, agents.enabled=false, and Validate read-only",
+          "guard": "Codex gets harness_model (not Claude model), effort, developerInstructions, mcp_servers via stdin config (never argv), agents.enabled=false, and Validate read-only",
           "ok": true
         },
         {
@@ -157,15 +160,18 @@
               1
             ],
             "delegateRestrict": true,
+            "deniedToolsNotReallowed": true,
             "freshAfterRewind1": true,
+            "liveModePatched": true,
             "model": {
               "id": "stub-other-free",
               "providerID": "opencode",
               "variant": "low"
             },
+            "resumePatched": true,
             "skillRestrict": true
           },
-          "guard": "OpenCode gets harness_model + variant + permissions, and synthetic agent prompt is present once after start, resume, rewind-to-2, and rewind-to-1",
+          "guard": "OpenCode gets harness_model + variant + permissions, PATCHes permissions on live switch and resume, never re-allows denied skill/task tools, and posts synthetic prompt once",
           "ok": true
         },
         {
@@ -174,11 +180,12 @@
             "guardEnforced": true,
             "modeSet": true,
             "modelSet": true,
+            "noCtlRefused": true,
             "policyHasTools": true,
             "promptOk": true,
             "secretAbsent": true
           },
-          "guard": "Antigravity gets harness_model, thought_level, systemPrompt append, mode, enforced tool guard, and snapshot secrets stay off Session",
+          "guard": "Antigravity gets harness_model, thought_level, systemPrompt append, mode, enforced tool guard (denying unknown tools, refusing without control endpoint), and snapshot secrets stay off Session",
           "ok": true
         }
       ],
@@ -220,6 +227,11 @@
       "guards": [
         {
           "evidence": {
+            "corruptSnapshotCodes": [
+              "chat_agent_malformed",
+              "chat_agent_malformed",
+              "chat_agent_malformed"
+            ],
             "item27NoBypassReturn": true,
             "item29Replayed": true,
             "movedWorktreeRefused": "chat_agent_bypass_outside_worktree",
@@ -227,7 +239,7 @@
             "swapHarness": "codex",
             "swapModel": "gpt-5.4-codex"
           },
-          "guard": "item 27 keeps person mode, item 29 refuses lost-worktree agent bypass and replays unsent first turn after mode change, set_harness switches to Codex model",
+          "guard": "item 27 keeps person mode, item 29 refuses lost-worktree agent bypass and corrupt snapshots while preserving unsent first turn, set_harness switches to Codex model",
           "ok": true
         }
       ],

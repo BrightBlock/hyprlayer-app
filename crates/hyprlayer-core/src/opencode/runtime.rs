@@ -42,10 +42,15 @@ const SIGN_IN_FOLLOW_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// Name, under the app data dir, of the record `HyprlayerRuntime::open` reaps.
 pub const OPENCODE_PID_FILE: &str = "opencode-server.pid";
 
-#[derive(Debug, Clone, Default)]
+pub type OpenCodePermissionsForMode =
+    Arc<dyn Fn(crate::models::PermissionMode) -> Vec<Value> + Send + Sync>;
+
+#[derive(Clone, Default)]
 pub struct OpenCodeSessionOpts {
     pub effort: Option<String>,
     pub permissions: Vec<Value>,
+    pub update_permissions: bool,
+    pub permissions_for_mode: Option<OpenCodePermissionsForMode>,
     pub system_prompt: Option<String>,
 }
 
@@ -929,6 +934,21 @@ impl OpenCodeServer {
             .and_then(Value::as_str)
             .map(str::to_string)
             .ok_or_else(|| "OpenCode session create returned no id".into())
+    }
+
+    pub(crate) async fn patch_permissions(
+        &self,
+        session_id: &str,
+        permissions: &[Value],
+    ) -> Result<(), String> {
+        self.request(reqwest::Method::PATCH, &format!("/session/{session_id}"))
+            .json(&json!({ "permissions": permissions }))
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map(drop)
+            .map_err(|e| e.to_string())
     }
 
     pub(crate) async fn post_synthetic(

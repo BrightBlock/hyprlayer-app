@@ -957,14 +957,11 @@ impl SessionService<'_> {
         let op = self.op_lock(session_id).await;
         let _held = op.lock().await;
         let (db, id) = (self.runtime.db.clone(), session_id.to_string());
-        let (log, row, snapshot) = blocking(move || {
-            Ok((
-                db.session_log(&id)?,
-                db.get_session(&id)?,
-                db.session_agent_snapshot(&id)?,
-            ))
-        })
-        .await?;
+        let (log, row) = blocking(move || Ok((db.session_log(&id)?, db.get_session(&id)?))).await?;
+        let snapshot = match row.as_ref() {
+            Some(session) => self.require_chat_agent_snapshot(session).await?,
+            None => None,
+        };
         if self.is_live(session_id).await || !owes_first_turn(&log) {
             return Err(CoreError::SessionLaunched {
                 session_id: session_id.to_string(),
@@ -1179,6 +1176,21 @@ impl SessionService<'_> {
             .hyprlayer_config_file
             .parent()
             .map(|dir| dir.join("agents"))
+    }
+
+    async fn require_chat_agent_snapshot(
+        &self,
+        session: &Session,
+    ) -> Result<Option<ChatAgentSnapshot>> {
+        if session.agent_key.is_none() {
+            return Ok(None);
+        }
+        let db = self.runtime.db.clone();
+        let sid = session.id.clone();
+        let name = session.agent_name.clone().unwrap_or_else(|| "agent".into());
+        blocking(move || db.require_session_agent_snapshot(&sid, &name))
+            .await
+            .map(Some)
     }
 
     async fn require_agent_bypass_worktree(&self, agent_name: &str, cwd: &Path) -> Result<()> {
@@ -2749,6 +2761,7 @@ impl SessionService<'_> {
             )
             .await?;
         }
+        let _ = self.require_chat_agent_snapshot(&session).await?;
         params.permission_mode = requested;
         let launched = match self.end_leftover(&session).await {
             Ok(()) => {
@@ -2978,6 +2991,7 @@ impl SessionService<'_> {
             )
             .await?;
         }
+        let _ = self.require_chat_agent_snapshot(&params.session).await?;
         self.launch_driver(params).await.map(Some)
     }
 
@@ -3333,12 +3347,7 @@ impl SessionService<'_> {
             .agent_control_endpoint
             .as_ref()
             .filter(|_| !identity_env.is_empty());
-        let chat_agent: Option<ChatAgentSnapshot> = if session.agent_key.is_some() {
-            let (db, sid) = (self.runtime.db.clone(), session.id.clone());
-            blocking(move || db.session_agent_snapshot(&sid)).await?
-        } else {
-            None
-        };
+        let chat_agent = self.require_chat_agent_snapshot(session).await?;
         match session.harness {
             Harness::Opencode => {
                 let LaunchPolicy::Opencode { permission_mode } = policy else {
@@ -3364,42 +3373,69 @@ impl SessionService<'_> {
                         session.id
                     );
                 }
-                let session_opts = match chat_agent.as_ref() {
-                    Some(snap) => {
-                        let config_home = self
-                            .runtime
-                            .environment
-                            .var("XDG_CONFIG_HOME")
-                            .map(PathBuf::from)
-                            .unwrap_or_else(|| self.runtime.environment.home_dir.join(".config"));
-                        let custom = self
-                            .runtime
-                            .environment
-                            .var("OPENCODE_CONFIG")
-                            .map(PathBuf::from);
-                        let files = crate::opencode::permissions::config_files(
-                            &config_home,
-                            custom,
-                            Path::new(&session.cwd),
-                        );
-                        let mut permissions =
-                            snap.opencode_permissions(Some(permission_mode), &files);
-                        if session.stage == Stage::Validate {
+                let config_home = self
+                    .runtime
+                    .environment
+                    .var("XDG_CONFIG_HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| self.runtime.environment.home_dir.join(".config"));
+                let custom = self
+                    .runtime
+                    .environment
+                    .var("OPENCODE_CONFIG")
+                    .map(PathBuf::from);
+                let files = crate::opencode::permissions::config_files(
+                    &config_home,
+                    custom,
+                    Path::new(&session.cwd),
+                );
+                let stage = session.stage;
+                let build_permissions = {
+                    let snap = chat_agent.clone();
+                    let files = files.clone();
+                    Arc::new(move |mode: PermissionMode| {
+                        let mut permissions = match snap.as_ref() {
+                            Some(snap) => snap.opencode_permissions(Some(mode), &files),
+                            None if mode != PermissionMode::Auto => {
+                                crate::opencode::permissions::spawn_rules(mode, &files, None)
+                            }
+                            None => Vec::new(),
+                        };
+                        if stage == Stage::Validate {
                             permissions.push(serde_json::json!({
                                 "action": "edit",
                                 "resource": "*",
                                 "effect": "deny",
                             }));
                         }
+                        permissions
+                    })
+                };
+                let session_opts = match chat_agent.as_ref() {
+                    Some(snap) => OpenCodeSessionOpts {
+                        effort: effort
+                            .as_deref()
+                            .and_then(|e| normalize_effort(e, Harness::Opencode, model.as_deref())),
+                        permissions: build_permissions(permission_mode),
+                        update_permissions: true,
+                        permissions_for_mode: Some(build_permissions),
+                        system_prompt: snap.system_prompt_appendix(false),
+                    },
+                    None => {
+                        let mode_explicit =
+                            session.requested_permission_mode.is_some() || stage == Stage::Validate;
                         OpenCodeSessionOpts {
-                            effort: effort.as_deref().and_then(|e| {
-                                normalize_effort(e, Harness::Opencode, model.as_deref())
-                            }),
-                            permissions,
-                            system_prompt: snap.system_prompt_appendix(false),
+                            effort: None,
+                            permissions: if mode_explicit {
+                                build_permissions(permission_mode)
+                            } else {
+                                Vec::new()
+                            },
+                            update_permissions: mode_explicit,
+                            permissions_for_mode: Some(build_permissions),
+                            system_prompt: None,
                         }
                     }
-                    None => OpenCodeSessionOpts::default(),
                 };
                 let (driver, rx) = OpenCodeDriver::spawn(
                     server,
@@ -3457,14 +3493,19 @@ impl SessionService<'_> {
                     env.extend(lead.env.clone());
                     extra_args.extend(lead.args.clone());
                 }
+                let codex_mcp_servers = if lead.is_none() {
+                    chat_agent
+                        .as_ref()
+                        .and_then(ChatAgentSnapshot::codex_mcp_servers)
+                } else {
+                    None
+                };
                 if lead.is_none()
                     && let Some(snap) = chat_agent.as_ref()
+                    && snap.codex_disable_agents()
                 {
-                    if snap.codex_disable_agents() {
-                        extra_args.push("-c".into());
-                        extra_args.push("agents.enabled=false".into());
-                    }
-                    extra_args.extend(snap.codex_mcp_args());
+                    extra_args.push("-c".into());
+                    extra_args.push("agents.enabled=false".into());
                 }
                 let mut skill_roots = skills::skill_roots(
                     Some(Path::new(&session.cwd)),
@@ -3518,6 +3559,7 @@ impl SessionService<'_> {
                     env,
                     developer_instructions,
                     lead: lead.map(|lead| lead.sandbox),
+                    mcp_servers: codex_mcp_servers,
                     extra_args,
                 })
                 .await?;
@@ -3846,10 +3888,7 @@ impl SessionService<'_> {
                     disallowed_tools: agy_disallowed_tools,
                 };
                 let plugin_dir = endpoint.and_then(|e| e.plugin_dir.as_deref());
-                let posture = posture.with_tool_guard(
-                    guard_policy.has_tool_restrictions()
-                        && self.runtime.agent_control_endpoint.is_some(),
-                );
+                let posture = posture.with_tool_guard(guard_policy.has_tool_restrictions());
                 let launch_dir = if posture.needs_hook() {
                     let ctl_endpoint =
                         self.runtime
@@ -3858,7 +3897,7 @@ impl SessionService<'_> {
                             .ok_or_else(|| CoreError::OutputParse {
                                 program: "antigravity".into(),
                                 detail:
-                                    "Antigravity stage guard requires the hyprlayer-server binary"
+                                    "Antigravity stage or agent tool guard requires the hyprlayer-server binary"
                                         .into(),
                             })?;
                     let dir = self.runtime.pty_agents.chat_launch_dir();
