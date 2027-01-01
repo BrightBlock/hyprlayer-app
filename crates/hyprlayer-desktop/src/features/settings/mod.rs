@@ -290,6 +290,8 @@ impl SettingsPage {
 
     pub fn show(&mut self, section: Section, harness: Option<HarnessTab>, cx: &mut Context<Self>) {
         let entering_general = section == Section::General && self.section != Section::General;
+        let entering_appearance =
+            section == Section::Appearance && self.section != Section::Appearance;
         self.section = section;
         if let Some(h) = harness {
             self.harness = h;
@@ -301,6 +303,16 @@ impl SettingsPage {
                 let _ = nav.update(cx, |nav, cx| {
                     if nav.route == crate::navigation::Route::Settings {
                         nav.refresh_browsers(cx);
+                    }
+                });
+            });
+        }
+        if entering_appearance {
+            let nav = self.ctx.nav.clone();
+            cx.defer(move |cx| {
+                let _ = nav.update(cx, |nav, cx| {
+                    if nav.route == crate::navigation::Route::Settings {
+                        nav.refresh_omarchy_bar(cx);
                     }
                 });
             });

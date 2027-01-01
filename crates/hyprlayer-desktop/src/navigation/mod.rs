@@ -373,7 +373,10 @@ pub struct Navigation {
     pub sidebar_resize_from: Option<(f32, f32)>,
     pub(crate) panel_fold: Option<drawer::PanelFold>,
     panel_folds: usize,
-    pub(crate) early_target: Option<crate::notify::Target>,
+    pub(crate) early_target: Option<crate::features::system::notices::PendingTarget>,
+    pub bar_target_wait_limit: std::time::Duration,
+    pub(crate) applying_target: bool,
+    pub(crate) switching_server: bool,
     pub(crate) unposted: crate::features::system::notices::Unposted,
     /// `asideViewChosen`: the person picked an aside panel this run, so auto-open leaves it alone.
     pub aside_view_chosen: bool,
@@ -415,6 +418,7 @@ pub struct Navigation {
     pub os: hyprlayer_ui::theme::Mode,
     /// The detected Omarchy palette, which the `omarchy` mode paints with; `Desktop` follows it.
     pub omarchy: Option<hyprlayer_core::omarchy::OmarchyTheme>,
+    pub omarchy_bar: Entity<crate::omarchy_bar::OmarchyBar>,
     pub settings_view: Option<Entity<SettingsPage>>,
     pub library: Library,
     pub project_settings_dialog: Option<WeakEntity<ProjectSettings>>,
@@ -544,6 +548,11 @@ impl Navigation {
         cx: &mut Context<Self>,
     ) -> Self {
         let (connection, io) = (services.connection.clone(), services.io.clone());
+        let omarchy_bar = {
+            let cfg = connection.read(cx).config().omarchy_bar.clone();
+            let io = io.clone();
+            cx.new(|cx| crate::omarchy_bar::OmarchyBar::new(cfg, io, cx))
+        };
         let hosts = crate::features::hosts::new(&connection, &io, cx);
         let kept_reads = {
             let (connection, io) = (connection.clone(), io.clone());
@@ -680,6 +689,7 @@ impl Navigation {
             // The board's cards fold them; also adopt missed PTY spawns on (re)connect.
             cx.observe(&ptys, |this, _, cx| {
                 this.reconcile_spawned_ptys(cx);
+                this.open_early_target(cx);
                 cx.notify();
             }),
             // A title-bar popover joins the Escape order, as its registry entry does.
@@ -698,8 +708,21 @@ impl Navigation {
                 this.save();
                 cx.notify();
             }),
-            cx.observe(&connection, |this, _, cx| this.follow_connection(cx)),
-            cx.observe(&services.bootstrap, |_, _, cx| cx.notify()),
+            cx.observe(&connection, |this, _, cx| {
+                this.follow_connection(cx);
+                this.open_early_target(cx);
+            }),
+            cx.subscribe(
+                &connection,
+                |this, _, _: &crate::connection::Focused, cx| {
+                    this.omarchy_bar
+                        .update(cx, |bar, cx| bar.retry_startup_if_needed(cx));
+                },
+            ),
+            cx.observe(&services.bootstrap, |this, _, cx| {
+                this.open_early_target(cx);
+                cx.notify();
+            }),
             cx.observe(&workstreams, |this, _, cx| {
                 this.drop_gone_item(cx);
                 this.open_early_target(cx);
@@ -709,6 +732,7 @@ impl Navigation {
                 this.take_lead_tabs(cx);
                 this.adopt_session_titles(cx);
                 this.reconcile_spawned_sessions(cx);
+                this.open_early_target(cx);
                 this.post_held(cx);
                 cx.notify();
             }),
@@ -719,6 +743,7 @@ impl Navigation {
             cx.observe(&leads, |this, _, cx| {
                 this.take_lead_tabs(cx);
                 this.leave_lead_page(cx);
+                this.open_early_target(cx);
                 cx.notify();
             }),
             cx.observe(&hosts, |this, hosts, cx| {
@@ -728,6 +753,7 @@ impl Navigation {
                 }
                 this.status_open &= confirm.is_none();
                 this.sync_server_stats_poll(cx);
+                this.open_early_target(cx);
                 cx.notify();
             }),
             cx.observe(&updates, |this, updates, cx| {
@@ -886,6 +912,7 @@ impl Navigation {
             appearance,
             os: hyprlayer_ui::theme::Mode::from_appearance(window.appearance()),
             omarchy: None,
+            omarchy_bar,
             settings_view: None,
             library: Library::default(),
             project_settings_dialog: None,
@@ -916,6 +943,9 @@ impl Navigation {
             panel_fold: None,
             panel_folds: 0,
             early_target: None,
+            bar_target_wait_limit: std::time::Duration::from_secs(120),
+            applying_target: false,
+            switching_server: false,
             unposted: Default::default(),
             lead_threads,
             last_items: HashMap::new(),
@@ -1413,6 +1443,7 @@ impl Navigation {
         if route == self.route {
             return;
         }
+        self.cancel_pending_bar_target();
         if route == Route::Library {
             self.arrive_library(None, cx);
         }
@@ -1441,6 +1472,7 @@ impl Navigation {
 
     pub(crate) fn back_now(&mut self, cx: &mut Context<Self>) {
         if let Some(mut route) = self.back.pop() {
+            self.cancel_pending_bar_target();
             if let Some(ws) = (route.item())
                 .filter(|ws| self.is_lead_workstream(ws, cx) && !self.holds_ordinary_tab(ws, cx))
                 .map(str::to_string)
@@ -1465,6 +1497,10 @@ impl Navigation {
             self.follow_project(cx);
             cx.notify();
         }
+    }
+
+    pub fn refresh_omarchy_bar(&mut self, cx: &mut Context<Self>) {
+        self.omarchy_bar.update(cx, |bar, cx| bar.refresh(cx));
     }
 
     pub fn open_workstream(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1802,6 +1838,7 @@ impl Navigation {
     }
 
     pub(crate) fn show_tab(&mut self, workstream: &str, tab: u32, cx: &mut Context<Self>) {
+        self.cancel_pending_bar_target();
         self.tabs(workstream).focus_tab(tab);
         self.tabs_rev += 1;
         self.save();

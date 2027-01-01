@@ -37,13 +37,31 @@ impl AppearanceTab {
     pub fn new(ctx: &Ctx, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         if let Some(nav) = ctx.nav.upgrade() {
             cx.observe(&nav, |_, _, cx| cx.notify()).detach();
+            let bar = nav.read(cx).omarchy_bar.clone();
+            cx.observe(&bar, |_, _, cx| cx.notify()).detach();
+            bar.update(cx, |bar, cx| bar.refresh(cx));
         }
+        cx.subscribe(
+            &ctx.connection,
+            |this, _, _: &crate::connection::Focused, cx| {
+                if let Some(bar) = this.omarchy_bar(cx) {
+                    bar.update(cx, |bar, cx| bar.refresh(cx));
+                }
+            },
+        )
+        .detach();
         Self {
             nav: ctx.nav.clone(),
             menus: ctx.menus.clone(),
             scroll: ctx.scroll.clone(),
             reveal_critters: ctx.reveal_critters.clone(),
         }
+    }
+
+    fn omarchy_bar(&self, cx: &App) -> Option<Entity<crate::omarchy_bar::OmarchyBar>> {
+        let nav = self.nav.upgrade()?;
+        let bar = nav.read(cx).omarchy_bar.clone();
+        bar.read(cx).visible().then_some(bar)
     }
 
     fn state(&self, cx: &App) -> Option<(Appearance, Mode, Option<OmarchyTheme>, critter::Set)> {
@@ -341,6 +359,38 @@ impl Render for AppearanceTab {
             cx,
         );
 
+        let omarchy_bar_row = self.omarchy_bar(cx).map(|bar| {
+            let state = bar.read(cx);
+            let on = state.status.on;
+            let disabled = state.busy() || !state.status.can_toggle;
+            let detail = state.status.note.as_ref().map(|note| {
+                ui::note(note.clone(), state.status.note_is_error, cx).into_any_element()
+            });
+            let toggle_bar = bar.clone();
+            let control = ui::switch(
+                "settings:omarchy-bar",
+                on,
+                disabled,
+                ui::click(move |_, cx| {
+                    toggle_bar.update(cx, |bar, cx| bar.toggle(cx));
+                }),
+                cx,
+            );
+            tracked(
+                "settings:omarchy-bar-row",
+                div()
+                    .relative()
+                    .border_t_1()
+                    .border_color(t.edge_2)
+                    .child(ui::row_with(
+                        "Show Hyprlayer in the Omarchy bar",
+                        detail,
+                        control,
+                        cx,
+                    )),
+            )
+        });
+
         div()
             .flex()
             .flex_col()
@@ -405,7 +455,8 @@ impl Render for AppearanceTab {
                                 .child(into_view)
                                 .child(ui::row("Critters", None, critters_control, cx)),
                         )
-                    }),
+                    })
+                    .children(omarchy_bar_row),
             )
             .child(
                 ui::card(cx)
@@ -477,6 +528,7 @@ impl Tab for AppearanceTab {
             "sansFont": a.sans_font.id(),
             "monoFont": a.mono_font.id(),
             "terminalFontSize": a.terminal_font_size,
+            "omarchyBar": self.omarchy_bar(cx).map(|bar| bar.read(cx).dump()),
         })
     }
 }
