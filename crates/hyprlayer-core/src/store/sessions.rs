@@ -797,7 +797,9 @@ impl Db {
                 .optional()
             })?;
         let Some((agent_key, agent_name, snapshot, allow_network)) = row else {
-            return Err(CoreError::SessionNotFound { id: id.to_string() });
+            return Err(CoreError::SessionNotFound {
+                session_id: id.to_string(),
+            });
         };
         if agent_key.is_none() && snapshot.is_none() {
             return Ok(Default::default());

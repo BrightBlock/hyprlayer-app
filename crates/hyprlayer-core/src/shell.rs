@@ -1,10 +1,5 @@
-//! Just enough of bash's grammar for the Lead's guard to read a command line: words with their
-//! quoting and expansions, redirects, heredocs, pipelines, subshells and the commands that
-//! substitutions run. It expands and runs nothing itself.
-
 use std::mem::take;
 
-/// Words that open or join a compound command rather than name a program.
 pub const KEYWORDS: [&str; 10] = [
     "!", "if", "then", "else", "elif", "do", "while", "until", "{", "}",
 ];
@@ -15,9 +10,7 @@ pub struct Script(pub Vec<Item>);
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
     pub command: Command,
-    /// Items with the same id are one pipeline, each reading the one before.
     pub pipeline: usize,
-    /// Runs in a subshell of its own (a pipe or `&`), so a `cd` there does not last.
     pub forked: bool,
 }
 
@@ -30,11 +23,8 @@ pub enum Command {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Simple {
     pub words: Vec<Word>,
-    /// The files its redirects open for writing.
     pub writes: Vec<Word>,
-    /// Heredoc bodies and here-strings: data, unless a shell reads them.
     pub stdin: Vec<Word>,
-    /// Input redirects and duplicated descriptors, read only for what their substitutions run.
     pub other: Vec<Word>,
 }
 
@@ -50,30 +40,20 @@ impl Simple {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Word {
     pub parts: Vec<Part>,
-    /// The source text, for messages.
     pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Part {
-    Lit {
-        text: String,
-        quoted: bool,
-    },
-    /// `~` or `~user` at the start of a word or of an assignment's value.
+    Lit { text: String, quoted: bool },
     Tilde(String),
     Var(String),
-    /// `$$`, `$!`, `$RANDOM` and the like: digits, never part of a path's shape.
     Digits,
-    /// An expansion whose value can't be known (`$1`, `${x:-y}`, `$((…))`), with any commands
-    /// its own substitutions run.
     Opaque(Script),
-    /// `$(…)`, `` `…` ``, `<(…)` or `>(…)`.
     Sub(Script),
 }
 
 impl Word {
-    /// Its text when it has no expansions.
     pub fn literal(&self) -> Option<String> {
         self.parts
             .iter()
@@ -84,7 +64,6 @@ impl Word {
             .collect()
     }
 
-    /// The commands its substitutions run.
     pub fn subs(&self) -> impl Iterator<Item = &Script> {
         self.parts.iter().filter_map(|part| match part {
             Part::Sub(script) | Part::Opaque(script) => Some(script),
@@ -106,7 +85,6 @@ pub fn parse(text: &str) -> Script {
     .script(false)
 }
 
-/// What a heredoc body is to bash: text in which `$…` and backticks still expand.
 fn heredoc_word(body: &str) -> Word {
     let chars: Vec<char> = body.chars().collect();
     let parts = Lexer {
@@ -198,7 +176,6 @@ impl Lexer<'_> {
         }
     }
 
-    /// Up to an unmatched `)` when `nested`, else to the end.
     fn script(&mut self, nested: bool) -> Script {
         let mut b = Builder::default();
         loop {
@@ -265,7 +242,6 @@ impl Lexer<'_> {
                         self.pos += 1;
                         continue;
                     }
-                    // The `2` of `2>` belongs to the redirect.
                     if word.is_fd() && matches!(self.peek(), Some('<' | '>')) {
                         continue;
                     }
@@ -281,7 +257,6 @@ impl Lexer<'_> {
         Script(b.items)
     }
 
-    /// The words of `[[ … ]]`, where `<`, `>` and `(` compare and group.
     fn test_words(&mut self, simple: &mut Simple) {
         loop {
             self.skip_blanks();
@@ -304,7 +279,6 @@ impl Lexer<'_> {
         }
     }
 
-    /// `((…))` and `$((…))`, from the first `(`: arithmetic, whose `>` compares.
     fn skip_arithmetic(&mut self) {
         let mut depth = 0usize;
         while let Some(c) = self.peek() {
@@ -481,7 +455,6 @@ impl Lexer<'_> {
         }
     }
 
-    /// Text up to `end`, which it consumes.
     fn until(&mut self, end: char) -> String {
         let text: String = self.chars[self.pos..]
             .iter()
@@ -491,7 +464,6 @@ impl Lexer<'_> {
         text
     }
 
-    /// The inside of `"…"`, or a whole heredoc body when `end` is `None`.
     fn double_quoted(&mut self, end: Option<char>) -> Vec<Part> {
         let mut parts = Vec::new();
         while let Some(c) = self.peek() {
@@ -640,7 +612,6 @@ fn push_lit(parts: &mut Vec<Part>, add: &str, quoted: bool) {
     }
 }
 
-/// `~` expands at a word's start and right after an assignment's `=`.
 fn tilde_starts(parts: &[Part]) -> bool {
     match parts {
         [] => true,

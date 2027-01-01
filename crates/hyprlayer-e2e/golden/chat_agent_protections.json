@@ -41,12 +41,14 @@
             "agyNet": "chat_agent_protection_unsupported",
             "agyWt": "chat_agent_protection_unsupported",
             "badRule": "chat_agent_rule_untranslatable",
+            "claudeGlobAsk": "chat_agent_rule_untranslatable",
+            "codexGlobAsk": "chat_agent_rule_untranslatable",
             "codexWriteDeny": "chat_agent_rule_untranslatable",
             "ocNet": "chat_agent_protection_unsupported",
             "ocWt": "chat_agent_protection_unsupported",
             "rowsCreated": 0
           },
-          "guard": "OpenCode/Antigravity refuse network and worktree protections, Codex refuses non-Bash deny, and malformed rules fail cleanly",
+          "guard": "OpenCode/Antigravity refuse network and worktree protections, Codex refuses non-Bash deny, and unsupported ask or malformed rules fail cleanly",
           "ok": true
         }
       ],
@@ -88,6 +90,33 @@
         }
       ],
       "step": "OpenCode and Antigravity enforce rules including bash -c and git -C"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "allowAndRm": true,
+            "allowRedirect": true,
+            "allowSubCurl": true,
+            "allowTwoCovered": true,
+            "deepDenied": true,
+            "deepNotAllowed": true,
+            "ocDontAskKeepsShellDeny": true,
+            "ocPlanKeepsEditDeny": true,
+            "ocPlanLsAsked": true,
+            "wfExactOk": true,
+            "wfSpoofQuery": true,
+            "wfSpoofSuffix": true,
+            "wfSpoofUserinfo": true,
+            "wfSubOk": true,
+            "wfUnparseableAllow": true,
+            "wfUnparseableDeny": true
+          },
+          "guard": "compound allow, URL domain matching, deep nesting, and OpenCode Plan/DontAsk modes stay strict",
+          "ok": true
+        }
+      ],
+      "step": "compound allow rules, URL domain matching, deep nesting, and OpenCode Plan/DontAsk modes stay strict"
     }
   ]
 }

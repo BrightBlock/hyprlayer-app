@@ -14,9 +14,8 @@ use hyprlayer_core::powershell::{self, Step, Verb};
 use hyprlayer_core::process::Exec;
 use hyprlayer_core::runtime::agent_control::truncate_last_reply;
 use hyprlayer_core::shell::{
-    self, Command, Item, KEYWORDS, Part, SHELLS, Script, Simple, Word, all_options, base_name,
-    env_options, is_name, prefix_name, program_start, reads_script_from_stdin, shell_command,
-    xargs_options,
+    self, Command, Item, Part, SHELLS, Script, Simple, Word, all_options, base_name, env_options,
+    is_name, prefix_name, program_start, reads_script_from_stdin, shell_command, xargs_options,
 };
 use hyprlayer_core::tool_actions::{Call, Naming, classify_terminal};
 use hyprlayer_models::{

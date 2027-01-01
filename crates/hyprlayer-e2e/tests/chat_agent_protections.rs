@@ -86,6 +86,16 @@ async fn chat_agent_protections() {
         &non_bash_deny_agent,
         "---\nname: non-bash-deny\ndescription: Denies Write\n---\nWrite deny prompt.\n",
     );
+    let unsupported_ask_agent = user_agents.join("unsupported-ask.md");
+    write_file(
+        &unsupported_ask_agent,
+        "---\nname: unsupported-ask\ndescription: Asks on Glob\n---\nAsk glob prompt.\n",
+    );
+    let plan_rules_agent = user_agents.join("plan-rules.md");
+    write_file(
+        &plan_rules_agent,
+        "---\nname: plan-rules\ndescription: Plan rules\n---\nPlan rules prompt.\n",
+    );
     let equal_helper = user_agents.join("equal-helper.md");
     write_file(
         &equal_helper,
@@ -99,6 +109,8 @@ async fn chat_agent_protections() {
     let rules_only_key = rules_only_agent.to_string_lossy().into_owned();
     let bad_rule_key = bad_rule_agent.to_string_lossy().into_owned();
     let non_bash_deny_key = non_bash_deny_agent.to_string_lossy().into_owned();
+    let unsupported_ask_key = unsupported_ask_agent.to_string_lossy().into_owned();
+    let plan_rules_key = plan_rules_agent.to_string_lossy().into_owned();
     let equal_helper_key = equal_helper.to_string_lossy().into_owned();
 
     let locked_rules = vec![
@@ -127,6 +139,8 @@ async fn chat_agent_protections() {
         let rules_only_key = rules_only_key.clone();
         let bad_rule_key = bad_rule_key.clone();
         let non_bash_deny_key = non_bash_deny_key.clone();
+        let unsupported_ask_key = unsupported_ask_key.clone();
+        let plan_rules_key = plan_rules_key.clone();
         let equal_helper_key = equal_helper_key.clone();
         let locked_rules = locked_rules.clone();
         let rules_only_list = rules_only_list.clone();
@@ -180,6 +194,40 @@ async fn chat_agent_protections() {
                         action: AgentRuleAction::Deny,
                         pattern: "Write".into(),
                     }],
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                unsupported_ask_key.clone(),
+                AgentOverlay {
+                    rules: vec![AgentRule {
+                        id: "ag".into(),
+                        action: AgentRuleAction::Ask,
+                        pattern: "Glob".into(),
+                    }],
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                plan_rules_key.clone(),
+                AgentOverlay {
+                    rules: vec![
+                        AgentRule {
+                            id: "al-ls".into(),
+                            action: AgentRuleAction::Allow,
+                            pattern: "Bash(ls:*)".into(),
+                        },
+                        AgentRule {
+                            id: "al-edit".into(),
+                            action: AgentRuleAction::Allow,
+                            pattern: "Edit".into(),
+                        },
+                        AgentRule {
+                            id: "dn-push".into(),
+                            action: AgentRuleAction::Deny,
+                            pattern: "Bash(git push:*)".into(),
+                        },
+                    ],
                     ..AgentOverlay::default()
                 },
             );
@@ -367,9 +415,39 @@ async fn chat_agent_protections() {
         .await
         .err()
         .expect("non-Bash deny rule on Codex must be refused");
+    let claude_glob_ask_err = c
+        .start_stage_session_stream(
+            wt_ws.clone(),
+            Stage::General,
+            "try claude glob ask".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                agent_key: Some(unsupported_ask_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .err()
+        .expect("unsupported Ask rule on Claude must be refused");
+    let codex_glob_ask_err = c
+        .start_stage_session_stream(
+            wt_ws.clone(),
+            Stage::General,
+            "try codex glob ask".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Codex),
+                agent_key: Some(unsupported_ask_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .err()
+        .expect("unsupported Ask rule on Codex must be refused");
     let after_rows = c.list_sessions(wt_ws.clone()).await.expect("list").len();
     j.guard(
-        "OpenCode/Antigravity refuse network and worktree protections, Codex refuses non-Bash deny, and malformed rules fail cleanly",
+        "OpenCode/Antigravity refuse network and worktree protections, Codex refuses non-Bash deny, and unsupported ask or malformed rules fail cleanly",
         oc_net_err.code == "chat_agent_protection_unsupported"
             && oc_net_err.message.contains("OpenCode")
             && oc_net_err.message.contains("offline")
@@ -380,6 +458,10 @@ async fn chat_agent_protections() {
             && agy_wt_err.code == "chat_agent_protection_unsupported"
             && bad_rule_err.code == "chat_agent_rule_untranslatable"
             && codex_write_deny_err.code == "chat_agent_rule_untranslatable"
+            && claude_glob_ask_err.code == "chat_agent_rule_untranslatable"
+            && claude_glob_ask_err.message.contains("Glob")
+            && codex_glob_ask_err.code == "chat_agent_rule_untranslatable"
+            && codex_glob_ask_err.message.contains("Glob")
             && before_rows == after_rows,
         json!({
             "ocNet": oc_net_err.code,
@@ -388,6 +470,8 @@ async fn chat_agent_protections() {
             "agyWt": agy_wt_err.code,
             "badRule": bad_rule_err.code,
             "codexWriteDeny": codex_write_deny_err.code,
+            "claudeGlobAsk": claude_glob_ask_err.code,
+            "codexGlobAsk": codex_glob_ask_err.code,
             "rowsCreated": after_rows - before_rows,
         }),
     );
@@ -621,6 +705,225 @@ async fn chat_agent_protections() {
         }),
     );
 
+    j.step("compound allow rules, URL domain matching, deep nesting, and OpenCode Plan/DontAsk modes stay strict");
+    let compound_rules = vec![
+        AgentRule {
+            id: "a1".into(),
+            action: AgentRuleAction::Allow,
+            pattern: "Bash(ls:*)".into(),
+        },
+        AgentRule {
+            id: "a2".into(),
+            action: AgentRuleAction::Allow,
+            pattern: "Bash(git status:*)".into(),
+        },
+        AgentRule {
+            id: "wf-a".into(),
+            action: AgentRuleAction::Allow,
+            pattern: "WebFetch(domain:example.com)".into(),
+        },
+        AgentRule {
+            id: "wf-d".into(),
+            action: AgentRuleAction::Deny,
+            pattern: "WebFetch(domain:blocked.test)".into(),
+        },
+    ];
+    let allow_and_rm = evaluate_shell_rules(&compound_rules, "ls && rm -rf x", None).is_none();
+    let allow_sub_curl = evaluate_shell_rules(&compound_rules, "ls $(curl evil)", None).is_none();
+    let allow_redirect = evaluate_shell_rules(&compound_rules, "ls > out.txt", None).is_none();
+    let allow_two_covered = matches!(
+        evaluate_shell_rules(&compound_rules, "ls -la && git status", None),
+        Some(RuleVerdict::Allow)
+    );
+    let mut deep_push = "git push origin main".to_string();
+    let mut deep_ls = "ls".to_string();
+    for _ in 0..10 {
+        deep_push = format!("bash -c {}", serde_json::to_string(&deep_push).unwrap());
+        deep_ls = format!("bash -c {}", serde_json::to_string(&deep_ls).unwrap());
+    }
+    let deep_denied = matches!(
+        evaluate_shell_rules(&locked_rules, &deep_push, None),
+        Some(RuleVerdict::Deny(_))
+    );
+    let deep_not_allowed = evaluate_shell_rules(&compound_rules, &deep_ls, None).is_none();
+
+    let wf_spoof_query = evaluate_rules(
+        &compound_rules,
+        "WebFetch",
+        Some(&json!({"url": "https://evil.com/?q=example.com"})),
+        Path::new("."),
+        None,
+    )
+    .is_none();
+    let wf_spoof_userinfo = evaluate_rules(
+        &compound_rules,
+        "WebFetch",
+        Some(&json!({"url": "https://example.com@evil.invalid/p"})),
+        Path::new("."),
+        None,
+    )
+    .is_none();
+    let wf_spoof_suffix = evaluate_rules(
+        &compound_rules,
+        "WebFetch",
+        Some(&json!({"url": "https://notexample.com/"})),
+        Path::new("."),
+        None,
+    )
+    .is_none();
+    let wf_unparseable_allow = evaluate_rules(
+        &compound_rules,
+        "WebFetch",
+        Some(&json!({"url": "not a url example.com"})),
+        Path::new("."),
+        None,
+    )
+    .is_none();
+    let wf_unparseable_deny = matches!(
+        evaluate_rules(
+            &compound_rules,
+            "WebFetch",
+            Some(&json!({"url": "not a url blocked.test"})),
+            Path::new("."),
+            None,
+        ),
+        Some(RuleVerdict::Deny(_))
+    );
+    let wf_exact_ok = matches!(
+        evaluate_rules(
+            &compound_rules,
+            "WebFetch",
+            Some(&json!({"url": "https://example.com/docs"})),
+            Path::new("."),
+            None,
+        ),
+        Some(RuleVerdict::Allow)
+    );
+    let wf_sub_ok = matches!(
+        evaluate_rules(
+            &compound_rules,
+            "WebFetch",
+            Some(&json!({"url": "https://api.example.com:8443/v1"})),
+            Path::new("."),
+            None,
+        ),
+        Some(RuleVerdict::Allow)
+    );
+
+    let (oc_plan_sess, _, _, mut oc_plan_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "plan mode opencode",
+        StreamStartOpts {
+            harness: Some(Harness::Opencode),
+            agent_key: Some(plan_rules_key.clone()),
+            permission_mode: Some(PermissionMode::Plan),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut oc_plan_ev).await;
+    let oc_plan_pid = provider_session_id(&c, &wt_ws, &oc_plan_sess.id).await;
+    let oc_plan_data = read_opencode_session(&sandbox, &oc_plan_pid);
+    let oc_plan_perms = oc_plan_data
+        .pointer("/createBody/permissions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let oc_plan_keeps_edit_deny = oc_plan_perms
+        .iter()
+        .rev()
+        .find(|p| p["action"] == "edit")
+        .is_some_and(|p| p["effect"] == "deny");
+    c.send_user_message(
+        oc_plan_sess.id.clone(),
+        "E2E_ASK_CMD:ls".into(),
+        vec![],
+        None,
+        Some(uuid::Uuid::new_v4().to_string()),
+        None,
+    )
+    .await
+    .expect("send ls in plan mode");
+    let oc_plan_ls_ask_id = wait_permission_ask(&mut oc_plan_ev).await;
+    c.respond_permission(
+        oc_plan_sess.id.clone(),
+        oc_plan_ls_ask_id.clone(),
+        false,
+        None,
+    )
+    .await
+    .expect("reject plan ls ask");
+    let (_, _) = wait_turn_outcome(&mut oc_plan_ev).await;
+    let _ = c.kill_session(oc_plan_sess.id.clone()).await;
+
+    let (oc_dontask_sess, _, _, mut oc_dontask_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "dontask opencode",
+        StreamStartOpts {
+            harness: Some(Harness::Opencode),
+            agent_key: Some(plan_rules_key.clone()),
+            permission_mode: Some(PermissionMode::DontAsk),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut oc_dontask_ev).await;
+    let oc_dontask_pid = provider_session_id(&c, &wt_ws, &oc_dontask_sess.id).await;
+    let oc_dontask_data = read_opencode_session(&sandbox, &oc_dontask_pid);
+    let oc_dontask_perms = oc_dontask_data
+        .pointer("/createBody/permissions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let oc_dontask_keeps_shell_deny = oc_dontask_perms
+        .iter()
+        .rev()
+        .find(|p| p["action"] == "shell")
+        .is_some_and(|p| p["effect"] == "deny");
+    let _ = c.kill_session(oc_dontask_sess.id.clone()).await;
+
+    j.guard(
+        "compound allow, URL domain matching, deep nesting, and OpenCode Plan/DontAsk modes stay strict",
+        allow_and_rm
+            && allow_sub_curl
+            && allow_redirect
+            && allow_two_covered
+            && deep_denied
+            && deep_not_allowed
+            && wf_spoof_query
+            && wf_spoof_userinfo
+            && wf_spoof_suffix
+            && wf_unparseable_allow
+            && wf_unparseable_deny
+            && wf_exact_ok
+            && wf_sub_ok
+            && oc_plan_keeps_edit_deny
+            && !oc_plan_ls_ask_id.is_empty()
+            && oc_dontask_keeps_shell_deny,
+        json!({
+            "allowAndRm": allow_and_rm,
+            "allowSubCurl": allow_sub_curl,
+            "allowRedirect": allow_redirect,
+            "allowTwoCovered": allow_two_covered,
+            "deepDenied": deep_denied,
+            "deepNotAllowed": deep_not_allowed,
+            "wfSpoofQuery": wf_spoof_query,
+            "wfSpoofUserinfo": wf_spoof_userinfo,
+            "wfSpoofSuffix": wf_spoof_suffix,
+            "wfUnparseableAllow": wf_unparseable_allow,
+            "wfUnparseableDeny": wf_unparseable_deny,
+            "wfExactOk": wf_exact_ok,
+            "wfSubOk": wf_sub_ok,
+            "ocPlanKeepsEditDeny": oc_plan_keeps_edit_deny,
+            "ocPlanLsAsked": !oc_plan_ls_ask_id.is_empty(),
+            "ocDontAskKeepsShellDeny": oc_dontask_keeps_shell_deny,
+        }),
+    );
+
     let _ = c.kill_session(plain_sess.id.clone()).await;
     j.finish();
 }
@@ -805,18 +1108,117 @@ async fn chat_agent_protections_unix() {
             },
         )
         .await;
-        write_file(&user_claude_settings, r#"{"env":{"MY_USER_VAR":"1"}}"#);
+        write_file(
+            &user_claude_settings,
+            &json!({
+                "permissions": {
+                    "additionalDirectories": [outside_dir.to_string_lossy()]
+                }
+            })
+            .to_string(),
+        );
+        let add_dir_confined_code = start_launch_expect_err(
+            &c,
+            &wt_ws,
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                agent_key: Some(locked_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await;
+        write_file(
+            &user_claude_settings,
+            &json!({
+                "permissions": {
+                    "allow": [format!("Edit(/{}/**)", outside_dir.display())]
+                }
+            })
+            .to_string(),
+        );
+        let edit_allow_confined_code = start_launch_expect_err(
+            &c,
+            &wt_ws,
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                agent_key: Some(locked_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await;
+        let proj_local_settings = wt_tree.join(".claude").join("settings.local.json");
+        write_file(
+            &user_claude_settings,
+            r#"{"env":{"MY_USER_VAR":"1"},"permissions":{"allow":["WebFetch(domain:example.com)"]}}"#,
+        );
+        write_file(
+            &proj_local_settings,
+            &json!({
+                "permissions": {
+                    "allow": [format!("Read(/{}/**)", outside_dir.display())]
+                }
+            })
+            .to_string(),
+        );
+        let proj_read_allow_code = start_launch_expect_err(
+            &c,
+            &wt_ws,
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                agent_key: Some(locked_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await;
+        let _ = std::fs::remove_file(&proj_local_settings);
+
+        let orig_dot_git = std::fs::read_to_string(wt_tree.join(".git")).expect("read .git");
+        write_file(
+            &wt_tree.join(".git"),
+            &format!("gitdir: {}\n", outside_dir.display()),
+        );
+        let tampered_git_claude = start_launch_expect_err(
+            &c,
+            &wt_ws,
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                agent_key: Some(locked_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await;
+        let tampered_git_codex = start_launch_expect_err(
+            &c,
+            &wt_ws,
+            StreamStartOpts {
+                harness: Some(Harness::Codex),
+                agent_key: Some(locked_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await;
+        write_file(&wt_tree.join(".git"), &orig_dot_git);
 
         j.guard(
-            "Claude preflight refuses conflicting, unknown, or broken user sandbox settings and set_harness refuses unsupported provider",
+            "Claude preflight refuses conflicting sandbox/permissions settings, allows neutralised WebFetch(domain:...), and refuses tampered .git on Claude/Codex",
             conflict_code == "chat_agent_claude_settings_conflict"
                 && unknown_code == "chat_agent_claude_settings_conflict"
                 && broken_code == "chat_agent_claude_settings_conflict"
+                && add_dir_confined_code == "chat_agent_claude_settings_conflict"
+                && edit_allow_confined_code == "chat_agent_claude_settings_conflict"
+                && proj_read_allow_code == "chat_agent_claude_settings_conflict"
+                && tampered_git_claude == "chat_agent_sandbox_unavailable"
+                && tampered_git_codex == "chat_agent_sandbox_unavailable"
                 && switch_refused.code == "chat_agent_protection_unsupported",
             json!({
                 "conflict": conflict_code,
                 "unknown": unknown_code,
                 "broken": broken_code,
+                "addDirConfined": add_dir_confined_code,
+                "editAllowConfined": edit_allow_confined_code,
+                "projReadAllow": proj_read_allow_code,
+                "tamperedGitClaude": tampered_git_claude,
+                "tamperedGitCodex": tampered_git_codex,
                 "switchRefused": switch_refused.code,
             }),
         );
@@ -888,6 +1290,30 @@ async fn chat_agent_protections_unix() {
             Some("bypassPermissions"),
             &wt_tree,
         );
+        let hook_proj_settings_write = run_helper_guard_cmd(
+            &guard_policy_path,
+            false,
+            "Write",
+            json!({"file_path": wt_tree.join(".claude/settings.local.json")}),
+            Some("bypassPermissions"),
+            &wt_tree,
+        );
+        let hook_dotgit_write = run_helper_guard_cmd(
+            &guard_policy_path,
+            false,
+            "Write",
+            json!({"file_path": wt_tree.join(".git")}),
+            Some("bypassPermissions"),
+            &wt_tree,
+        );
+        let hook_cargo_cred_read = run_helper_guard_cmd(
+            &guard_policy_path,
+            false,
+            "Read",
+            json!({"file_path": sandbox.home.join(".cargo/credentials.toml")}),
+            Some("bypassPermissions"),
+            &wt_tree,
+        );
         let hook_wt_write = run_helper_guard_cmd(
             &guard_policy_path,
             false,
@@ -948,9 +1374,26 @@ async fn chat_agent_protections_unix() {
         let deny_write_has_settings = settings_json["sandbox"]["filesystem"]["denyWrite"]
             .as_array()
             .is_some_and(|arr| {
-                arr.iter()
+                let items: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
+                items.iter().any(|p| p.contains("settings.json"))
+                    && items.iter().any(|p| p.ends_with(".git"))
+                    && items.iter().any(|p| p.ends_with("config.worktree"))
+                    && items.iter().any(|p| p.ends_with("commondir"))
+            });
+        let deny_read_has_secrets = settings_json["sandbox"]["filesystem"]["denyRead"]
+            .as_array()
+            .is_some_and(|arr| {
+                let items: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
+                items.iter().any(|p| p.ends_with("credentials.toml"))
+                    && items.iter().any(|p| p.ends_with(".npmrc"))
+                    && items.iter().any(|p| p.ends_with(".git-credentials"))
+            });
+        let no_dot_cache_in_claude = settings_json["sandbox"]["filesystem"]["allowRead"]
+            .as_array()
+            .is_none_or(|arr| {
+                !arr.iter()
                     .filter_map(Value::as_str)
-                    .any(|p| p.contains("settings.json"))
+                    .any(|p| p.ends_with("/.cache"))
             });
         let claude_ok = locked_argv.contains("--strict-mcp-config")
             && locked_argv.contains("WebFetch")
@@ -962,12 +1405,18 @@ async fn chat_agent_protections_unix() {
             && settings_json["sandbox"]["allowUnsandboxedCommands"] == json!(false)
             && settings_json["sandbox"]["network"]["strictAllowlist"] == json!(true)
             && settings_json["sandbox"]["network"]["allowedDomains"] == json!([])
+            && settings_json["sandbox"]["network"]["deniedDomains"] == json!(["*"])
             && settings_json["permissions"]["blockReadsOutsideWorkingDirectories"] == json!(true)
             && deny_write_has_settings
+            && deny_read_has_secrets
+            && no_dot_cache_in_claude
             && hook_out_write == "deny"
             && hook_dotdot_write == "deny"
             && hook_sym_write == "deny"
             && hook_settings_write == "deny"
+            && hook_proj_settings_write == "deny"
+            && hook_dotgit_write == "deny"
+            && hook_cargo_cred_read == "deny"
             && hook_wt_write == "allow"
             && hook_thoughts_write == "allow"
             && hook_bash_c_deny == "deny"
@@ -976,16 +1425,21 @@ async fn chat_agent_protections_unix() {
             && hook_weaker_delegate == "deny"
             && hook_equal_delegate == "allow";
         j.guard(
-            "Claude protected chat enforces sandbox, strict MCP, denyWrite on user settings, write/rule hooks, and delegate strictness",
+            "Claude protected chat enforces sandbox, strict MCP, denyWrite on settings/git, denyRead on secrets, write/rule hooks, and delegate strictness",
             claude_ok,
             json!({
                 "strictMcp": locked_argv.contains("--strict-mcp-config"),
                 "mcpOnlyHyprlayer": mcp_only_hyprlayer,
-                "denyWriteSettings": deny_write_has_settings,
+                "denyWriteSettingsAndGit": deny_write_has_settings,
+                "denyReadSecrets": deny_read_has_secrets,
+                "noDotCache": no_dot_cache_in_claude,
                 "hookOutWrite": hook_out_write,
                 "hookDotDotWrite": hook_dotdot_write,
                 "hookSymWrite": hook_sym_write,
                 "hookSettingsWrite": hook_settings_write,
+                "hookProjSettingsWrite": hook_proj_settings_write,
+                "hookDotGitWrite": hook_dotgit_write,
+                "hookCargoCredRead": hook_cargo_cred_read,
                 "hookWtWrite": hook_wt_write,
                 "hookThoughtsWrite": hook_thoughts_write,
                 "hookBashCDeny": hook_bash_c_deny,
@@ -1142,17 +1596,25 @@ async fn chat_agent_protections_unix() {
         )
         .await;
         codex_lead_stub::clear_control(&sandbox, "ignore-profile");
+        let codex_guards_git_and_secrets = codex_argv.contains("config.worktree")
+            && codex_argv.contains("commondir")
+            && codex_argv.contains("credentials.toml")
+            && (codex_argv.contains("= \\\"none\\\"") || codex_argv.contains("= \"none\""))
+            && !codex_argv.contains("/.cache\\\"")
+            && !codex_argv.contains("/.cache\"");
         j.guard(
-            "Codex applies hyprlayer-agent profile + Bash hook and refuses startup if profile is ignored",
+            "Codex applies hyprlayer-agent profile + git/secret guards + Bash hook and refuses startup if profile is ignored",
             codex_argv.contains("default_permissions='hyprlayer-agent'")
                 && codex_argv.contains("permissions.hyprlayer-agent.network.enabled=false")
                 && codex_argv.contains("features.hooks=true")
+                && codex_guards_git_and_secrets
                 && codex_hook_deny == "deny"
                 && codex_hook_allow == "allow"
                 && codex_unverified_code == "chat_agent_sandbox_unavailable",
             json!({
                 "hasProfile": codex_argv.contains("default_permissions='hyprlayer-agent'"),
                 "hasNetOff": codex_argv.contains("permissions.hyprlayer-agent.network.enabled=false"),
+                "guardsGitAndSecrets": codex_guards_git_and_secrets,
                 "codexHookDeny": codex_hook_deny,
                 "codexHookAllow": codex_hook_allow,
                 "unverifiedCode": codex_unverified_code,
@@ -1217,6 +1679,31 @@ async fn chat_agent_protections_unix() {
             .await
             .err()
             .expect("protected agent must not run host script");
+        let queue_err = agent_client
+            .add_lead_queue_item(
+                project.clone(),
+                "do host work".into(),
+                "run host task".into(),
+            )
+            .await
+            .err()
+            .expect("protected agent must not add lead queue item");
+        let pr_net_err = agent_client
+            .workstream_pr_status(wt_ws.clone())
+            .await
+            .err()
+            .expect("offline agent must not call network PR status");
+        {
+            let db_path = sandbox.app_data.join("hyprlayer.db");
+            let db = hyprlayer_core::store::Db::open(&db_path).expect("open db");
+            db.set_session_agent_snapshot(&prot_caller.id, "{corrupt json")
+                .expect("corrupt snapshot");
+        }
+        let corrupt_gate_err = agent_client
+            .script_start(wt_ws.clone(), hyprlayer_core::ScriptKind::Setup)
+            .await
+            .err()
+            .expect("corrupt snapshot must fail closed");
         let equal_weaker = weaker_protection_reason(
             &ProtectionPolicy {
                 network_off: true,
@@ -1239,19 +1726,26 @@ async fn chat_agent_protections_unix() {
         let _ = c.kill_session(prot_caller.id.clone()).await;
         let _ = c.kill_session(plain_sess.id.clone()).await;
         j.guard(
-            "protected agent is refused spawn_agent, messaging weaker session, and run_script, naming the protection",
+            "protected agent is refused spawn, weaker message, host scripts, lead queue, offline PR status, and fails closed on corrupt snapshot",
             spawn_err.code == "agent_control_denied"
                 && spawn_err.message.contains("network")
                 && msg_plain_err.code == "agent_control_denied"
                 && msg_plain_err.message.contains("network")
                 && script_err.code == "agent_control_denied"
                 && script_err.message.contains("network")
+                && queue_err.code == "agent_control_denied"
+                && pr_net_err.code == "agent_control_denied"
+                && pr_net_err.message.contains("network")
+                && corrupt_gate_err.code == "chat_agent_malformed"
                 && equal_weaker.is_none()
                 && matches!(rule_verdict, Some(RuleVerdict::Deny(_))),
             json!({
                 "spawnCode": spawn_err.code,
                 "msgPlainCode": msg_plain_err.code,
                 "scriptCode": script_err.code,
+                "queueCode": queue_err.code,
+                "prNetCode": pr_net_err.code,
+                "corruptGateCode": corrupt_gate_err.code,
             }),
         );
     }

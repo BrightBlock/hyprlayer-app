@@ -3,12 +3,10 @@
 use std::collections::HashSet;
 
 use hyprlayer_core::index::QueryResult;
-use hyprlayer_core::runtime::agent_control::{
-    AgentCaller, AgentControlService, AgentIdentity, ProjectScope,
-};
+use hyprlayer_core::runtime::agent_control::{AgentControlService, AgentIdentity, ProjectScope};
 use hyprlayer_core::runtime::goals::GoalTarget;
 use hyprlayer_core::{CoreError, Result};
-use hyprlayer_models::{PromptAnswer, RevealTarget, ScriptKind, WakeCondition};
+use hyprlayer_models::{AgentCaller, PromptAnswer, RevealTarget, ScriptKind, WakeCondition};
 
 use crate::rpc::{Request, Response};
 
@@ -279,7 +277,6 @@ pub(crate) fn access(request: &Request) -> Access {
             Scope::Workstream(request.workstream_id.clone()),
             ProtectedAccess::Block("spawn a terminal agent"),
         ),
-        // Core also refuses a target the caller did not spawn.
         Request::SendPtyMessage { terminal_id, .. } => Access::Full(
             Scope::Terminal(terminal_id.clone()),
             ProtectedAccess::Pty(terminal_id.clone()),
