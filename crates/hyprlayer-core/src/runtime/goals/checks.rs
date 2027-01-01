@@ -352,6 +352,7 @@ async fn validate(
                 client_message_id: Some(nonce.clone()),
                 parent_session_id: None,
                 agent_key: None,
+                allow_network: false,
             },
             SessionLineage::goal(),
         )

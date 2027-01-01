@@ -94,7 +94,10 @@ fn account() -> Value {
     json!({ "account": account, "requiresOpenaiAuth": true })
 }
 
-fn thread_file() -> PathBuf {
+fn thread_file(profile_id: &str) -> PathBuf {
+    if profile_id == "hyprlayer-agent" {
+        return home().join("sessions").join(format!("{THREAD}.jsonl"));
+    }
     let name = home().file_name().map(PathBuf::from).unwrap_or_default();
     root().join("codex-control").join("threads").join(name)
 }
@@ -127,26 +130,48 @@ fn app_server(args: &[String]) {
     let dir = root().join("agent-control").join(session);
     let _ = fs::create_dir_all(&dir);
     record_launch(&dir, args);
-    let guard = config(args, "hooks.PreToolUse").and_then(|hooks| {
-        Some(
-            hooks
-                .get(0)?
+    let profile_id = config(args, "default_permissions")
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_else(|| "hyprlayer-lead".into());
+    let (guard, guard_matcher) = config(args, "hooks.PreToolUse")
+        .and_then(|hooks| {
+            let entry = hooks.get(0)?;
+            let matcher = entry
+                .get("matcher")
+                .and_then(|m| m.as_str())
+                .unwrap_or("Bash|apply_patch")
+                .to_string();
+            let command = entry
                 .get("hooks")?
                 .get(0)?
                 .get("command")?
                 .as_str()?
-                .to_string(),
-        )
-    });
-    let roots: Vec<String> = config(args, "permissions.hyprlayer-lead.filesystem")
+                .to_string();
+            Some((Some(command), matcher))
+        })
+        .unwrap_or((None, "Bash|apply_patch".into()));
+    let fs_table = config(args, &format!("permissions.{profile_id}.filesystem"))
         .and_then(|fs| fs.as_table().cloned())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let has_root_write = fs_table.get(":root").and_then(toml::Value::as_str) == Some("write");
+    let has_non_root_entries = fs_table.keys().any(|k| k != ":root");
+    let has_special_tmpdir = fs_table.get(":tmpdir").and_then(toml::Value::as_str) == Some("write");
+    let has_special_slash_tmp =
+        fs_table.get(":slash_tmp").and_then(toml::Value::as_str) == Some("write");
+    let roots: Vec<String> = fs_table
         .into_iter()
-        .filter(|(_, access)| access.as_str() == Some("write"))
-        .map(|(path, _)| path)
+        .filter(|(k, access)| {
+            access.as_str() == Some("write") && !matches!(k.as_str(), ":tmpdir" | ":slash_tmp")
+        })
+        .map(|(path, _)| if path == ":root" { "/".into() } else { path })
         .collect();
+    let network_access = config(args, &format!("permissions.{profile_id}.network.enabled"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
     // As codex does, `$TMPDIR` counts as excluded only while the profile does not write it.
-    let tmpdir_excluded = std::env::var("TMPDIR").map_or(true, |dir| !roots.contains(&dir));
+    let tmpdir_excluded =
+        !has_special_tmpdir && std::env::var("TMPDIR").map_or(true, |dir| !roots.contains(&dir));
+    let slash_tmp_excluded = !has_special_slash_tmp;
     let mut trusted = false;
     let mut turns = 0;
     let mut held: Option<(Turn, Held)> = None;
@@ -173,7 +198,7 @@ fn app_server(args: &[String]) {
             } }));
             continue;
         }
-        if method == "thread/resume" && !thread_file().exists() {
+        if method == "thread/resume" && !thread_file(&profile_id).exists() {
             emit(&json!({ "id": id, "error": {
                 "code": -32600,
                 "message": format!("no rollout found for thread id {THREAD}"),
@@ -200,7 +225,7 @@ fn app_server(args: &[String]) {
                 "eventName": "preToolUse",
                 "handlerType": "command",
                 "command": command,
-                "matcher": "Bash|apply_patch",
+                "matcher": guard_matcher,
                 "enabled": true,
                 "key": KEY,
                 "currentHash": HASH,
@@ -210,26 +235,52 @@ fn app_server(args: &[String]) {
                 hold_start();
                 let given = &request["params"]["config"]["hooks.state"][KEY]["trusted_hash"];
                 trusted = given == HASH && !control("distrust").exists();
-                let thread = thread_file();
+                let thread = thread_file(&profile_id);
                 let _ = fs::create_dir_all(thread.parent().expect("the threads dir"));
                 let _ = fs::write(thread, "");
                 let reviewer = std::env::var("CODEX_STUB_REVIEWER")
                     .ok()
                     .filter(|v| !v.is_empty())
                     .unwrap_or_else(|| "user".into());
+                let ignore_profile = control("ignore-profile").exists();
+                let sandbox = if ignore_profile {
+                    json!({
+                        "type": "workspaceWrite",
+                        "writableRoots": roots,
+                        "networkAccess": true,
+                        "excludeTmpdirEnvVar": tmpdir_excluded,
+                        "excludeSlashTmp": slash_tmp_excluded,
+                    })
+                } else if roots.is_empty() && !has_special_tmpdir && !has_special_slash_tmp {
+                    json!({
+                        "type": "readOnly",
+                        "networkAccess": network_access,
+                    })
+                } else if has_root_write && !has_non_root_entries {
+                    json!({
+                        "type": "externalSandbox",
+                        "networkAccess": if network_access { "enabled" } else { "restricted" },
+                    })
+                } else {
+                    json!({
+                        "type": "workspaceWrite",
+                        "writableRoots": roots,
+                        "networkAccess": network_access,
+                        "excludeTmpdirEnvVar": tmpdir_excluded,
+                        "excludeSlashTmp": slash_tmp_excluded,
+                    })
+                };
                 json!({
                     "thread": { "id": THREAD },
                     "model": "stub-model",
                     "approvalPolicy": request["params"]["approvalPolicy"],
                     "approvalsReviewer": reviewer,
-                    "activePermissionProfile": { "id": "hyprlayer-lead" },
-                    "sandbox": {
-                        "type": "workspaceWrite",
-                        "writableRoots": roots,
-                        "networkAccess": true,
-                        "excludeTmpdirEnvVar": tmpdir_excluded,
-                        "excludeSlashTmp": true,
+                    "activePermissionProfile": if ignore_profile {
+                        Value::Null
+                    } else {
+                        json!({ "id": profile_id })
                     },
+                    "sandbox": sandbox,
                 })
             }
             "turn/start" => {

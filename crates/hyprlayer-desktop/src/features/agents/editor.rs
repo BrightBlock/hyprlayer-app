@@ -22,11 +22,11 @@ use super::model::{
     AGENT_TOOLS, EFFORTS, EditorTab, INHERIT_MODEL, MEMORY_SCOPES, PERMISSION_MODES, PROMPT_VARS,
     Working, available_harnesses, claude_file_model_value, claude_model_matches,
     custom_claude_model, effective_harness, effective_model_label, enable_all_tools, extra_skills,
-    extra_tools, harness_caps, harness_label, has_unknown_memory_scope, helper_blocked, insert_var,
+    extra_tools, harness_caps, harness_label, has_unknown_memory_scope, insert_var,
     is_all_projects, is_complete, is_managed, is_system, is_unsaved, mcp_enabled, mcp_tools,
-    new_rule, prompt_stats, read_only_tools, set_mcp, set_skill, set_skills_restricted, set_tool,
-    short_description, skill_enabled, skill_summary, skill_tokens_k, skills_restricted,
-    tool_enabled, tool_summary_for,
+    new_rule, prompt_stats, protection_issue, read_only_tools, set_mcp, set_skill,
+    set_skills_restricted, set_tool, short_description, skill_enabled, skill_summary,
+    skill_tokens_k, skills_restricted, tool_enabled, tool_summary_for,
 };
 use super::parts::{FolderCombo, chip, editor_section, form_row, radio_row};
 use super::{AgentLibrary, Field, FieldState, Menu, follow_combo};
@@ -202,8 +202,14 @@ impl AgentLibrary {
         let is_default = self.is_default(agent, library);
         let dirty = self.is_dirty(&now, &base, library);
         let draft_status = now.overlay.status == Some(AgentStatus::Draft);
-        let blocked_status =
-            self.helper_settings_supported(cx) && helper_blocked(agent, &now.overlay);
+        let blocked_status = self.helper_settings_supported(cx)
+            && protection_issue(
+                agent,
+                &now.overlay,
+                self.server_os(cx),
+                self.protections_supported(cx),
+            )
+            .is_some();
         let catalog = self.catalog(cx);
         let where_ = if is_all_projects(agent) {
             "all projects".to_string()
@@ -1517,16 +1523,21 @@ impl AgentLibrary {
         let overlay = &now.overlay;
         let active_harness = effective_harness(overlay);
         let caps = harness_caps(active_harness);
-        let blocked_notice = (self.helper_settings_supported(cx) && helper_blocked(agent, overlay))
+        let blocked_notice = self
+            .helper_settings_supported(cx)
             .then(|| {
+                protection_issue(
+                    agent,
+                    overlay,
+                    self.server_os(cx),
+                    self.protections_supported(cx),
+                )
+            })
+            .flatten()
+            .map(|detail| {
                 tracked(
                     "agent-helper-blocked",
-                    callout(
-                        Tone::Warn,
-                        Key::Warning,
-                        "Rules, network off, and worktree confinement are not enforced for helpers yet, so this agent is blocked from running as a helper.",
-                        cx,
-                    ),
+                    callout(Tone::Warn, Key::Warning, detail, cx),
                 )
                 .into_any_element()
             });
@@ -1763,12 +1774,10 @@ impl AgentLibrary {
 
         let network = overlay.network.unwrap_or(true);
         let outside = overlay.outside_worktree.unwrap_or(true);
-        let network_hint = caps
-            .network
-            .unwrap_or("Allow WebFetch and MCP calls to leave the machine.");
-        let outside_hint = caps
-            .outside_worktree
-            .unwrap_or("Off confines every read and write to this workstream's worktree.");
+        let win_hint = self
+            .server_os(cx)
+            .eq_ignore_ascii_case("windows")
+            .then_some("Not on Windows");
         let reach_section = editor_section(false, Some("Reach"), None, None, cx)
             .child(form_row(
                 "Network access",
@@ -1783,7 +1792,7 @@ impl AgentLibrary {
                         })
                     },
                 ),
-                Some(network_hint.into_any_element()),
+                caps.network.or(win_hint).map(IntoElement::into_any_element),
                 cx,
             ))
             .child(form_row(
@@ -1799,7 +1808,9 @@ impl AgentLibrary {
                         })
                     },
                 ),
-                Some(outside_hint.into_any_element()),
+                caps.outside_worktree
+                    .or(win_hint)
+                    .map(IntoElement::into_any_element),
                 cx,
             ))
             .into_any_element();

@@ -1131,6 +1131,7 @@ fn seed_start_without_its_exit(sandbox: &Sandbox, ws: &str) -> String {
             agent_key: None,
             agent_name: None,
             agent_snapshot: None,
+            allow_network: false,
             first_turn: &first_turn,
             origin: SessionOrigin::User,
             parent_session_id: None,

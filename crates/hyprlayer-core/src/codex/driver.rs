@@ -30,6 +30,8 @@ const EVENT_CHANNEL_CAP: usize = 1024;
 const STARTUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
 const LEAD_PROFILE: &str = "hyprlayer-lead";
 const LEAD_HOOK_MATCHER: &str = "Bash|apply_patch";
+const AGENT_PROFILE: &str = "hyprlayer-agent";
+const AGENT_HOOK_MATCHER: &str = "Bash";
 
 const REQUEST_USER_INPUT_CONFIG: &str = "tools.experimental_request_user_input.enabled=true";
 // Opt-in since codex 0.152; without it `turn/plan/updated` never fires.
@@ -77,6 +79,36 @@ pub struct LeadSandbox {
     pub writable: Vec<PathBuf>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodexSandboxKind {
+    ReadOnly,
+    WorkspaceWrite,
+    FullWriteOffline,
+}
+
+#[derive(Debug, Clone)]
+struct CodexProfilePlan {
+    filesystem: toml::Table,
+    network_enabled: bool,
+    expected_kind: CodexSandboxKind,
+}
+
+#[derive(Debug, Clone)]
+pub struct AgentSandbox {
+    pub agent_name: String,
+    pub base_posture: CodexPosture,
+    pub worktree: PathBuf,
+    pub add_dirs: Vec<PathBuf>,
+    pub network_off: bool,
+    pub confined: bool,
+    pub writable: Vec<PathBuf>,
+    pub readable: Vec<PathBuf>,
+    pub read_only_subpaths: Vec<PathBuf>,
+    pub deny_read: Vec<PathBuf>,
+    pub guard: Option<String>,
+    pub launch_dir: Option<PathBuf>,
+}
+
 pub struct SpawnConfig {
     pub codex_bin: PathBuf,
     pub cwd: PathBuf,
@@ -92,6 +124,7 @@ pub struct SpawnConfig {
     pub env: Vec<(String, String)>,
     pub developer_instructions: Option<String>,
     pub lead: Option<LeadSandbox>,
+    pub agent_sandbox: Option<AgentSandbox>,
     pub mcp_servers: Option<serde_json::Map<String, Value>>,
     /// Per-spawn `-c` pairs after the fixed app-server args.
     pub extra_args: Vec<String>,
@@ -107,6 +140,28 @@ struct TurnSettings {
     thread_model: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+struct ProtectedSandboxGuard {
+    agent_name: String,
+    network_off: bool,
+    confined: bool,
+}
+
+impl ProtectedSandboxGuard {
+    fn reason(&self) -> String {
+        let desc = match (self.network_off, self.confined) {
+            (true, true) => "offline and confined to the worktree",
+            (true, false) => "offline",
+            (false, true) => "confined to the worktree",
+            (false, false) => "protected",
+        };
+        format!(
+            "Refused: agent '{}' is {} and cannot run commands or grant permissions outside its sandbox.",
+            self.agent_name, desc
+        )
+    }
+}
+
 struct Link {
     stdin: mpsc::WeakUnboundedSender<String>,
     events: broadcast::Sender<SessionEvent>,
@@ -114,6 +169,7 @@ struct Link {
     settings: StdMutex<TurnSettings>,
     pending: StdMutex<HashMap<u64, oneshot::Sender<RpcReply>>>,
     state: StdMutex<Translator>,
+    protected_sandbox: Option<ProtectedSandboxGuard>,
 }
 
 pub struct CodexDriver {
@@ -156,6 +212,8 @@ impl CodexDriver {
             .kill_on_drop(true);
         if let Some(lead) = &config.lead {
             cmd.args(lead.config_args());
+        } else if let Some(sandbox) = &config.agent_sandbox {
+            cmd.args(sandbox.config_args());
         }
         for (k, v) in &config.env {
             cmd.env(k, v);
@@ -169,15 +227,25 @@ impl CodexDriver {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
-        let mut child = crate::process::spawn_supervised(&mut cmd).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                CoreError::BinaryMissing {
-                    name: "codex".into(),
+        let agent_launch_dir = config
+            .agent_sandbox
+            .as_ref()
+            .and_then(|s| s.launch_dir.clone());
+        let mut child = match crate::process::spawn_supervised(&mut cmd) {
+            Ok(child) => child,
+            Err(e) => {
+                if let Some(dir) = &agent_launch_dir {
+                    let _ = std::fs::remove_dir_all(dir);
                 }
-            } else {
-                CoreError::Io(e)
+                return Err(if e.kind() == std::io::ErrorKind::NotFound {
+                    CoreError::BinaryMissing {
+                        name: "codex".into(),
+                    }
+                } else {
+                    CoreError::Io(e)
+                });
             }
-        })?;
+        };
 
         let killer = child.killer();
         let stdin = child.take_stdin().expect("stdin piped");
@@ -189,6 +257,15 @@ impl CodexDriver {
         let (stdin_tx, stdin_rx) = mpsc::unbounded_channel::<String>();
         let stderr_ring = Arc::new(StdMutex::new(Vec::<String>::new()));
         let kill_flag = Arc::new(KillFlag::default());
+        let protected_sandbox = config
+            .agent_sandbox
+            .as_ref()
+            .filter(|s| s.uses_profile())
+            .map(|s| ProtectedSandboxGuard {
+                agent_name: s.agent_name.clone(),
+                network_off: s.network_off,
+                confined: s.confined,
+            });
         let link = Arc::new(Link {
             stdin: stdin_tx.downgrade(),
             events: events_tx,
@@ -200,6 +277,7 @@ impl CodexDriver {
             }),
             pending: StdMutex::new(HashMap::new()),
             state: StdMutex::new(Translator::resumed(&config.prior_turns)),
+            protected_sandbox,
         });
 
         tokio::spawn(write_loop(stdin, stdin_rx));
@@ -210,6 +288,7 @@ impl CodexDriver {
             stderr_ring.clone(),
             kill_flag.clone(),
             link.clone(),
+            agent_launch_dir,
         ));
 
         let driver = Self {
@@ -326,6 +405,70 @@ impl CodexDriver {
         }
     }
 
+    async fn trust_agent_guard(&self, sandbox: &AgentSandbox, cwd: &Path) -> Result<Option<Value>> {
+        let Some(guard) = sandbox.guard.as_deref() else {
+            return Ok(None);
+        };
+        let listing = self.request("hooks/list", json!({ "cwds": [cwd] })).await?;
+        let hook = matching_hook(&listing, guard, AGENT_HOOK_MATCHER);
+        let (key, hash) = hook
+            .and_then(|hook| hook["key"].as_str().zip(hook["currentHash"].as_str()))
+            .ok_or_else(|| CoreError::ChatAgentSandboxUnavailable {
+                name: sandbox.agent_name.clone(),
+                harness: Harness::Codex,
+                detail: "codex did not load the agent's rule guard hook".into(),
+            })?;
+        Ok(Some(
+            json!({ "hooks.state": { (key): { "trusted_hash": hash, "enabled": true } } }),
+        ))
+    }
+
+    async fn verify_agent_sandbox(
+        &self,
+        sandbox: &AgentSandbox,
+        thread: &Value,
+        thread_id: &str,
+    ) -> Result<()> {
+        let err = |detail: &str| CoreError::ChatAgentSandboxUnavailable {
+            name: sandbox.agent_name.clone(),
+            harness: Harness::Codex,
+            detail: detail.to_string(),
+        };
+        if let Some(plan) = build_codex_agent_profile(sandbox) {
+            if thread["activePermissionProfile"]["id"] != AGENT_PROFILE {
+                return Err(err("codex did not apply the agent permission profile"));
+            }
+            if !codex_sandbox_matches(
+                &thread["sandbox"],
+                plan.expected_kind,
+                !plan.network_enabled,
+            ) {
+                let detail = match plan.expected_kind {
+                    CodexSandboxKind::ReadOnly => {
+                        "codex did not keep the read-only sandbox for this mode"
+                    }
+                    CodexSandboxKind::WorkspaceWrite if sandbox.confined => {
+                        "codex did not apply worktree confinement"
+                    }
+                    CodexSandboxKind::WorkspaceWrite | CodexSandboxKind::FullWriteOffline => {
+                        "codex did not turn network access off"
+                    }
+                };
+                return Err(err(detail));
+            }
+        }
+        if let Some(guard) = sandbox.guard.as_deref() {
+            let listing = self
+                .request("hooks/list", json!({ "threadId": thread_id }))
+                .await?;
+            match matching_hook(&listing, guard, AGENT_HOOK_MATCHER) {
+                Some(hook) if hook["trustStatus"] == "trusted" => {}
+                _ => return Err(err("codex does not trust the agent's rule guard hook")),
+            }
+        }
+        Ok(())
+    }
+
     async fn handshake(&self, config: &SpawnConfig) -> Result<Opened> {
         self.request("initialize", initialize_params()).await?;
         self.notify("initialized", json!({}))?;
@@ -344,6 +487,19 @@ impl CodexDriver {
         let (method, mut params) = thread_params(config);
         if let Some(lead) = &config.lead {
             params["config"] = self.trust_lead_guard(lead, &config.cwd).await?;
+        } else if let Some(sandbox) = &config.agent_sandbox
+            && let Some(trust) = self.trust_agent_guard(sandbox, &config.cwd).await?
+        {
+            match params.get_mut("config").and_then(Value::as_object_mut) {
+                Some(existing) => {
+                    if let Some(map) = trust.as_object() {
+                        for (k, v) in map {
+                            existing.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
+                None => params["config"] = trust,
+            }
         }
 
         let cut = match (&config.resume, &config.owed_cut) {
@@ -370,6 +526,9 @@ impl CodexDriver {
             .to_string();
         if let Some(lead) = &config.lead {
             self.verify_lead(lead, &config.env, &result, &thread_id)
+                .await?;
+        } else if let Some(sandbox) = &config.agent_sandbox {
+            self.verify_agent_sandbox(sandbox, &result, &thread_id)
                 .await?;
         }
         let model = result
@@ -1070,12 +1229,31 @@ fn thread_params(config: &SpawnConfig) -> (&'static str, Value) {
         "approvalPolicy": approval_policy,
         "sandbox": sandbox,
     });
+    let uses_agent_profile = config
+        .agent_sandbox
+        .as_ref()
+        .is_some_and(AgentSandbox::uses_profile);
     if config.lead.is_some() {
         params
             .as_object_mut()
             .expect("thread params object")
             .remove("sandbox");
         params["approvalPolicy"] = json!("never");
+    } else if uses_agent_profile {
+        params
+            .as_object_mut()
+            .expect("thread params object")
+            .remove("sandbox");
+        if approval_policy != "never" {
+            params["approvalPolicy"] = json!({
+                "granular": {
+                    "sandbox_approval": false,
+                    "rules": false,
+                    "mcp_elicitations": false,
+                    "request_permissions": false,
+                }
+            });
+        }
     }
     if let Some(model) = &config.model {
         params["model"] = json!(model);
@@ -1084,7 +1262,7 @@ fn thread_params(config: &SpawnConfig) -> (&'static str, Value) {
         params["developerInstructions"] = json!(instructions);
     }
     let mut thread_config = serde_json::Map::new();
-    if config.lead.is_none() && sandbox == "workspace-write" {
+    if config.lead.is_none() && !uses_agent_profile && sandbox == "workspace-write" {
         let roots: Vec<String> = config
             .add_dirs
             .iter()
@@ -1175,7 +1353,148 @@ fn lead_sandbox_matches(sandbox: &Value, roots: &[PathBuf], tmpdir: Option<&Path
         })
 }
 
+fn build_codex_agent_profile(sandbox: &AgentSandbox) -> Option<CodexProfilePlan> {
+    if !sandbox.uses_profile() {
+        return None;
+    }
+    let base_read_only = sandbox.base_posture.sandbox == "read-only";
+    let base_full = sandbox.base_posture.sandbox == "danger-full-access";
+    let base_network = sandbox.base_posture.network_access || base_full;
+    let network_enabled = base_network && !sandbox.network_off;
+
+    let mut filesystem = toml::Table::new();
+    let expected_kind = match (base_read_only, base_full, sandbox.confined) {
+        (true, _, false) => {
+            filesystem.insert(":root".into(), "read".into());
+            CodexSandboxKind::ReadOnly
+        }
+        (true, _, true) => {
+            filesystem.insert(":minimal".into(), "read".into());
+            for p in sandbox.readable.iter().chain(&sandbox.writable) {
+                filesystem.insert(p.to_string_lossy().into_owned(), "read".into());
+            }
+            for p in &sandbox.deny_read {
+                filesystem.insert(p.to_string_lossy().into_owned(), "none".into());
+            }
+            CodexSandboxKind::ReadOnly
+        }
+        (false, _, true) => {
+            filesystem.insert(":minimal".into(), "read".into());
+            for p in &sandbox.readable {
+                filesystem.insert(p.to_string_lossy().into_owned(), "read".into());
+            }
+            for p in &sandbox.writable {
+                filesystem.insert(p.to_string_lossy().into_owned(), "write".into());
+            }
+            for p in &sandbox.read_only_subpaths {
+                filesystem.insert(p.to_string_lossy().into_owned(), "read".into());
+            }
+            for p in &sandbox.deny_read {
+                filesystem.insert(p.to_string_lossy().into_owned(), "none".into());
+            }
+            CodexSandboxKind::WorkspaceWrite
+        }
+        (false, false, false) => {
+            filesystem.insert(":root".into(), "read".into());
+            filesystem.insert(
+                sandbox.worktree.to_string_lossy().into_owned(),
+                "write".into(),
+            );
+            for dir in &sandbox.add_dirs {
+                filesystem.insert(dir.to_string_lossy().into_owned(), "write".into());
+            }
+            filesystem.insert(":tmpdir".into(), "write".into());
+            filesystem.insert(":slash_tmp".into(), "write".into());
+            for p in &sandbox.read_only_subpaths {
+                filesystem.insert(p.to_string_lossy().into_owned(), "read".into());
+            }
+            CodexSandboxKind::WorkspaceWrite
+        }
+        (false, true, false) => {
+            filesystem.insert(":root".into(), "write".into());
+            // WHY: Linux Codex bubblewrap fails with EACCES scanning `/` when `:root=write` has any read-only carveout.
+            #[cfg(not(target_os = "linux"))]
+            for p in &sandbox.read_only_subpaths {
+                filesystem.insert(p.to_string_lossy().into_owned(), "read".into());
+            }
+            CodexSandboxKind::FullWriteOffline
+        }
+    };
+
+    Some(CodexProfilePlan {
+        filesystem,
+        network_enabled,
+        expected_kind,
+    })
+}
+
+fn codex_sandbox_matches(
+    sandbox: &Value,
+    expected_kind: CodexSandboxKind,
+    must_block_network: bool,
+) -> bool {
+    match expected_kind {
+        CodexSandboxKind::ReadOnly => {
+            sandbox["type"] == "readOnly"
+                && (!must_block_network || sandbox["networkAccess"] == false)
+        }
+        CodexSandboxKind::WorkspaceWrite => {
+            sandbox["type"] == "workspaceWrite"
+                && (!must_block_network || sandbox["networkAccess"] == false)
+        }
+        CodexSandboxKind::FullWriteOffline => {
+            (sandbox["type"] == "workspaceWrite" && sandbox["networkAccess"] == false)
+                || (sandbox["type"] == "externalSandbox"
+                    && sandbox["networkAccess"] == "restricted")
+        }
+    }
+}
+
+impl AgentSandbox {
+    fn uses_profile(&self) -> bool {
+        self.network_off || self.confined
+    }
+
+    fn config_args(&self) -> Vec<String> {
+        let mut pairs = Vec::new();
+        if let Some(plan) = build_codex_agent_profile(self) {
+            pairs.push(format!("default_permissions='{AGENT_PROFILE}'"));
+            pairs.push(format!(
+                "permissions.{AGENT_PROFILE}.filesystem={}",
+                toml::Value::Table(plan.filesystem)
+            ));
+            pairs.push(format!(
+                "permissions.{AGENT_PROFILE}.network.enabled={}",
+                plan.network_enabled
+            ));
+            if !plan.network_enabled {
+                pairs.push("web_search='disabled'".to_string());
+            }
+            pairs.push("features.request_permissions_tool=false".to_string());
+        }
+        pairs.push("agents.enabled=false".to_string());
+        pairs.push("features.multi_agent=false".to_string());
+        pairs.push("features.multi_agent_v2=false".to_string());
+        if let Some(guard) = &self.guard {
+            pairs.push("features.hooks=true".to_string());
+            let command = crate::runtime::agent_control::inject::toml_literal(guard)
+                .unwrap_or_else(|| toml::Value::String(guard.clone()).to_string());
+            pairs.push(format!(
+                "hooks.PreToolUse=[{{matcher='{AGENT_HOOK_MATCHER}',hooks=[{{type='command',command={command},timeout=5,onFailure='block'}}]}}]"
+            ));
+        }
+        pairs
+            .into_iter()
+            .flat_map(|pair| ["-c".to_string(), pair])
+            .collect()
+    }
+}
+
 fn lead_hook<'a>(listing: &'a Value, guard: &str) -> Option<&'a Value> {
+    matching_hook(listing, guard, LEAD_HOOK_MATCHER)
+}
+
+fn matching_hook<'a>(listing: &'a Value, guard: &str, matcher: &str) -> Option<&'a Value> {
     listing["data"]
         .as_array()?
         .iter()
@@ -1186,7 +1505,7 @@ fn lead_hook<'a>(listing: &'a Value, guard: &str) -> Option<&'a Value> {
                 && hook["eventName"] == "preToolUse"
                 && hook["handlerType"] == "command"
                 && hook["command"] == guard
-                && hook["matcher"] == LEAD_HOOK_MATCHER
+                && hook["matcher"] == matcher
                 && hook["enabled"] == true
         })
 }
@@ -1337,6 +1656,7 @@ async fn read_and_wait(
     stderr_ring: Arc<StdMutex<Vec<String>>>,
     kill_flag: Arc<KillFlag>,
     link: Arc<Link>,
+    launch_dir: Option<PathBuf>,
 ) {
     let mut lines = BufReader::new(stdout).lines();
     let mut clean_exit = false;
@@ -1374,6 +1694,9 @@ async fn read_and_wait(
     }
 
     let status = child.wait().await;
+    if let Some(dir) = launch_dir {
+        let _ = std::fs::remove_dir_all(dir);
+    }
     let code = status.as_ref().ok().and_then(|s| s.code());
     let stderr_tail = stderr_ring.lock().map(|r| r.join("\n")).unwrap_or_default();
 
@@ -1433,6 +1756,12 @@ fn route_incoming(incoming: Incoming, link: &Arc<Link>) -> bool {
             closes_root
         }
         Incoming::ServerRequest { id, method, params } => {
+            if let Some(guard) = &link.protected_sandbox
+                && is_codex_sandbox_escape_request(&method, &params)
+            {
+                decline_protected_request(link, &id, &method, &guard.reason());
+                return false;
+            }
             // Child-thread requests must remain routable: their agent cannot
             // continue until an approval or user-input response is delivered.
             let out = link.state().server_request(&id, &method, &params);
@@ -1445,6 +1774,34 @@ fn route_incoming(incoming: Incoming, link: &Arc<Link>) -> bool {
             false
         }
     }
+}
+
+fn is_codex_sandbox_escape_request(method: &str, _params: &Value) -> bool {
+    matches!(
+        method,
+        "item/commandExecution/requestApproval"
+            | "item/fileChange/requestApproval"
+            | "item/permissions/requestApproval"
+            | "execCommandApproval"
+            | "applyPatchApproval"
+    )
+}
+
+fn decline_protected_request(link: &Link, id: &Value, method: &str, reason: &str) {
+    tracing::info!("codex protected chat declined {method} (request {id}): {reason}");
+    let result = match method {
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+            json!({ "decision": "decline" })
+        }
+        "item/permissions/requestApproval" => {
+            json!({ "permissions": {}, "scope": "turn" })
+        }
+        "execCommandApproval" | "applyPatchApproval" => json!({
+            "decision": { "denied": { "rejection": reason } }
+        }),
+        _ => json!({}),
+    };
+    link.write(json!({ "id": id, "result": result }));
 }
 
 fn auto_decline(link: &Link, id: &Value, method: &str) {

@@ -6,12 +6,17 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
 
 use hyprlayer_core::antigravity::guard::{
-    AgyGuardPolicy, AgyStageGuard, GuardVerdict, command_base_name, command_line, denied_command,
+    AgyGuardPolicy, AgyStageGuard, GuardVerdict, command_line, denied_command,
     evaluate_non_shell_tool,
 };
 use hyprlayer_core::lead::LEAD_SCRATCH_ENV;
+use hyprlayer_core::powershell::{self, Step, Verb};
 use hyprlayer_core::process::Exec;
 use hyprlayer_core::runtime::agent_control::truncate_last_reply;
+use hyprlayer_core::shell::{
+    self, Command, Item, Part, SHELLS, Script, Simple, Word, all_options, base_name, env_options,
+    is_name, prefix_name, program_start, reads_script_from_stdin, shell_command, xargs_options,
+};
 use hyprlayer_core::tool_actions::{Call, Naming, classify_terminal};
 use hyprlayer_models::{
     ActionCount, AgentSignal, AgentTask, ClaudeWorktreeAnswer, ClaudeWorktreeEvent, Harness,
@@ -20,8 +25,6 @@ use hyprlayer_models::{
 use serde_json::Value;
 
 use crate::client::RpcClient;
-use crate::powershell::{self, Step, Verb};
-use crate::shell::{self, Command, Item, KEYWORDS, Part, Script, Simple, Word, is_name};
 
 const FOLDERS_NAMED: usize = 5;
 /// A slow or hung server must never stall the agent's turn.
@@ -965,12 +968,7 @@ const SIGNATURE_PROGRAMS: [&str; 3] = ["gpg", "gpgsm", "ssh-keygen"];
 // WHY: an older git compresses a `.tar.gz` with `gzip`, and `export-subst` can check a signature.
 const ARCHIVE_PROGRAMS: [&str; 4] = ["gzip", "gpg", "gpgsm", "ssh-keygen"];
 const GIT_CONFIG_PATHS: [&str; 2] = ["--file", "--blob"];
-const PREFIXES: [&str; 11] = [
-    "env", "command", "exec", "nohup", "time", "builtin", "timeout", "gtimeout", "nice", "stdbuf",
-    "sudo",
-];
 const DECLARES: [&str; 5] = ["export", "local", "declare", "readonly", "typeset"];
-const SHELLS: [&str; 5] = ["sh", "bash", "zsh", "dash", "ksh"];
 const PATCH_HEADERS: [&str; 4] = [
     "*** Add File: ",
     "*** Update File: ",
@@ -1033,8 +1031,6 @@ pub async fn run_lead_guard(checkout: &str, codex: bool) -> i32 {
     0
 }
 
-const STAGE_GUARD_SHELL_DEPTH: usize = 8;
-
 pub fn run_stage_guard(policy_path: &Path) -> i32 {
     let policy: AgyGuardPolicy = match std::fs::read_to_string(policy_path)
         .ok()
@@ -1096,9 +1092,9 @@ fn emit_stage_guard_verdict(verdict: &GuardVerdict) -> i32 {
     0
 }
 
-pub fn run_helper_guard(policy_path: &Path) -> i32 {
+pub fn run_helper_guard(policy_path: &Path, codex: bool) -> i32 {
     use hyprlayer_core::agent_helpers::{
-        HelperGuardPolicy, HelperGuardVerdict, evaluate_helper_guard_with_mode,
+        HelperGuardPolicy, HelperGuardVerdict, evaluate_helper_guard_with_context,
     };
     use hyprlayer_models::PermissionMode;
 
@@ -1108,17 +1104,19 @@ pub fn run_helper_guard(policy_path: &Path) -> i32 {
     {
         Some(policy) => policy,
         None => {
-            return emit_helper_guard_verdict(&HelperGuardVerdict::Deny(
-                "Helper guard policy could not be read".into(),
-            ));
+            return emit_helper_guard_verdict(
+                &HelperGuardVerdict::Deny("Helper guard policy could not be read".into()),
+                codex,
+            );
         }
     };
     let payload: Value = match read_stdin().and_then(|raw| serde_json::from_slice(&raw).ok()) {
         Some(payload) => payload,
         None => {
-            return emit_helper_guard_verdict(&HelperGuardVerdict::Deny(
-                "Helper guard could not read the hook payload".into(),
-            ));
+            return emit_helper_guard_verdict(
+                &HelperGuardVerdict::Deny("Helper guard could not read the hook payload".into()),
+                codex,
+            );
         }
     };
     let Some(tool_name) = payload
@@ -1126,25 +1124,47 @@ pub fn run_helper_guard(policy_path: &Path) -> i32 {
         .and_then(Value::as_str)
         .filter(|name| !name.is_empty())
     else {
-        return emit_helper_guard_verdict(&HelperGuardVerdict::Deny(
-            "Helper guard payload is missing tool_name".into(),
-        ));
+        return emit_helper_guard_verdict(
+            &HelperGuardVerdict::Deny("Helper guard payload is missing tool_name".into()),
+            codex,
+        );
     };
     let live_mode = payload
         .get("permission_mode")
         .and_then(Value::as_str)
         .map(str::trim)
         .and_then(PermissionMode::try_parse);
-    let verdict =
-        evaluate_helper_guard_with_mode(&policy, tool_name, payload.get("tool_input"), live_mode);
-    emit_helper_guard_verdict(&verdict)
+    let cwd = payload
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let verdict = evaluate_helper_guard_with_context(
+        &policy,
+        tool_name,
+        payload.get("tool_input"),
+        live_mode,
+        &cwd,
+    );
+    emit_helper_guard_verdict(&verdict, codex)
 }
 
-fn emit_helper_guard_verdict(verdict: &hyprlayer_core::agent_helpers::HelperGuardVerdict) -> i32 {
+fn emit_helper_guard_verdict(
+    verdict: &hyprlayer_core::agent_helpers::HelperGuardVerdict,
+    codex: bool,
+) -> i32 {
     use hyprlayer_core::agent_helpers::HelperGuardVerdict;
 
     let (decision, reason) = match verdict {
+        HelperGuardVerdict::Allow if codex => {
+            let _ = writeln!(std::io::stdout(), "{{}}");
+            return 0;
+        }
         HelperGuardVerdict::Allow => return 0,
+        HelperGuardVerdict::Ask(_) if codex => (
+            "deny",
+            "This agent has rules, and Hyprlayer can't tell what this command runs. Write it plainly.",
+        ),
         HelperGuardVerdict::Ask(reason) => ("ask", reason.as_str()),
         HelperGuardVerdict::Deny(reason) => ("deny", reason.as_str()),
     };
@@ -1169,6 +1189,16 @@ fn stage_guard_command(policy: &AgyGuardPolicy, command: &str) -> GuardVerdict {
         if let Some(reason) = denied_shell(policy, command) {
             return GuardVerdict::Deny(reason);
         }
+        if let Some(verdict) = hyprlayer_core::agent_protections::evaluate_shell_rules(
+            &policy.rules,
+            command,
+            policy
+                .dont_ask
+                .then_some(hyprlayer_models::PermissionMode::DontAsk),
+        ) && let hyprlayer_core::agent_protections::RuleVerdict::Deny(reason) = verdict
+        {
+            return GuardVerdict::Deny(reason);
+        }
         let reason = match policy.stage_guard {
             AgyStageGuard::Validate => {
                 "Validate requires confirmation before running shell commands"
@@ -1177,6 +1207,23 @@ fn stage_guard_command(policy: &AgyGuardPolicy, command: &str) -> GuardVerdict {
             AgyStageGuard::None => unreachable!(),
         };
         return GuardVerdict::ForceAsk(reason.into());
+    }
+    if let Some(verdict) = hyprlayer_core::agent_protections::evaluate_shell_rules(
+        &policy.rules,
+        command,
+        policy
+            .dont_ask
+            .then_some(hyprlayer_models::PermissionMode::DontAsk),
+    ) {
+        return match verdict {
+            hyprlayer_core::agent_protections::RuleVerdict::Deny(reason) => {
+                GuardVerdict::Deny(reason)
+            }
+            hyprlayer_core::agent_protections::RuleVerdict::Ask(reason) => {
+                GuardVerdict::ForceAsk(reason)
+            }
+            hyprlayer_core::agent_protections::RuleVerdict::Allow => GuardVerdict::Allow,
+        };
     }
     if policy.dont_ask {
         return GuardVerdict::ForceAsk(
@@ -1187,157 +1234,9 @@ fn stage_guard_command(policy: &AgyGuardPolicy, command: &str) -> GuardVerdict {
 }
 
 pub fn denied_shell(policy: &AgyGuardPolicy, command: &str) -> Option<String> {
-    stage_guard_raw_shell(policy, command, 0)
-}
-
-fn stage_guard_raw_shell(policy: &AgyGuardPolicy, command: &str, depth: usize) -> Option<String> {
-    if depth > STAGE_GUARD_SHELL_DEPTH {
-        return None;
-    }
-    if let Some(reason) = stage_guard_script(policy, &shell::parse(command), depth) {
-        return Some(reason);
-    }
-    if let Ok(steps) = powershell::read(command) {
-        for step in steps {
-            if let Step::Native(words) = step
-                && let Some(reason) = stage_guard_words(policy, &words, false, depth + 1)
-            {
-                return Some(reason);
-            }
-        }
-    }
-    None
-}
-
-fn stage_guard_script(policy: &AgyGuardPolicy, script: &Script, depth: usize) -> Option<String> {
-    if depth > STAGE_GUARD_SHELL_DEPTH {
-        return None;
-    }
-    let fed: Vec<usize> = script
-        .0
-        .iter()
-        .filter(|item| reads_script_from_stdin(&item.command))
-        .map(|item| item.pipeline)
-        .collect();
-    script.0.iter().find_map(|item| match &item.command {
-        Command::Subshell(inner) => stage_guard_script(policy, inner, depth + 1),
-        Command::Simple(simple) => {
-            stage_guard_simple(policy, simple, fed.contains(&item.pipeline), depth)
-        }
+    shell::walk_commands(command, &mut |program, args| {
+        denied_command(policy, program, args)
     })
-}
-
-fn stage_guard_simple(
-    policy: &AgyGuardPolicy,
-    simple: &Simple,
-    fed: bool,
-    depth: usize,
-) -> Option<String> {
-    let all = simple
-        .words
-        .iter()
-        .chain(&simple.writes)
-        .chain(&simple.stdin)
-        .chain(&simple.other);
-    if let Some(reason) = all
-        .flat_map(Word::subs)
-        .find_map(|sub| stage_guard_script(policy, sub, depth + 1))
-    {
-        return Some(reason);
-    }
-    if fed
-        && let Some(reason) = simple
-            .stdin
-            .iter()
-            .find_map(|body| stage_guard_raw_shell(policy, &stage_word_text(body), depth + 1))
-    {
-        return Some(reason);
-    }
-    let words: Vec<String> = simple.words.iter().map(stage_word_text).collect();
-    if let Some(reason) = stage_guard_words(policy, &words, fed, depth) {
-        return Some(reason);
-    }
-    None
-}
-
-fn stage_guard_words(
-    policy: &AgyGuardPolicy,
-    words: &[String],
-    fed: bool,
-    depth: usize,
-) -> Option<String> {
-    if depth > STAGE_GUARD_SHELL_DEPTH {
-        return None;
-    }
-    let start = program_start(words);
-    if let Some(env_pos) = words[..start]
-        .iter()
-        .rposition(|word| prefix_name(word) == Some("env"))
-    {
-        let (_, options) = env_options(&words[env_pos + 1..]);
-        if let Some((_, split)) = options.iter().rfind(|(flag, _)| *flag == 'S')
-            && let Some(reason) = stage_guard_raw_shell(policy, split, depth + 1)
-        {
-            return Some(reason);
-        }
-    }
-    let (program, rest) = words.get(start..)?.split_first()?;
-    let refs: Vec<&str> = rest.iter().map(String::as_str).collect();
-    if let Some(reason) = denied_command(policy, program, &refs) {
-        return Some(reason);
-    }
-    let base = command_base_name(program);
-    if fed && matches!(base.as_str(), "echo" | "printf") {
-        let joined = rest.join(" ");
-        if let Some(reason) = stage_guard_raw_shell(policy, &joined, depth + 1) {
-            return Some(reason);
-        }
-    }
-    match base.as_str() {
-        "eval" => stage_guard_raw_shell(policy, &rest.join(" "), depth + 1),
-        "xargs" => {
-            let (taken, _) = xargs_options(rest);
-            stage_guard_words(policy, &rest[taken..], false, depth + 1)
-        }
-        sh if SHELLS.contains(&sh) => {
-            shell_command(rest).and_then(|inner| stage_guard_raw_shell(policy, inner, depth + 1))
-        }
-        "cmd" => {
-            let flag = rest
-                .iter()
-                .position(|a| a.eq_ignore_ascii_case("/c") || a.eq_ignore_ascii_case("/k"))?;
-            let tail = &rest[flag + 1..];
-            (!tail.is_empty())
-                .then(|| stage_guard_raw_shell(policy, &tail.join(" "), depth + 1))
-                .flatten()
-        }
-        "powershell" | "pwsh" => {
-            let flag = rest.iter().position(|a| {
-                a.eq_ignore_ascii_case("-c")
-                    || a.eq_ignore_ascii_case("-command")
-                    || a.eq_ignore_ascii_case("/c")
-                    || a.eq_ignore_ascii_case("/command")
-            })?;
-            let tail = &rest[flag + 1..];
-            (!tail.is_empty())
-                .then(|| stage_guard_raw_shell(policy, &tail.join(" "), depth + 1))
-                .flatten()
-        }
-        _ => None,
-    }
-}
-
-fn stage_word_text(word: &Word) -> String {
-    word.parts
-        .iter()
-        .map(|part| match part {
-            Part::Lit { text, .. } => text.clone(),
-            Part::Tilde(user) => format!("~{user}"),
-            Part::Var(name) => format!("${name}"),
-            Part::Digits => "0".into(),
-            Part::Opaque(_) | Part::Sub(_) => String::new(),
-        })
-        .collect()
 }
 
 /// The hook runs in the agent's environment, which its shell tool shares, so `env` stands in for
@@ -4502,174 +4401,6 @@ with a method flag and comments with --body",
     })
 }
 
-fn base_name(program: &str) -> String {
-    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    // WHY: macOS finds `git` for `GIT` and `sh` for `ſh`; upper then lower case covers every such spelling.
-    let name = name.to_uppercase().to_lowercase();
-    let extensions: &[&str] = match cfg!(windows) {
-        true => &[".exe", ".com", ".bat", ".cmd"],
-        false => &[".exe", ".com"],
-    };
-    extensions
-        .iter()
-        .find_map(|ext| name.strip_suffix(ext))
-        .map_or_else(|| name.clone(), str::to_string)
-}
-
-/// Where the program starts, past what runs a command rather than being it: `VAR=x`,
-/// `env -u X`, `command`, `nohup`, `if`, `{`.
-fn program_start(words: &[String]) -> usize {
-    let mut i = 0;
-    while let Some(word) = words.get(i) {
-        let assignment = word.split_once('=').is_some_and(|(name, _)| is_name(name));
-        let after = i.checked_sub(1).and_then(|i| prefix_name(&words[i]));
-        if let Some(taken) = prefix_name(word).and_then(|name| wrapper_args(name, &words[i + 1..]))
-        {
-            i += 1 + taken;
-        } else if assignment || prefix_name(word).is_some() || KEYWORDS.contains(&word.as_str()) {
-            i += 1;
-        } else if (after, word.as_str()) == (Some("exec"), "-a") {
-            i += 2;
-        } else if word.starts_with('-') && after.is_some() {
-            i += 1;
-        } else {
-            break;
-        }
-    }
-    i.min(words.len())
-}
-
-fn wrapper_args(name: &str, args: &[String]) -> Option<usize> {
-    let (valued, long): (_, &[(&str, char)]) = match name {
-        "env" => {
-            let (taken, options) = env_options(args);
-            // WHY: a separate `-S` value starts the command.
-            let split = (args[..taken].last())
-                .is_some_and(|word| options.last() == Some(&('S', word.as_str())));
-            return Some(taken - usize::from(split));
-        }
-        "timeout" | "gtimeout" => ("ks", &[("kill-after", 'k'), ("signal", 's')]),
-        "nice" => ("n", &[("adjustment", 'n')]),
-        "stdbuf" => ("ioe", &[("input", 'i'), ("output", 'o'), ("error", 'e')]),
-        "sudo" => (
-            "CDRTUghprtu",
-            &[
-                ("chdir", 'D'),
-                ("chroot", 'R'),
-                ("close-from", 'C'),
-                ("command-timeout", 'T'),
-                ("group", 'g'),
-                ("host", 'h'),
-                ("other-user", 'U'),
-                ("prompt", 'p'),
-                ("user", 'u'),
-            ],
-        ),
-        _ => return None,
-    };
-    let duration = usize::from(name.ends_with("timeout"));
-    Some(leading_options(args, valued, "", long, None).0 + duration)
-}
-
-fn env_options(args: &[String]) -> (usize, Vec<(char, &str)>) {
-    let long = [("chdir", 'C'), ("split-string", 'S'), ("unset", 'u')];
-    leading_options(args, "CSuP", "", &long, Some('S'))
-}
-
-fn xargs_options(args: &[String]) -> (usize, Vec<(char, &str)>) {
-    let long = [
-        ("replace", 'i'),
-        ("arg-file", 'a'),
-        ("delimiter", 'd'),
-        ("max-args", 'n'),
-        ("max-chars", 's'),
-        ("max-procs", 'P'),
-    ];
-    leading_options(args, "EIJLPRSadns", "iel", &long, None)
-}
-
-fn leading_options<'a>(
-    args: &'a [String],
-    valued: &str,
-    glued: &str,
-    long: &[(&str, char)],
-    last: Option<char>,
-) -> (usize, Vec<(char, &'a str)>) {
-    let mut found = Vec::new();
-    let mut i = 0;
-    while args.get(i).is_some_and(|arg| arg.starts_with('-')) {
-        let (taken, option) = option_at(&args[i..], valued, glued, long);
-        i += taken;
-        found.extend(option);
-        if option.is_some_and(|(flag, _)| Some(flag) == last) {
-            break;
-        }
-    }
-    (i, found)
-}
-
-fn all_options<'a>(
-    args: &'a [String],
-    valued: &str,
-    glued: &str,
-    long: &[(&str, char)],
-) -> (Vec<(char, &'a str)>, Vec<&'a str>) {
-    let (mut found, mut others) = (Vec::new(), Vec::new());
-    let mut i = 0;
-    while let Some(arg) = args.get(i) {
-        if arg == "--" {
-            others.extend(args[i + 1..].iter().map(String::as_str));
-            break;
-        }
-        if arg == "-" || !arg.starts_with('-') {
-            others.push(arg.as_str());
-            i += 1;
-            continue;
-        }
-        let (taken, option) = option_at(&args[i..], valued, glued, long);
-        i += taken;
-        found.extend(option);
-    }
-    (found, others)
-}
-
-fn option_at<'a>(
-    args: &'a [String],
-    valued: &str,
-    glued: &str,
-    long: &[(&str, char)],
-) -> (usize, Option<(char, &'a str)>) {
-    let arg = args[0].trim_start_matches('-');
-    let option = match args[0].starts_with("--") {
-        true => {
-            let (name, value) = arg
-                .split_once('=')
-                .map_or((arg, None), |(name, value)| (name, Some(value)));
-            // WHY: GNU takes any start of a long option's name.
-            let known = long
-                .iter()
-                .find(|(full, _)| !name.is_empty() && full.starts_with(name));
-            known.map(|(_, flag)| (*flag, value))
-        }
-        false => (arg.char_indices())
-            .find(|(_, c)| valued.contains(*c) || glued.contains(*c))
-            .map(|(at, flag)| {
-                (
-                    flag,
-                    Some(&arg[at + flag.len_utf8()..]).filter(|v| !v.is_empty()),
-                )
-            }),
-    };
-    let Some((flag, value)) = option else {
-        return (1, None);
-    };
-    let next = args
-        .get(1)
-        .filter(|_| value.is_none() && valued.contains(flag));
-    let value = value.or(next.map(String::as_str)).unwrap_or_default();
-    (1 + usize::from(next.is_some()), Some((flag, value)))
-}
-
 fn find_starts(args: &[String]) -> Vec<&str> {
     let flag = |arg: &&String| {
         (arg.strip_prefix('-'))
@@ -4699,45 +4430,8 @@ fn find_commands(args: &[String]) -> impl Iterator<Item = (bool, &[String])> {
     })
 }
 
-fn prefix_name(word: &str) -> Option<&'static str> {
-    let name = (!word.contains('=')).then(|| base_name(word))?;
-    PREFIXES.into_iter().find(|prefix| *prefix == name)
-}
-
 fn starts_program(word: &str) -> bool {
     prefix_name(word).is_some() && !matches!(word, "command" | "exec" | "time" | "builtin")
-}
-
-fn is_command_flag(arg: &str) -> bool {
-    arg.starts_with('-') && !arg.starts_with("--") && arg.contains('c')
-}
-
-/// The command string of `sh -c '…'` (or `-ec`, `-lc`); `None` when the shell runs a file.
-fn shell_command(args: &[String]) -> Option<&str> {
-    let flag = args.iter().position(|arg| is_command_flag(arg))?;
-    args[flag + 1..]
-        .iter()
-        .find(|arg| !arg.starts_with('-'))
-        .map(String::as_str)
-}
-
-/// A shell with no command and no script file, which runs whatever reaches its stdin.
-fn reads_script_from_stdin(command: &Command) -> bool {
-    let Command::Simple(simple) = command else {
-        return false;
-    };
-    let words: Vec<String> = simple
-        .words
-        .iter()
-        .map(|w| w.literal().unwrap_or_default())
-        .collect();
-    let words = &words[program_start(&words)..];
-    words.split_first().is_some_and(|(program, args)| {
-        SHELLS.contains(&base_name(program).as_str())
-            && args
-                .iter()
-                .all(|arg| arg.starts_with('-') && !is_command_flag(arg))
-    })
 }
 
 /// A command that only assigns variables, which then last for the rest of the line.

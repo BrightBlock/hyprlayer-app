@@ -63,6 +63,8 @@ pub struct StreamStartOpts {
     pub parent_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_key: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_network: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -962,6 +964,7 @@ pub(crate) async fn prepare_stream(
                 client_message_id,
                 parent_session_id,
                 agent_key,
+                allow_network,
             } = opts;
             let prepared = runtime
                 .sessions()
@@ -978,6 +981,7 @@ pub(crate) async fn prepare_stream(
                     client_message_id,
                     parent_session_id,
                     agent_key,
+                    allow_network,
                 })
                 .await
                 .wire()?;
@@ -2065,6 +2069,9 @@ impl RpcClient {
         if opts.agent_key.is_some() && !self.server_features().chat_agent {
             return Err(WireError::chat_agent_unsupported());
         }
+        if opts.allow_network && !self.server_features().agent_protections {
+            return Err(WireError::agent_protections_unsupported());
+        }
         let (response, rx) = self
             .call_stream(StreamRequest::StartStageSession {
                 workstream_id,
@@ -2232,11 +2239,13 @@ impl RpcClient {
         &self,
         request: StreamRequest,
     ) -> Result<(StreamResponse, u64, SessionEvents), WireError> {
-        if let StreamRequest::StartStageSession { opts, .. } = &request
-            && opts.agent_key.is_some()
-            && !self.server_features().chat_agent
-        {
-            return Err(WireError::chat_agent_unsupported());
+        if let StreamRequest::StartStageSession { opts, .. } = &request {
+            if opts.agent_key.is_some() && !self.server_features().chat_agent {
+                return Err(WireError::chat_agent_unsupported());
+            }
+            if opts.allow_network && !self.server_features().agent_protections {
+                return Err(WireError::agent_protections_unsupported());
+            }
         }
         let command = request.command();
         let Some(with_meta) = request.with_meta() else {

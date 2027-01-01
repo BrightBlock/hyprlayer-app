@@ -514,6 +514,7 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE sessions ADD COLUMN permission_mode_origin TEXT;
     ALTER TABLE sessions ADD COLUMN agent_snapshot TEXT;
     ",
+    "ALTER TABLE sessions ADD COLUMN allow_network INTEGER NOT NULL DEFAULT 0;",
 ];
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {

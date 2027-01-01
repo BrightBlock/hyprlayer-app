@@ -1199,7 +1199,8 @@ impl Stub {
                 "options": [{ "value": "yes", "label": "Yes" }],
             }] })
         } else {
-            json!({ "id": ask, "sessionID": owner, "action": "shell", "resources": ["echo stub"],
+            let cmd = control.ask_command.as_deref().unwrap_or("echo stub");
+            json!({ "id": ask, "sessionID": owner, "action": "shell", "resources": [cmd],
                     "source": { "type": "tool", "messageID": assistant,
                         "id": subagent.map_or_else(|| format!("call_{ask}"), |(_, call)| call.to_string()) } })
         };
@@ -1490,6 +1491,7 @@ impl Stub {
             reply: ms("reply"),
             abort_delay: ms("abortDelay"),
             ask: on("ask"),
+            ask_command: control["askCommand"].as_str().map(str::to_string),
             question: on("question"),
             aside: on("aside"),
             child: on("child"),
@@ -1577,6 +1579,7 @@ struct Control {
     reply: Duration,
     abort_delay: Duration,
     ask: bool,
+    ask_command: Option<String>,
     question: bool,
     aside: bool,
     child: bool,
@@ -1614,9 +1617,14 @@ struct Control {
 
 impl Control {
     fn told_by(&self, prompt: &str) -> Self {
+        let ask_cmd = prompt
+            .split_once("E2E_ASK_CMD:")
+            .map(|(_, rest)| rest.trim().to_string())
+            .filter(|s| !s.is_empty());
         Self {
             shell: prompt.contains("E2E_LONG"),
-            ask: self.ask || prompt.contains("E2E_ASKS"),
+            ask: self.ask || prompt.contains("E2E_ASKS") || ask_cmd.is_some(),
+            ask_command: ask_cmd.or_else(|| self.ask_command.clone()),
             mid_text: match prompt.contains("E2E_WRITES") {
                 true => Duration::from_secs(30),
                 false => self.mid_text,

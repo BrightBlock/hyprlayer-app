@@ -750,6 +750,7 @@ impl ProviderService<'_> {
             env: vec![("PATH".to_string(), path.to_string_lossy().into_owned())],
             developer_instructions: (!system.is_empty()).then(|| system.to_string()),
             lead: None,
+            agent_sandbox: None,
             mcp_servers: None,
             extra_args: Vec::new(),
         })
@@ -794,6 +795,7 @@ impl ProviderService<'_> {
             protected_roots: Vec::new(),
             allowed_tools: None,
             disallowed_tools: Vec::new(),
+            rules: Vec::new(),
         };
         let mut add_dirs = Vec::new();
         let launch_dir = self

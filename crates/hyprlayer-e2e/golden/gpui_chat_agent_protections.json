@@ -1,0 +1,109 @@
+{
+  "scenario": "gpui_chat_agent_protections",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "allowButton": true,
+            "sessions": 0,
+            "warn": {
+              "canAllowNetwork": true,
+              "message": "OpenCode can't keep this agent offline",
+              "removable": false
+            }
+          },
+          "guard": "offline agent on OpenCode shows warn line with Allow network and blocks all sends",
+          "ok": true
+        }
+      ],
+      "step": "offline agent on OpenCode blocks Send by button, key, and queue and shows Allow network"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "claudeBlockNull": true,
+            "claudeClearOrWin": true,
+            "opencodeRestored": "OpenCode can't keep this agent offline"
+          },
+          "guard": "switching provider clears and restores the warn line immediately",
+          "ok": true
+        }
+      ],
+      "step": "changing provider updates the warn line at once"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "nextChatBlocked": true,
+            "overlayStillOffline": true,
+            "rowAllowNetwork": true,
+            "started": true,
+            "unblocked": true
+          },
+          "guard": "Allow network starts this chat with allow_network, keeps agent offline, and blocks the next chat",
+          "ok": true
+        }
+      ],
+      "step": "Allow network unblocks one chat only and never edits the saved agent"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "both": {
+              "canAllowNetwork": false,
+              "message": "OpenCode can't keep this agent offline or in the worktree",
+              "removable": false
+            },
+            "bothAllowButton": false,
+            "confined": {
+              "canAllowNetwork": false,
+              "message": "OpenCode can't keep this agent in the worktree",
+              "removable": false
+            },
+            "confinedAllowButton": false,
+            "sessions": 1
+          },
+          "guard": "stay-in-worktree and combined offline+worktree blocks show no Allow network button and block Send",
+          "ok": true
+        }
+      ],
+      "step": "confined and combined protections show only the warn line with no Allow network button"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "codexAcceptClearedOnUnix": true,
+            "codexAskWarn": "Codex can't ask before the commands this agent's rules name. Use another provider, or change those rules to Deny.",
+            "codexDefaultAllowButtonMatchesPlatform": true,
+            "codexDefaultWarnMatchesPlatform": true
+          },
+          "guard": "Codex Ask rule and Default+sandbox warn lines block Send and Accept edits clears Default+sandbox",
+          "ok": true
+        }
+      ],
+      "step": "Codex Ask rule and Codex Default+sandbox mode block Send, and choosing Accept edits clears the second"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "claudeMatchesPlatform": true,
+            "codexAcceptCleared": true,
+            "codexAskBlocked": true,
+            "codexDefaultBlocked": true,
+            "codexRuleBlocked": true,
+            "opencodeBlocked": true
+          },
+          "guard": "Workshop clears Blocked on supported Claude protections and shows warning on unsupported OpenCode and Codex rules",
+          "ok": true
+        }
+      ],
+      "step": "Workshop drops Blocked where protections work and warns plainly where they do not"
+    }
+  ]
+}

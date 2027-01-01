@@ -46,6 +46,10 @@ impl AgentControlService<'_> {
         identity: Option<&AgentIdentity>,
         request: CreateWorkstreamRequest,
     ) -> Result<CreateWorkstreamResult> {
+        if let Some(identity) = identity {
+            self.check_not_protected(identity, "create a workstream")
+                .await?;
+        }
         let _seat = match identity {
             Some(identity) => self.hold_lead_seat(&identity.caller).await?,
             None => None,
@@ -203,6 +207,8 @@ impl AgentControlService<'_> {
         paths: &[String],
     ) -> Result<String> {
         self.require_full(identity).await?;
+        self.check_not_protected(identity, "commit through the server")
+            .await?;
         let (item, _unarchived) = self
             .runtime
             .workstreams()

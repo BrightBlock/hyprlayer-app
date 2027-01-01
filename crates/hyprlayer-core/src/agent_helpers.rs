@@ -6,9 +6,13 @@ use hyprlayer_models::PermissionMode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::agent_protections::{
+    ProtectionPolicy, RuleVerdict, check_provider_protections, evaluate_rules, extract_file_paths,
+    path_within_roots, weaker_protection_reason,
+};
 use crate::agents::{
-    self, AgentFile, AgentOverlay, MAX_AGENT_BYTES, canonical_claude_model, claude_agent_name,
-    effective_effort, effective_permission_mode, has_unimplemented_protections, list_claude_agents,
+    self, AgentFile, AgentOverlay, AgentRule, MAX_AGENT_BYTES, canonical_claude_model,
+    claude_agent_name, effective_effort, effective_permission_mode, list_claude_agents,
     overlay_lookup_keys, parse_frontmatter_json, peek_frontmatter_name, permission_mode_rank,
     resolve_overlay,
 };
@@ -57,6 +61,20 @@ pub struct HelperGuardPolicy {
     pub safe_delegates: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deny_all: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<AgentRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confined_write_roots: Option<Vec<PathBuf>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confined_read_roots: Option<Vec<PathBuf>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protected_write_paths: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protected_read_paths: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub network_off: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict_mcp: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,6 +132,8 @@ pub struct HelperResolveInput<'a> {
     pub store_root: Option<&'a Path>,
     pub library: &'a AgentLibrarySettings,
     pub parent_mode: PermissionMode,
+    pub parent_protections: Option<&'a ProtectionPolicy>,
+    pub thoughts_dirs: &'a [PathBuf],
     pub prompt_vars: &'a PromptVars,
     pub reserved_agent_name: Option<&'a str>,
     pub ctl: Option<&'a Path>,
@@ -160,7 +180,7 @@ pub fn needed_git_vars(
             continue;
         }
         let overlay = resolve_overlay(&library.overlays, &agent, Some(project_root));
-        if (!agent.managed && overlay.is_draft()) || has_unimplemented_protections(&overlay) {
+        if !agent.managed && overlay.is_draft() {
             continue;
         }
         need.changed_files |= agent.prompt.contains("{{changed_files}}");
@@ -179,6 +199,9 @@ fn overlay_has_restrictions(overlay: &AgentOverlay) -> bool {
         .is_some_and(|m| m != PermissionMode::BypassPermissions)
         || overlay.restrict_skills == Some(true)
         || !overlay.delegates.is_empty()
+        || !overlay.rules.is_empty()
+        || overlay.network == Some(false)
+        || overlay.outside_worktree == Some(false)
         || overlay
             .effort
             .as_deref()
@@ -231,6 +254,13 @@ fn deny_agent_name(
             allowed_skills: None,
             safe_delegates: None,
             deny_all: true,
+            rules: Vec::new(),
+            confined_write_roots: None,
+            confined_read_roots: None,
+            protected_write_paths: Vec::new(),
+            protected_read_paths: Vec::new(),
+            network_off: false,
+            strict_mcp: false,
         }),
         context_start: None,
     });
@@ -281,8 +311,8 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
         });
         let must_deny = |ov: &AgentOverlay| {
             (!broken.managed && ov.is_draft())
-                || has_unimplemented_protections(ov)
                 || overlay_has_restrictions(ov)
+                || input.parent_protections.is_some_and(|p| !p.is_empty())
         };
         if must_deny(&stem_overlay) || alt_overlay.as_ref().is_some_and(must_deny) {
             deny_helper_names(broken, &stem_name, input, &mut denied_names, &mut out);
@@ -314,17 +344,18 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
     let old_claude = input
         .claude_version
         .is_some_and(|v| v < CLAUDE_HELPER_FIELDS_MIN);
-    let mut peer_modes: Vec<(String, Option<PermissionMode>)> = Vec::new();
+    let mut peer_meta: Vec<(String, Option<PermissionMode>, ProtectionPolicy)> = Vec::new();
     for peer in &valid_agents {
         let overlay = resolve_overlay(&input.library.overlays, peer, Some(input.project_root));
-        if (!peer.managed && overlay.is_draft()) || has_unimplemented_protections(&overlay) {
+        if !peer.managed && overlay.is_draft() {
             continue;
         }
+        let peer_policy = ProtectionPolicy::from_overlay(&overlay, false);
         let eff_mode = effective_permission_mode(peer, &overlay);
         let peer_eff = claude_agent_name(peer);
-        peer_modes.push((peer_eff.clone(), eff_mode));
+        peer_meta.push((peer_eff.clone(), eff_mode, peer_policy.clone()));
         if peer.source == "plugin" && peer.modified && peer.name != peer_eff {
-            peer_modes.push((peer.name.clone(), eff_mode));
+            peer_meta.push((peer.name.clone(), eff_mode, peer_policy));
         }
     }
 
@@ -338,11 +369,29 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
             deny_helper_names(agent, &eff_name, input, &mut denied_names, &mut out);
             continue;
         }
-        if has_unimplemented_protections(&overlay) {
+        let helper_policy = ProtectionPolicy::from_overlay(&overlay, false);
+        if let Some(parent_policy) = input.parent_protections
+            && !parent_policy.is_empty()
+            && weaker_protection_reason(&helper_policy, parent_policy).is_some()
+        {
             deny_helper_names(agent, &eff_name, input, &mut denied_names, &mut out);
-            out.warnings.push(format!(
-                "Blocked helper '{eff_name}': rules and protections are not enforced for helpers yet."
-            ));
+            continue;
+        }
+        if !helper_policy.rules.is_empty()
+            && let Err(err) = check_provider_protections(
+                &eff_name,
+                &ProtectionPolicy {
+                    network_off: false,
+                    confined: false,
+                    rules: helper_policy.rules.clone(),
+                },
+                hyprlayer_models::Harness::Claude,
+                std::env::consts::OS,
+            )
+        {
+            deny_helper_names(agent, &eff_name, input, &mut denied_names, &mut out);
+            out.warnings
+                .push(format!("Blocked helper '{eff_name}': {err}"));
             continue;
         }
 
@@ -463,8 +512,38 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
             }
         }
 
+        let helper_needs_bash_strip = helper_policy.network_off || helper_policy.confined;
+        if helper_needs_bash_strip || !helper_policy.is_empty() {
+            needs_override = true;
+            has_workshop_setting = true;
+        }
+        if !helper_policy.is_empty() {
+            def.remove("mcpServers");
+        }
+
         if agent.tools_explicit || !agent.tools.is_empty() {
-            def.insert("tools".into(), json!(agent.tools));
+            let filtered_tools: Vec<String> = agent
+                .tools
+                .iter()
+                .filter(|t| {
+                    let base = t.split_once('(').map_or(t.as_str(), |(b, _)| b).trim();
+                    if helper_needs_bash_strip && matches!(base, "Bash" | "PowerShell") {
+                        return false;
+                    }
+                    if helper_policy.network_off && matches!(base, "WebFetch" | "WebSearch") {
+                        return false;
+                    }
+                    if !helper_policy.is_empty()
+                        && base.starts_with("mcp__")
+                        && !base.starts_with("mcp__hyprlayer__")
+                    {
+                        return false;
+                    }
+                    true
+                })
+                .cloned()
+                .collect();
+            def.insert("tools".into(), json!(filtered_tools));
         } else {
             def.remove("tools");
         }
@@ -476,6 +555,14 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
         }
 
         let mut disallowed = agent.disallowed_tools.clone();
+        if helper_needs_bash_strip {
+            push_unique(&mut disallowed, "Bash".into());
+            push_unique(&mut disallowed, "PowerShell".into());
+        }
+        if helper_policy.network_off {
+            push_unique(&mut disallowed, "WebFetch".into());
+            push_unique(&mut disallowed, "WebSearch".into());
+        }
         let allowed_skills = if overlay.restrict_skills == Some(true) {
             needs_override = true;
             has_workshop_setting = true;
@@ -513,8 +600,10 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
                 }
                 let peer_overlay =
                     resolve_overlay(&input.library.overlays, peer, Some(input.project_root));
+                let peer_policy = ProtectionPolicy::from_overlay(&peer_overlay, false);
                 let peer_blocked = (!peer.managed && peer_overlay.is_draft())
-                    || has_unimplemented_protections(&peer_overlay);
+                    || (!helper_policy.is_empty()
+                        && weaker_protection_reason(&peer_policy, &helper_policy).is_some());
                 if !peer_blocked
                     && delegate_matches(peer, &peer_name, &overlay.delegates, input.project_root)
                 {
@@ -589,27 +678,54 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
             continue;
         }
 
-        let safe_delegates = guarded_mode.map(|mode| {
-            let max_rank = permission_mode_rank(mode);
+        let safe_delegates = (guarded_mode.is_some() || !helper_policy.is_empty()).then(|| {
+            let max_rank = guarded_mode.map(permission_mode_rank);
             let mut safe = Vec::new();
-            for (peer_name, peer_mode) in &peer_modes {
-                if peer_mode.is_some_and(|pm| permission_mode_rank(pm) <= max_rank) {
+            for (peer_name, peer_mode, peer_policy) in &peer_meta {
+                let mode_ok = max_rank
+                    .is_none_or(|mr| peer_mode.is_some_and(|pm| permission_mode_rank(pm) <= mr));
+                let prot_ok = helper_policy.is_empty()
+                    || weaker_protection_reason(peer_policy, &helper_policy).is_none();
+                if mode_ok && prot_ok {
                     push_unique(&mut safe, peer_name.clone());
                 }
             }
             safe
         });
-        let guard_policy =
-            (guarded_mode.is_some() || allowed_delegates.is_some() || allowed_skills.is_some())
-                .then(|| HelperGuardPolicy {
-                    helper_name: eff_name.clone(),
-                    permission_mode: guarded_mode,
-                    parent_mode: input.parent_mode,
-                    allowed_delegates,
-                    allowed_skills,
-                    safe_delegates,
-                    deny_all: false,
-                });
+        let confined_roots = helper_policy.confined.then(|| {
+            let mut roots = vec![input.worktree.to_path_buf()];
+            roots.extend(input.thoughts_dirs.iter().cloned());
+            roots
+        });
+        let helper_protected_writes = if helper_policy.confined {
+            vec![
+                input.worktree.join(".git"),
+                input.worktree.join(".claude").join("settings.json"),
+                input.worktree.join(".claude").join("settings.local.json"),
+            ]
+        } else {
+            Vec::new()
+        };
+        let guard_policy = (guarded_mode.is_some()
+            || allowed_delegates.is_some()
+            || allowed_skills.is_some()
+            || !helper_policy.is_empty())
+        .then(|| HelperGuardPolicy {
+            helper_name: eff_name.clone(),
+            permission_mode: guarded_mode,
+            parent_mode: input.parent_mode,
+            allowed_delegates,
+            allowed_skills,
+            safe_delegates,
+            deny_all: false,
+            rules: helper_policy.rules.clone(),
+            confined_write_roots: confined_roots.clone(),
+            confined_read_roots: confined_roots,
+            protected_write_paths: helper_protected_writes,
+            protected_read_paths: Vec::new(),
+            network_off: helper_policy.network_off,
+            strict_mcp: !helper_policy.is_empty(),
+        });
 
         let uses_extended_fields = guard_policy.is_some()
             || def.contains_key("effort")
@@ -920,15 +1036,27 @@ pub fn helper_guard_hook_entry(
 }
 
 fn helper_guard_matcher(policy: &HelperGuardPolicy) -> String {
-    if policy.deny_all {
+    if policy.deny_all
+        || !policy.rules.is_empty()
+        || policy.network_off
+        || policy.strict_mcp
+        || policy.confined_read_roots.is_some()
+        || !policy.protected_read_paths.is_empty()
+    {
         return ".*".into();
     }
     let mut parts: Vec<&str> = Vec::new();
-    if policy.allowed_delegates.is_some() || policy.permission_mode.is_some() {
+    if policy.allowed_delegates.is_some()
+        || policy.safe_delegates.is_some()
+        || policy.permission_mode.is_some()
+    {
         parts.push("Agent|Task");
     }
     if policy.allowed_skills.is_some() {
         parts.push("Skill");
+    }
+    if policy.confined_write_roots.is_some() || !policy.protected_write_paths.is_empty() {
+        parts.push("Write|Edit|MultiEdit|NotebookEdit");
     }
     match policy.permission_mode {
         Some(
@@ -1210,7 +1338,7 @@ pub fn evaluate_helper_guard(
     tool_name: &str,
     tool_input: Option<&Value>,
 ) -> HelperGuardVerdict {
-    evaluate_helper_guard_with_mode(policy, tool_name, tool_input, None)
+    evaluate_helper_guard_with_context(policy, tool_name, tool_input, None, Path::new("."))
 }
 
 pub fn evaluate_helper_guard_with_mode(
@@ -1219,11 +1347,110 @@ pub fn evaluate_helper_guard_with_mode(
     tool_input: Option<&Value>,
     live_mode: Option<PermissionMode>,
 ) -> HelperGuardVerdict {
+    evaluate_helper_guard_with_context(policy, tool_name, tool_input, live_mode, Path::new("."))
+}
+
+pub fn evaluate_helper_guard_with_context(
+    policy: &HelperGuardPolicy,
+    tool_name: &str,
+    tool_input: Option<&Value>,
+    live_mode: Option<PermissionMode>,
+    cwd: &Path,
+) -> HelperGuardVerdict {
     if policy.deny_all {
         return HelperGuardVerdict::Deny(format!(
             "Helper '{}' is blocked by Hyprlayer and cannot run {}.",
             policy.helper_name, tool_name
         ));
+    }
+
+    if policy.network_off && matches!(tool_name, "WebFetch" | "WebSearch") {
+        return HelperGuardVerdict::Deny(format!(
+            "Agent '{}' has network access turned off and cannot run {}.",
+            policy.helper_name, tool_name
+        ));
+    }
+    if (policy.network_off || policy.strict_mcp)
+        && tool_name.starts_with("mcp__")
+        && !tool_name.starts_with("mcp__hyprlayer__")
+    {
+        return HelperGuardVerdict::Deny(format!(
+            "Agent '{}' is protected and cannot call external MCP tool {}.",
+            policy.helper_name, tool_name
+        ));
+    }
+
+    let is_write_tool = matches!(tool_name, "Write" | "Edit" | "MultiEdit" | "NotebookEdit");
+    if is_write_tool {
+        let paths = tool_input.map(extract_file_paths).unwrap_or_default();
+        if !policy.protected_write_paths.is_empty() {
+            if paths.is_empty() {
+                return HelperGuardVerdict::Deny(format!(
+                    "Agent '{}' could not verify the target path for {}.",
+                    policy.helper_name, tool_name
+                ));
+            }
+            if paths
+                .iter()
+                .any(|p| path_within_roots(p, cwd, &policy.protected_write_paths))
+            {
+                return HelperGuardVerdict::Deny(format!(
+                    "Agent '{}' cannot modify protected Claude or git configuration files.",
+                    policy.helper_name
+                ));
+            }
+        }
+        if let Some(roots) = &policy.confined_write_roots {
+            if paths.is_empty() {
+                return HelperGuardVerdict::Deny(format!(
+                    "Agent '{}' must stay in the worktree and could not verify the target path for {}.",
+                    policy.helper_name, tool_name
+                ));
+            }
+            if !paths.iter().all(|p| path_within_roots(p, cwd, roots)) {
+                return HelperGuardVerdict::Deny(format!(
+                    "Agent '{}' must stay in the worktree and cannot write outside it.",
+                    policy.helper_name
+                ));
+            }
+        }
+    }
+
+    if matches!(
+        tool_name,
+        "Read" | "Glob" | "Grep" | "read" | "glob" | "grep" | "find_by_name" | "grep_search"
+    ) {
+        let mut paths = tool_input.map(extract_file_paths).unwrap_or_default();
+        if let Some(input) = tool_input {
+            paths.extend(extract_glob_pattern_paths(tool_name, input, cwd));
+        }
+        if !policy.protected_read_paths.is_empty()
+            && paths.iter().any(|p| {
+                path_within_roots(p, cwd, &policy.protected_read_paths)
+                    || search_root_contains_protected(p, cwd, &policy.protected_read_paths)
+            })
+        {
+            return HelperGuardVerdict::Deny(format!(
+                "Agent '{}' cannot read protected credential files.",
+                policy.helper_name
+            ));
+        }
+        if let Some(roots) = &policy.confined_read_roots
+            && paths.iter().any(|p| !path_within_roots(p, cwd, roots))
+        {
+            return HelperGuardVerdict::Deny(format!(
+                "Agent '{}' must stay in the worktree and cannot read outside it.",
+                policy.helper_name
+            ));
+        }
+    }
+
+    if let Some(verdict) = evaluate_rules(&policy.rules, tool_name, tool_input, cwd, live_mode) {
+        match verdict {
+            RuleVerdict::Deny(reason) => return HelperGuardVerdict::Deny(reason),
+            RuleVerdict::Ask(reason) => return HelperGuardVerdict::Ask(reason),
+            RuleVerdict::Allow => {}
+        }
     }
 
     if tool_name == "Skill"
@@ -1252,17 +1479,33 @@ pub fn evaluate_helper_guard_with_mode(
         }
     }
 
-    if matches!(tool_name, "Agent" | "Task")
-        && let Some(allowed) = &policy.allowed_delegates
-    {
+    if matches!(tool_name, "Agent" | "Task") {
         let target = tool_input
             .and_then(|input| input.get("subagent_type"))
             .and_then(Value::as_str)
             .map(str::trim)
             .unwrap_or_default();
-        if target.is_empty() || !allowed.iter().any(|name| name == target) {
+        if let Some(allowed) = &policy.allowed_delegates
+            && (target.is_empty() || !allowed.iter().any(|name| name == target))
+        {
             return HelperGuardVerdict::Deny(format!(
                 "Helper '{}' is not allowed to delegate to '{}'.",
+                policy.helper_name,
+                if target.is_empty() {
+                    "(unnamed)"
+                } else {
+                    target
+                }
+            ));
+        }
+        if let Some(safe) = &policy.safe_delegates
+            && (!policy.rules.is_empty()
+                || policy.network_off
+                || policy.confined_write_roots.is_some())
+            && (target.is_empty() || !safe.iter().any(|name| name == target))
+        {
+            return HelperGuardVerdict::Deny(format!(
+                "Agent '{}' cannot delegate to '{}' because that agent has weaker protections.",
                 policy.helper_name,
                 if target.is_empty() {
                     "(unnamed)"
@@ -1343,6 +1586,96 @@ pub fn evaluate_helper_guard_with_mode(
         }
         _ => HelperGuardVerdict::Allow,
     }
+}
+
+fn extract_glob_pattern_paths(tool_name: &str, input: &Value, cwd: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let keys: &[&str] = match tool_name {
+        "Glob" | "glob" | "find_by_name" => &["pattern", "Pattern", "glob"],
+        "Grep" | "grep" | "grep_search" => &["glob"],
+        _ => &[],
+    };
+    let base = input
+        .get("path")
+        .or_else(|| input.get("Path"))
+        .or_else(|| input.get("SearchDirectory"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(|raw| {
+            let p = Path::new(raw);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                cwd.join(p)
+            }
+        })
+        .unwrap_or_else(|| cwd.to_path_buf());
+    for key in keys {
+        let Some(raw) = input.get(*key).and_then(Value::as_str) else {
+            continue;
+        };
+        let norm = raw.trim().replace('\\', "/");
+        if norm.is_empty() {
+            continue;
+        }
+        let static_prefix = norm
+            .split(['*', '?', '[', '{'])
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('/');
+        let is_windows_abs = norm.len() >= 3
+            && norm.as_bytes()[0].is_ascii_alphabetic()
+            && norm.as_bytes()[1] == b':'
+            && norm.as_bytes()[2] == b'/';
+        if norm.starts_with('/') || norm.starts_with("//") || is_windows_abs {
+            let target = if static_prefix.is_empty() {
+                if is_windows_abs { &norm[..3] } else { "/" }
+            } else {
+                static_prefix
+            };
+            out.push(target.to_string());
+        } else if norm.starts_with("~/") || norm == "~" {
+            let rest = norm.strip_prefix("~/").unwrap_or("");
+            let rest_prefix = rest
+                .split(['*', '?', '[', '{'])
+                .next()
+                .unwrap_or("")
+                .trim_end_matches('/');
+            let expanded = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from)
+                .map(|home| {
+                    if rest_prefix.is_empty() {
+                        home
+                    } else {
+                        home.join(rest_prefix)
+                    }
+                })
+                .unwrap_or_else(|| PathBuf::from("/"));
+            out.push(expanded.to_string_lossy().into_owned());
+        } else if norm.split('/').any(|seg| seg == "..") {
+            let probe = if static_prefix.is_empty() {
+                norm.as_str()
+            } else {
+                static_prefix
+            };
+            out.push(base.join(probe).to_string_lossy().into_owned());
+        }
+    }
+    out
+}
+
+fn search_root_contains_protected(raw: &str, cwd: &Path, protected: &[PathBuf]) -> bool {
+    let joined = if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else {
+        cwd.join(raw)
+    };
+    let root = crate::agent_protections::resolve_path_strict(&joined);
+    protected.iter().any(|p| {
+        let target = crate::agent_protections::resolve_path_strict(p);
+        target.starts_with(&root)
+    })
 }
 
 fn is_read_only_hyprlayer_mcp(tool_name: &str) -> bool {

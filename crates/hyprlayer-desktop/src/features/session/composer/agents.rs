@@ -3,10 +3,10 @@ use std::ops::Range;
 use std::path::Path;
 
 use gpui::{App, Context, Window};
+use hyprlayer_core::agent_protections::{ProtectionPolicy, protection_block_for_overlay};
 use hyprlayer_core::agents::{
     AgentFile, AgentOverlay, canonical_claude_model, claude_agent_name, effective_effort,
-    effective_permission_mode, has_unimplemented_protections, overlay_key, overlay_lookup_keys,
-    resolve_overlay,
+    effective_permission_mode, overlay_key, overlay_lookup_keys, resolve_overlay,
 };
 use hyprlayer_models::{Harness, PermissionMode, Stage, WorktreeMode};
 use hyprlayer_ui::input::{InlineToken, InputContent};
@@ -30,11 +30,56 @@ pub struct ResolvedChatAgent {
 pub struct AgentBlock {
     pub message: String,
     pub removable: bool,
+    pub can_allow_network: bool,
+    pub tint_chip: bool,
 }
 
 impl Composer {
     pub(super) fn chat_agent_supported(&self, cx: &App) -> bool {
         self.connection.read(cx).chat_agent_supported()
+    }
+
+    pub(super) fn agent_protections_supported(&self, cx: &App) -> bool {
+        self.connection.read(cx).agent_protections_supported()
+    }
+
+    pub(super) fn server_os<'a>(&self, cx: &'a App) -> &'a str {
+        self.connection.read(cx).server_os()
+    }
+
+    pub(super) fn network_allowed_for(&self, key: &str, harness: Harness) -> bool {
+        self.allow_network_for
+            .as_ref()
+            .is_some_and(|(k, h)| k == key && *h == harness)
+    }
+
+    pub(super) fn allow_network_for_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, key, _)) = self.active_chat_token(cx) {
+            let harness = self.harness_for(cx);
+            self.allow_network_for = Some((key, harness));
+            self.error = None;
+            self.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn on_picks_changed(
+        &mut self,
+        picks_harness: Option<Harness>,
+        harness_changed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((_, allowed_harness)) = &self.allow_network_for {
+            let effective = self.harness.or(picks_harness);
+            let changed_away = match effective {
+                Some(h) => h != *allowed_harness,
+                None => harness_changed,
+            };
+            if changed_away {
+                self.allow_network_for = None;
+            }
+        }
+        cx.notify();
     }
 
     pub(super) fn agent_files<'a>(&self, cx: &'a App) -> Option<&'a [AgentFile]> {
@@ -209,6 +254,8 @@ impl Composer {
             return Some(AgentBlock {
                 message: "This server doesn't support starting a chat as an agent yet.".into(),
                 removable: true,
+                can_allow_network: false,
+                tint_chip: true,
             });
         }
         let agents = self.agent_files(cx)?;
@@ -218,6 +265,8 @@ impl Composer {
                     "The agent \"{label}\" could not be found, so the chat did not start."
                 ),
                 removable: true,
+                can_allow_network: false,
+                tint_chip: true,
             });
         };
         let overlay = self.agent_overlay(agent, cx);
@@ -228,6 +277,8 @@ impl Composer {
                     agent.name
                 ),
                 removable: false,
+                can_allow_network: false,
+                tint_chip: true,
             });
         }
         if !agent.managed && overlay.is_draft() {
@@ -237,15 +288,42 @@ impl Composer {
                     agent.name
                 ),
                 removable: false,
+                can_allow_network: false,
+                tint_chip: true,
             });
         }
-        if has_unimplemented_protections(&overlay) {
+        let harness = self.harness_for(cx);
+        let server_os = self.server_os(cx);
+        let allow_network = self.network_allowed_for(&key, harness);
+        let raw_policy = ProtectionPolicy::from_overlay(&overlay, false);
+        if (!raw_policy.is_empty() || allow_network) && !self.agent_protections_supported(cx) {
             return Some(AgentBlock {
-                message: format!(
-                    "The agent \"{}\" sets rules or protections that chats cannot enforce yet.",
-                    agent.name
-                ),
+                message: "This server doesn't support agent protections yet.".into(),
+                removable: true,
+                can_allow_network: false,
+                tint_chip: true,
+            });
+        }
+        let effective_mode = self
+            .launch
+            .as_ref()
+            .and_then(|f| f(self.stage, cx))
+            .and_then(|l| l.agent_overrides.permission)
+            .or_else(|| effective_permission_mode(agent, &overlay))
+            .unwrap_or_else(|| hyprlayer_core::pipeline::policy_for(self.stage).permission_mode);
+        if let Some((message, can_allow_network)) = protection_block_for_overlay(
+            &agent.name,
+            &overlay,
+            harness,
+            Some(effective_mode),
+            allow_network,
+            server_os,
+        ) {
+            return Some(AgentBlock {
+                message,
                 removable: false,
+                can_allow_network,
+                tint_chip: false,
             });
         }
         if effective_permission_mode(agent, &overlay) == Some(PermissionMode::BypassPermissions)
@@ -258,6 +336,8 @@ impl Composer {
                     agent.name
                 ),
                 removable: false,
+                can_allow_network: false,
+                tint_chip: true,
             });
         }
         None
@@ -524,11 +604,20 @@ impl Composer {
             return Vec::new();
         };
         let project = Path::new(self.project());
+        let server_os = self.server_os(cx);
+        let protections_supported = self.agent_protections_supported(cx);
         agents
             .iter()
             .filter(|a| {
                 let overlay = self.agent_overlay(a, cx);
-                complete::running_helper_allowed(a, &overlay, project, row)
+                complete::running_helper_allowed(
+                    a,
+                    &overlay,
+                    project,
+                    row,
+                    server_os,
+                    protections_supported,
+                )
             })
             .collect()
     }
@@ -825,6 +914,11 @@ impl Composer {
     pub(super) fn sync_agent_change(&mut self, cx: &mut Context<Self>) {
         let now = self.active_agent(cx);
         if now != self.last_active_agent {
+            let key_changed = now.as_ref().map(|a| a.key.as_str())
+                != self.last_active_agent.as_ref().map(|a| a.key.as_str());
+            if key_changed {
+                self.allow_network_for = None;
+            }
             self.last_active_agent = now.clone();
             cx.emit(ComposerEvent::AgentChanged(now));
         }

@@ -11,10 +11,14 @@ use crate::agent_helpers::{
     HelperGuardPolicy, NeededGitVars, delegate_matches, expand_helper_prompt,
     load_context_appendix, push_unique, read_agent_file_safe,
 };
+use crate::agent_protections::{
+    ConfinedPaths, ProtectionPolicy, RuleTarget, claude_protected_settings_paths,
+    validate_and_normalize_rules, weaker_protection_reason,
+};
 use crate::agents::{
-    self, AgentFile, canonical_claude_model, claude_agent_name, effective_effort,
-    effective_permission_mode, has_unimplemented_protections, list_claude_agents,
-    overlay_lookup_keys, parse_frontmatter_json, resolve_overlay,
+    self, AgentFile, AgentRule, AgentRuleAction, canonical_claude_model, claude_agent_name,
+    effective_effort, effective_permission_mode, list_claude_agents, overlay_lookup_keys,
+    parse_frontmatter_json, resolve_overlay,
 };
 use crate::error::{CoreError, Result};
 use crate::pipeline::PromptVars;
@@ -85,6 +89,14 @@ pub struct ChatAgentSnapshot {
     pub hooks: Option<Value>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub use_default_model: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside_worktree: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<AgentRule>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_network: bool,
 }
 
 // WHY: mcpServers and hooks can hold credentials or env secrets, so Debug redacts their contents.
@@ -115,6 +127,7 @@ pub struct ChatAgentResolveInput<'a> {
     pub store_root: Option<&'a Path>,
     pub library: &'a AgentLibrarySettings,
     pub prompt_vars: &'a PromptVars,
+    pub allow_network: bool,
 }
 
 impl ChatAgentSnapshot {
@@ -130,6 +143,18 @@ impl ChatAgentSnapshot {
 
     pub fn validate(&self) -> bool {
         !self.key.trim().is_empty() && !self.name.trim().is_empty()
+    }
+
+    pub fn protection_policy(&self) -> ProtectionPolicy {
+        ProtectionPolicy {
+            network_off: self.network == Some(false) && !self.allow_network,
+            confined: self.outside_worktree == Some(false),
+            rules: self.rules.clone(),
+        }
+    }
+
+    pub fn has_active_protections(&self) -> bool {
+        !self.protection_policy().is_empty()
     }
 
     pub fn has_agent_tool(&self) -> bool {
@@ -231,6 +256,9 @@ impl ChatAgentSnapshot {
     }
 
     pub fn claude_mcp_allowed_tools(&self) -> Vec<String> {
+        if !self.protection_policy().is_empty() {
+            return Vec::new();
+        }
         self.tools
             .iter()
             .filter(|t| t.starts_with("mcp__"))
@@ -249,13 +277,165 @@ impl ChatAgentSnapshot {
         for server in &self.disabled_mcp_servers {
             push_unique(&mut out, format!("mcp__{server}__*"));
         }
+        if self.protection_policy().network_off {
+            push_unique(&mut out, "WebFetch".into());
+            push_unique(&mut out, "WebSearch".into());
+        }
         out
     }
 
-    pub fn claude_guard_policy(&self, parent_mode: PermissionMode) -> Option<HelperGuardPolicy> {
+    pub fn claude_sandbox_settings(
+        &self,
+        confined_paths: Option<&ConfinedPaths>,
+        claude_config_dir: &Path,
+        worktree: &Path,
+    ) -> Option<Map<String, Value>> {
+        let policy = self.protection_policy();
+        if policy.is_empty() {
+            return None;
+        }
+        let mut root = Map::new();
+        let mut permissions = Map::new();
+        if policy.has_sandbox() {
+            let mut sandbox = Map::new();
+            sandbox.insert("enabled".into(), Value::Bool(true));
+            sandbox.insert("failIfUnavailable".into(), Value::Bool(true));
+            sandbox.insert("allowUnsandboxedCommands".into(), Value::Bool(false));
+            sandbox.insert("autoAllowBashIfSandboxed".into(), Value::Bool(false));
+            let mut network = Map::new();
+            network.insert("allowAllUnixSockets".into(), Value::Bool(false));
+            network.insert("allowUnixSockets".into(), json!([]));
+            if policy.network_off {
+                network.insert("strictAllowlist".into(), Value::Bool(true));
+                network.insert("allowedDomains".into(), json!([]));
+                network.insert("deniedDomains".into(), json!(["*"]));
+            }
+            sandbox.insert("network".into(), Value::Object(network));
+            let mut deny_write: Vec<String> =
+                claude_protected_settings_paths(claude_config_dir, worktree)
+                    .into_iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+            let mut deny_read = Vec::new();
+            let mut fs = Map::new();
+            if policy.confined {
+                if let Some(paths) = confined_paths {
+                    let allow_write: Vec<String> = paths
+                        .sandbox_write_roots()
+                        .into_iter()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect();
+                    let allow_read: Vec<String> = paths
+                        .sandbox_read_roots()
+                        .into_iter()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect();
+                    for guarded in paths.git_read_only_paths() {
+                        deny_write.push(guarded.to_string_lossy().into_owned());
+                    }
+                    for secret in paths.secret_deny_read_paths() {
+                        deny_read.push(secret.to_string_lossy().into_owned());
+                    }
+                    fs.insert("allowWrite".into(), json!(allow_write));
+                    if !allow_read.is_empty() {
+                        fs.insert("allowRead".into(), json!(allow_read));
+                    }
+                    if !deny_read.is_empty() {
+                        fs.insert("denyRead".into(), json!(deny_read));
+                    }
+                }
+                permissions.insert(
+                    "blockReadsOutsideWorkingDirectories".into(),
+                    Value::Bool(true),
+                );
+            } else {
+                fs.insert("allowWrite".into(), json!(["/"]));
+            }
+            fs.insert("denyWrite".into(), json!(deny_write));
+            sandbox.insert("filesystem".into(), Value::Object(fs));
+            root.insert("sandbox".into(), Value::Object(sandbox));
+        }
+        let mut perm_deny: Vec<String> = Vec::new();
+        let mut perm_ask: Vec<String> = Vec::new();
+        let mut perm_allow: Vec<String> = Vec::new();
+        if policy.network_off {
+            perm_deny.push("WebFetch(domain:*)".into());
+        }
+        if policy.confined
+            && let Some(paths) = confined_paths
+        {
+            for secret in paths.secret_deny_read_paths() {
+                let s = secret.to_string_lossy();
+                let rule_path = if s.starts_with('/') {
+                    format!("/{s}")
+                } else {
+                    s.into_owned()
+                };
+                perm_deny.push(format!("Read({rule_path})"));
+            }
+        }
+        if let Ok(normalized) =
+            validate_and_normalize_rules(&policy.rules, Harness::Claude, &self.name)
+            && !normalized.is_empty()
+        {
+            for rule in normalized {
+                match rule.action {
+                    AgentRuleAction::Deny => perm_deny.push(rule.pattern),
+                    AgentRuleAction::Ask => perm_ask.push(rule.pattern),
+                    AgentRuleAction::Allow => perm_allow.push(rule.pattern),
+                }
+            }
+        }
+        if !perm_deny.is_empty() {
+            permissions.insert("deny".into(), json!(perm_deny));
+        }
+        if !perm_ask.is_empty() {
+            permissions.insert("ask".into(), json!(perm_ask));
+        }
+        if !perm_allow.is_empty() {
+            permissions.insert("allow".into(), json!(perm_allow));
+        }
+        if !permissions.is_empty() {
+            root.insert("permissions".into(), Value::Object(permissions));
+        }
+        (!root.is_empty()).then_some(root)
+    }
+
+    pub fn claude_guard_policy(
+        &self,
+        parent_mode: PermissionMode,
+        confined_paths: Option<&ConfinedPaths>,
+        claude_config_dir: &Path,
+        worktree: &Path,
+    ) -> Option<HelperGuardPolicy> {
+        let policy = self.protection_policy();
         let allowed_delegates = self.resolved_delegates.clone();
         let allowed_skills = self.restrict_skills.then(|| self.skills.clone());
-        if allowed_delegates.is_none() && allowed_skills.is_none() {
+        let confined_write_roots = policy.confined.then(|| {
+            confined_paths
+                .map(ConfinedPaths::file_tool_write_roots)
+                .unwrap_or_default()
+        });
+        let mut protected_write_paths = if policy.has_sandbox() {
+            claude_protected_settings_paths(claude_config_dir, worktree)
+        } else {
+            Vec::new()
+        };
+        if policy.confined
+            && let Some(paths) = confined_paths
+        {
+            protected_write_paths.extend(paths.git_read_only_paths());
+        }
+        let protected_read_paths = if policy.confined {
+            confined_paths
+                .map(ConfinedPaths::secret_deny_read_paths)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let strict_mcp = !policy.is_empty();
+        let needs_guard = allowed_delegates.is_some() || allowed_skills.is_some() || strict_mcp;
+        if !needs_guard {
             return None;
         }
         Some(HelperGuardPolicy {
@@ -264,12 +444,26 @@ impl ChatAgentSnapshot {
             parent_mode,
             allowed_delegates,
             allowed_skills,
-            safe_delegates: None,
+            safe_delegates: strict_mcp.then(|| self.resolved_delegates.clone().unwrap_or_default()),
             deny_all: false,
+            rules: policy.rules,
+            confined_write_roots,
+            confined_read_roots: None,
+            protected_write_paths,
+            protected_read_paths,
+            network_off: policy.network_off,
+            strict_mcp,
         })
     }
 
     pub fn claude_merged_mcp_config(&self, base_mcp_config: Option<&str>) -> Option<String> {
+        if !self.protection_policy().is_empty() {
+            return Some(
+                base_mcp_config
+                    .map(str::to_string)
+                    .unwrap_or_else(|| r#"{"mcpServers":{}}"#.into()),
+            );
+        }
         let servers = self.mcp_servers.as_ref().filter(|m| !m.is_empty())?;
         let mut root: Map<String, Value> = base_mcp_config
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
@@ -403,6 +597,73 @@ impl ChatAgentSnapshot {
                 push_rule(&mut rules, "task", name, "deny");
             }
         }
+        if let Ok(normalized) =
+            validate_and_normalize_rules(&self.rules, Harness::Opencode, &self.name)
+            && !normalized.is_empty()
+        {
+            let user_shell_denies: Vec<Value> = rules
+                .iter()
+                .filter(|r| {
+                    r.get("action").and_then(Value::as_str) == Some("shell")
+                        && r.get("effect").and_then(Value::as_str) == Some("deny")
+                })
+                .cloned()
+                .collect();
+            let shell_already_denied = opencode_action_blanket_denied(&rules, "shell");
+            let mut blanket_shell_deny = false;
+            let mut has_shell_rules = false;
+            // WHY: OpenCode evaluates permissions last-match-wins, so emit Allow, then Ask, then Deny.
+            for want in [
+                AgentRuleAction::Allow,
+                AgentRuleAction::Ask,
+                AgentRuleAction::Deny,
+            ] {
+                for rule in normalized.iter().filter(|r| r.action == want) {
+                    match &rule.target {
+                        RuleTarget::Bash { prefix, .. } | RuleTarget::PowerShell { prefix, .. } => {
+                            has_shell_rules = true;
+                            if want == AgentRuleAction::Deny && prefix.is_none() {
+                                blanket_shell_deny = true;
+                            }
+                        }
+                        RuleTarget::Tool { name, arg } => {
+                            if let Some(action) = map_tool_to_opencode_action(name) {
+                                if want == AgentRuleAction::Allow
+                                    && (mode == Some(PermissionMode::DontAsk)
+                                        || (mode == Some(PermissionMode::Plan) && action == "edit")
+                                        || opencode_action_blanket_denied(&rules, &action))
+                                {
+                                    continue;
+                                }
+                                if want == AgentRuleAction::Ask
+                                    && opencode_action_blanket_denied(&rules, &action)
+                                {
+                                    continue;
+                                }
+                                let resource = arg.as_deref().unwrap_or("*");
+                                let effect = match want {
+                                    AgentRuleAction::Allow => "allow",
+                                    AgentRuleAction::Ask
+                                        if mode == Some(PermissionMode::DontAsk) =>
+                                    {
+                                        "deny"
+                                    }
+                                    AgentRuleAction::Ask => "ask",
+                                    AgentRuleAction::Deny => "deny",
+                                };
+                                push_rule(&mut rules, &action, resource, effect);
+                            }
+                        }
+                    }
+                }
+            }
+            if blanket_shell_deny {
+                push_rule(&mut rules, "shell", "*", "deny");
+            } else if has_shell_rules && !shell_already_denied {
+                push_rule(&mut rules, "shell", "*", "ask");
+                rules.extend(user_shell_denies);
+            }
+        }
         rules
     }
 
@@ -508,11 +769,7 @@ pub fn resolve_chat_agent(input: &ChatAgentResolveInput<'_>) -> Result<ChatAgent
             name: agent.name.clone(),
         });
     }
-    if has_unimplemented_protections(&overlay) {
-        return Err(CoreError::ChatAgentProtectionsUnsupported {
-            name: agent.name.clone(),
-        });
-    }
+    let chat_policy = ProtectionPolicy::from_overlay(&overlay, input.allow_network);
 
     let raw_text = read_agent_file_safe(Path::new(&agent.path)).ok_or_else(|| {
         CoreError::ChatAgentMalformed {
@@ -582,36 +839,39 @@ pub fn resolve_chat_agent(input: &ChatAgentResolveInput<'_>) -> Result<ChatAgent
     };
 
     let eff_name = claude_agent_name(agent);
-    let (resolved_delegates, denied_delegates) = if !overlay.delegates.is_empty() {
-        let mut allowed = Vec::new();
-        let mut denied = Vec::new();
-        for peer in all_agents.iter().filter(|a| a.parse_error.is_none()) {
-            let peer_name = claude_agent_name(peer);
-            if peer.path == agent.path && peer_name == eff_name {
-                continue;
-            }
-            let peer_overlay =
-                resolve_overlay(&input.library.overlays, peer, Some(input.project_root));
-            let peer_blocked = (!peer.managed && peer_overlay.is_draft())
-                || has_unimplemented_protections(&peer_overlay);
-            if !peer_blocked
-                && delegate_matches(peer, &peer_name, &overlay.delegates, input.project_root)
-            {
-                push_unique(&mut allowed, peer_name.clone());
-                if peer.source == "plugin" && peer.modified && peer.name != peer_name {
-                    push_unique(&mut allowed, peer.name.clone());
+    let (resolved_delegates, denied_delegates) =
+        if !overlay.delegates.is_empty() || !chat_policy.is_empty() {
+            let mut allowed = Vec::new();
+            let mut denied = Vec::new();
+            for peer in all_agents.iter().filter(|a| a.parse_error.is_none()) {
+                let peer_name = claude_agent_name(peer);
+                if peer.path == agent.path && peer_name == eff_name {
+                    continue;
                 }
-            } else {
-                push_unique(&mut denied, peer_name.clone());
-                if peer.source == "plugin" && peer.modified && peer.name != peer_name {
-                    push_unique(&mut denied, peer.name.clone());
+                let peer_overlay =
+                    resolve_overlay(&input.library.overlays, peer, Some(input.project_root));
+                let peer_policy = ProtectionPolicy::from_overlay(&peer_overlay, false);
+                let peer_blocked = (!peer.managed && peer_overlay.is_draft())
+                    || (!chat_policy.is_empty()
+                        && weaker_protection_reason(&peer_policy, &chat_policy).is_some());
+                let delegate_ok = overlay.delegates.is_empty()
+                    || delegate_matches(peer, &peer_name, &overlay.delegates, input.project_root);
+                if !peer_blocked && delegate_ok {
+                    push_unique(&mut allowed, peer_name.clone());
+                    if peer.source == "plugin" && peer.modified && peer.name != peer_name {
+                        push_unique(&mut allowed, peer.name.clone());
+                    }
+                } else {
+                    push_unique(&mut denied, peer_name.clone());
+                    if peer.source == "plugin" && peer.modified && peer.name != peer_name {
+                        push_unique(&mut denied, peer.name.clone());
+                    }
                 }
             }
-        }
-        (Some(allowed), denied)
-    } else {
-        (None, Vec::new())
-    };
+            (Some(allowed), denied)
+        } else {
+            (None, Vec::new())
+        };
 
     let disabled_mcp_servers = if agent.tools_explicit {
         agents::mcp_servers(Some(input.worktree), Some(input.home))
@@ -656,6 +916,10 @@ pub fn resolve_chat_agent(input: &ChatAgentResolveInput<'_>) -> Result<ChatAgent
         mcp_servers,
         hooks,
         use_default_model: false,
+        network: overlay.network,
+        outside_worktree: overlay.outside_worktree,
+        rules: overlay.rules.clone(),
+        allow_network: overlay.network == Some(false) && input.allow_network,
     })
 }
 
@@ -790,4 +1054,16 @@ fn mapped_opencode_actions(tools: &[String]) -> Vec<String> {
         }
     }
     out
+}
+
+fn opencode_action_blanket_denied(rules: &[Value], action: &str) -> bool {
+    rules
+        .iter()
+        .rev()
+        .find(|r| {
+            let a = r.get("action").and_then(Value::as_str);
+            let res = r.get("resource").and_then(Value::as_str);
+            (a == Some(action) || a == Some("*")) && res == Some("*")
+        })
+        .is_some_and(|r| r.get("effect").and_then(Value::as_str) == Some("deny"))
 }
