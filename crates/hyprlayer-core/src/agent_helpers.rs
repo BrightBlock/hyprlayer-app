@@ -69,6 +69,8 @@ pub struct HelperGuardPolicy {
     pub confined_read_roots: Option<Vec<PathBuf>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub protected_write_paths: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protected_read_paths: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub network_off: bool,
 }
@@ -254,6 +256,7 @@ fn deny_agent_name(
             confined_write_roots: None,
             confined_read_roots: None,
             protected_write_paths: Vec::new(),
+            protected_read_paths: Vec::new(),
             network_off: false,
         }),
         context_start: None,
@@ -688,6 +691,15 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
             roots.extend(input.thoughts_dirs.iter().cloned());
             roots
         });
+        let helper_protected_writes = if helper_policy.confined {
+            vec![
+                input.worktree.join(".git"),
+                input.worktree.join(".claude").join("settings.json"),
+                input.worktree.join(".claude").join("settings.local.json"),
+            ]
+        } else {
+            Vec::new()
+        };
         let guard_policy = (guarded_mode.is_some()
             || allowed_delegates.is_some()
             || allowed_skills.is_some()
@@ -703,7 +715,8 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
             rules: helper_policy.rules.clone(),
             confined_write_roots: confined_roots.clone(),
             confined_read_roots: confined_roots,
-            protected_write_paths: Vec::new(),
+            protected_write_paths: helper_protected_writes,
+            protected_read_paths: Vec::new(),
             network_off: helper_policy.network_off,
         });
 
@@ -1393,11 +1406,21 @@ pub fn evaluate_helper_guard_with_context(
         }
     }
 
-    if let Some(roots) = &policy.confined_read_roots
-        && matches!(tool_name, "Read" | "Glob" | "Grep")
-    {
+    if matches!(tool_name, "Read" | "Glob" | "Grep") {
         let paths = tool_input.map(extract_file_paths).unwrap_or_default();
-        if paths.iter().any(|p| !path_within_roots(p, cwd, roots)) {
+        if !policy.protected_read_paths.is_empty()
+            && paths
+                .iter()
+                .any(|p| path_within_roots(p, cwd, &policy.protected_read_paths))
+        {
+            return HelperGuardVerdict::Deny(format!(
+                "Agent '{}' cannot read protected credential files.",
+                policy.helper_name
+            ));
+        }
+        if let Some(roots) = &policy.confined_read_roots
+            && paths.iter().any(|p| !path_within_roots(p, cwd, roots))
+        {
             return HelperGuardVerdict::Deny(format!(
                 "Agent '{}' must stay in the worktree and cannot read outside it.",
                 policy.helper_name

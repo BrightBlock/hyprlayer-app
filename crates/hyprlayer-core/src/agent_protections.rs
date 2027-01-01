@@ -1318,6 +1318,7 @@ pub struct ConfinedPaths {
     pub git_common: Option<PathBuf>,
     pub read_caches: Vec<PathBuf>,
     pub temp_dirs: Vec<PathBuf>,
+    pub secret_deny_read: Vec<PathBuf>,
 }
 
 impl ConfinedPaths {
@@ -1358,20 +1359,42 @@ impl ConfinedPaths {
         }
         out
     }
+
+    pub fn git_read_only_paths(&self) -> Vec<PathBuf> {
+        let mut out = vec![self.worktree.join(".git")];
+        if let Some(git_dir) = &self.git_dir {
+            for name in ["gitdir", "commondir", "config", "config.worktree", "hooks"] {
+                push_unique_path(&mut out, git_dir.join(name));
+            }
+        }
+        if let Some(common) = &self.git_common {
+            for name in ["config", "config.worktree", "hooks", "info"] {
+                push_unique_path(&mut out, common.join(name));
+            }
+        }
+        out
+    }
+
+    pub fn secret_deny_read_paths(&self) -> Vec<PathBuf> {
+        self.secret_deny_read.clone()
+    }
 }
 
 pub fn resolve_confined_paths(
     worktree: &Path,
+    project_root: &Path,
     thoughts_dirs: &[PathBuf],
     home: &Path,
     env_var: impl Fn(&str) -> Option<String>,
-) -> ConfinedPaths {
+    agent_name: &str,
+    harness: Harness,
+) -> Result<ConfinedPaths> {
     let wt = resolve_path_strict(worktree);
     let thoughts: Vec<PathBuf> = thoughts_dirs
         .iter()
         .map(|p| resolve_path_strict(p))
         .collect();
-    let (git_dir, git_common) = discover_git_dirs(&wt);
+    let (git_dir, git_common) = derive_verified_git_dirs(&wt, project_root, agent_name, harness)?;
 
     let mut read_caches = Vec::new();
     let cargo_home = env_var("CARGO_HOME")
@@ -1383,10 +1406,9 @@ pub fn resolve_confined_paths(
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".rustup"));
     for candidate in [
-        cargo_home,
+        cargo_home.clone(),
         rustup_home,
         home.join(".npm"),
-        home.join(".cache"),
         home.join(".gitconfig"),
         home.join(".config").join("git"),
     ] {
@@ -1409,53 +1431,187 @@ pub fn resolve_confined_paths(
         }
     }
 
+    let mut secret_deny_read = Vec::new();
+    for secret in [
+        cargo_home.join("credentials"),
+        cargo_home.join("credentials.toml"),
+        home.join(".config").join("git").join("credentials"),
+        home.join(".git-credentials"),
+        home.join(".npmrc"),
+        home.join(".npm").join(".npmrc"),
+    ] {
+        push_unique_path(&mut secret_deny_read, resolve_path_strict(&secret));
+    }
+
     let mut temp_dirs = Vec::new();
     let sys_tmp = std::env::temp_dir();
     if sys_tmp.exists() {
         push_unique_path(&mut temp_dirs, resolve_path_strict(&sys_tmp));
     }
 
-    ConfinedPaths {
+    Ok(ConfinedPaths {
         worktree: wt,
         thoughts,
         git_dir,
         git_common,
         read_caches,
         temp_dirs,
-    }
+        secret_deny_read,
+    })
 }
 
-fn discover_git_dirs(worktree: &Path) -> (Option<PathBuf>, Option<PathBuf>) {
-    let dot_git = worktree.join(".git");
-    if dot_git.is_dir() {
-        let dir = resolve_path_strict(&dot_git);
-        return (Some(dir.clone()), Some(dir));
+fn derive_verified_git_dirs(
+    wt: &Path,
+    project_root: &Path,
+    agent_name: &str,
+    harness: Harness,
+) -> Result<(Option<PathBuf>, Option<PathBuf>)> {
+    let mismatch = |detail: &str| CoreError::ChatAgentSandboxUnavailable {
+        name: agent_name.to_string(),
+        harness,
+        detail: detail.to_string(),
+    };
+    let proj = resolve_path_strict(project_root);
+    let proj_dot_git = proj.join(".git");
+    let wt_dot_git = wt.join(".git");
+    if !proj_dot_git.exists() {
+        if wt_dot_git.exists() || wt_dot_git.symlink_metadata().is_ok() {
+            return Err(mismatch(
+                "this worktree has an unexpected .git entry that does not match the project",
+            ));
+        }
+        return Ok((None, None));
     }
-    let Ok(text) = std::fs::read_to_string(&dot_git) else {
-        return (None, None);
+    let expected_common = if proj_dot_git.is_dir() {
+        resolve_path_strict(&proj_dot_git)
+    } else {
+        let proj_git_dir = read_gitdir_file(&proj_dot_git, &proj)
+            .ok_or_else(|| mismatch("the project repository's .git file could not be verified"))?;
+        read_commondir_file(&proj_git_dir).ok_or_else(|| {
+            mismatch("the project repository's git commondir could not be verified")
+        })?
     };
-    let Some(raw) = text.trim().strip_prefix("gitdir:").map(str::trim) else {
-        return (None, None);
-    };
-    let git_dir_raw = if Path::new(raw).is_absolute() {
+
+    if wt == proj {
+        let meta = std::fs::symlink_metadata(&wt_dot_git).map_err(|_| {
+            mismatch("this worktree's .git entry is missing or does not match the project")
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(mismatch(
+                "this worktree's .git entry is a symlink and does not match the project",
+            ));
+        }
+        if proj_dot_git.is_dir() {
+            if !meta.is_dir() || resolve_path_strict(&wt_dot_git) != expected_common {
+                return Err(mismatch(
+                    "this worktree's .git directory does not match the project repository",
+                ));
+            }
+            return Ok((Some(expected_common.clone()), Some(expected_common)));
+        }
+        let git_dir = read_gitdir_file(&wt_dot_git, wt)
+            .ok_or_else(|| mismatch("this worktree's .git file does not match the project"))?;
+        let common = read_commondir_file(&git_dir)
+            .ok_or_else(|| mismatch("this worktree's git commondir does not match the project"))?;
+        if common != expected_common {
+            return Err(mismatch(
+                "this worktree's git metadata does not match the project repository",
+            ));
+        }
+        return Ok((Some(git_dir), Some(expected_common)));
+    }
+
+    let expected_git_dir = find_worktree_git_dir(&expected_common, wt).ok_or_else(|| {
+        mismatch("this worktree's git metadata does not match the project repository")
+    })?;
+    let wt_meta = std::fs::symlink_metadata(&wt_dot_git).map_err(|_| {
+        mismatch("this worktree's .git file is missing or does not match the project")
+    })?;
+    if !wt_meta.file_type().is_file() {
+        return Err(mismatch(
+            "this worktree's .git file was replaced and does not match the project",
+        ));
+    }
+    let pointed = read_gitdir_file(&wt_dot_git, wt).ok_or_else(|| {
+        mismatch("this worktree's .git file could not be read or does not match the project")
+    })?;
+    if pointed != expected_git_dir {
+        return Err(mismatch(
+            "this worktree's .git file does not point to the project repository's worktree entry",
+        ));
+    }
+    let common = read_commondir_file(&expected_git_dir)
+        .ok_or_else(|| mismatch("this worktree's git commondir is missing or invalid"))?;
+    if common != expected_common {
+        return Err(mismatch(
+            "this worktree's git commondir does not match the project repository",
+        ));
+    }
+    Ok((Some(expected_git_dir), Some(expected_common)))
+}
+
+fn find_worktree_git_dir(common_dir: &Path, wt: &Path) -> Option<PathBuf> {
+    let expected_dot_git = wt.join(".git");
+    let entries = std::fs::read_dir(common_dir.join("worktrees")).ok()?;
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let gitdir_file = dir.join("gitdir");
+        let Ok(meta) = std::fs::symlink_metadata(&gitdir_file) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&gitdir_file) else {
+            continue;
+        };
+        let target = raw.trim();
+        if target.is_empty() {
+            continue;
+        }
+        let resolved = if Path::new(target).is_absolute() {
+            resolve_path_strict(Path::new(target))
+        } else {
+            resolve_path_strict(&dir.join(target))
+        };
+        if resolved == expected_dot_git {
+            return Some(resolve_path_strict(&dir));
+        }
+    }
+    None
+}
+
+fn read_gitdir_file(dot_git: &Path, base: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(dot_git).ok()?;
+    let raw = text.trim().strip_prefix("gitdir:")?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let joined = if Path::new(raw).is_absolute() {
         PathBuf::from(raw)
     } else {
-        worktree.join(raw)
+        base.join(raw)
     };
-    let git_dir = resolve_path_strict(&git_dir_raw);
-    let common = std::fs::read_to_string(git_dir.join("commondir"))
-        .ok()
-        .map(|c| {
-            let trimmed = c.trim();
-            let path = if Path::new(trimmed).is_absolute() {
-                PathBuf::from(trimmed)
-            } else {
-                git_dir.join(trimmed)
-            };
-            resolve_path_strict(&path)
-        })
-        .or_else(|| Some(git_dir.clone()));
-    (Some(git_dir), common)
+    Some(resolve_path_strict(&joined))
+}
+
+fn read_commondir_file(git_dir: &Path) -> Option<PathBuf> {
+    let path = git_dir.join("commondir");
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(&path).ok()?;
+    let raw = text.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let joined = if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else {
+        git_dir.join(raw)
+    };
+    Some(resolve_path_strict(&joined))
 }
 
 fn push_unique_path(list: &mut Vec<PathBuf>, path: PathBuf) {

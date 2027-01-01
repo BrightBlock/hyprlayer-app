@@ -3603,9 +3603,10 @@ impl SessionService<'_> {
                     && !chat_policy.is_empty()
                     && let Some(snap) = chat_agent
                 {
-                    let confined_paths = chat_policy.confined.then(|| {
-                        resolve_confined_paths(
+                    let confined_paths = if chat_policy.confined {
+                        Some(resolve_confined_paths(
                             Path::new(&session.cwd),
+                            Path::new(project_path),
                             &add_dirs,
                             &self.runtime.environment.home_dir,
                             |k| {
@@ -3614,22 +3615,21 @@ impl SessionService<'_> {
                                     .var(k)
                                     .map(|v| v.to_string_lossy().into_owned())
                             },
-                        )
-                    });
-                    let (writable, readable, read_only_subpaths) = match &confined_paths {
-                        Some(paths) => {
-                            let mut ro = Vec::new();
-                            if let Some(common) = &paths.git_common {
-                                for guarded in ["config", "hooks"] {
-                                    let p = common.join(guarded);
-                                    if p.exists() {
-                                        ro.push(p);
-                                    }
-                                }
-                            }
-                            (paths.sandbox_write_roots(), paths.sandbox_read_roots(), ro)
-                        }
-                        None => (Vec::new(), Vec::new(), Vec::new()),
+                            &snap.name,
+                            Harness::Codex,
+                        )?)
+                    } else {
+                        None
+                    };
+                    let (writable, readable, read_only_subpaths, deny_read) = match &confined_paths
+                    {
+                        Some(paths) => (
+                            paths.sandbox_write_roots(),
+                            paths.sandbox_read_roots(),
+                            paths.git_read_only_paths(),
+                            paths.secret_deny_read_paths(),
+                        ),
+                        None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
                     };
                     let (guard, launch_dir) = if !chat_policy.rules.is_empty() {
                         let ctl_endpoint = self
@@ -3654,6 +3654,7 @@ impl SessionService<'_> {
                             confined_write_roots: None,
                             confined_read_roots: None,
                             protected_write_paths: Vec::new(),
+                            protected_read_paths: Vec::new(),
                             network_off: false,
                         };
                         let policy_json = serde_json::to_string(&guard_policy)
@@ -3676,6 +3677,7 @@ impl SessionService<'_> {
                         writable,
                         readable,
                         read_only_subpaths,
+                        deny_read,
                         guard,
                         launch_dir,
                     })
@@ -3926,14 +3928,26 @@ impl SessionService<'_> {
                     strict_mcp_config: bool,
                     prompt: Option<String>,
                 }
-                let confined_paths = chat_policy.confined.then(|| {
-                    resolve_confined_paths(&worktree_path, &thoughts_for_helpers, &home_dir, |k| {
-                        self.runtime
-                            .environment
-                            .var(k)
-                            .map(|v| v.to_string_lossy().into_owned())
-                    })
-                });
+                let confined_paths = if chat_policy.confined
+                    && let Some(snap) = chat_agent
+                {
+                    Some(resolve_confined_paths(
+                        &worktree_path,
+                        Path::new(project_path),
+                        &thoughts_for_helpers,
+                        &home_dir,
+                        |k| {
+                            self.runtime
+                                .environment
+                                .var(k)
+                                .map(|v| v.to_string_lossy().into_owned())
+                        },
+                        &snap.name,
+                        Harness::Claude,
+                    )?)
+                } else {
+                    None
+                };
                 let chat_cfg = match chat_agent {
                     Some(snap) => {
                         allowed_tools.extend(snap.claude_mcp_allowed_tools());

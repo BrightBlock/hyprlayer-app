@@ -87,6 +87,7 @@ pub struct AgentSandbox {
     pub writable: Vec<PathBuf>,
     pub readable: Vec<PathBuf>,
     pub read_only_subpaths: Vec<PathBuf>,
+    pub deny_read: Vec<PathBuf>,
     pub guard: Option<String>,
     pub launch_dir: Option<PathBuf>,
 }
@@ -1304,6 +1305,11 @@ impl AgentSandbox {
                         self.read_only_subpaths
                             .iter()
                             .map(|p| (p.to_string_lossy().into_owned(), "read".into())),
+                    )
+                    .chain(
+                        self.deny_read
+                            .iter()
+                            .map(|p| (p.to_string_lossy().into_owned(), "none".into())),
                     )
                     .collect()
             } else {

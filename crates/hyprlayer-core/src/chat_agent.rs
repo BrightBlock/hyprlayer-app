@@ -311,6 +311,7 @@ impl ChatAgentSnapshot {
                 .into_iter()
                 .map(|p| p.to_string_lossy().into_owned())
                 .collect();
+            let mut deny_read = Vec::new();
             let mut fs = Map::new();
             if policy.confined {
                 if let Some(paths) = confined_paths {
@@ -324,14 +325,18 @@ impl ChatAgentSnapshot {
                         .into_iter()
                         .map(|p| p.to_string_lossy().into_owned())
                         .collect();
-                    if let Some(common) = &paths.git_common {
-                        for guarded in ["config", "hooks"] {
-                            deny_write.push(common.join(guarded).to_string_lossy().into_owned());
-                        }
+                    for guarded in paths.git_read_only_paths() {
+                        deny_write.push(guarded.to_string_lossy().into_owned());
+                    }
+                    for secret in paths.secret_deny_read_paths() {
+                        deny_read.push(secret.to_string_lossy().into_owned());
                     }
                     fs.insert("allowWrite".into(), json!(allow_write));
                     if !allow_read.is_empty() {
                         fs.insert("allowRead".into(), json!(allow_read));
+                    }
+                    if !deny_read.is_empty() {
+                        fs.insert("denyRead".into(), json!(deny_read));
                     }
                 }
                 permissions.insert(
@@ -345,29 +350,42 @@ impl ChatAgentSnapshot {
             sandbox.insert("filesystem".into(), Value::Object(fs));
             root.insert("sandbox".into(), Value::Object(sandbox));
         }
+        let mut perm_deny: Vec<String> = Vec::new();
+        let mut perm_ask: Vec<String> = Vec::new();
+        let mut perm_allow: Vec<String> = Vec::new();
+        if policy.confined
+            && let Some(paths) = confined_paths
+        {
+            for secret in paths.secret_deny_read_paths() {
+                let s = secret.to_string_lossy();
+                let rule_path = if s.starts_with('/') {
+                    format!("/{s}")
+                } else {
+                    s.into_owned()
+                };
+                perm_deny.push(format!("Read({rule_path})"));
+            }
+        }
         if let Ok(normalized) =
             validate_and_normalize_rules(&policy.rules, Harness::Claude, &self.name)
             && !normalized.is_empty()
         {
-            let mut deny = Vec::new();
-            let mut ask = Vec::new();
-            let mut allow = Vec::new();
             for rule in normalized {
                 match rule.action {
-                    AgentRuleAction::Deny => deny.push(rule.pattern),
-                    AgentRuleAction::Ask => ask.push(rule.pattern),
-                    AgentRuleAction::Allow => allow.push(rule.pattern),
+                    AgentRuleAction::Deny => perm_deny.push(rule.pattern),
+                    AgentRuleAction::Ask => perm_ask.push(rule.pattern),
+                    AgentRuleAction::Allow => perm_allow.push(rule.pattern),
                 }
             }
-            if !deny.is_empty() {
-                permissions.insert("deny".into(), json!(deny));
-            }
-            if !ask.is_empty() {
-                permissions.insert("ask".into(), json!(ask));
-            }
-            if !allow.is_empty() {
-                permissions.insert("allow".into(), json!(allow));
-            }
+        }
+        if !perm_deny.is_empty() {
+            permissions.insert("deny".into(), json!(perm_deny));
+        }
+        if !perm_ask.is_empty() {
+            permissions.insert("ask".into(), json!(perm_ask));
+        }
+        if !perm_allow.is_empty() {
+            permissions.insert("allow".into(), json!(perm_allow));
         }
         if !permissions.is_empty() {
             root.insert("permissions".into(), Value::Object(permissions));
@@ -395,11 +413,17 @@ impl ChatAgentSnapshot {
             Vec::new()
         };
         if policy.confined
-            && let Some(common) = confined_paths.and_then(|p| p.git_common.as_ref())
+            && let Some(paths) = confined_paths
         {
-            protected_write_paths.push(common.join("config"));
-            protected_write_paths.push(common.join("hooks"));
+            protected_write_paths.extend(paths.git_read_only_paths());
         }
+        let protected_read_paths = if policy.confined {
+            confined_paths
+                .map(ConfinedPaths::secret_deny_read_paths)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let needs_guard =
             allowed_delegates.is_some() || allowed_skills.is_some() || !policy.is_empty();
         if !needs_guard {
@@ -418,6 +442,7 @@ impl ChatAgentSnapshot {
             confined_write_roots,
             confined_read_roots: None,
             protected_write_paths,
+            protected_read_paths,
             network_off: policy.network_off,
         })
     }
