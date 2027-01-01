@@ -237,6 +237,54 @@ pub fn format_helper_mentions(text: &str, mentions: &[(Range<usize>, String)]) -
     out.trim().to_string()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HelperSegment<'a> {
+    Text(&'a str),
+    Agent { raw: &'a str, name: &'a str },
+}
+
+pub fn parse_helper_mentions(text: &str) -> Vec<HelperSegment<'_>> {
+    let mut out = Vec::new();
+    let mut emit_from = 0;
+    let mut scan = 0;
+    while let Some(rel) = text[scan..].find("@\"") {
+        let start = scan + rel;
+        let name_start = start + 2;
+        let rest = &text[name_start..];
+        let Some(close_quote) = rest.find('"') else {
+            break;
+        };
+        let inner = &rest[..close_quote];
+        let end = name_start + close_quote + 1;
+        let name = inner.strip_suffix(" (agent)");
+        let valid =
+            name.is_some_and(|n| !n.trim().is_empty() && !n.contains('\n') && !n.contains('\r'));
+        if let (true, Some(name)) = (valid, name) {
+            if start > emit_from {
+                out.push(HelperSegment::Text(&text[emit_from..start]));
+            }
+            out.push(HelperSegment::Agent {
+                raw: &text[start..end],
+                name,
+            });
+            emit_from = end;
+            scan = end;
+        } else {
+            scan = name_start;
+        }
+    }
+    if emit_from < text.len() {
+        out.push(HelperSegment::Text(&text[emit_from..]));
+    }
+    out
+}
+
+pub fn has_helper_mentions(text: &str) -> bool {
+    parse_helper_mentions(text)
+        .iter()
+        .any(|seg| matches!(seg, HelperSegment::Agent { .. }))
+}
+
 /// Prefix matches first, then substring matches, each in list order.
 pub fn filter_commands<'a>(all: &'a [Command], query: &str) -> Vec<&'a Command> {
     let q = query.to_lowercase();

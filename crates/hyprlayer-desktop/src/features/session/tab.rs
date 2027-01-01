@@ -1126,7 +1126,13 @@ impl SessionTab {
                 window,
                 cx,
             ),
-            false => set(self, &text, window, cx),
+            false => {
+                if let Some(composer) = self.composer(cx) {
+                    composer.update(cx, |c, cx| {
+                        c.restore_running_draft(&text, window, cx);
+                    });
+                }
+            }
         }
     }
 

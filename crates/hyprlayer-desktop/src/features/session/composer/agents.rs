@@ -289,6 +289,58 @@ impl Composer {
         !rest.is_empty() && rest != "@"
     }
 
+    pub(super) fn restore_helper_mentions(
+        &self,
+        text: &str,
+        cx: &App,
+    ) -> (String, Vec<DraftToken>) {
+        if self.session.is_none() || !complete::has_helper_mentions(text) {
+            return (text.to_string(), Vec::new());
+        }
+        let Some(agents) = self.agent_files(cx) else {
+            return (text.to_string(), Vec::new());
+        };
+        let mut out = String::with_capacity(text.len());
+        let mut tokens = Vec::new();
+        for seg in complete::parse_helper_mentions(text) {
+            match seg {
+                complete::HelperSegment::Text(chunk) => out.push_str(chunk),
+                complete::HelperSegment::Agent { raw, name } => {
+                    let found = agents
+                        .iter()
+                        .find(|a| !a.managed && (claude_agent_name(a) == name || a.name == name));
+                    if let Some(agent) = found {
+                        let start = out.len();
+                        let label = agent.name.clone();
+                        out.push_str(&label);
+                        let end = out.len();
+                        tokens.push(DraftToken {
+                            key: self.agent_key_for(agent),
+                            name: label,
+                            start,
+                            end,
+                        });
+                    } else {
+                        out.push_str(raw);
+                    }
+                }
+            }
+        }
+        (out, tokens)
+    }
+
+    pub fn restore_running_draft(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (restored, tokens) = self.restore_helper_mentions(text, cx);
+        let content = Self::content_from_draft(&restored, &tokens);
+        self.set_content(content, restored.len(), window, cx);
+        self.keep_draft(cx);
+    }
+
     pub(super) fn serialized_running_text(&self, cx: &App) -> String {
         let raw = self.text(cx);
         let spans = self.input.read(cx).tokens().to_vec();

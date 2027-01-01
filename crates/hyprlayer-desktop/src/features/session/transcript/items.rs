@@ -14,6 +14,7 @@ use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use hyprlayer_ui::{fonts, markdown};
 
+use super::super::complete::{self, HelperSegment};
 use super::super::rows::{self, Body, Incoming, IncomingKind, IncomingLink, Row, StartedBy, User};
 use super::image_cache::Picture;
 use super::widgets::{
@@ -63,6 +64,83 @@ impl Transcript {
             .w_full()
             .min_w_0()
             .child(markdown::view(state, cx).typed(ty))
+            .into_any_element()
+    }
+
+    pub(super) fn inline_helper_body(&self, owner_id: &str, text: &str, cx: &App) -> AnyElement {
+        let t = tokens(cx);
+        let mut chip_index = 0usize;
+        let mut lines = Vec::new();
+        for line in text.split('\n') {
+            if line.is_empty() {
+                lines.push(div().h(zpx(16.)).into_any_element());
+                continue;
+            }
+            enum Piece<'a> {
+                Word(&'a str),
+                Chip(&'a str),
+            }
+            let mut pieces: Vec<(Piece<'_>, bool)> = Vec::new();
+            for seg in complete::parse_helper_mentions(line) {
+                match seg {
+                    HelperSegment::Text(chunk) => {
+                        if chunk.chars().next().is_some_and(char::is_whitespace)
+                            && let Some((_, space_after)) = pieces.last_mut()
+                        {
+                            *space_after = true;
+                        }
+                        let trailing_ws = chunk.chars().last().is_some_and(char::is_whitespace);
+                        let mut words = chunk.split_whitespace().peekable();
+                        while let Some(word) = words.next() {
+                            let space_after = words.peek().is_some() || trailing_ws;
+                            pieces.push((Piece::Word(word), space_after));
+                        }
+                    }
+                    HelperSegment::Agent { name, .. } => {
+                        pieces.push((Piece::Chip(name), false));
+                    }
+                }
+            }
+            if let Some((_, space_after)) = pieces.last_mut() {
+                *space_after = false;
+            }
+            let mut row = div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_y(zpx(2.))
+                .typed(Type::Body)
+                .text_color(t.ink);
+            for (piece, space_after) in pieces {
+                let child = match piece {
+                    Piece::Word(word) => div()
+                        .max_w_full()
+                        .when(space_after, |el| el.mr(zpx(4.)))
+                        .child(word.to_string())
+                        .into_any_element(),
+                    Piece::Chip(name) => {
+                        let tracker = format!("transcript:helper-chip:{owner_id}:{chip_index}");
+                        chip_index += 1;
+                        div()
+                            .max_w_full()
+                            .when(space_after, |el| el.mr(zpx(4.)))
+                            .child(agent_chip_el(tracker, name.to_string(), cx))
+                            .into_any_element()
+                    }
+                };
+                row = row.child(child);
+            }
+            lines.push(row.into_any_element());
+        }
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(zpx(2.))
+            .children(lines)
             .into_any_element()
     }
 
@@ -282,34 +360,7 @@ impl Transcript {
             .agent_name
             .as_ref()
             .filter(|_| self.built.first_agent_message_id.as_deref() == Some(id))
-            .map(|name| {
-                let tip_name = name.clone();
-                tracked(
-                    "transcript:agent-chip",
-                    div()
-                        .id("transcript:agent-chip")
-                        .relative()
-                        .flex_shrink_0()
-                        .h(zpx(20.))
-                        .max_w(zpx(180.))
-                        .px(zpx(6.))
-                        .gap(zpx(4.))
-                        .rounded(zpx(4.))
-                        .bg(t.edge)
-                        .flex()
-                        .items_center()
-                        .typed(Type::Ui)
-                        .text_color(t.ink)
-                        .tooltip(hyprlayer_ui::track::tip(tip_name))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_color(t.ink_dim)
-                                .child(icon(Key::Agents, Size::Xs)),
-                        )
-                        .child(div().min_w_0().truncate().child(name.clone())),
-                )
-            });
+            .map(|name| agent_chip_el("transcript:agent-chip".into(), name.clone(), cx));
         if !user.text.is_empty() {
             let plain_body = user.incoming.is_none() && user.prompt.is_none();
             let body = if let Some(incoming) = &user.incoming {
@@ -318,6 +369,8 @@ impl Transcript {
                 self.review(id, review, cx)
             } else if let Some(name) = &user.prompt {
                 self.prompt_card(id, name, &user.text, cx)
+            } else if complete::has_helper_mentions(&user.text) {
+                self.inline_helper_body(id, &user.text, cx)
             } else {
                 self.plain(id, Type::Body, cx)
             };
@@ -1010,4 +1063,35 @@ impl Transcript {
             .when_some(expanded, |el, body| el.child(body))
             .into_any_element()
     }
+}
+
+fn agent_chip_el(tracker: String, name: String, cx: &App) -> AnyElement {
+    let t = tokens(cx);
+    let tip_name = name.clone();
+    tracked(
+        tracker.clone(),
+        div()
+            .id(SharedString::from(tracker))
+            .relative()
+            .flex_shrink_0()
+            .h(zpx(20.))
+            .max_w(zpx(180.))
+            .px(zpx(6.))
+            .gap(zpx(4.))
+            .rounded(zpx(4.))
+            .bg(t.edge)
+            .flex()
+            .items_center()
+            .typed(Type::Ui)
+            .text_color(t.ink)
+            .tooltip(hyprlayer_ui::track::tip(tip_name))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(t.ink_dim)
+                    .child(icon(Key::Agents, Size::Xs)),
+            )
+            .child(div().min_w_0().truncate().child(name)),
+    )
+    .into_any_element()
 }

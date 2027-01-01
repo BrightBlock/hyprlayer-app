@@ -897,7 +897,12 @@ impl Transcript {
         let cancel = self.can_withdraw || message.client_message_id.is_none();
         let model = self.model.clone();
         let cancel_id = format!("queued:{index}:cancel");
-        let body = self.plain(&format!("queued#{index}"), Type::Body, cx);
+        let key = format!("queued#{index}");
+        let body = if super::super::complete::has_helper_mentions(&message.text) {
+            self.inline_helper_body(&key, &message.text, cx)
+        } else {
+            self.plain(&key, Type::Body, cx)
+        };
         div()
             .flex()
             .flex_col()

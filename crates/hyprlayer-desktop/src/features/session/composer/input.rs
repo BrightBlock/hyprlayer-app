@@ -258,9 +258,49 @@ impl Composer {
     ) {
         let current = self.text(cx);
         let current_tokens = self.draft_tokens(cx);
-        let missing = (returned.iter().map(|m| m.text.as_str()))
-            .filter(|text| !(on_open && drafts::holds(&current, text)));
-        let (text, tokens) = drafts::ahead_of_with_tokens(missing, &current, &current_tokens);
+        let current_wire = self.serialized_running_text(cx);
+        let missing = (returned.iter().map(|m| m.text.as_str())).filter(|text| {
+            !(on_open && (drafts::holds(&current, text) || drafts::holds(&current_wire, text)))
+        });
+        let mut prefix = String::new();
+        let mut prefix_tokens: Vec<DraftToken> = Vec::new();
+        for raw in missing {
+            let (restored, r_tokens) = self.restore_helper_mentions(raw, cx);
+            let trimmed = restored.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let lead = restored.len() - restored.trim_start().len();
+            if !prefix.is_empty() {
+                prefix.push('\n');
+            }
+            let base = prefix.len();
+            prefix.push_str(trimmed);
+            for mut tok in r_tokens {
+                if tok.start >= lead && tok.end <= lead + trimmed.len() {
+                    tok.start = tok.start - lead + base;
+                    tok.end = tok.end - lead + base;
+                    prefix_tokens.push(tok);
+                }
+            }
+        }
+        let (text, tokens) = if prefix.is_empty() {
+            (current, current_tokens)
+        } else if current.trim().is_empty() {
+            (prefix, prefix_tokens)
+        } else {
+            let shift = prefix.len() + 1;
+            let joined = format!("{prefix}\n{current}");
+            let mut combined = prefix_tokens;
+            for mut tok in current_tokens {
+                tok.start += shift;
+                tok.end += shift;
+                if tok.matches_text(&joined) {
+                    combined.push(tok);
+                }
+            }
+            (joined, combined)
+        };
         for message in returned {
             self.attachments.extend(message.attachments);
         }
