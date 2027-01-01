@@ -230,6 +230,17 @@ impl AgyPosture {
         self.accept_edits && self.guard == AgyGuard::Lead
     }
 
+    pub fn reflects_logical_mode(&self, mode: PermissionMode) -> bool {
+        let expected = match mode {
+            PermissionMode::Default => "default",
+            PermissionMode::AcceptEdits => "accept-edits",
+            PermissionMode::Auto => "auto",
+            PermissionMode::Plan => "plan",
+            PermissionMode::DontAsk | PermissionMode::BypassPermissions => return false,
+        };
+        self.acp_mode == expected
+    }
+
     pub fn needs_hook(&self) -> bool {
         self.guard != AgyGuard::None || self.dont_ask
     }
@@ -258,11 +269,19 @@ pub struct AgyGuardPolicy {
     pub disallowed_tools: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<AgentRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_delegates: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub denied_delegates: Vec<String>,
 }
 
 impl AgyGuardPolicy {
     pub fn has_tool_restrictions(&self) -> bool {
-        self.allowed_tools.is_some() || !self.disallowed_tools.is_empty() || !self.rules.is_empty()
+        self.allowed_tools.is_some()
+            || !self.disallowed_tools.is_empty()
+            || !self.rules.is_empty()
+            || self.allowed_delegates.is_some()
+            || !self.denied_delegates.is_empty()
     }
 }
 
@@ -459,6 +478,35 @@ pub fn agent_tool_denied(
                 "Tool {tool_name} is not in this agent's allowed tools"
             ));
         }
+    }
+    if tool_name == "invoke_subagent" {
+        let target = args.and_then(|args| {
+            ["TypeName", "type_name", "subagent_type"]
+                .iter()
+                .find_map(|key| args.get(*key)?.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+        if let Some(allowed) = &policy.allowed_delegates
+            && !target.is_some_and(|t| allowed.iter().any(|a| a == t))
+        {
+            return Some(format!(
+                "Subagent '{}' is not allowed by this agent's settings",
+                target.unwrap_or("unknown")
+            ));
+        }
+        if let Some(target) = target
+            && policy.denied_delegates.iter().any(|d| d == target)
+        {
+            return Some(format!(
+                "Subagent '{target}' is disallowed by this agent's settings"
+            ));
+        }
+    }
+    if matches!(tool_name, "define_subagent" | "swarm") && policy.allowed_delegates.is_some() {
+        return Some(format!(
+            "Tool {tool_name} is disallowed when this agent restricts delegates"
+        ));
     }
     None
 }

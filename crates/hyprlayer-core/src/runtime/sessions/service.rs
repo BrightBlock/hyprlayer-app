@@ -4450,6 +4450,11 @@ impl SessionService<'_> {
                         allowed_tools: agy_allowed_tools,
                         disallowed_tools: agy_disallowed_tools,
                         rules: agy_rules,
+                        allowed_delegates: chat_agent
+                            .and_then(|snap| snap.resolved_delegates.clone()),
+                        denied_delegates: chat_agent
+                            .map(|snap| snap.denied_delegates.clone())
+                            .unwrap_or_default(),
                     };
                     let posture = posture.with_tool_guard(guard_policy.has_tool_restrictions());
                     let launch_dir = if posture.needs_hook() {

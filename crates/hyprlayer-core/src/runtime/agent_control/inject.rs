@@ -40,6 +40,7 @@ pub const CODEX_HOOK_EVENTS: [&str; 8] = [
 pub const CODEX_HOOKS_MIN: [u64; 3] = [0, 164, 0];
 pub const CODEX_LEAD_MIN: [u64; 3] = [0, 174, 0];
 pub const ANTIGRAVITY_LEAD_MIN: [u64; 3] = [1, 6, 7];
+pub const ANTIGRAVITY_PRETOOL_MIN: [u64; 3] = [1, 6, 7];
 
 const HOOK_TIMEOUT_SECS: u32 = 5;
 /// Above the face's 90 s budget for the server's create plus its local fallback.
@@ -362,9 +363,7 @@ pub fn antigravity_mcp_config(ctl: &Path, identity_env: &[(String, String)]) -> 
 }
 
 /// Antigravity's `.agents/hooks.json`: lifecycle hooks using `agy`'s camelCase hook contract.
-/// `PreToolUse` is omitted because `agy` requires an explicit permission `decision` on stdout and
-/// logs an error on empty `{}`; `PostToolUse`, `statusLine` and screen watching cover tool state.
-pub fn antigravity_hooks(ctl: &Path) -> serde_json::Value {
+pub fn antigravity_hooks(ctl: &Path, include_pre_tool_use: bool) -> serde_json::Value {
     let ctl = quoted_antigravity_ctl(ctl);
     let handler = |event: &str| {
         serde_json::json!({
@@ -373,14 +372,27 @@ pub fn antigravity_hooks(ctl: &Path) -> serde_json::Value {
             "timeout": HOOK_TIMEOUT_SECS,
         })
     };
-    serde_json::json!({
-        "hyprlayer": {
-            "SessionStart": [handler("SessionStart")],
-            "PreInvocation": [handler("PreInvocation")],
-            "PostToolUse": [{ "matcher": "*", "hooks": [handler("PostToolUse")] }],
-            "Stop": [handler("Stop")],
-        }
-    })
+    let mut hooks = serde_json::Map::new();
+    hooks.insert(
+        "SessionStart".into(),
+        serde_json::json!([handler("SessionStart")]),
+    );
+    hooks.insert(
+        "PreInvocation".into(),
+        serde_json::json!([handler("PreInvocation")]),
+    );
+    if include_pre_tool_use {
+        hooks.insert(
+            "PreToolUse".into(),
+            serde_json::json!([{ "matcher": "*", "hooks": [handler("PreToolUse")] }]),
+        );
+    }
+    hooks.insert(
+        "PostToolUse".into(),
+        serde_json::json!([{ "matcher": "*", "hooks": [handler("PostToolUse")] }]),
+    );
+    hooks.insert("Stop".into(), serde_json::json!([handler("Stop")]));
+    serde_json::json!({ "hyprlayer": hooks })
 }
 
 /// Antigravity's `--settings` JSON: wraps `statusLine` (preserving any user statusLine config),

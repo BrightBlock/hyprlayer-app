@@ -1559,7 +1559,21 @@ impl TerminalService<'_> {
                 "--settings".to_string(),
                 settings_path.to_string_lossy().into_owned(),
             ];
-            let hooks = inject::antigravity_hooks(ctl).to_string();
+            let detected_agy = self.runtime.binaries.status(BinaryKind::Antigravity).await;
+            let is_custom_cmd = !engine.command.is_empty()
+                && engine.command != "agy"
+                && detected_agy.path.as_deref() != Some(engine.command.as_str());
+            let agy_version = if is_custom_cmd {
+                crate::process::binaries::probe_version(Path::new(&engine.command))
+                    .await
+                    .as_deref()
+                    .and_then(parse_semver)
+            } else {
+                detected_agy.version.as_deref().and_then(parse_semver)
+            };
+            let include_pre_tool_use =
+                agy_version.is_some_and(|v| v >= inject::ANTIGRAVITY_PRETOOL_MIN);
+            let hooks = inject::antigravity_hooks(ctl, include_pre_tool_use).to_string();
             let mcp = inject::antigravity_mcp_config(ctl, identity_env).to_string();
             let hooks_ok = self.runtime.pty_agents.write_launch_subpath(
                 terminal_id,

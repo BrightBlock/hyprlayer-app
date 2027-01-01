@@ -546,8 +546,10 @@ impl Translator {
                     .and_then(Value::as_str);
                 if let Some(mode_id) = mode_id
                     && let Some(mode) = parse_acp_mode(mode_id)
-                    && !self.posture.bypass
-                    && !self.posture.dont_ask
+                    && self.posture.reflects_logical_mode(self.requested_mode)
+                    && self
+                        .confirmed_posture
+                        .reflects_logical_mode(self.confirmed_mode)
                 {
                     let next_acp = canonical_acp_mode(mode_id);
                     let confirmed_changed = next_acp != self.confirmed_posture.acp_mode;

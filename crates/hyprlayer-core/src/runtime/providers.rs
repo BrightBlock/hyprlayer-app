@@ -796,6 +796,8 @@ impl ProviderService<'_> {
             allowed_tools: None,
             disallowed_tools: Vec::new(),
             rules: Vec::new(),
+            allowed_delegates: None,
+            denied_delegates: Vec::new(),
         };
         let mut add_dirs = Vec::new();
         let launch_dir = self
