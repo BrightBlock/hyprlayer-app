@@ -9,6 +9,15 @@ These rules name pstack skills for this project's recurring work, so naming one 
 
 Line 1 of every `general` brief is `/pstack:<name>`, with any principle its rule stacks on the same line, or `No pstack skill: <why>` when no rule below names one for the work. The goal is line 2. Briefs for hyprlayer's own stages (`commit`, `ship`, `plan` and the rest) carry no pstack line, since the stage puts its command first.
 
+### New features
+
+Every new feature runs in `/pstack:poteto-mode`, on whichever provider builds it.
+
+- On Claude, line 1 of the brief is `/pstack:poteto-mode`. Antigravity, Codex and OpenCode have no pstack plugin, so the brief tells the builder to read `poteto-mode/SKILL.md`, `playbooks/feature.md` and `architect/SKILL.md` from pstack's folder on disk and follow them the same way.
+- The `architect` step comes before any code. The builder first reports the systems it traced, two different shapes, its pick with the reason, and the throughput checkpoint. It doesn't wait for approval unless the user asked for a plan.
+- Helpers run on the builder's own provider, one at a time, and get the same guardrails. Its "Opening a PR", "Shipping" and "Babysit" playbooks don't apply: the landing rules below do.
+- New UI still needs a mockup the user approved before anyone builds it.
+
 ### Landing work
 
 pstack does the work and proves it; hyprlayer's `commit` and `ship` stages land it.
@@ -57,7 +66,7 @@ The models are Rust, in `crates/hyprlayer-verify`, and klaw checks them. Where a
 
 ### Large or unattended work
 
-- Migrations and cutovers that span many PRs (the G14/G15 cutover, the move to official GPUI) open with `/pstack:figure-it-out`. Post its framing to the user and carry on with reversible units: it is a gate only when the user asks for a plan. Run `architect` only for a one-way-door decision. Keep the decision trail with `/pstack:show-me-your-work`. Its cross-model review uses the codex (GPT-6.3-Astra) and agy (Gemini 4 Neon) seats; if that review is skipped, say so in the Attention section.
+- Migrations and cutovers that span many PRs (the G14/G15 cutover, the move to official GPUI) open with `/pstack:figure-it-out`. Post its framing to the user and carry on with reversible units: it is a gate only when the user asks for a plan. Outside new features, run `architect` only for a one-way-door decision. Keep the decision trail with `/pstack:show-me-your-work`. Its cross-model review uses the codex (GPT-6.3-Astra) and agy (Gemini 4 Neon) seats; if that review is skipped, say so in the Attention section.
 - Use `/pstack:arena` and `/pstack:swarm` only when the user asks for them, since they spawn many agents at once.
 
 ### Explaining and catching up
@@ -68,5 +77,5 @@ The models are Rust, in `crates/hyprlayer-verify`, and klaw checks them. Where a
 ### Not used here
 
 - `typescript-best-practices`: no TypeScript app remains.
-- `poteto-mode`, `automate-me`, `reframe`, `sharpen`, `ketchup-video`, `make-bot-ui`, `reflect`, `teach`, `recall` and `no-comments`: personal, user-phrased or interactive. `in-your-own-words` and `bro` run only inside interrogate and ketchup.
+- `automate-me`, `reframe`, `sharpen`, `ketchup-video`, `make-bot-ui`, `reflect`, `teach` and `recall`: personal, user-phrased or interactive. `in-your-own-words` and `bro` run only inside interrogate and ketchup.
 - `unslop` and `technical-writing`: prose keeps using stop-slop, and GitHub replies use yanni-write.
