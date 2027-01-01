@@ -9,8 +9,8 @@
       "improvements": [
         "Start a chat as one of your Workshop agents by typing @ or choosing Add agent… in the + menu, with its prompt, model, permissions, tools and helpers",
         "Ask an agent to help with one message by typing @ in a running Claude chat",
-        "Keep an agent offline or inside its worktree in Claude and Codex chats on macOS and Linux, though Codex keeps it inside only when it's offline too",
-        "Hold an agent to its Deny rules in every provider's chats and its Ask rules in all but Codex, and to all its limits as a Claude helper",
+        "Keep an agent offline or inside its worktree in Claude and Codex on macOS and Linux, though Codex keeps it inside only when it's offline too",
+        "Hold an agent to its Deny rules in every provider's chats and its Ask rules in all but Codex, also when Claude runs it as a helper",
         "Block Send and say why when a provider can't keep an agent's limits, such as Ask rules on Codex, or asking first there with an offline or worktree-only agent",
         "Give helpers in Claude chats and terminals the effort, permission mode, context files, skills and agents you set in Workshop",
         "Show in Workshop what an agent's file says, and save only the fields you edit",
@@ -33,8 +33,8 @@
       "notes": [
         "Start a chat as one of your Workshop agents by typing @ or choosing Add agent… in the + menu, with its prompt, model, permissions, tools and helpers",
         "Ask an agent to help with one message by typing @ in a running Claude chat",
-        "Keep an agent offline or inside its worktree in Claude and Codex chats on macOS and Linux, though Codex keeps it inside only when it's offline too",
-        "Hold an agent to its Deny rules in every provider's chats and its Ask rules in all but Codex, and to all its limits as a Claude helper",
+        "Keep an agent offline or inside its worktree in Claude and Codex on macOS and Linux, though Codex keeps it inside only when it's offline too",
+        "Hold an agent to its Deny rules in every provider's chats and its Ask rules in all but Codex, also when Claude runs it as a helper",
         "Block Send and say why when a provider can't keep an agent's limits, such as Ask rules on Codex, or asking first there with an offline or worktree-only agent",
         "Give helpers in Claude chats and terminals the effort, permission mode, context files, skills and agents you set in Workshop",
         "Show in Workshop what an agent's file says, and save only the fields you edit",
