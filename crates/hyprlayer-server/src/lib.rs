@@ -20,7 +20,7 @@ pub mod socket;
 mod statusline;
 pub mod streams;
 pub mod transport;
-mod watch;
+pub mod watch;
 mod watch_hub;
 
 use std::io;

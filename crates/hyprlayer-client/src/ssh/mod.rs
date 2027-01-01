@@ -184,12 +184,12 @@ impl Ssh {
             CONNECT_TIMEOUT
         };
         cmd.arg("-o")
-            .arg(format!("ConnectTimeout={}", connect_timeout.as_secs()));
+            .arg(format!("ConnectTimeout={}", connect_timeout.as_secs()))
+            .args(["-o", SERVER_ALIVE[0], "-o", SERVER_ALIVE[1]]);
         if let Some(path) = self.control_path(resolved.as_ref()) {
             cmd.args(["-o", "ControlMaster=auto", "-o"])
                 .arg(control_path_option(&path))
-                .args(["-o", CONTROL_PERSIST])
-                .args(["-o", SERVER_ALIVE[0], "-o", SERVER_ALIVE[1]]);
+                .args(["-o", CONTROL_PERSIST]);
         }
         let mut sign_in = None;
         // Whether or not the helper exists: a run that may not ask must not.
@@ -243,6 +243,11 @@ impl Ssh {
                 }
             }
         }
+    }
+
+    pub(crate) async fn control_socket_path(&self, host: &Host) -> Option<PathBuf> {
+        let resolved = self.resolve(host).await;
+        self.control_path(resolved.as_ref())
     }
 
     /// This app's socket for `host`, unless the user's config multiplexes it.

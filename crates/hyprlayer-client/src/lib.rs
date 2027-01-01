@@ -23,3 +23,4 @@ pub mod supervisor;
 pub mod swap_record;
 pub mod terminal;
 pub mod update;
+pub mod watch;
