@@ -885,7 +885,7 @@ async fn watch() {
             project.clone(),
             "Live agent workstream".into(),
             None,
-            WorktreeMode::Inplace,
+            WorktreeMode::Isolated,
             None,
             None,
         )
