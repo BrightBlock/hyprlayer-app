@@ -139,7 +139,14 @@ pub(super) fn prune(app_data_dir: &Path, db: &Db) {
             continue;
         };
         match db.session_exists(&id) {
-            Ok(false) => remove(app_data_dir, &id),
+            Ok(false) => {
+                let path = entry.path();
+                if let Err(e) = remove_path_force(&path)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!("{} was not removed: {e}", path.display());
+                }
+            }
             Ok(true) => {}
             Err(e) => tracing::warn!("Could not check session {id} while pruning codex dirs: {e}"),
         }

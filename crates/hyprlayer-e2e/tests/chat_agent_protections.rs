@@ -2232,6 +2232,60 @@ async fn chat_agent_protections_unix() {
         c.set_session_archived(codex_sess.id.clone(), true)
             .await
             .expect("archive codex session");
+        let codex_dir_kept_on_archive = codex_iso_home.is_dir();
+        let stopped_for_archive = server.shutdown(&c).await;
+        assert!(
+            stopped_for_archive.status.success(),
+            "server shutdown while archived"
+        );
+        server = Server::start(&sandbox).await;
+        let c = server.client();
+        let codex_dir_kept_across_restart = codex_iso_home.is_dir();
+        c.set_session_archived(codex_sess.id.clone(), false)
+            .await
+            .expect("restore archived codex session");
+        let codex_reqs_path = sandbox
+            .root
+            .join("agent-control")
+            .join(&codex_sess.id)
+            .join("requests.log");
+        let resumes_before_chat_restore = std::fs::read_to_string(&codex_reqs_path)
+            .unwrap_or_default()
+            .matches("\"method\":\"thread/resume\"")
+            .count();
+        let (restored_codex, _, _, mut restored_codex_ev) = c
+            .resume_session_stream(
+                codex_sess.id.clone(),
+                None,
+                None,
+                Some(PermissionMode::AcceptEdits),
+                None,
+            )
+            .await
+            .expect("resume restored codex session");
+        c.send_user_message(
+            codex_sess.id.clone(),
+            "after chat restore".into(),
+            vec![],
+            None,
+            Some(uuid::Uuid::new_v4().to_string()),
+            None,
+        )
+        .await
+        .expect("send after chat restore");
+        wait_turn_done(&mut restored_codex_ev).await;
+        let resumes_after_chat_restore = std::fs::read_to_string(&codex_reqs_path)
+            .unwrap_or_default()
+            .matches("\"method\":\"thread/resume\"")
+            .count();
+        let chat_restore_resumed_same_thread = codex_dir_kept_on_archive
+            && codex_dir_kept_across_restart
+            && restored_codex.provider_session_id.as_deref() == Some("codex-lead-thread")
+            && resumes_after_chat_restore > resumes_before_chat_restore;
+        let _ = c.kill_session(codex_sess.id.clone()).await;
+        c.set_session_archived(codex_sess.id.clone(), true)
+            .await
+            .expect("archive codex session before delete");
         c.delete_session(codex_sess.id.clone())
             .await
             .expect("delete codex session");
@@ -2333,6 +2387,51 @@ async fn chat_agent_protections_unix() {
         let _ = c.kill_session(purge_codex_sess.id.clone()).await;
         c.archive_workstream(purge_ws_id.clone(), true)
             .await
+            .expect("archive workstream before restore");
+        let ws_archive_kept_codex_dir = purge_codex_dir.is_dir();
+        c.restore_workstream(purge_ws_id.clone(), None)
+            .await
+            .expect("restore archived workstream");
+        let purge_reqs_path = sandbox
+            .root
+            .join("agent-control")
+            .join(&purge_codex_sess.id)
+            .join("requests.log");
+        let resumes_before_ws_restore = std::fs::read_to_string(&purge_reqs_path)
+            .unwrap_or_default()
+            .matches("\"method\":\"thread/resume\"")
+            .count();
+        let (restored_ws_codex, _, _, mut restored_ws_ev) = c
+            .resume_session_stream(
+                purge_codex_sess.id.clone(),
+                None,
+                None,
+                Some(PermissionMode::BypassPermissions),
+                None,
+            )
+            .await
+            .expect("resume codex session after workstream restore");
+        c.send_user_message(
+            purge_codex_sess.id.clone(),
+            "after workstream restore".into(),
+            vec![],
+            None,
+            Some(uuid::Uuid::new_v4().to_string()),
+            None,
+        )
+        .await
+        .expect("send after workstream restore");
+        wait_turn_done(&mut restored_ws_ev).await;
+        let resumes_after_ws_restore = std::fs::read_to_string(&purge_reqs_path)
+            .unwrap_or_default()
+            .matches("\"method\":\"thread/resume\"")
+            .count();
+        let ws_restore_resumed_same_thread = ws_archive_kept_codex_dir
+            && restored_ws_codex.provider_session_id.as_deref() == Some("codex-lead-thread")
+            && resumes_after_ws_restore > resumes_before_ws_restore;
+        let _ = c.kill_session(purge_codex_sess.id.clone()).await;
+        c.archive_workstream(purge_ws_id.clone(), true)
+            .await
             .expect("archive purge workstream");
         c.purge_archived_workstreams(vec![purge_ws_id])
             .await
@@ -2348,6 +2447,8 @@ async fn chat_agent_protections_unix() {
                 && codex_argv.contains("features.hooks=true")
                 && codex_guards_git_and_secrets
                 && rebuilt_clean
+                && chat_restore_resumed_same_thread
+                && ws_restore_resumed_same_thread
                 && codex_dir_removed_on_delete
                 && codex_dir_removed_on_purge
                 && codex_plan_readonly
@@ -2362,6 +2463,8 @@ async fn chat_agent_protections_unix() {
                 "hasNetOff": codex_argv.contains("permissions.hyprlayer-agent.network.enabled=false"),
                 "guardsGitAndSecrets": codex_guards_git_and_secrets,
                 "rebuiltClean": rebuilt_clean,
+                "chatRestoreResumed": chat_restore_resumed_same_thread,
+                "wsRestoreResumed": ws_restore_resumed_same_thread,
                 "dirRemovedOnDelete": codex_dir_removed_on_delete,
                 "dirRemovedOnPurge": codex_dir_removed_on_purge,
                 "planStaysReadOnly": codex_plan_readonly,

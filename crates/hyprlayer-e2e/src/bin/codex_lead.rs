@@ -94,7 +94,10 @@ fn account() -> Value {
     json!({ "account": account, "requiresOpenaiAuth": true })
 }
 
-fn thread_file() -> PathBuf {
+fn thread_file(profile_id: &str) -> PathBuf {
+    if profile_id == "hyprlayer-agent" {
+        return home().join("sessions").join(format!("{THREAD}.jsonl"));
+    }
     let name = home().file_name().map(PathBuf::from).unwrap_or_default();
     root().join("codex-control").join("threads").join(name)
 }
@@ -195,7 +198,7 @@ fn app_server(args: &[String]) {
             } }));
             continue;
         }
-        if method == "thread/resume" && !thread_file().exists() {
+        if method == "thread/resume" && !thread_file(&profile_id).exists() {
             emit(&json!({ "id": id, "error": {
                 "code": -32600,
                 "message": format!("no rollout found for thread id {THREAD}"),
@@ -232,7 +235,7 @@ fn app_server(args: &[String]) {
                 hold_start();
                 let given = &request["params"]["config"]["hooks.state"][KEY]["trusted_hash"];
                 trusted = given == HASH && !control("distrust").exists();
-                let thread = thread_file();
+                let thread = thread_file(&profile_id);
                 let _ = fs::create_dir_all(thread.parent().expect("the threads dir"));
                 let _ = fs::write(thread, "");
                 let reviewer = std::env::var("CODEX_STUB_REVIEWER")

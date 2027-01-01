@@ -1350,7 +1350,9 @@ impl SessionService<'_> {
                 .session_actors
                 .sent_docs
                 .forget_session(session_id);
-            self.remove_lead_dirs(&session).await;
+            if session.lead {
+                self.remove_lead_dirs(&session).await;
+            }
         }
         self.announce(session);
         Ok(())
@@ -4740,7 +4742,8 @@ fn is_codex_resume_state_file(name: &str) -> bool {
             name.starts_with(prefix)
                 && (name.ends_with(".sqlite")
                     || name.ends_with(".sqlite-wal")
-                    || name.ends_with(".sqlite-shm"))
+                    || name.ends_with(".sqlite-shm")
+                    || name.ends_with(".sqlite-journal"))
         })
 }
 

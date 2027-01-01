@@ -84,6 +84,7 @@
       "guards": [
         {
           "evidence": {
+            "chatRestoreResumed": true,
             "codexHookAllow": "allow",
             "codexHookDeny": "deny",
             "defaultRefused": true,
@@ -96,7 +97,8 @@
             "offlineBypassOk": true,
             "planStaysReadOnly": true,
             "rebuiltClean": true,
-            "unverifiedCode": "chat_agent_sandbox_unavailable"
+            "unverifiedCode": "chat_agent_sandbox_unavailable",
+            "wsRestoreResumed": true
           },
           "guard": "Codex applies hyprlayer-agent profile + git/secret guards + Bash hook and refuses startup if profile is ignored",
           "ok": true

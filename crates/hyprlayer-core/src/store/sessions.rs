@@ -527,7 +527,7 @@ impl Db {
         self.with(|conn| {
             let mut statement = conn.prepare(
                 "SELECT id FROM sessions
-                 WHERE (origin = 'lead' OR agent_key IS NOT NULL)
+                 WHERE origin = 'lead'
                    AND (archived_at IS NOT NULL
                         OR (ended_at IS NOT NULL AND claude_session_id IS NULL))",
             )?;
