@@ -30,7 +30,7 @@ impl DraftToken {
             && self.end <= text.len()
             && text.is_char_boundary(self.start)
             && text.is_char_boundary(self.end)
-            && &text[self.start..self.end] == self.name
+            && text[self.start..self.end] == self.name
     }
 
     pub fn shifted(&self, delta: usize) -> Self {

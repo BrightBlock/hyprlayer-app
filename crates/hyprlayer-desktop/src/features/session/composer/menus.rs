@@ -129,14 +129,17 @@ const LOCKED_NOTE: &str = "A chat keeps its mode once it starts. Start a new cha
 /// `OptionMenuList`: the current option is ink with a check, not a highlight.
 fn menu_rows(
     which: Popup,
-    stage: Stage,
-    cursor: Option<Stage>,
-    locked: bool,
-    library: bool,
-    offer_agents: bool,
+    state: MenuState,
     weak: &WeakEntity<Composer>,
     cx: &App,
 ) -> Vec<gpui::AnyElement> {
+    let MenuState {
+        stage,
+        cursor,
+        locked,
+        library,
+        offer_agents,
+    } = state;
     let t = tokens(cx);
     let row =
         |id: String, key: Key, label: &'static str, tone: Hsla, current: bool, focused: bool| {
@@ -286,6 +289,15 @@ pub(super) enum Popup {
     Mode,
     Attach,
     Background,
+}
+
+#[derive(Clone, Copy)]
+struct MenuState {
+    stage: Stage,
+    cursor: Option<Stage>,
+    locked: bool,
+    library: bool,
+    offer_agents: bool,
 }
 
 #[derive(Default)]
@@ -707,10 +719,14 @@ impl Composer {
         anchor: Anchor,
         cx: &mut Context<Self>,
     ) -> Popover {
-        let (weak, stage, cursor) = (cx.weak_entity(), self.stage, self.mode_cursor);
-        let locked = self.session.is_some();
-        let library = self.workstream.worktree_mode != WorktreeMode::Folder;
-        let offer_agents = self.can_offer_agents(cx);
+        let weak = cx.weak_entity();
+        let state = MenuState {
+            stage: self.stage,
+            cursor: self.mode_cursor,
+            locked: self.session.is_some(),
+            library: self.workstream.worktree_mode != WorktreeMode::Folder,
+            offer_agents: self.can_offer_agents(cx),
+        };
         let close = weak.clone();
         let keys = weak.clone();
         // `MenuPanel`: the mode menu takes focus, so its keys walk it; Escape hands focus back.
@@ -760,16 +776,7 @@ impl Composer {
                                 }
                             })
                     })
-                    .children(menu_rows(
-                        which,
-                        stage,
-                        cursor,
-                        locked,
-                        library,
-                        offer_agents,
-                        &weak,
-                        cx,
-                    ))
+                    .children(menu_rows(which, state, &weak, cx))
             })
     }
 }

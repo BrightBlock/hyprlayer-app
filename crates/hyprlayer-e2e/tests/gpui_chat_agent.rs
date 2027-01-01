@@ -989,8 +989,7 @@ fn gpui_chat_agent() {
         .as_array()
         .and_then(|rows| {
             rows.iter()
-                .filter(|r| r["kind"] == "user")
-                .next_back()
+                .rfind(|r| r["kind"] == "user")
                 .and_then(|r| r["id"].as_str())
                 .map(str::to_string)
         })
