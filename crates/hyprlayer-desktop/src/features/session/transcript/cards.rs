@@ -899,7 +899,7 @@ impl Transcript {
         let cancel_id = format!("queued:{index}:cancel");
         let key = format!("queued#{index}");
         let body = if super::super::complete::has_helper_mentions(&message.text) {
-            self.inline_helper_body(&key, &message.text, cx)
+            self.inline_chips_body(&key, None, &message.text, cx)
         } else {
             self.plain(&key, Type::Body, cx)
         };

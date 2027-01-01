@@ -67,20 +67,31 @@ impl Transcript {
             .into_any_element()
     }
 
-    pub(super) fn inline_helper_body(&self, owner_id: &str, text: &str, cx: &App) -> AnyElement {
+    pub(super) fn inline_chips_body(
+        &self,
+        owner_id: &str,
+        leading_chip: Option<(&str, &str)>,
+        text: &str,
+        cx: &App,
+    ) -> AnyElement {
         let t = tokens(cx);
         let mut chip_index = 0usize;
         let mut lines = Vec::new();
-        for line in text.split('\n') {
-            if line.is_empty() {
+        for (line_idx, line) in text.split('\n').enumerate() {
+            let line_leading = (line_idx == 0).then_some(leading_chip).flatten();
+            if line.is_empty() && line_leading.is_none() {
                 lines.push(div().h(zpx(16.)).into_any_element());
                 continue;
             }
             enum Piece<'a> {
                 Word(&'a str),
-                Chip(&'a str),
+                LeadingChip(&'a str, &'a str),
+                HelperChip(&'a str),
             }
             let mut pieces: Vec<(Piece<'_>, bool)> = Vec::new();
+            if let Some((tracker, name)) = line_leading {
+                pieces.push((Piece::LeadingChip(tracker, name), !line.is_empty()));
+            }
             for seg in complete::parse_helper_mentions(line) {
                 match seg {
                     HelperSegment::Text(chunk) => {
@@ -97,7 +108,7 @@ impl Transcript {
                         }
                     }
                     HelperSegment::Agent { name, .. } => {
-                        pieces.push((Piece::Chip(name), false));
+                        pieces.push((Piece::HelperChip(name), false));
                     }
                 }
             }
@@ -120,7 +131,12 @@ impl Transcript {
                         .when(space_after, |el| el.mr(zpx(4.)))
                         .child(word.to_string())
                         .into_any_element(),
-                    Piece::Chip(name) => {
+                    Piece::LeadingChip(tracker, name) => div()
+                        .max_w_full()
+                        .when(space_after, |el| el.mr(zpx(4.)))
+                        .child(agent_chip_el(tracker.to_string(), name.to_string(), cx))
+                        .into_any_element(),
+                    Piece::HelperChip(name) => {
                         let tracker = format!("transcript:helper-chip:{owner_id}:{chip_index}");
                         chip_index += 1;
                         div()
@@ -356,44 +372,38 @@ impl Transcript {
                     .child(stage.to_uppercase()),
             );
         }
-        let agent_chip = self
+        let leading_agent = self
             .agent_name
-            .as_ref()
-            .filter(|_| self.built.first_agent_message_id.as_deref() == Some(id))
-            .map(|name| agent_chip_el("transcript:agent-chip".into(), name.clone(), cx));
+            .as_deref()
+            .filter(|_| self.built.first_agent_message_id.as_deref() == Some(id));
         if !user.text.is_empty() {
             let plain_body = user.incoming.is_none() && user.prompt.is_none();
-            let body = if let Some(incoming) = &user.incoming {
-                self.incoming(id, incoming, cx)
-            } else if let (Some(review), Some(_)) = (&user.review, &user.prompt) {
-                self.review(id, review, cx)
-            } else if let Some(name) = &user.prompt {
-                self.prompt_card(id, name, &user.text, cx)
-            } else if complete::has_helper_mentions(&user.text) {
-                self.inline_helper_body(id, &user.text, cx)
+            if plain_body && (leading_agent.is_some() || complete::has_helper_mentions(&user.text))
+            {
+                let leading = leading_agent.map(|name| ("transcript:agent-chip", name));
+                let body = self.inline_chips_body(id, leading, &user.text, cx);
+                bubble = bubble.child(div().w_full().child(body));
             } else {
-                self.plain(id, Type::Body, cx)
-            };
-            if let Some(chip) = agent_chip {
-                if plain_body {
-                    bubble = bubble.child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_start()
-                            .gap(zpx(6.))
-                            .child(chip)
-                            .child(div().min_w_0().child(body)),
-                    );
+                let body = if let Some(incoming) = &user.incoming {
+                    self.incoming(id, incoming, cx)
+                } else if let (Some(review), Some(_)) = (&user.review, &user.prompt) {
+                    self.review(id, review, cx)
+                } else if let Some(name) = &user.prompt {
+                    self.prompt_card(id, name, &user.text, cx)
                 } else {
+                    self.plain(id, Type::Body, cx)
+                };
+                if let Some(name) = leading_agent {
+                    let chip = agent_chip_el("transcript:agent-chip".into(), name.to_string(), cx);
                     bubble = bubble
                         .child(div().mb(zpx(4.)).child(chip))
                         .child(div().w_full().child(body));
+                } else {
+                    bubble = bubble.child(div().w_full().child(body));
                 }
-            } else {
-                bubble = bubble.child(div().w_full().child(body));
             }
-        } else if let Some(chip) = agent_chip {
+        } else if let Some(name) = leading_agent {
+            let chip = agent_chip_el("transcript:agent-chip".into(), name.to_string(), cx);
             bubble = bubble.child(chip);
         }
         let (images, files): (Vec<&Attachment>, Vec<&Attachment>) = user
