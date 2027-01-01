@@ -1469,9 +1469,20 @@ impl ConfinedPaths {
     }
 
     pub fn git_read_only_paths(&self) -> Vec<PathBuf> {
-        let mut out = vec![self.worktree.join(".git")];
+        let dot_git = self.worktree.join(".git");
+        let mut out = Vec::new();
+        if self.git_dir.as_deref() != Some(dot_git.as_path()) {
+            out.push(dot_git);
+        }
         if let Some(git_dir) = &self.git_dir {
-            for name in ["gitdir", "commondir", "config", "config.worktree", "hooks"] {
+            for name in [
+                "gitdir",
+                "commondir",
+                "config",
+                "config.worktree",
+                "hooks",
+                "info",
+            ] {
                 push_unique_path(&mut out, git_dir.join(name));
             }
         }
@@ -1568,6 +1579,20 @@ pub fn resolve_confined_paths(
     })
 }
 
+fn is_bare_git_dir(dir: &Path) -> bool {
+    dir.join("HEAD").is_file() && dir.join("objects").is_dir()
+}
+
+fn resolve_git_common_dir(git_dir: &Path) -> Option<PathBuf> {
+    if git_dir.join("commondir").symlink_metadata().is_ok() {
+        read_commondir_file(git_dir)
+    } else if is_bare_git_dir(git_dir) {
+        Some(resolve_path_strict(git_dir))
+    } else {
+        None
+    }
+}
+
 fn derive_verified_git_dirs(
     wt: &Path,
     project_root: &Path,
@@ -1582,7 +1607,8 @@ fn derive_verified_git_dirs(
     let proj = resolve_path_strict(project_root);
     let proj_dot_git = proj.join(".git");
     let wt_dot_git = wt.join(".git");
-    if !proj_dot_git.exists() {
+    let proj_has_dot_git = proj_dot_git.exists();
+    if !proj_has_dot_git && !is_bare_git_dir(&proj) {
         if wt_dot_git.exists() || wt_dot_git.symlink_metadata().is_ok() {
             return Err(mismatch(
                 "this worktree has an unexpected .git entry that does not match the project",
@@ -1590,17 +1616,22 @@ fn derive_verified_git_dirs(
         }
         return Ok((None, None));
     }
-    let expected_common = if proj_dot_git.is_dir() {
+    let expected_common = if !proj_has_dot_git {
+        proj.clone()
+    } else if proj_dot_git.is_dir() {
         resolve_path_strict(&proj_dot_git)
     } else {
         let proj_git_dir = read_gitdir_file(&proj_dot_git, &proj)
             .ok_or_else(|| mismatch("the project repository's .git file could not be verified"))?;
-        read_commondir_file(&proj_git_dir).ok_or_else(|| {
+        resolve_git_common_dir(&proj_git_dir).ok_or_else(|| {
             mismatch("the project repository's git commondir could not be verified")
         })?
     };
 
     if wt == proj {
+        if !proj_has_dot_git {
+            return Ok((Some(expected_common.clone()), Some(expected_common)));
+        }
         let meta = std::fs::symlink_metadata(&wt_dot_git).map_err(|_| {
             mismatch("this worktree's .git entry is missing or does not match the project")
         })?;
@@ -1619,7 +1650,7 @@ fn derive_verified_git_dirs(
         }
         let git_dir = read_gitdir_file(&wt_dot_git, wt)
             .ok_or_else(|| mismatch("this worktree's .git file does not match the project"))?;
-        let common = read_commondir_file(&git_dir)
+        let common = resolve_git_common_dir(&git_dir)
             .ok_or_else(|| mismatch("this worktree's git commondir does not match the project"))?;
         if common != expected_common {
             return Err(mismatch(

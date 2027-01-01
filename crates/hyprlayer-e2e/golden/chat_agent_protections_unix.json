@@ -113,6 +113,23 @@
         }
       ],
       "step": "protected agent cannot hand work to unprotected agents or host scripts"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "bareRepoWorktree": true,
+            "externalWorktree": true,
+            "inplace": true,
+            "nonGit": true,
+            "submodule": true,
+            "symlinkProject": true
+          },
+          "guard": "confined git verification accepts non-git, inplace, external worktree, bare-repo worktree, symlinked project, and submodule repos",
+          "ok": true
+        }
+      ],
+      "step": "confined git verification allows normal git and non-git setups"
     }
   ]
 }

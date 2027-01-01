@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use hyprlayer_core::agent_protections::{
     ProtectionPolicy, RuleVerdict, check_provider_protections, evaluate_rules,
-    evaluate_shell_rules, weaker_protection_reason,
+    evaluate_shell_rules, resolve_confined_paths, resolve_path_strict, weaker_protection_reason,
 };
 use hyprlayer_core::agents::{AgentOverlay, AgentRule, AgentRuleAction};
 use hyprlayer_core::models::{
@@ -1746,6 +1746,175 @@ async fn chat_agent_protections_unix() {
                 "queueCode": queue_err.code,
                 "prNetCode": pr_net_err.code,
                 "corruptGateCode": corrupt_gate_err.code,
+            }),
+        );
+    }
+
+    j.step("confined git verification allows normal git and non-git setups");
+    {
+        let setups_root = sandbox.root.join("git-setups");
+        std::fs::create_dir_all(&setups_root).expect("create setups root");
+        let run_git = |dir: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_CONFIG_GLOBAL", sandbox.home.join(".gitconfig"))
+                .env("GIT_AUTHOR_NAME", "Tester")
+                .env("GIT_AUTHOR_EMAIL", "tester@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Tester")
+                .env("GIT_COMMITTER_EMAIL", "tester@example.invalid")
+                .output()
+                .expect("run git");
+            assert!(
+                out.status.success(),
+                "git {:?} in {} failed: {}",
+                args,
+                dir.display(),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        let resolve = |wt: &Path, proj: &Path| {
+            resolve_confined_paths(
+                wt,
+                proj,
+                &[],
+                &sandbox.home,
+                |_| None,
+                "confined-agent",
+                Harness::Claude,
+            )
+        };
+
+        let non_git = setups_root.join("non-git");
+        std::fs::create_dir_all(&non_git).expect("create non-git");
+        let non_git_paths = resolve(&non_git, &non_git).expect("non-git folder");
+        let non_git_ok = non_git_paths.git_dir.is_none() && non_git_paths.git_common.is_none();
+
+        let inplace = sandbox.fixture_repo("inplace-setup", &[("a.txt", "hello\n")]);
+        let inplace_paths = resolve(&inplace, &inplace).expect("inplace checkout");
+        let inplace_dot_git = resolve_path_strict(&inplace.join(".git"));
+        let inplace_ro = inplace_paths.git_read_only_paths();
+        let inplace_ok = inplace_paths.git_dir.as_ref() == Some(&inplace_dot_git)
+            && inplace_paths.git_common.as_ref() == Some(&inplace_dot_git)
+            && !inplace_ro.contains(&inplace_dot_git)
+            && inplace_ro.contains(&inplace_dot_git.join("config"))
+            && inplace_ro.contains(&inplace_dot_git.join("hooks"));
+
+        let ext_wt = setups_root.join("external-wt");
+        run_git(
+            &inplace,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "ext-branch",
+                ext_wt.to_str().unwrap(),
+            ],
+        );
+        let ext_paths = resolve(&ext_wt, &inplace).expect("external worktree");
+        let ext_ok = ext_paths.git_dir.is_some()
+            && ext_paths.git_common.as_ref() == Some(&inplace_dot_git)
+            && ext_paths
+                .git_read_only_paths()
+                .contains(&resolve_path_strict(&ext_wt).join(".git"));
+
+        let bare_dir = setups_root.join("bare.git");
+        run_git(
+            &setups_root,
+            &[
+                "clone",
+                "--bare",
+                inplace.to_str().unwrap(),
+                bare_dir.to_str().unwrap(),
+            ],
+        );
+        let bare_wt = setups_root.join("bare-wt");
+        run_git(
+            &bare_dir,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "bare-branch",
+                bare_wt.to_str().unwrap(),
+            ],
+        );
+        let bare_wt2 = setups_root.join("bare-wt-2");
+        run_git(
+            &bare_dir,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "bare-branch-2",
+                bare_wt2.to_str().unwrap(),
+            ],
+        );
+        let bare_real = resolve_path_strict(&bare_dir);
+        let bare_direct = resolve(&bare_wt, &bare_dir).expect("worktree of bare project");
+        let bare_sibling = resolve(&bare_wt2, &bare_wt).expect("worktree sibling of bare repo");
+        let bare_ok = bare_direct.git_common.as_ref() == Some(&bare_real)
+            && bare_direct.git_dir.is_some()
+            && bare_sibling.git_common.as_ref() == Some(&bare_real)
+            && bare_sibling.git_dir.is_some();
+
+        let sym_proj = setups_root.join("symlink-project");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&inplace, &sym_proj).expect("symlink project");
+        let sym_inplace = resolve(&sym_proj, &sym_proj).expect("symlink project inplace");
+        let sym_ext = resolve(&ext_wt, &sym_proj).expect("symlink project external wt");
+        let symlink_ok = sym_inplace.git_common.as_ref() == Some(&inplace_dot_git)
+            && sym_ext.git_common.as_ref() == Some(&inplace_dot_git);
+
+        let sub_src = sandbox.fixture_repo("sub-src", &[("lib.txt", "sub\n")]);
+        let sub_outer = sandbox.fixture_repo("sub-outer", &[("root.txt", "outer\n")]);
+        run_git(
+            &sub_outer,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                sub_src.to_str().unwrap(),
+                "sub",
+            ],
+        );
+        run_git(&sub_outer, &["commit", "-m", "add submodule"]);
+        let sub_outer_paths = resolve(&sub_outer, &sub_outer).expect("repo with submodule");
+        let sub_inner = sub_outer.join("sub");
+        let sub_inner_paths = resolve(&sub_inner, &sub_inner).expect("submodule as project");
+        let sub_wt = setups_root.join("sub-outer-wt");
+        run_git(
+            &sub_outer,
+            &["worktree", "add", "-b", "sub-wt", sub_wt.to_str().unwrap()],
+        );
+        run_git(
+            &sub_wt,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "update",
+                "--init",
+            ],
+        );
+        let sub_wt_paths = resolve(&sub_wt, &sub_outer).expect("worktree of repo with submodule");
+        let sub_ok = sub_outer_paths.git_common.is_some()
+            && sub_inner_paths.git_dir.is_some()
+            && sub_inner_paths.git_dir == sub_inner_paths.git_common
+            && sub_wt_paths.git_dir.is_some()
+            && sub_wt_paths.git_common == sub_outer_paths.git_common;
+
+        j.guard(
+            "confined git verification accepts non-git, inplace, external worktree, bare-repo worktree, symlinked project, and submodule repos",
+            non_git_ok && inplace_ok && ext_ok && bare_ok && symlink_ok && sub_ok,
+            json!({
+                "nonGit": non_git_ok,
+                "inplace": inplace_ok,
+                "externalWorktree": ext_ok,
+                "bareRepoWorktree": bare_ok,
+                "symlinkProject": symlink_ok,
+                "submodule": sub_ok,
             }),
         );
     }
