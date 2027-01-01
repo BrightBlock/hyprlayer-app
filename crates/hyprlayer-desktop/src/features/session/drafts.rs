@@ -8,7 +8,7 @@ use std::time::Duration;
 use gpui::{Context, Entity, EventEmitter, Global};
 use serde::{Deserialize, Serialize};
 
-use super::saved::Saved;
+use super::saved::SavedPair;
 use crate::io::Io;
 
 const FILE: &str = "native-drafts.json";
@@ -46,9 +46,8 @@ impl DraftToken {
 pub struct Drafts {
     /// By `key`.
     texts: BTreeMap<String, String>,
-    file: Saved<BTreeMap<String, String>>,
     tokens: BTreeMap<String, Vec<DraftToken>>,
-    tokens_file: Saved<BTreeMap<String, Vec<DraftToken>>>,
+    files: SavedPair<BTreeMap<String, Vec<DraftToken>>, BTreeMap<String, String>>,
 }
 
 pub struct SavedDrafts(pub Entity<Drafts>);
@@ -147,13 +146,13 @@ pub fn valid_tokens(text: &str, tokens: &[DraftToken]) -> Vec<DraftToken> {
 
 impl Drafts {
     pub fn load(config_dir: &Path, io: Io) -> Self {
-        let (file, texts) = Saved::load(config_dir, FILE, SAVE_DEBOUNCE, io.clone());
-        let (tokens_file, tokens) = Saved::load(config_dir, TOKENS_FILE, SAVE_DEBOUNCE, io);
+        // WHY: chip spans land on disk before draft text so a crash mid-save never turns a picked agent into plain text.
+        let (files, tokens, texts) =
+            SavedPair::load(config_dir, TOKENS_FILE, FILE, SAVE_DEBOUNCE, io);
         Self {
             texts,
-            file,
             tokens,
-            tokens_file,
+            files,
         }
     }
 
@@ -194,12 +193,10 @@ impl Drafts {
         } else {
             self.tokens.insert(key.into(), tokens.clone()).as_ref() != Some(&tokens)
         };
-        if text_changed {
-            self.file.save(self.texts.clone());
-        }
-        if tokens_changed {
-            self.tokens_file.save(self.tokens.clone());
-        }
+        self.files.save(
+            tokens_changed.then(|| self.tokens.clone()),
+            text_changed.then(|| self.texts.clone()),
+        );
     }
 
     pub fn replace(&mut self, key: &str, was: &str, text: &str, cx: &mut Context<Self>) {
@@ -257,8 +254,6 @@ impl Drafts {
 
     /// Writes a save still waiting out its debounce.
     pub fn flush(&self) -> bool {
-        let texts_ok = self.file.flush();
-        let tokens_ok = self.tokens_file.flush();
-        texts_ok && tokens_ok
+        self.files.flush()
     }
 }
