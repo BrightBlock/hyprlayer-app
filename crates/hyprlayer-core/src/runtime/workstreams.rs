@@ -1581,9 +1581,11 @@ impl WorkstreamService<'_> {
         let item = self.find(id).await?;
         let project_path = item.project_path.clone();
         let db = self.runtime.db.clone();
+        let wid = item.id;
         let changed = blocking(move || {
-            let current = (!item.is_folder()).then(|| current_pr_ref(&item)).flatten();
-            db.advance_workstream_stage(&item.id, stage, current.as_deref())
+            db.advance_workstream_stage(&wid, stage, |row| {
+                (!row.is_folder()).then(|| current_pr_ref(row)).flatten()
+            })
         })
         .await?;
         if changed {

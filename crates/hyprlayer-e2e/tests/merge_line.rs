@@ -3760,7 +3760,14 @@ archive = 'if [ -f "$HOME/hold-archive" ]; then : > "$HOME/archive-entered"; whi
         ],
     );
     let mut j = Journey::new("merge_line_links_never_archive", &sandbox);
-    for branch in ["raced", "unlinked", "relinked", "restored", "followed"] {
+    for branch in [
+        "raced",
+        "unlinked",
+        "relinked",
+        "restored",
+        "followed",
+        "old-merged",
+    ] {
         gh.push(&sandbox, branch, "main", &[(branch, "work\n")]);
     }
     let server = Server::start(&sandbox).await;
@@ -3923,6 +3930,68 @@ archive = 'if [ -f "$HOME/hold-archive" ]; then : > "$HOME/archive-entered"; whi
         "the workstream is archived",
         archives,
         json!({ "archived": archives }),
+    );
+
+    j.step("switching to an already-merged branch and picking a stage before its first lookup");
+    let switched_view = j
+        .call(
+            &c,
+            Request::CreateWorkstream {
+                project_path: project.clone(),
+                title: "Switched".into(),
+                base: None,
+                mode: WorktreeMode::Isolated,
+                branch: None,
+                branch_prefix: None,
+            },
+        )
+        .await
+        .expect("create isolated workstream");
+    let switched = text(&switched_view, "/item/id");
+    let switched_branch = text(&switched_view, "/item/branch");
+    let tree = PathBuf::from(text(&switched_view, "/item/worktreePath"));
+    j.alias(&switched, "$WS_SWITCHED");
+    fake_gh::set_pr(&gh.state, &switched_branch, &ready(46));
+    let open = json!({ "number": 46, "state": "open" });
+    let was_open = kicked_until(&c, &project, &switched, &open).await == open;
+    c.set_workstream_stage(switched.clone(), Stage::Ship)
+        .await
+        .expect("advance to ship");
+    let old_merged = FakePr {
+        head: Some("old-merged"),
+        head_oid: Some(sandbox.git(&gh.repo, &["rev-parse", "origin/old-merged"])),
+        ..merged_later(47)
+    };
+    let gh_fail = gh.state.join("FAIL");
+    std::fs::write(&gh_fail, "").expect("hold gh until stage is picked");
+    fake_gh::set_pr(&gh.state, "old-merged", &old_merged);
+    sandbox.git(&tree, &["switch", "-q", "old-merged"]);
+    c.set_workstream_stage(switched.clone(), Stage::Plan)
+        .await
+        .expect("pick plan on switched branch");
+    std::fs::remove_file(&gh_fail).expect("let gh answer");
+    let found = kicked_until(
+        &c,
+        &project,
+        &switched,
+        &json!({ "number": 47, "state": "merged" }),
+    )
+    .await;
+    let kept = stays(&c, &switched).await;
+    let stage = c
+        .list_workstreams(project.clone(), false)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .find(|w| w.item.id == switched)
+        .map(|w| w.item.stage.as_str().to_string());
+    j.guard(
+        "the old merge shows on the row, the picked stage sticks, and the workstream stays active",
+        was_open
+            && kept
+            && found == json!({ "number": 47, "state": "merged" })
+            && stage.as_deref() == Some("plan"),
+        json!({ "wasOpen": was_open, "found": found, "kept": kept, "stage": stage }),
     );
     server.shutdown(&c).await;
     j.finish();
