@@ -52,7 +52,7 @@ const ROWS: [Row; 4] = [
     Row {
         kind: ScriptSlot::Run,
         name: "Run",
-        trigger: "Runs each time you press ▶. The previous process is stopped first.",
+        trigger: "Runs when you press ▶, and stops when you press it again.",
         icon: Key::Run,
         tone: Tone::Accent,
         pill: "On press",

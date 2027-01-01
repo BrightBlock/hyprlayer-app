@@ -380,3 +380,120 @@ fn ids(list: &Value) -> Vec<String> {
         })
         .unwrap_or_default()
 }
+
+// windows: Lead scripts have no OS sandbox on Windows (Unconfined::Windows), so sandboxed archive runs only execute on Unix
+#[cfg(not(windows))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lead_sandbox_archive_script() {
+    use std::path::PathBuf;
+
+    use hyprlayer_core::models::AgentControlLevel;
+    use hyprlayer_e2e::agent_stub::{set_level, tool_failed, tool_text};
+    use hyprlayer_e2e::goal_stub;
+    use hyprlayer_e2e::leads::{lead_mcp, message_lead};
+
+    const FAKE_SCCACHE: &str =
+        "#!/bin/sh\necho 'sccache: error: Operation not permitted (os error 1)' >&2\nexit 2\n";
+    const CARGO_TOML: &str =
+        "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    const CARGO_CONFIG: &str =
+        "[build]\nrustc-wrapper = \"sccache\"\nrustc-workspace-wrapper = \"sccache\"\n";
+    const ARCHIVE_SETTINGS: &str = r#"[scripts]
+archive = '''
+PATH="$HL_WORKTREE_PATH/.e2e-bin:$PATH"
+export PATH
+test -n "$HL_SANDBOX_NOTICE"
+cargo clean
+touch "$TMPDIR/sandbox-tmp-ok"
+if [ -x /bin/zsh ]; then
+  out=$(/bin/zsh -c 'cat <<EOF
+HEREDOC_OK
+EOF')
+  test "$out" = "HEREDOC_OK"
+fi
+if touch "$HL_PROJECT_PATH/.git/escaped" 2>/dev/null; then
+  exit 9
+fi
+'''
+"#;
+
+    let sandbox = Sandbox::new();
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    sandbox.unpin_tool("codex");
+    let sysroot = std::process::Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .output()
+        .expect("locate rustc sysroot");
+    assert!(sysroot.status.success(), "rustc --print sysroot failed");
+    let sysroot = PathBuf::from(String::from_utf8_lossy(&sysroot.stdout).trim());
+
+    let repo = sandbox.fixture_repo(
+        "demo",
+        &[
+            ("Cargo.toml", CARGO_TOML),
+            ("src/main.rs", "fn main() {}\n"),
+            (".cargo/config.toml", CARGO_CONFIG),
+            (".hyprlayer/settings.toml", ARCHIVE_SETTINGS),
+        ],
+    );
+    let mut j = Journey::new("lead_sandbox_archive_script", &sandbox);
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let project = onboard_and_import(&mut j, &c, &sandbox, &repo).await;
+    set_level(&mut j, &c, AgentControlLevel::Full).await;
+    let lead = message_lead(&mut j, &c, &project).await;
+    j.alias(&lead, "$LEAD");
+    let mut mcp = lead_mcp(&mut j, &sandbox, &lead, "$LEAD_TOKEN", "").await;
+
+    let view = create_workstream(&mut j, &c, &project, "Cargo archive").await;
+    let ws = text(&view, "/item/id");
+    let wt = PathBuf::from(text(&view, "/item/worktreePath"));
+    let bin = wt.join(".e2e-bin");
+    std::fs::create_dir_all(&bin).expect("create worktree bin dir");
+    for tool in ["cargo", "rustc"] {
+        std::os::unix::fs::symlink(sysroot.join("bin").join(tool), bin.join(tool))
+            .expect("link rust toolchain binary");
+    }
+    sandbox.write_script(&bin.join("sccache"), FAKE_SCCACHE);
+    let target_marker = wt.join("target").join("marker");
+    std::fs::create_dir_all(target_marker.parent().expect("target dir")).expect("create target");
+    std::fs::write(&target_marker, "clean me\n").expect("write target marker");
+
+    j.step("Lead archives a workstream whose archive script runs cargo clean and a zsh heredoc");
+    let archived = mcp
+        .call("archive_workstream", json!({ "workstream_id": ws }))
+        .await;
+    let still_active = c
+        .list_workstreams(project.clone(), false)
+        .await
+        .expect("list_workstreams")
+        .iter()
+        .any(|w| w.item.id == ws);
+    let escaped = repo.join(".git").join("escaped").exists();
+    let evidence = json!({
+        "failed": tool_failed(&archived),
+        "error": if tool_failed(&archived) {
+            tool_text(&archived)
+        } else {
+            String::new()
+        },
+        "stillActive": still_active,
+        "escaped": escaped,
+        "cleanedTarget": !target_marker.exists(),
+    });
+    j.guard(
+        "the sandboxed archive script skips sccache, runs cargo clean and zsh heredoc, stays confined, and archives the workstream",
+        !tool_failed(&archived) && !still_active && !escaped && !target_marker.exists(),
+        evidence,
+    );
+
+    drop(mcp);
+    j.step("shutdown");
+    let down = server.shutdown(&c).await;
+    j.guard(
+        "shutdown stops the server cleanly",
+        down.status.success() && !down.still_listening,
+        json!({ "exit": down.status.code(), "listening": down.still_listening }),
+    );
+    j.finish();
+}
