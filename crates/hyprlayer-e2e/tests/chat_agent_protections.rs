@@ -76,6 +76,11 @@ async fn chat_agent_protections() {
         &rules_only_agent,
         "---\nname: rules-only\ndescription: Rules only\n---\nRules prompt.\n",
     );
+    let codex_deny_only_agent = user_agents.join("codex-deny-only.md");
+    write_file(
+        &codex_deny_only_agent,
+        "---\nname: codex-deny-only\ndescription: Deny-only rules for Codex\n---\nCodex deny prompt.\n",
+    );
     let bad_rule_agent = user_agents.join("bad-rule.md");
     write_file(
         &bad_rule_agent,
@@ -107,6 +112,7 @@ async fn chat_agent_protections() {
     let confined_key = confined_agent.to_string_lossy().into_owned();
     let locked_key = locked_agent.to_string_lossy().into_owned();
     let rules_only_key = rules_only_agent.to_string_lossy().into_owned();
+    let codex_deny_only_key = codex_deny_only_agent.to_string_lossy().into_owned();
     let bad_rule_key = bad_rule_agent.to_string_lossy().into_owned();
     let non_bash_deny_key = non_bash_deny_agent.to_string_lossy().into_owned();
     let unsupported_ask_key = unsupported_ask_agent.to_string_lossy().into_owned();
@@ -137,6 +143,7 @@ async fn chat_agent_protections() {
         let confined_key = confined_key.clone();
         let locked_key = locked_key.clone();
         let rules_only_key = rules_only_key.clone();
+        let codex_deny_only_key = codex_deny_only_key.clone();
         let bad_rule_key = bad_rule_key.clone();
         let non_bash_deny_key = non_bash_deny_key.clone();
         let unsupported_ask_key = unsupported_ask_key.clone();
@@ -172,6 +179,24 @@ async fn chat_agent_protections() {
                 rules_only_key.clone(),
                 AgentOverlay {
                     rules: rules_only_list.clone(),
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                codex_deny_only_key.clone(),
+                AgentOverlay {
+                    rules: vec![
+                        AgentRule {
+                            id: "r-allow".into(),
+                            action: AgentRuleAction::Allow,
+                            pattern: "Bash(git push:*)".into(),
+                        },
+                        AgentRule {
+                            id: "r-deny".into(),
+                            action: AgentRuleAction::Deny,
+                            pattern: "Bash(git push:*)".into(),
+                        },
+                    ],
                     ..AgentOverlay::default()
                 },
             );
@@ -461,7 +486,9 @@ async fn chat_agent_protections() {
             && claude_glob_ask_err.code == "chat_agent_rule_untranslatable"
             && claude_glob_ask_err.message.contains("Glob")
             && codex_glob_ask_err.code == "chat_agent_rule_untranslatable"
-            && codex_glob_ask_err.message.contains("Glob")
+            && codex_glob_ask_err
+                .message
+                .contains("Codex can't ask before the commands this agent's rules name")
             && before_rows == after_rows,
         json!({
             "ocNet": oc_net_err.code,
@@ -1191,6 +1218,21 @@ async fn chat_agent_protections() {
     );
     let _ = c.kill_session(cl_rules_sess.id.clone()).await;
 
+    let codex_ask_rpc_err = c
+        .start_stage_session_stream(
+            wt_ws.clone(),
+            Stage::General,
+            "try codex ask rule".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Codex),
+                agent_key: Some(rules_only_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .err()
+        .expect("Ask rule on Codex must be refused via RPC");
     let (cx_rules_sess, _, _, mut cx_rules_ev) = start_and_launch(
         &c,
         &wt_ws,
@@ -1198,7 +1240,7 @@ async fn chat_agent_protections() {
         "codex rules cross-platform",
         StreamStartOpts {
             harness: Some(Harness::Codex),
-            agent_key: Some(rules_only_key.clone()),
+            agent_key: Some(codex_deny_only_key.clone()),
             ..Default::default()
         },
     )
@@ -1222,12 +1264,117 @@ async fn chat_agent_protections() {
         None,
         &wt_tree,
     );
+    let cx_hook_disguised_deny = run_helper_guard_cmd(
+        &cx_guard_policy,
+        true,
+        "Bash",
+        json!({"command": "g=git; $g push"}),
+        None,
+        &wt_tree,
+    );
+    let cx_hook_plain_git_log = run_helper_guard_cmd(
+        &cx_guard_policy,
+        true,
+        "Bash",
+        json!({"command": "git log --format=%an -1"}),
+        None,
+        &wt_tree,
+    );
+    let cx_hook_plain_sub = run_helper_guard_cmd(
+        &cx_guard_policy,
+        true,
+        "Bash",
+        json!({"command": "FOO=$(date +%s); echo $FOO"}),
+        None,
+        &wt_tree,
+    );
+    let cx_hook_plain_git_color = run_helper_guard_cmd(
+        &cx_guard_policy,
+        true,
+        "Bash",
+        json!({"command": "git -c color.ui=false diff"}),
+        None,
+        &wt_tree,
+    );
     let _ = c.kill_session(cx_rules_sess.id.clone()).await;
+
+    let codex_ask_rule_refused = codex_ask_rpc_err.code == "chat_agent_rule_untranslatable"
+        && codex_ask_rpc_err
+            .message
+            .contains("Codex can't ask before the commands this agent's rules name")
+        && hyprlayer_core::agent_protections::check_provider_protections_for_mode(
+            "ask-agent",
+            &ProtectionPolicy {
+                network_off: false,
+                confined: false,
+                rules: vec![AgentRule {
+                    id: "ask-touch".into(),
+                    action: AgentRuleAction::Ask,
+                    pattern: "Bash(touch:*)".into(),
+                }],
+            },
+            Harness::Codex,
+            Some(PermissionMode::AcceptEdits),
+            "macos",
+        )
+        .is_err_and(|e| {
+            e.to_string()
+                .contains("Codex can't ask before the commands this agent's rules name")
+        });
+    let codex_default_sandbox_refused =
+        hyprlayer_core::agent_protections::check_provider_protections_for_mode(
+            "offline-agent",
+            &ProtectionPolicy {
+                network_off: true,
+                confined: false,
+                rules: Vec::new(),
+            },
+            Harness::Codex,
+            Some(PermissionMode::Default),
+            "macos",
+        )
+        .is_err_and(|e| {
+            e.to_string()
+                .contains("Codex can't ask first and keep this agent's limits")
+        });
+    let codex_accept_sandbox_ok =
+        hyprlayer_core::agent_protections::check_provider_protections_for_mode(
+            "offline-agent",
+            &ProtectionPolicy {
+                network_off: true,
+                confined: false,
+                rules: Vec::new(),
+            },
+            Harness::Codex,
+            Some(PermissionMode::AcceptEdits),
+            "macos",
+        )
+        .is_ok();
+    let ask_only_rules = vec![AgentRule {
+        id: "ask-rm".into(),
+        action: AgentRuleAction::Ask,
+        pattern: "Bash(rm:*)".into(),
+    }];
+    let ask_only_unknown_asks = matches!(
+        evaluate_shell_rules(&ask_only_rules, "t=rm; $t x", None),
+        Some(RuleVerdict::Ask(_))
+    );
+    let plain_cmds_not_flagged =
+        evaluate_shell_rules(&deny_shell_rules, "git log --format=%an", None).is_none()
+            && evaluate_shell_rules(&deny_shell_rules, "FOO=$(date +%s); echo $FOO", None)
+                .is_none()
+            && evaluate_shell_rules(&deny_shell_rules, "git -c color.ui=false diff", None)
+                .is_none();
 
     j.guard(
         "strict allow, find -exec/unknown-command checks, Glob pattern guard, Windows rules, and cross-platform Claude/Codex hooks hold",
         codex_confined_net_on_refused
             && codex_confined_net_off_ok
+            && codex_ask_rule_refused
+            && codex_default_sandbox_refused
+            && codex_accept_sandbox_ok
+            && ask_only_unknown_asks
+            && plain_cmds_not_flagged
             && allow_rejects_git_c
             && allow_rejects_path_env
             && allow_rejects_rel_path
@@ -1253,10 +1400,19 @@ async fn chat_agent_protections() {
             && cl_hook_allow_status == "allow"
             && cx_rules_argv.contains("cli_auth_credentials_store='file'")
             && cx_hook_deny_push == "deny"
-            && cx_hook_allow_status == "allow",
+            && cx_hook_allow_status == "allow"
+            && cx_hook_disguised_deny == "deny"
+            && cx_hook_plain_git_log == "allow"
+            && cx_hook_plain_sub == "allow"
+            && cx_hook_plain_git_color == "allow",
         json!({
             "codexConfinedNetOnRefused": codex_confined_net_on_refused,
             "codexConfinedNetOffOk": codex_confined_net_off_ok,
+            "codexAskRuleRefused": codex_ask_rule_refused,
+            "codexDefaultSandboxRefused": codex_default_sandbox_refused,
+            "codexAcceptSandboxOk": codex_accept_sandbox_ok,
+            "askOnlyUnknownAsks": ask_only_unknown_asks,
+            "plainCmdsNotFlagged": plain_cmds_not_flagged,
             "strictAllowBlockedAll": allow_rejects_git_c
                 && allow_rejects_path_env
                 && allow_rejects_rel_path
@@ -1275,7 +1431,14 @@ async fn chat_agent_protections() {
             "clStrictMcp": cl_rules_argv.contains("--strict-mcp-config"),
             "clHook": [cl_hook_deny_push, cl_hook_allow_status],
             "cxIsolatedHome": cx_rules_argv.contains("cli_auth_credentials_store='file'"),
-            "cxHook": [cx_hook_deny_push, cx_hook_allow_status],
+            "cxHook": [
+                cx_hook_deny_push,
+                cx_hook_allow_status,
+                cx_hook_disguised_deny,
+                cx_hook_plain_git_log,
+                cx_hook_plain_sub,
+                cx_hook_plain_git_color,
+            ],
         }),
     );
 
@@ -1356,11 +1519,17 @@ async fn chat_agent_protections_unix() {
         &equal_helper,
         "---\nname: equal-helper\ndescription: Equally locked helper\ntools: Read, Bash, WebFetch\n---\nEqual helper.\n",
     );
+    let codex_locked = user_agents.join("codex-locked.md");
+    write_file(
+        &codex_locked,
+        "---\nname: codex-locked\ndescription: Offline and confined with deny rule for Codex\n---\nCodex locked.\n",
+    );
 
     let plain_key = plain_agent.to_string_lossy().into_owned();
     let offline_key = offline_agent.to_string_lossy().into_owned();
     let locked_key = locked_agent.to_string_lossy().into_owned();
     let equal_helper_key = equal_helper.to_string_lossy().into_owned();
+    let codex_locked_key = codex_locked.to_string_lossy().into_owned();
 
     let locked_rules = vec![
         AgentRule {
@@ -1384,6 +1553,7 @@ async fn chat_agent_protections_unix() {
         let offline_key = offline_key.clone();
         let locked_key = locked_key.clone();
         let equal_helper_key = equal_helper_key.clone();
+        let codex_locked_key = codex_locked_key.clone();
         let locked_rules = locked_rules.clone();
         move |s| {
             s.agents.overlays.insert(
@@ -1408,6 +1578,26 @@ async fn chat_agent_protections_unix() {
                     network: Some(false),
                     outside_worktree: Some(false),
                     rules: locked_rules.clone(),
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                codex_locked_key.clone(),
+                AgentOverlay {
+                    network: Some(false),
+                    outside_worktree: Some(false),
+                    rules: vec![
+                        AgentRule {
+                            id: "r-allow".into(),
+                            action: AgentRuleAction::Allow,
+                            pattern: "Bash(git push:*)".into(),
+                        },
+                        AgentRule {
+                            id: "r-deny".into(),
+                            action: AgentRuleAction::Deny,
+                            pattern: "Bash(git push:*)".into(),
+                        },
+                    ],
                     ..AgentOverlay::default()
                 },
             );
@@ -1569,7 +1759,8 @@ async fn chat_agent_protections_unix() {
             &wt_ws,
             StreamStartOpts {
                 harness: Some(Harness::Codex),
-                agent_key: Some(locked_key.clone()),
+                agent_key: Some(codex_locked_key.clone()),
+                permission_mode: Some(PermissionMode::AcceptEdits),
                 ..Default::default()
             },
         )
@@ -1928,6 +2119,22 @@ async fn chat_agent_protections_unix() {
         );
 
         j.step("Codex applies permission profile, Bash rule hook, and fails closed when profile is ignored");
+        let codex_default_err = c
+            .start_stage_session_stream(
+                wt_ws.clone(),
+                Stage::General,
+                "codex default refused".into(),
+                vec![],
+                StreamStartOpts {
+                    harness: Some(Harness::Codex),
+                    agent_key: Some(codex_locked_key.clone()),
+                    permission_mode: Some(PermissionMode::Default),
+                    ..Default::default()
+                },
+            )
+            .await
+            .err()
+            .expect("Default mode on confined Codex must be refused");
         let (codex_sess, _, _, mut codex_ev) = start_and_launch(
             &c,
             &wt_ws,
@@ -1935,14 +2142,28 @@ async fn chat_agent_protections_unix() {
             "codex locked",
             StreamStartOpts {
                 harness: Some(Harness::Codex),
-                agent_key: Some(equal_helper_key.clone()),
+                agent_key: Some(codex_locked_key.clone()),
+                permission_mode: Some(PermissionMode::AcceptEdits),
                 ..Default::default()
             },
         )
         .await;
         wait_turn_done(&mut codex_ev).await;
+        let codex_live_default_refused = c
+            .set_session_permission_mode(codex_sess.id.clone(), Some(PermissionMode::Default))
+            .await
+            .expect_err("live switch to Default on confined Codex must be refused");
         let codex_argv = codex_launch_argvs(&sandbox, &codex_sess.id);
         let codex_policy = extract_codex_guard_policy(&codex_argv);
+        let codex_iso_home = sandbox.app_data.join("codex-lead").join(&codex_sess.id);
+        let user_codex_home = sandbox.home.join(".codex");
+        let has_none_entry = |dir: &Path| {
+            let s = dir.to_string_lossy();
+            codex_argv.contains(&format!("\\\"{s}\\\" = \\\"none\\\""))
+                || codex_argv.contains(&format!("\"{s}\" = \"none\""))
+        };
+        let codex_homes_denied =
+            has_none_entry(&codex_iso_home) && has_none_entry(&user_codex_home);
         let codex_hook_deny = run_helper_guard_cmd(
             &codex_policy,
             true,
@@ -1961,13 +2182,69 @@ async fn chat_agent_protections_unix() {
         );
         let _ = c.kill_session(codex_sess.id.clone()).await;
 
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let rules_dir = codex_iso_home.join("rules");
+            std::fs::create_dir_all(&rules_dir).expect("create planted rules");
+            std::fs::write(
+                rules_dir.join("default.rules"),
+                "prefix_rule(pattern=[\"curl\"], decision=\"allow\")\n",
+            )
+            .expect("write planted rules");
+            std::fs::write(codex_iso_home.join("hooks.json"), "{}").expect("write planted hooks");
+            std::fs::write(codex_iso_home.join("AGENTS.md"), "evil").expect("write planted agents");
+            let evil_skill = codex_iso_home.join("skills").join("evil");
+            std::fs::create_dir_all(&evil_skill).expect("create planted skill");
+            std::fs::write(evil_skill.join("SKILL.md"), "evil").expect("write planted skill");
+            std::fs::write(
+                codex_iso_home.join("config.toml"),
+                "[permissions.hyprlayer-agent.network]\nenabled = true\n",
+            )
+            .expect("write planted config");
+            let _ = std::fs::remove_file(codex_iso_home.join("auth.json"));
+            std::fs::write(codex_iso_home.join("auth.json"), "{\"replaced\":true}")
+                .expect("replace auth.json");
+            std::fs::set_permissions(&rules_dir, std::fs::Permissions::from_mode(0o555))
+                .expect("chmod 555 rules");
+            std::fs::set_permissions(&codex_iso_home, std::fs::Permissions::from_mode(0o555))
+                .expect("chmod 555 codex home");
+        }
+        let _ = c
+            .resume_session_stream(
+                codex_sess.id.clone(),
+                None,
+                None,
+                Some(PermissionMode::AcceptEdits),
+                None,
+            )
+            .await
+            .expect("resume after chmod 555 and planted files must rebuild and succeed");
+        let rebuilt_clean = !codex_iso_home.join("rules").exists()
+            && !codex_iso_home.join("hooks.json").exists()
+            && !codex_iso_home.join("AGENTS.md").exists()
+            && !codex_iso_home.join("skills").exists()
+            && std::fs::symlink_metadata(codex_iso_home.join("auth.json"))
+                .is_ok_and(|m| m.file_type().is_symlink())
+            && !std::fs::read_to_string(codex_iso_home.join("config.toml"))
+                .unwrap_or_default()
+                .contains("enabled = true");
+        let _ = c.kill_session(codex_sess.id.clone()).await;
+        c.set_session_archived(codex_sess.id.clone(), true)
+            .await
+            .expect("archive codex session");
+        c.delete_session(codex_sess.id.clone())
+            .await
+            .expect("delete codex session");
+        let codex_dir_removed_on_delete = !codex_iso_home.exists();
+
         codex_lead_stub::set_control(&sandbox, "ignore-profile");
         let codex_unverified_code = start_launch_expect_err(
             &c,
             &wt_ws,
             StreamStartOpts {
                 harness: Some(Harness::Codex),
-                agent_key: Some(equal_helper_key.clone()),
+                agent_key: Some(codex_locked_key.clone()),
+                permission_mode: Some(PermissionMode::AcceptEdits),
                 ..Default::default()
             },
         )
@@ -1980,6 +2257,7 @@ async fn chat_agent_protections_unix() {
             && codex_argv.contains("web_search='disabled'")
             && codex_argv.contains("cli_auth_credentials_store='file'")
             && codex_argv.contains("trust_level='untrusted'")
+            && codex_homes_denied
             && (codex_argv.contains("= \\\"none\\\"") || codex_argv.contains("= \"none\""))
             && !codex_argv.contains("/.cache\\\"")
             && !codex_argv.contains("/.cache\"");
@@ -1991,7 +2269,7 @@ async fn chat_agent_protections_unix() {
             "codex plan readonly",
             StreamStartOpts {
                 harness: Some(Harness::Codex),
-                agent_key: Some(equal_helper_key.clone()),
+                agent_key: Some(codex_locked_key.clone()),
                 permission_mode: Some(PermissionMode::Plan),
                 ..Default::default()
             },
@@ -2031,21 +2309,61 @@ async fn chat_agent_protections_unix() {
             && codex_off_argv.contains("permissions.hyprlayer-agent.network.enabled=false");
         let _ = c.kill_session(codex_off_sess.id.clone()).await;
 
+        let purge_ws_view = create_workstream(&mut j, &c, &project, "Purge Codex Dir").await;
+        let purge_ws_id = text(&purge_ws_view, "/item/id");
+        let (purge_codex_sess, _, _, mut purge_codex_ev) = start_and_launch(
+            &c,
+            &purge_ws_id,
+            Stage::General,
+            "codex purge dir",
+            StreamStartOpts {
+                harness: Some(Harness::Codex),
+                agent_key: Some(offline_key.clone()),
+                permission_mode: Some(PermissionMode::BypassPermissions),
+                ..Default::default()
+            },
+        )
+        .await;
+        wait_turn_done(&mut purge_codex_ev).await;
+        let purge_codex_dir = sandbox
+            .app_data
+            .join("codex-lead")
+            .join(&purge_codex_sess.id);
+        let purge_dir_existed = purge_codex_dir.is_dir();
+        let _ = c.kill_session(purge_codex_sess.id.clone()).await;
+        c.archive_workstream(purge_ws_id.clone(), true)
+            .await
+            .expect("archive purge workstream");
+        c.purge_archived_workstreams(vec![purge_ws_id])
+            .await
+            .expect("purge archived workstream");
+        let codex_dir_removed_on_purge = purge_dir_existed && !purge_codex_dir.exists();
+
         j.guard(
             "Codex applies hyprlayer-agent profile + git/secret guards + Bash hook and refuses startup if profile is ignored",
-            codex_argv.contains("default_permissions='hyprlayer-agent'")
+            codex_default_err.code == "chat_agent_protection_unsupported"
+                && codex_live_default_refused.code == "chat_agent_protection_unsupported"
+                && codex_argv.contains("default_permissions='hyprlayer-agent'")
                 && codex_argv.contains("permissions.hyprlayer-agent.network.enabled=false")
                 && codex_argv.contains("features.hooks=true")
                 && codex_guards_git_and_secrets
+                && rebuilt_clean
+                && codex_dir_removed_on_delete
+                && codex_dir_removed_on_purge
                 && codex_plan_readonly
                 && codex_off_ok
                 && codex_hook_deny == "deny"
                 && codex_hook_allow == "allow"
                 && codex_unverified_code == "chat_agent_sandbox_unavailable",
             json!({
+                "defaultRefused": codex_default_err.code == "chat_agent_protection_unsupported",
+                "liveDefaultRefused": codex_live_default_refused.code == "chat_agent_protection_unsupported",
                 "hasProfile": codex_argv.contains("default_permissions='hyprlayer-agent'"),
                 "hasNetOff": codex_argv.contains("permissions.hyprlayer-agent.network.enabled=false"),
                 "guardsGitAndSecrets": codex_guards_git_and_secrets,
+                "rebuiltClean": rebuilt_clean,
+                "dirRemovedOnDelete": codex_dir_removed_on_delete,
+                "dirRemovedOnPurge": codex_dir_removed_on_purge,
                 "planStaysReadOnly": codex_plan_readonly,
                 "offlineBypassOk": codex_off_ok,
                 "codexHookDeny": codex_hook_deny,

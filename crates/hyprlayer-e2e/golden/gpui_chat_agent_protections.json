@@ -77,7 +77,25 @@
       "guards": [
         {
           "evidence": {
+            "codexAcceptClearedOnUnix": true,
+            "codexAskWarn": "Codex can't ask before the commands this agent's rules name. Use another provider, or change those rules to Deny.",
+            "codexDefaultAllowButtonMatchesPlatform": true,
+            "codexDefaultWarnMatchesPlatform": true
+          },
+          "guard": "Codex Ask rule and Default+sandbox warn lines block Send and Accept edits clears Default+sandbox",
+          "ok": true
+        }
+      ],
+      "step": "Codex Ask rule and Codex Default+sandbox mode block Send, and choosing Accept edits clears the second"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "claudeMatchesPlatform": true,
+            "codexAcceptCleared": true,
+            "codexAskBlocked": true,
+            "codexDefaultBlocked": true,
             "codexRuleBlocked": true,
             "opencodeBlocked": true
           },

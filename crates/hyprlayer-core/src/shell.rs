@@ -1106,7 +1106,11 @@ fn git_has_unknown_subcommand(args: &[String], literal: &[bool]) -> bool {
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
-        if arg == "--config-env" || arg.starts_with("--config-env=") || arg == "--exec-path" || arg.starts_with("--exec-path=") {
+        if arg == "--config-env"
+            || arg.starts_with("--config-env=")
+            || arg == "--exec-path"
+            || arg.starts_with("--exec-path=")
+        {
             return true;
         }
         if arg == "-c" {

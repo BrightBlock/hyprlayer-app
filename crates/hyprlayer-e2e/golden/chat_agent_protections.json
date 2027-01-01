@@ -123,20 +123,29 @@
         {
           "evidence": {
             "allowPlainStatus": true,
+            "askOnlyUnknownAsks": true,
             "clHook": [
               "deny",
               "allow"
             ],
             "clStrictMcp": true,
+            "codexAcceptSandboxOk": true,
+            "codexAskRuleRefused": true,
             "codexConfinedNetOffOk": true,
             "codexConfinedNetOnRefused": true,
+            "codexDefaultSandboxRefused": true,
             "cxHook": [
               "deny",
+              "allow",
+              "deny",
+              "allow",
+              "allow",
               "allow"
             ],
             "cxIsolatedHome": true,
             "findExecAndXargsDenied": true,
             "globPatternGuarded": true,
+            "plainCmdsNotFlagged": true,
             "strictAllowBlockedAll": true,
             "unknownCmdsGuarded": true,
             "winPathsAndPowerShell": true

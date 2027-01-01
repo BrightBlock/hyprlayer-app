@@ -55,6 +55,22 @@ description: Denies Write on Codex.
 Bad rule on Codex.
 ";
 
+const CODEX_ASK_RULE_MD: &str = "\
+---
+name: codex-ask-rule
+description: Ask rule on Codex.
+---
+Ask rule on Codex.
+";
+
+const CODEX_OFFLINE_MD: &str = "\
+---
+name: codex-offline
+description: Offline agent on Codex.
+---
+Stay offline on Codex.
+";
+
 fn composer(dump: &Value) -> Value {
     if let Some(c) = dump["session"]["composer"].as_object() {
         return Value::Object(c.clone());
@@ -119,6 +135,8 @@ fn gpui_chat_agent_protections() {
             (".claude/agents/both-agent.md", BOTH_MD),
             (".claude/agents/claude-locked.md", CLAUDE_LOCKED_MD),
             (".claude/agents/codex-bad-rule.md", CODEX_BAD_RULE_MD),
+            (".claude/agents/codex-ask-rule.md", CODEX_ASK_RULE_MD),
+            (".claude/agents/codex-offline.md", CODEX_OFFLINE_MD),
         ],
     );
 
@@ -200,6 +218,30 @@ fn gpui_chat_agent_protections() {
                                 action: AgentRuleAction::Deny,
                                 pattern: "Write(*)".into(),
                             }],
+                            ..Default::default()
+                        },
+                    );
+                }
+                "codex-ask-rule" => {
+                    settings.agents.overlays.insert(
+                        key,
+                        AgentOverlay {
+                            harness: Some(Harness::Codex),
+                            rules: vec![AgentRule {
+                                id: "r1".into(),
+                                action: AgentRuleAction::Ask,
+                                pattern: "Bash(touch:*)".into(),
+                            }],
+                            ..Default::default()
+                        },
+                    );
+                }
+                "codex-offline" => {
+                    settings.agents.overlays.insert(
+                        key,
+                        AgentOverlay {
+                            harness: Some(Harness::Codex),
+                            network: Some(false),
                             ..Default::default()
                         },
                     );
@@ -429,6 +471,46 @@ fn gpui_chat_agent_protections() {
         }),
     );
 
+    j.step("Codex Ask rule and Codex Default+sandbox mode block Send, and choosing Accept edits clears the second");
+    pick_agent(&mut shell, "codex-ask-rule");
+    let (codex_ask_warn, d_cx_ask) = shell.wait(SETTLE, |d| {
+        painted(d, "composer:agent-warn")
+            && !painted(d, "composer:agent-warn:allow-network")
+            && composer(d)["agentBlock"]["message"]
+                == "Codex can't ask before the commands this agent's rules name. Use another provider, or change those rules to Deny."
+    });
+    pick_agent(&mut shell, "codex-offline");
+    let expected_cx_default = if cfg!(windows) {
+        "Codex on Windows can't keep this agent offline"
+    } else {
+        "Codex can't ask first and keep this agent's limits. Choose Accept edits, or use another provider."
+    };
+    let (codex_default_warn, d_cx_def) = shell.wait(SETTLE, |d| {
+        painted(d, "composer:agent-warn")
+            && composer(d)["agentBlock"]["message"] == expected_cx_default
+    });
+    assert!(shell.click("status:permission"));
+    let (perm_menu_open, _) = shell.wait(SETTLE, |d| painted(d, "status:permission:acceptEdits"));
+    assert!(perm_menu_open, "permission menu opened");
+    assert!(shell.click("status:permission:acceptEdits"));
+    let (codex_accept_cleared, _) = shell.wait(SETTLE, |d| {
+        if cfg!(windows) {
+            composer(d)["agentBlock"]["message"] == "Codex on Windows can't keep this agent offline"
+        } else {
+            !painted(d, "composer:agent-warn") && composer(d)["agentBlock"].is_null()
+        }
+    });
+    j.guard(
+        "Codex Ask rule and Default+sandbox warn lines block Send and Accept edits clears Default+sandbox",
+        codex_ask_warn && codex_default_warn && codex_accept_cleared,
+        json!({
+            "codexAskWarn": composer(&d_cx_ask)["agentBlock"]["message"],
+            "codexDefaultWarnMatchesPlatform": codex_default_warn,
+            "codexDefaultAllowButtonMatchesPlatform": painted(&d_cx_def, "composer:agent-warn:allow-network") == cfg!(windows),
+            "codexAcceptClearedOnUnix": codex_accept_cleared,
+        }),
+    );
+
     j.step("Workshop drops Blocked where protections work and warns plainly where they do not");
     shell.nav(|n, _, cx| n.open_workshop(Section::Agents, Some(project.clone()), cx));
     let claude_locked_row = format!(
@@ -455,8 +537,28 @@ fn gpui_chat_agent_protections() {
             .expect("codex-bad-rule")
             .path
     );
+    let codex_ask_row = format!(
+        "agent-row:{}",
+        agents
+            .iter()
+            .find(|a| a.name == "codex-ask-rule")
+            .expect("codex-ask-rule")
+            .path
+    );
+    let codex_off_row = format!(
+        "agent-row:{}",
+        agents
+            .iter()
+            .find(|a| a.name == "codex-offline")
+            .expect("codex-offline")
+            .path
+    );
     let (ws_open, _) = shell.wait(SETTLE, |d| {
-        painted(d, &claude_locked_row) && painted(d, &offline_row) && painted(d, &codex_bad_row)
+        painted(d, &claude_locked_row)
+            && painted(d, &offline_row)
+            && painted(d, &codex_bad_row)
+            && painted(d, &codex_ask_row)
+            && painted(d, &codex_off_row)
     });
     assert!(ws_open, "Workshop agents listed");
 
@@ -494,13 +596,53 @@ fn gpui_chat_agent_protections() {
     });
     let codex_blocked_ok = cx_perm && editor_view(&d_cx)["helperBlocked"] == true;
 
+    assert!(shell.click(&codex_ask_row));
+    let (cx_ask_sel, _) = shell.wait(SETTLE, |d| editor_view(d)["name"] == "codex-ask-rule");
+    assert!(cx_ask_sel, "codex-ask-rule selected");
+    assert!(shell.click("agent-editor-tab:permissions"));
+    let (cx_ask_perm, d_cx_ask_ws) = shell.wait(SETTLE, |d| {
+        editor_view(d)["name"] == "codex-ask-rule"
+            && editor_view(d)["tab"] == "permissions"
+            && painted(d, "agent-helper-blocked")
+    });
+    let codex_ask_ws_ok = cx_ask_perm && editor_view(&d_cx_ask_ws)["helperBlocked"] == true;
+
+    assert!(shell.click(&codex_off_row));
+    let (cx_off_sel, _) = shell.wait(SETTLE, |d| editor_view(d)["name"] == "codex-offline");
+    assert!(cx_off_sel, "codex-offline selected");
+    assert!(shell.click("agent-editor-tab:permissions"));
+    let (cx_off_perm, _) = shell.wait(SETTLE, |d| {
+        editor_view(d)["name"] == "codex-offline" && editor_view(d)["tab"] == "permissions"
+    });
+    assert!(cx_off_perm, "codex-offline permissions open");
+    assert!(shell.click("agent-permission:default"));
+    let (cx_off_def_blocked, _) = shell.wait(SETTLE, |d| {
+        editor_view(d)["name"] == "codex-offline"
+            && editor_view(d)["helperBlocked"] == true
+            && painted(d, "agent-helper-blocked")
+    });
+    assert!(shell.click("agent-permission:acceptEdits"));
+    let (cx_off_accept_cleared, _) = shell.wait(SETTLE, |d| {
+        editor_view(d)["name"] == "codex-offline"
+            && editor_view(d)["helperBlocked"] == claude_expected_blocked
+            && painted(d, "agent-helper-blocked") == claude_expected_blocked
+    });
+
     j.guard(
         "Workshop clears Blocked on supported Claude protections and shows warning on unsupported OpenCode and Codex rules",
-        claude_ok && opencode_blocked_ok && codex_blocked_ok,
+        claude_ok
+            && opencode_blocked_ok
+            && codex_blocked_ok
+            && codex_ask_ws_ok
+            && cx_off_def_blocked
+            && cx_off_accept_cleared,
         json!({
             "claudeMatchesPlatform": claude_ok,
             "opencodeBlocked": opencode_blocked_ok,
             "codexRuleBlocked": codex_blocked_ok,
+            "codexAskBlocked": codex_ask_ws_ok,
+            "codexDefaultBlocked": cx_off_def_blocked,
+            "codexAcceptCleared": cx_off_accept_cleared,
         }),
     );
 

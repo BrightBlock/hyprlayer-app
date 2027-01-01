@@ -86,11 +86,16 @@
           "evidence": {
             "codexHookAllow": "allow",
             "codexHookDeny": "deny",
+            "defaultRefused": true,
+            "dirRemovedOnDelete": true,
+            "dirRemovedOnPurge": true,
             "guardsGitAndSecrets": true,
             "hasNetOff": true,
             "hasProfile": true,
+            "liveDefaultRefused": true,
             "offlineBypassOk": true,
             "planStaysReadOnly": true,
+            "rebuiltClean": true,
             "unverifiedCode": "chat_agent_sandbox_unavailable"
           },
           "guard": "Codex applies hyprlayer-agent profile + git/secret guards + Bash hook and refuses startup if profile is ignored",

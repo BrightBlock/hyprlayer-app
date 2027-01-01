@@ -1096,7 +1096,8 @@ impl SessionService<'_> {
     ) -> Result<()> {
         let driver = self.require_live(session_id).await?;
         let row = self.require_row(session_id).await?;
-        let effective_mode = mode.unwrap_or_else(|| pipeline::policy_for(row.stage).permission_mode);
+        let effective_mode =
+            mode.unwrap_or_else(|| pipeline::policy_for(row.stage).permission_mode);
         if let Some(snap) = self.require_chat_agent_snapshot(&row).await? {
             check_provider_protections_for_mode(
                 &snap.name,
