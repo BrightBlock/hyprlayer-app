@@ -13,6 +13,9 @@ use tokio::sync::{broadcast, mpsc};
 
 use crate::AgentControlEndpoint;
 use crate::agent::{self, AgentDriver, Harness, LiveRewind, Message, OwedCut};
+use crate::agent_protections::{
+    check_claude_sandbox_settings, check_provider_protections, resolve_confined_paths,
+};
 use crate::antigravity::{
     AgyDriver, AgyGuardPolicy, Debt, SpawnConfig as AgySpawnConfig, guard as agy_guard,
     stop_note::debt_after,
@@ -1003,6 +1006,12 @@ impl SessionService<'_> {
         }
         let (model, effort, updated_snapshot) = match snapshot {
             Some(mut snap) => {
+                check_provider_protections(
+                    &snap.name,
+                    &snap.protection_policy(),
+                    harness,
+                    std::env::consts::OS,
+                )?;
                 let settings = self.runtime.settings.get().await;
                 let explicit_default = is_explicit_default_model(model.as_deref());
                 let resolved_model = if explicit_default {
@@ -1907,7 +1916,7 @@ impl SessionService<'_> {
         self.launch_if_exited_held(params, held).await.map(drop)
     }
 
-    async fn thoughts_add_dirs(&self, project_path: &str) -> Result<Vec<PathBuf>> {
+    pub(crate) async fn thoughts_add_dirs(&self, project_path: &str) -> Result<Vec<PathBuf>> {
         let loaded = self.runtime.config.load().await?;
         let thoughts = loaded
             .config
@@ -2361,6 +2370,7 @@ impl SessionService<'_> {
                             store_root: store.as_deref(),
                             library: &library,
                             prompt_vars: &prompt_vars,
+                            allow_network,
                         })
                     })
                     .await?
@@ -2376,6 +2386,12 @@ impl SessionService<'_> {
                             .map(Harness::parse)
                     })
                     .unwrap_or_default();
+                check_provider_protections(
+                    &snapshot.name,
+                    &snapshot.protection_policy(),
+                    resolved_harness,
+                    std::env::consts::OS,
+                )?;
                 let explicit_default = is_explicit_default_model(model.as_deref());
                 snapshot.use_default_model = explicit_default;
                 let resolved_model = if explicit_default {
@@ -3124,6 +3140,14 @@ impl SessionService<'_> {
             .repair_links(Path::new(&workstream.worktree_path))
             .await;
         let chat_agent = self.require_chat_agent_snapshot(&params.session).await?;
+        if let Some(snap) = chat_agent.as_ref() {
+            check_provider_protections(
+                &snap.name,
+                &snap.protection_policy(),
+                params.session.harness,
+                std::env::consts::OS,
+            )?;
+        }
         // A relaunch that names no model keeps the session's model and effort, not the harness defaults.
         if params.resume && params.model.is_none() {
             if !chat_agent.as_ref().is_some_and(|s| s.use_default_model) {
@@ -3652,7 +3676,10 @@ impl SessionService<'_> {
             Harness::Claude => {
                 let claude = self.runtime.binaries.require(BinaryKind::Claude).await?;
                 let claude_version = self.claude_version().await;
-                if session.lead
+                let chat_policy = chat_agent
+                    .map(ChatAgentSnapshot::protection_policy)
+                    .unwrap_or_default();
+                if (session.lead || !chat_policy.is_empty())
                     && !claude_version
                         .is_some_and(|version| version >= inject::CLAUDE_HOOK_FAILURE_MIN)
                 {
@@ -3666,7 +3693,14 @@ impl SessionService<'_> {
                             .join("."),
                     });
                 }
+                if chat_policy.has_sandbox() {
+                    check_claude_sandbox_settings(
+                        &self.runtime.paths.claude_config_dir,
+                        &chat_policy,
+                    )?;
+                }
                 let mut add_dirs = self.thoughts_add_dirs(project_path).await?;
+                let thoughts_for_helpers = add_dirs.clone();
                 let LaunchPolicy::Claude {
                     permission_mode,
                     mut allowed_tools,
@@ -3745,12 +3779,14 @@ impl SessionService<'_> {
                 let skill_home = self.runtime.skills().skill_home();
                 let reserved_name = agent.as_ref().map(|a| a.name);
                 let resolved_helpers = {
-                    let wt = worktree_path;
+                    let wt = worktree_path.clone();
                     let pr = project_root;
-                    let home = home_dir;
+                    let home = home_dir.clone();
                     let store = store_root;
                     let lib = library.clone();
                     let ctl = helper_ctl.clone();
+                    let parent_protections = (!chat_policy.is_empty()).then(|| chat_policy.clone());
+                    let thoughts = thoughts_for_helpers.clone();
                     blocking(move || {
                         Ok(crate::agent_helpers::resolve_claude_helpers(
                             &crate::agent_helpers::HelperResolveInput {
@@ -3761,6 +3797,8 @@ impl SessionService<'_> {
                                 store_root: store.as_deref(),
                                 library: &lib,
                                 parent_mode: permission_mode,
+                                parent_protections: parent_protections.as_ref(),
+                                thoughts_dirs: &thoughts,
                                 prompt_vars: &prompt_vars,
                                 reserved_agent_name: reserved_name,
                                 ctl: ctl.as_deref(),
@@ -3791,8 +3829,18 @@ impl SessionService<'_> {
                     tools: Option<Vec<String>>,
                     hooks: Option<serde_json::Value>,
                     guard_policy: Option<crate::agent_helpers::HelperGuardPolicy>,
+                    extra_settings: Option<serde_json::Map<String, serde_json::Value>>,
+                    strict_mcp_config: bool,
                     prompt: Option<String>,
                 }
+                let confined_paths = chat_policy.confined.then(|| {
+                    resolve_confined_paths(&worktree_path, &thoughts_for_helpers, &home_dir, |k| {
+                        self.runtime
+                            .environment
+                            .var(k)
+                            .map(|v| v.to_string_lossy().into_owned())
+                    })
+                });
                 let chat_cfg = match chat_agent {
                     Some(snap) => {
                         allowed_tools.extend(snap.claude_mcp_allowed_tools());
@@ -3800,10 +3848,28 @@ impl SessionService<'_> {
                         if let Some(merged) = snap.claude_merged_mcp_config(mcp_config.as_deref()) {
                             mcp_config = Some(merged);
                         }
+                        let guard_policy = snap.claude_guard_policy(
+                            permission_mode,
+                            confined_paths.as_ref(),
+                            &self.runtime.paths.claude_config_dir,
+                        );
+                        if !chat_policy.is_empty() && guard_policy.is_some() && helper_ctl.is_none()
+                        {
+                            return Err(CoreError::ChatAgentSandboxUnavailable {
+                                name: snap.name.clone(),
+                                harness: Harness::Claude,
+                                detail: "the guard hook binary is unavailable".into(),
+                            });
+                        }
                         ClaudeChatConfig {
                             tools: snap.claude_tools_flag(),
                             hooks: snap.hooks.clone(),
-                            guard_policy: snap.claude_guard_policy(permission_mode),
+                            guard_policy,
+                            extra_settings: snap.claude_sandbox_settings(
+                                confined_paths.as_ref(),
+                                &self.runtime.paths.claude_config_dir,
+                            ),
+                            strict_mcp_config: chat_policy.network_off,
                             prompt: snap.system_prompt_appendix(true),
                         }
                     }
@@ -3813,6 +3879,8 @@ impl SessionService<'_> {
                     tools: chat_tools,
                     hooks: chat_hooks,
                     guard_policy: chat_guard_policy,
+                    extra_settings: chat_extra_settings,
+                    strict_mcp_config,
                     prompt: chat_prompt,
                 } = chat_cfg;
 
@@ -3824,6 +3892,9 @@ impl SessionService<'_> {
                 // agent's own `git push` fails where a terminal's succeeds (ADR-0009 §7).
                 env.extend(self.runtime.environment.overlay_env());
                 env.extend(identity_env);
+                if chat_policy.network_off {
+                    env.push(("RUSTC_WRAPPER".into(), String::new()));
+                }
                 if session.lead {
                     let scratch = self
                         .runtime
@@ -3878,6 +3949,8 @@ impl SessionService<'_> {
                     tools: chat_tools,
                     chat_hooks,
                     chat_guard_policy,
+                    extra_settings: chat_extra_settings,
+                    strict_mcp_config,
                     add_dirs,
                     resume: (resume && known).then(|| session.id.clone()),
                     resume_at,

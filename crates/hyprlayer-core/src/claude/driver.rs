@@ -42,6 +42,8 @@ pub struct SpawnConfig {
     pub tools: Option<Vec<String>>,
     pub chat_hooks: Option<Value>,
     pub chat_guard_policy: Option<crate::agent_helpers::HelperGuardPolicy>,
+    pub extra_settings: Option<serde_json::Map<String, Value>>,
+    pub strict_mcp_config: bool,
     pub add_dirs: Vec<PathBuf>,
     pub resume: Option<String>,
     pub resume_at: Option<String>,
@@ -587,10 +589,14 @@ fn build_chat_settings(
     use crate::agent_helpers::{attach_guard_hook, helper_guard_hook_entry};
 
     let has_guard = config.chat_guard_policy.is_some() && config.helper_ctl.is_some();
-    if config.chat_hooks.is_none() && !has_guard {
+    let has_extra = config
+        .extra_settings
+        .as_ref()
+        .is_some_and(|m| !m.is_empty());
+    if config.chat_hooks.is_none() && !has_guard && !has_extra {
         return Ok(None);
     }
-    let mut settings = serde_json::Map::new();
+    let mut settings = config.extra_settings.clone().unwrap_or_default();
     if ultracode {
         settings.insert("ultracode".into(), Value::Bool(true));
         settings.insert("enableWorkflows".into(), Value::Bool(true));
@@ -741,7 +747,15 @@ impl ClaudeDriver {
         if !disallowed_tools.is_empty() {
             cmd.args(["--disallowedTools", &disallowed_tools.join(" ")]);
         }
-        if let Some(mcp) = &config.mcp_config {
+        if config.strict_mcp_config {
+            cmd.arg("--strict-mcp-config");
+            let mcp = config
+                .mcp_config
+                .as_deref()
+                .unwrap_or(r#"{"mcpServers":{}}"#);
+            cmd.arg("--mcp-config")
+                .arg(launch_file(dir, "mcp.json", mcp)?);
+        } else if let Some(mcp) = &config.mcp_config {
             cmd.arg("--mcp-config")
                 .arg(launch_file(dir, "mcp.json", mcp)?);
         }

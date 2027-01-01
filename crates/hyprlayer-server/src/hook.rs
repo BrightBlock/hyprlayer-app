@@ -1096,7 +1096,7 @@ fn emit_stage_guard_verdict(verdict: &GuardVerdict) -> i32 {
 
 pub fn run_helper_guard(policy_path: &Path) -> i32 {
     use hyprlayer_core::agent_helpers::{
-        HelperGuardPolicy, HelperGuardVerdict, evaluate_helper_guard_with_mode,
+        HelperGuardPolicy, HelperGuardVerdict, evaluate_helper_guard_with_context,
     };
     use hyprlayer_models::PermissionMode;
 
@@ -1133,8 +1133,18 @@ pub fn run_helper_guard(policy_path: &Path) -> i32 {
         .and_then(Value::as_str)
         .map(str::trim)
         .and_then(PermissionMode::try_parse);
-    let verdict =
-        evaluate_helper_guard_with_mode(&policy, tool_name, payload.get("tool_input"), live_mode);
+    let cwd = payload
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let verdict = evaluate_helper_guard_with_context(
+        &policy,
+        tool_name,
+        payload.get("tool_input"),
+        live_mode,
+        &cwd,
+    );
     emit_helper_guard_verdict(&verdict)
 }
 
