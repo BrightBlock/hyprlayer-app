@@ -853,8 +853,16 @@ fn analyze_windows_shell_depth(
                 out.mark_unknown(why);
             }
             out.has_writes |= script.has_writes;
+            let has_backslash_quote = script.has_backslash_quote;
             for cmd in script.commands {
                 analyze_windows_command(cmd, script.has_assignments, depth, out);
+            }
+            if has_backslash_quote {
+                let before = out.commands.len();
+                analyze_raw_shell(command, depth, out);
+                for cmd in &mut out.commands[before..] {
+                    cmd.plain_for_allow = false;
+                }
             }
         }
         Err(why) => {
@@ -1011,6 +1019,8 @@ fn has_unclosed_syntax(command: &str) -> bool {
                     paren_depth += 1;
                     i += 1;
                 }
+                ('(', _) if paren_depth > 0 => paren_depth += 1,
+                (')', _) if paren_depth > 0 => paren_depth -= 1,
                 ('`', _) => in_backtick = !in_backtick,
                 _ => {}
             }

@@ -721,10 +721,12 @@ pub struct RuleScript {
     pub commands: Vec<RuleCommand>,
     pub has_writes: bool,
     pub has_assignments: bool,
+    pub has_backslash_quote: bool,
     pub depth_exceeded: bool,
     pub simple_shape: bool,
     pub simple_filter_block: bool,
     pub cmd_discrepancy: Option<String>,
+    op_offsets: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -995,9 +997,17 @@ fn read_for_rules_depth(text: &str, depth: usize, may_be_cmd: bool) -> Result<Ru
     } else {
         None
     };
+    let op_offsets: Vec<usize> = lexed
+        .op_mask
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &is_op)| is_op.then_some(idx))
+        .collect();
     let mut out = RuleScript {
         has_writes: lexed.has_writes,
+        has_backslash_quote: lexed.has_backslash_quote,
         cmd_discrepancy,
+        op_offsets,
         ..Default::default()
     };
     for stmt in lexed.toks.split(|tok| matches!(tok, RuleTok::End)) {
@@ -1290,7 +1300,13 @@ fn rules_lex(text: &str, depth: usize, may_be_cmd: bool) -> Result<LexedRules, S
             if b[i] == b'$' {
                 if b.get(i + 1) == Some(&b'(') {
                     has_non_plain_syntax = true;
+                    let sub_inner_start = i + 2;
                     let (sub, end) = rules_subexpr(text, i, depth, may_be_cmd)?;
+                    for &off in &sub.op_offsets {
+                        if let Some(slot) = op_mask.get_mut(sub_inner_start + off) {
+                            *slot = true;
+                        }
+                    }
                     i = end;
                     toks.push(RuleTok::Sub {
                         script: sub,
@@ -1357,7 +1373,13 @@ fn rules_lex(text: &str, depth: usize, may_be_cmd: bool) -> Result<LexedRules, S
                     script: iter_script,
                 });
             } else {
+                let inner_start = i + 1;
                 let script = read_for_rules_depth(inner, depth + 1, may_be_cmd)?;
+                for &off in &script.op_offsets {
+                    if let Some(slot) = op_mask.get_mut(inner_start + off) {
+                        *slot = true;
+                    }
+                }
                 let (chain_subs, chain_end) = rules_member_chain(text, end, depth, may_be_cmd)?;
                 i = chain_end;
                 toks.push(RuleTok::Group {
@@ -1369,9 +1391,15 @@ fn rules_lex(text: &str, depth: usize, may_be_cmd: bool) -> Result<LexedRules, S
         }
         if b[i] == b'{' {
             let close = rules_balanced(text, i + 1, b'{', b'}', depth)?;
-            let inner = &text[i + 1..close];
+            let inner_start = i + 1;
+            let inner = &text[inner_start..close];
             let end = close + 1;
             let script = read_for_rules_depth(inner, depth + 1, may_be_cmd)?;
+            for &off in &script.op_offsets {
+                if let Some(slot) = op_mask.get_mut(inner_start + off) {
+                    *slot = true;
+                }
+            }
             let (chain_subs, chain_end) = rules_member_chain(text, end, depth, may_be_cmd)?;
             i = chain_end;
             if chain_subs.is_empty() && chain_end == end {
@@ -1400,9 +1428,15 @@ fn rules_lex(text: &str, depth: usize, may_be_cmd: bool) -> Result<LexedRules, S
             has_non_plain_syntax = true;
             if b.get(i + 1) == Some(&b'(') {
                 let close = rules_balanced(text, i + 2, b'(', b')', depth)?;
-                let inner = &text[i + 2..close];
+                let inner_start = i + 2;
+                let inner = &text[inner_start..close];
                 let end = close + 1;
                 let script = read_for_rules_depth(inner, depth + 1, may_be_cmd)?;
+                for &off in &script.op_offsets {
+                    if let Some(slot) = op_mask.get_mut(inner_start + off) {
+                        *slot = true;
+                    }
+                }
                 let (chain_subs, chain_end) = rules_member_chain(text, end, depth, may_be_cmd)?;
                 i = chain_end;
                 toks.push(RuleTok::Group {
@@ -1442,7 +1476,13 @@ fn rules_lex(text: &str, depth: usize, may_be_cmd: bool) -> Result<LexedRules, S
         if b[i] == b'$' {
             has_non_plain_syntax = true;
             if b.get(i + 1) == Some(&b'(') {
+                let sub_inner_start = i + 2;
                 let (sub, end) = rules_subexpr(text, i, depth, may_be_cmd)?;
+                for &off in &sub.op_offsets {
+                    if let Some(slot) = op_mask.get_mut(sub_inner_start + off) {
+                        *slot = true;
+                    }
+                }
                 let (chain_subs, chain_end) = rules_member_chain(text, end, depth, may_be_cmd)?;
                 i = chain_end;
                 toks.push(RuleTok::Sub {
@@ -2217,6 +2257,7 @@ fn merge_sub_script(sub: RuleScript, out: &mut RuleScript) {
     out.commands.extend(sub.commands);
     out.has_writes |= sub.has_writes;
     out.has_assignments |= sub.has_assignments;
+    out.has_backslash_quote |= sub.has_backslash_quote;
     out.depth_exceeded |= sub.depth_exceeded;
     if out.cmd_discrepancy.is_none() {
         out.cmd_discrepancy = sub.cmd_discrepancy;
@@ -2708,10 +2749,14 @@ fn rules_command(toks: &[RuleTok], out: &mut RuleScript) -> Result<(), String> {
             }
             RuleTok::Block(inner) => {
                 has_block_arg = true;
-                if !inner.simple_filter_block {
+                if inner.simple_filter_block {
+                    out.has_writes |= inner.has_writes;
+                    out.has_backslash_quote |= inner.has_backslash_quote;
+                    out.depth_exceeded |= inner.depth_exceeded;
+                } else {
                     has_non_simple_block_arg = true;
+                    merge_sub_script(inner.clone(), out);
                 }
-                merge_sub_script(inner.clone(), out);
             }
             RuleTok::Eq => {
                 has_non_block_arg = true;
