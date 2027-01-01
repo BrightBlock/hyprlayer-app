@@ -3,15 +3,21 @@
     {
       "version": "0.11.0-rc.2.5",
       "date": "2027-01-01",
-      "summary": "This release fixes the Omarchy bar's panel for Macs you connect to: it now shows what their agents are doing instead of asking for an update.",
+      "summary": "This release fixes the Omarchy bar's panel for Macs you connect to: it now shows what their agents are doing instead of asking for an update. It also fixes two archiving faults.",
       "headline": "Your Macs are back",
       "accent": "in the Omarchy panel.",
       "improvements": [],
       "fixes": [
-        "Show a Mac's agents in the Omarchy panel instead of \"Update needed\""
+        "Show a Mac's agents in the Omarchy panel instead of \"Update needed\"",
+        "Let the Lead archive a workstream when the project's Archive script runs cargo and your cargo config uses sccache",
+        "Keep a workstream active when you pick a stage right after switching it to a branch that merged long ago",
+        "Say in Project settings that pressing Run again stops the script"
       ],
       "notes": [
-        "Show a Mac's agents in the Omarchy panel instead of \"Update needed\""
+        "Show a Mac's agents in the Omarchy panel instead of \"Update needed\"",
+        "Let the Lead archive a workstream when the project's Archive script runs cargo and your cargo config uses sccache",
+        "Keep a workstream active when you pick a stage right after switching it to a branch that merged long ago",
+        "Say in Project settings that pressing Run again stops the script"
       ]
     },
     {
