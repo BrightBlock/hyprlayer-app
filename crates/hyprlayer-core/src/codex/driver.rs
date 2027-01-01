@@ -1472,9 +1472,10 @@ impl AgentSandbox {
         pairs.push("features.multi_agent_v2=false".to_string());
         if let Some(guard) = &self.guard {
             pairs.push("features.hooks=true".to_string());
+            let command = crate::runtime::agent_control::inject::toml_literal(guard)
+                .unwrap_or_else(|| toml::Value::String(guard.clone()).to_string());
             pairs.push(format!(
-                "hooks.PreToolUse=[{{matcher='{AGENT_HOOK_MATCHER}',hooks=[{{type='command',command={},timeout=5,onFailure='block'}}]}}]",
-                toml::Value::String(guard.clone())
+                "hooks.PreToolUse=[{{matcher='{AGENT_HOOK_MATCHER}',hooks=[{{type='command',command={command},timeout=5,onFailure='block'}}]}}]"
             ));
         }
         pairs

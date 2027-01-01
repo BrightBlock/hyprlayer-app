@@ -3631,16 +3631,20 @@ impl SessionService<'_> {
                         "CODEX_HOME".into(),
                         isolated_home.to_string_lossy().into_owned(),
                     ));
+                    let trust_key = |p: &str| {
+                        inject::toml_literal(p)
+                            .unwrap_or_else(|| toml::Value::String(p.to_string()).to_string())
+                    };
                     extra_args.push("-c".into());
                     extra_args.push(format!(
                         "projects.{}.trust_level='untrusted'",
-                        toml::Value::String(session.cwd.clone())
+                        trust_key(&session.cwd)
                     ));
                     if project_path != session.cwd {
                         extra_args.push("-c".into());
                         extra_args.push(format!(
                             "projects.{}.trust_level='untrusted'",
-                            toml::Value::String(project_path.to_string())
+                            trust_key(project_path)
                         ));
                     }
                     extra_args.push("-c".into());
@@ -3711,6 +3715,13 @@ impl SessionService<'_> {
                         )?;
                         let cmd =
                             inject::codex_helper_guard_command(&ctl_endpoint.ctl, &policy_path);
+                        if cfg!(windows) && inject::toml_literal(&cmd).is_none() {
+                            return Err(CoreError::ChatAgentSandboxUnavailable {
+                                name: snap.name.clone(),
+                                harness: Harness::Codex,
+                                detail: "the rule guard hook path could not be quoted for Codex on Windows".into(),
+                            });
+                        }
                         (Some(cmd), Some(dir))
                     } else {
                         (None, None)

@@ -474,7 +474,8 @@ fn evaluate_shell_call(
     live_mode: Option<PermissionMode>,
 ) -> Option<RuleVerdict> {
     let command = extract_shell_command(tool_input);
-    let analysis = command.map(shell::analyze_commands);
+    let windows_shell = cfg!(windows) || tool_name == "PowerShell";
+    let analysis = command.map(|cmd| shell::analyze_shell_command(cmd, windows_shell));
     let has_shell_deny = parsed.iter().any(|(action, _, target)| {
         *action == AgentRuleAction::Deny && target_applies_to_shell(target, tool_name)
     });
@@ -872,31 +873,57 @@ fn tool_arg_matches(
             .or_else(|| input.get("Url"))
             .and_then(Value::as_str)
             .is_some_and(|url| webfetch_matches(pattern, url, is_allow)),
-        "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => {
-            let paths = extract_file_paths(input);
+        "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "Glob" | "Grep" => {
+            let mut paths = extract_file_paths(input);
+            if matches!(rule_tool, "Glob" | "Grep") {
+                for key in ["pattern", "Pattern", "glob"] {
+                    if let Some(s) = input.get(key).and_then(Value::as_str)
+                        && !s.is_empty()
+                    {
+                        paths.push(s.to_string());
+                    }
+                }
+            }
+            let pat_norm = normalize_pattern_path(pattern);
             paths.iter().any(|raw| {
-                let raw_norm = raw.replace('\\', "/");
-                if glob_match(pattern, &raw_norm) {
+                let raw_norm = normalize_pattern_path(raw);
+                if glob_match(&pat_norm, &raw_norm) {
                     return true;
                 }
-                let joined = if Path::new(raw).is_absolute() {
-                    PathBuf::from(raw)
+                let joined = if is_any_os_absolute(&raw_norm) {
+                    PathBuf::from(&raw_norm)
                 } else {
-                    cwd.join(raw)
+                    cwd.join(&raw_norm)
                 };
                 let resolved = resolve_path_strict(&joined);
-                let resolved_str = resolved.to_string_lossy().replace('\\', "/");
-                let pat_path = if Path::new(pattern).is_absolute() {
-                    resolve_path_strict(Path::new(pattern))
+                let resolved_str = normalize_pattern_path(&resolved.to_string_lossy());
+                let pat_path = if is_any_os_absolute(&pat_norm) {
+                    resolve_path_strict(Path::new(&pat_norm))
                 } else {
-                    resolve_path_strict(&cwd.join(pattern))
+                    resolve_path_strict(&cwd.join(&pat_norm))
                 };
-                let pat_str = pat_path.to_string_lossy().replace('\\', "/");
+                let pat_str = normalize_pattern_path(&pat_path.to_string_lossy());
                 glob_match(&pat_str, &resolved_str)
             })
         }
         _ => false,
     }
+}
+
+fn normalize_pattern_path(raw: &str) -> String {
+    let mut s = raw.trim().replace('\\', "/");
+    let bytes = s.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let lower = bytes[0].to_ascii_lowercase() as char;
+        s.replace_range(0..1, &lower.to_string());
+    }
+    s
+}
+
+fn is_any_os_absolute(norm: &str) -> bool {
+    let bytes = norm.as_bytes();
+    norm.starts_with('/')
+        || (bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/')
 }
 
 fn webfetch_matches(pattern: &str, raw_url: &str, is_allow: bool) -> bool {

@@ -655,13 +655,98 @@ pub struct CommandAnalysis {
 }
 
 pub fn analyze_commands(command: &str) -> CommandAnalysis {
+    analyze_shell_command(command, cfg!(windows))
+}
+
+pub fn analyze_shell_command(command: &str, windows_shell: bool) -> CommandAnalysis {
     let mut out = CommandAnalysis::default();
+    if windows_shell || looks_like_windows_shell(command) {
+        analyze_windows_shell(command, &mut out);
+        return out;
+    }
     if has_unclosed_syntax(command) {
         out.ununderstood = true;
         out.unknown_command = true;
     }
     analyze_raw_shell(command, 0, &mut out);
     out
+}
+
+fn looks_like_windows_shell(command: &str) -> bool {
+    let trimmed = command.trim_start();
+    if trimmed.starts_with("& ") || trimmed.starts_with("&'") || trimmed.starts_with("&\"") {
+        return true;
+    }
+    let bytes = command.as_bytes();
+    let has_cmd_var = bytes
+        .windows(3)
+        .any(|w| w[0] == b'%' && (w[1].is_ascii_alphabetic() || w[1] == b'_'));
+    if has_cmd_var {
+        return true;
+    }
+    let lower = command.to_ascii_lowercase();
+    for needle in [
+        "invoke-expression",
+        "invoke-webrequest",
+        "invoke-restmethod",
+        "start-process",
+        "set-content",
+        "add-content",
+        "remove-item",
+        "cmd.exe",
+        "powershell.exe",
+        "pwsh.exe",
+    ] {
+        if lower.contains(needle) {
+            return true;
+        }
+    }
+    let first = trimmed.split_whitespace().next().unwrap_or("");
+    matches!(
+        first.to_ascii_lowercase().as_str(),
+        "iex" | "iwr" | "irm" | "saps" | "del" | "rmdir" | "rd"
+    )
+}
+
+fn analyze_windows_shell(command: &str, out: &mut CommandAnalysis) {
+    match crate::powershell::read(command) {
+        Ok(steps) => {
+            if steps.is_empty() {
+                out.ununderstood = true;
+                out.unknown_command = true;
+                return;
+            }
+            for step in steps {
+                match step {
+                    crate::powershell::Step::Native(words) => {
+                        analyze_words(&words, None, false, 0, out);
+                    }
+                    crate::powershell::Step::Script(script) => {
+                        out.has_writes = true;
+                        out.unknown_command = true;
+                        out.commands.push(AnalyzedCommand {
+                            program: script,
+                            args: Vec::new(),
+                            plain_for_allow: false,
+                            plain_args_literal: Vec::new(),
+                        });
+                    }
+                    crate::powershell::Step::Write(_) => {
+                        out.has_writes = true;
+                    }
+                }
+            }
+        }
+        Err(_) => {
+            out.ununderstood = true;
+            out.unknown_command = true;
+            let before = out.commands.len();
+            analyze_raw_shell(command, 0, out);
+            for cmd in &mut out.commands[before..] {
+                cmd.plain_for_allow = false;
+            }
+        }
+    }
 }
 
 fn has_unclosed_syntax(command: &str) -> bool {
