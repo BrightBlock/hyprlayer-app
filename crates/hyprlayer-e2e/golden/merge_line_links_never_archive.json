@@ -1,0 +1,89 @@
+{
+  "scenario": "merge_line_links_never_archive",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "kept": true,
+            "linkedAll": true
+          },
+          "guard": "a workstream stays active however often a merged pull request is linked",
+          "ok": true
+        }
+      ],
+      "step": "linking merged pull requests while the watcher ticks without a pause"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "found": {
+              "number": 41,
+              "state": "merged"
+            },
+            "kept": true,
+            "keptLinked": true
+          },
+          "guard": "the branch's merged pull request shows again, and the workstream stays active",
+          "ok": true
+        }
+      ],
+      "step": "unlinking goes back to the branch, whose pull request merged before"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "entered": true,
+            "follows": {
+              "number": 43,
+              "state": "open"
+            },
+            "kept": true,
+            "wasOpen": true
+          },
+          "guard": "the archive stops, and the workstream follows the open pull request",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "archived": true
+          },
+          "guard": "once the pull request it follows merges, the workstream is archived",
+          "ok": true
+        }
+      ],
+      "step": "another pull request is linked while the archive script of the merged one runs"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "found": {
+              "number": 44,
+              "state": "merged"
+            },
+            "kept": true,
+            "wasOpen": true
+          },
+          "guard": "the restored workstream shows the merge and stays active",
+          "ok": true
+        }
+      ],
+      "step": "a workstream archived by hand is restored after its pull request merged"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "archived": true
+          },
+          "guard": "the workstream is archived",
+          "ok": true
+        }
+      ],
+      "step": "a linked pull request merges while the app follows it"
+    }
+  ]
+}

@@ -4,6 +4,7 @@ mod lead_handoff;
 mod lead_threads;
 mod merge_line;
 mod native_chat;
+mod pr_follow;
 mod pty_hook_fold;
 mod server_switch_over;
 mod skill_installs;
@@ -42,6 +43,11 @@ pub const AREAS: &[Area] = &[
         name: "native-chat",
         separator: ".",
         checks: native_chat::checks,
+    },
+    Area {
+        name: "pr-follow",
+        separator: " ",
+        checks: pr_follow::checks,
     },
     Area {
         name: "pty-hook-fold",

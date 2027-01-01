@@ -23,7 +23,7 @@ use crate::runtime::scripts::RunLifecycleRequest;
 use crate::scripts::ScriptKind;
 use crate::store::{
     ArchiveRecord, ClaudeWorktree, Db, NewClaudeWorktree, NewWorkstream, ObservedPr, PrObservation,
-    Workstream, WorkstreamDoc, WorkstreamStatus, WorktreeMode, now_ms,
+    PrRecorded, Workstream, WorkstreamDoc, WorkstreamStatus, WorktreeMode, now_ms,
 };
 use crate::worktree::seed::SeedReport;
 use crate::worktree::thoughts_links::{self, LinkStatus};
@@ -33,8 +33,8 @@ use super::HyprlayerRuntime;
 use super::agent_control::AgentIdentity;
 use super::doc_status;
 use super::pr_watcher::{
-    PrBudget, cached_lookup, cached_lookup_any_ref, edit_cached_pr, failure_cause,
-    record_while_cached, store_lookup, store_merged_if_matching,
+    PrBudget, cached_lookup, cached_lookup_any_ref, edit_cached_pr, failure_cause, follow_pr,
+    forget_lookup, record_while_cached, store_lookup, store_merged_if_matching,
 };
 use super::scripts::StartedBy;
 
@@ -645,11 +645,13 @@ impl WorkstreamService<'_> {
                     pr::edit_pr_base(&gh, pr_dir(&item), &pr.number.to_string(), &base, &overlay)
                         .await;
                 let still_open = match &pr_ref {
-                    Some(pr_ref) => self
-                        .lookup_and_store(&item, pr_ref, false, Instant::now())
-                        .await
-                        .known()
-                        .is_some_and(|pr| pr.state == PrState::Open),
+                    Some(pr_ref) => {
+                        self.look_again(&item.id, pr_ref)
+                            .await
+                            .is_none_or(|(_, lookup)| {
+                                lookup.known().is_some_and(|pr| pr.state == PrState::Open)
+                            })
+                    }
                     None => {
                         if edited.is_ok() {
                             edit_cached_pr(cache, &item.id, |pr| {
@@ -686,16 +688,20 @@ impl WorkstreamService<'_> {
         .await
     }
 
-    pub async fn set_pr(&self, id: &str, pr_number: Option<u32>) -> Result<()> {
+    async fn follow_pr(&self, id: &str, pr: Option<PrStatus>) -> Result<()> {
         ensure_running(self.runtime)?;
-        let db = self.runtime.db.clone();
+        let (db, cache) = (
+            self.runtime.db.clone(),
+            self.runtime.watchers.pr_cache.clone(),
+        );
         let id = id.to_string();
-        blocking(move || db.set_workstream_pr(&id, pr_number)).await
+        blocking(move || follow_pr(&db, &cache, &id, pr.as_ref())).await
     }
 
     pub async fn detach_pr(&self, id: &str) -> Result<()> {
         let item = self.find(id).await?;
-        self.set_pr(id, None).await?;
+        self.follow_pr(id, None).await?;
+        self.runtime.watchers.pr_kick.kick(id);
         self.runtime.merge_lines().pr_changed(&item, None).await;
         Ok(())
     }
@@ -974,14 +980,7 @@ impl WorkstreamService<'_> {
             ) else {
                 return Ok(None);
             };
-            let was_merged = item_for_write.observed_pr
-                == Some(ObservedPr {
-                    number: status_for_write.number,
-                    state: PrState::Merged,
-                })
-                && item_for_write.observed_ref.as_deref() == Some(pr_ref.as_str());
             let pending = (status_for_write.state == PrState::Merged
-                && !was_merged
                 && super::archive_on_merge::eligible_static(&item_for_write)
                 && git_settings.archive_on_merge
                 && status_for_write
@@ -993,8 +992,7 @@ impl WorkstreamService<'_> {
                 head_ref_oid: status_for_write.head_ref_oid.clone(),
                 failures: 0,
             });
-            let (recorded, queued_archive) = if own_pr && worktree_on_branch(&worktree, &head_ref) {
-                let queues_archive = pending.is_some();
+            let recorded = if own_pr && worktree_on_branch(&worktree, &head_ref) {
                 let seen = PrObservation {
                     observed: Some(status_for_write.observed()),
                     head: Some(status_for_write.head_ref_oid.clone()),
@@ -1009,25 +1007,20 @@ impl WorkstreamService<'_> {
                     Some(&status_for_write),
                     &seen,
                 )
-                .map(|written| {
-                    (
-                        written.unwrap_or(false),
-                        written.is_some() && queues_archive,
-                    )
-                })
                 .unwrap_or_else(|e| {
                     tracing::warn!("recording {}'s merged PR failed: {e}", item_for_write.id);
-                    (false, false)
+                    None
                 })
+                .unwrap_or_default()
             } else {
-                (false, false)
+                PrRecorded::default()
             };
-            Ok(Some((changed, recorded, queued_archive)))
+            Ok(Some((changed, recorded)))
         })
         .await
         .ok()
         .flatten();
-        let Some((changed, recorded, queued_archive)) = outcome else {
+        let Some((changed, recorded)) = outcome else {
             self.runtime.watchers.pr_kick.kick(&item.id);
             return;
         };
@@ -1042,13 +1035,13 @@ impl WorkstreamService<'_> {
             )
             .await;
         }
-        if changed || recorded {
+        if changed || recorded.changed {
             let _ = self.runtime.events.send(RuntimeEvent::PrStatusChanged {
                 workstream_id: item.id.clone(),
-                observed_pr_changed: recorded,
+                observed_pr_changed: recorded.changed,
             });
         }
-        if queued_archive {
+        if recorded.queued_archive {
             self.runtime.watchers.archive_wake.notify_one();
         }
     }
@@ -1079,6 +1072,18 @@ impl WorkstreamService<'_> {
     ) -> Option<PrLookup> {
         let pr_ref = current_pr_ref(item)?;
         Some(self.lookup_and_store(item, &pr_ref, true, asked).await)
+    }
+
+    // WHY: the user may link another PR while gh runs, and an answer for the old one would replace its own.
+    async fn look_again(&self, id: &str, pr_ref: &str) -> Option<(Workstream, PrLookup)> {
+        let asked = Instant::now();
+        let item = self.find(id).await.ok()?;
+        if current_pr_ref(&item).as_deref() != Some(pr_ref) {
+            self.runtime.watchers.pr_kick.kick(id);
+            return None;
+        }
+        let lookup = self.lookup_and_store(&item, pr_ref, false, asked).await;
+        Some((item, lookup))
     }
 
     async fn lookup_and_store(
@@ -1149,7 +1154,8 @@ impl WorkstreamService<'_> {
                 tracing::warn!("recording {}'s PR failed: {e}", item.id);
                 None
             })
-            .unwrap_or(false)
+            .unwrap_or_default()
+            .changed
     }
 
     async fn record_seen(
@@ -1157,7 +1163,7 @@ impl WorkstreamService<'_> {
         id: &str,
         shown: &PrStatus,
         seen: PrObservation,
-    ) -> Result<Option<bool>> {
+    ) -> Result<Option<PrRecorded>> {
         let (db, cache) = (
             self.runtime.db.clone(),
             self.runtime.watchers.pr_cache.clone(),
@@ -1396,42 +1402,12 @@ impl WorkstreamService<'_> {
                     return Err(pr_not_found(pr_number, Some(e)));
                 }
             };
-        self.set_pr(id, Some(pr_number)).await?;
-        let linked = Instant::now();
+        self.follow_pr(id, Some(status.clone())).await?;
         self.runtime
             .merge_lines()
             .pr_changed(&item, Some(pr_number))
             .await;
-        store_lookup(
-            &self.runtime.watchers.pr_cache,
-            id,
-            &pr_ref,
-            PrLookup::Found { pr: status.clone() },
-            true,
-            linked,
-        );
-        self.record_and_settle(&item, &pr_ref, &status).await?;
-        let _ = self.runtime.events.send(RuntimeEvent::PrStatusChanged {
-            workstream_id: id.to_string(),
-            observed_pr_changed: true,
-        });
-        Ok(Some(status))
-    }
-
-    async fn record_and_settle(
-        &self,
-        item: &Workstream,
-        pr_ref: &str,
-        status: &PrStatus,
-    ) -> Result<()> {
-        let seen = PrObservation {
-            pr_ref: pr_ref.to_string(),
-            observed: Some(status.observed()),
-            head: Some(status.head_ref_oid.clone()),
-            ..PrObservation::default()
-        };
-        self.record_seen(&item.id, status, seen).await?;
-        if status.state != PrState::Open && has_own_pr(item) {
+        if status.state != PrState::Open && has_own_pr(&item) {
             doc_status::settle_workstream(
                 self.runtime.db.clone(),
                 &self.runtime.config,
@@ -1442,7 +1418,11 @@ impl WorkstreamService<'_> {
             )
             .await;
         }
-        Ok(())
+        let _ = self.runtime.events.send(RuntimeEvent::PrStatusChanged {
+            workstream_id: id.to_string(),
+            observed_pr_changed: true,
+        });
+        Ok(Some(status))
     }
 
     pub async fn merge_pr(&self, id: &str, method: MergeMethod) -> Result<()> {
@@ -1455,7 +1435,10 @@ impl WorkstreamService<'_> {
         let cache = &self.runtime.watchers.pr_cache;
         let lookup = match &pr_ref {
             Some(pr_ref) => Some(match cached_lookup(cache, &item.id, pr_ref) {
-                Some(lookup) => lookup,
+                Some(lookup) => {
+                    self.record_shown(&item, pr_ref, &lookup, false).await;
+                    lookup
+                }
                 None => self.lookup_and_store(&item, pr_ref, false, asked).await,
             }),
             None => cached_lookup_any_ref(cache, &item.id).map(|(_, lookup)| lookup),
@@ -1481,29 +1464,18 @@ impl WorkstreamService<'_> {
         )
         .await?;
         if let Some(pr_ref) = pr_ref {
-            let lookup = self
-                .lookup_and_store(&item, &pr_ref, false, Instant::now())
-                .await;
-            if let PrLookup::Found { pr } = lookup
+            if let Some((item, PrLookup::Found { pr })) = self.look_again(id, &pr_ref).await
                 && pr.state == PrState::Merged
             {
-                let was_merged = item.observed_pr
-                    == Some(ObservedPr {
-                        number: pr.number,
-                        state: PrState::Merged,
-                    })
-                    && item.observed_ref.as_deref() == Some(pr_ref.as_str());
                 let pending = super::archive_on_merge::pending_for_observed_merge(
                     self.runtime,
                     &item,
                     &pr_ref,
                     &pr,
-                    was_merged,
                     true,
                 )
                 .await;
                 if has_own_pr(&item) {
-                    let queues_archive = pending.is_some();
                     let seen = PrObservation {
                         observed: Some(pr.observed()),
                         head: Some(pr.head_ref_oid.clone()),
@@ -1516,7 +1488,7 @@ impl WorkstreamService<'_> {
                         .await
                         .ok()
                         .flatten()
-                        .unwrap_or(false);
+                        .unwrap_or_default();
                     doc_status::settle_workstream(
                         self.runtime.db.clone(),
                         &self.runtime.config,
@@ -1526,13 +1498,13 @@ impl WorkstreamService<'_> {
                         pr.state,
                     )
                     .await;
-                    if recorded {
+                    if recorded.changed {
                         let _ = self.runtime.events.send(RuntimeEvent::PrStatusChanged {
                             workstream_id: item.id.clone(),
                             observed_pr_changed: true,
                         });
                     }
-                    if queues_archive {
+                    if recorded.queued_archive {
                         self.runtime.watchers.archive_wake.notify_one();
                     }
                 }
@@ -2353,7 +2325,10 @@ impl WorkstreamService<'_> {
         if item.status == WorkstreamStatus::Archived {
             return Ok(item);
         }
-        if auto.is_some() && !archive_on_merge::eligible_static(&item) {
+        if let Some(check) = &auto
+            && !(archive_on_merge::eligible_static(&item)
+                && archive_on_merge::still_queued(self.runtime, &id, check.pending).await)
+        {
             return Err(ArchiveInnerError::Auto(AutoArchiveOutcome::Ineligible));
         }
         let archiving = Archiving::announce(&self.runtime.events, &item);
@@ -2418,6 +2393,7 @@ impl WorkstreamService<'_> {
                 }
                 if archive_on_merge::check_checkout_local(&item, check.pending).await
                     != crate::gitops::CheckoutSafety::Safe
+                    || !archive_on_merge::still_queued(self.runtime, &id, check.pending).await
                 {
                     return Err(ArchiveInnerError::Auto(AutoArchiveOutcome::Ineligible));
                 }
@@ -2791,7 +2767,13 @@ impl WorkstreamService<'_> {
             };
             let db = self.runtime.db.clone();
             let rid = id.clone();
-            blocking(move || db.unarchive_workstream(&rid)).await?;
+            let cache = self.runtime.watchers.pr_cache.clone();
+            blocking(move || {
+                db.unarchive_workstream(&rid)?;
+                forget_lookup(&cache, &rid);
+                Ok(())
+            })
+            .await?;
             let item = self.find(&id).await?;
             let _ = self.runtime.events.send(RuntimeEvent::WorkstreamsChanged {
                 project_path: item.project_path.clone(),
@@ -2836,13 +2818,16 @@ impl WorkstreamService<'_> {
         let db = self.runtime.db.clone();
         let rid = id.clone();
         let moved = relocate.clone();
+        let cache = self.runtime.watchers.pr_cache.clone();
         blocking(move || {
             db.unarchive_workstream_at(
                 &rid,
                 moved
                     .as_ref()
                     .map(|(from, to)| (from.as_str(), to.as_str())),
-            )
+            )?;
+            forget_lookup(&cache, &rid);
+            Ok(())
         })
         .await?;
 

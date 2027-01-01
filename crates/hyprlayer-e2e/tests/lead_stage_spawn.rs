@@ -9,6 +9,7 @@ use std::time::Duration;
 use hyprlayer_core::models::{AgentControlLevel, PermissionMode};
 use hyprlayer_core::pipeline::{self, ActionPromptBodies, policy_for};
 use hyprlayer_core::runtime::library::CreateDocumentRequest;
+use hyprlayer_core::store::{LinkedPr, ObservedPr, PrState};
 use hyprlayer_core::{Harness, SessionEvent, Stage};
 use hyprlayer_e2e::agent_stub::{
     McpDriver, PTY_CLAUDE, agent_env, env_var, install, launch_log, lines, set_engine, set_level,
@@ -627,7 +628,17 @@ async fn lead_stage_spawn() {
 
     hyprlayer_core::store::Db::open(&sandbox.app_data.join("hyprlayer.db"))
         .expect("open db")
-        .set_workstream_pr(&ws_back, Some(42))
+        .follow_pr(
+            &ws_back,
+            Some(&LinkedPr {
+                observed: ObservedPr {
+                    number: 42,
+                    state: PrState::Open,
+                },
+                head: String::new(),
+            }),
+            || {},
+        )
         .expect("set workstream pr");
     let _ = mcp
         .call(

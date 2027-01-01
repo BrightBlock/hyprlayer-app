@@ -257,10 +257,7 @@ impl MergeArchiver {
                 self.backoff_until.clear();
                 self.has_pending = false;
                 self.busy_recheck_at = None;
-                let db = rt.db.clone();
-                let _ =
-                    tokio::task::spawn_blocking(move || db.clear_all_archive_on_merge_pending())
-                        .await;
+                clear_all_pending(rt).await;
             }
             _ => {}
         }
@@ -283,10 +280,9 @@ impl MergeArchiver {
         item: &Workstream,
         pr_ref: &str,
         status: &PrStatus,
-        was_merged: bool,
     ) -> Option<PendingMergeArchive> {
         let observed_live = self.saw_not_merged.remove(&item.id);
-        pending_for_observed_merge(rt, item, pr_ref, status, was_merged, observed_live).await
+        pending_for_observed_merge(rt, item, pr_ref, status, observed_live).await
     }
 
     pub(crate) async fn on_task_done(&mut self, rt: &HyprlayerRuntime, done: ArchiveTaskDone) {
@@ -294,7 +290,7 @@ impl MergeArchiver {
             run_id,
             setting_epoch,
             workstream_id,
-            mut pending,
+            pending,
             outcome,
         } = done;
         if self.in_flight.get(&workstream_id) == Some(&run_id) {
@@ -314,9 +310,7 @@ impl MergeArchiver {
             }
             AutoArchiveOutcome::Ineligible => {
                 self.backoff_until.remove(&workstream_id);
-                if pending_still_matches(rt, &workstream_id, &pending).await {
-                    clear_pending(rt, &workstream_id).await;
-                }
+                replace_pending(rt, &workstream_id, &pending, None).await;
             }
             AutoArchiveOutcome::Deferred => {
                 self.backoff_until.remove(&workstream_id);
@@ -328,25 +322,27 @@ impl MergeArchiver {
                 self.has_pending = true;
             }
             AutoArchiveOutcome::Failed(reason) => {
-                if !pending_still_matches(rt, &workstream_id, &pending).await {
+                let failures = pending.failures.saturating_add(1);
+                let retry = (failures < MAX_FAILURES).then(|| PendingMergeArchive {
+                    failures,
+                    ..pending.clone()
+                });
+                if !replace_pending(rt, &workstream_id, &pending, retry.as_ref()).await {
                     self.backoff_until.remove(&workstream_id);
                     return;
                 }
-                pending.failures = pending.failures.saturating_add(1);
                 tracing::warn!(
                     "archive on merge: archiving {workstream_id} after PR #{} merged failed (attempt {}/{MAX_FAILURES}): {reason}",
                     pending.number,
-                    pending.failures
+                    failures
                 );
-                if pending.failures >= MAX_FAILURES {
+                if retry.is_none() {
                     tracing::warn!(
                         "archive on merge: giving up on {workstream_id} after {MAX_FAILURES} failed attempts"
                     );
                     self.backoff_until.remove(&workstream_id);
-                    clear_pending(rt, &workstream_id).await;
                 } else {
-                    set_pending(rt, &workstream_id, &pending).await;
-                    let wait = retry_backoff(pending.failures);
+                    let wait = retry_backoff(failures);
                     self.backoff_until
                         .insert(workstream_id, Instant::now() + wait);
                     self.has_pending = true;
@@ -363,6 +359,7 @@ impl MergeArchiver {
             self.has_pending = false;
             self.busy_recheck_at = None;
             self.backoff_until.clear();
+            clear_all_pending(rt).await;
             return;
         }
         let db = rt.db.clone();
@@ -387,7 +384,7 @@ impl MergeArchiver {
         let mut any_busy = false;
         for (item, pending) in rows {
             if pending.failures >= MAX_FAILURES {
-                clear_pending(rt, &item.id).await;
+                replace_pending(rt, &item.id, &pending, None).await;
                 continue;
             }
             if self.in_flight.contains_key(&item.id) || rt.archive_runners.is_running(&item.id) {
@@ -402,7 +399,7 @@ impl MergeArchiver {
                 self.backoff_until.remove(&item.id);
             }
             if !eligible_workstream(rt, &item).await {
-                clear_pending(rt, &item.id).await;
+                replace_pending(rt, &item.id, &pending, None).await;
                 continue;
             }
             if workstream_busy(rt, &item.id).await {
@@ -513,10 +510,9 @@ pub(crate) async fn pending_for_observed_merge(
     item: &Workstream,
     pr_ref: &str,
     status: &PrStatus,
-    was_merged: bool,
     observed_live: bool,
 ) -> Option<PendingMergeArchive> {
-    if status.state != PrState::Merged || was_merged || !eligible_static(item) {
+    if status.state != PrState::Merged || !eligible_static(item) {
         return None;
     }
     let git = rt.settings.get().await.git;
@@ -663,45 +659,40 @@ pub(crate) async fn check_checkout_local(
     .unwrap_or(CheckoutSafety::Unsafe)
 }
 
-async fn pending_still_matches(
+pub(crate) async fn still_queued(
+    rt: &HyprlayerRuntime,
+    id: &str,
+    pending: &PendingMergeArchive,
+) -> bool {
+    let (db, wid) = (rt.db.clone(), id.to_string());
+    tokio::task::spawn_blocking(move || db.pending_archive(&wid))
+        .await
+        .is_ok_and(|read| read.is_ok_and(|queued| queued.as_ref() == Some(pending)))
+}
+
+async fn replace_pending(
     rt: &HyprlayerRuntime,
     id: &str,
     expected: &PendingMergeArchive,
+    next: Option<&PendingMergeArchive>,
 ) -> bool {
-    let db = rt.db.clone();
-    let wid = id.to_string();
-    let pr_ref = expected.pr_ref.clone();
-    let number = expected.number;
-    let head_ref_oid = expected.head_ref_oid.clone();
-    tokio::task::spawn_blocking(move || db.list_archive_on_merge_pending())
+    let (db, wid) = (rt.db.clone(), id.to_string());
+    let (expected, next) = (expected.clone(), next.cloned());
+    tokio::task::spawn_blocking(move || db.replace_pending_archive(&wid, &expected, next.as_ref()))
         .await
-        .ok()
-        .and_then(Result::ok)
-        .is_some_and(|rows| {
-            rows.into_iter().any(|(w, p)| {
-                w.id == wid
-                    && p.pr_ref == pr_ref
-                    && p.number == number
-                    && p.head_ref_oid == head_ref_oid
+        .is_ok_and(|written| {
+            written.unwrap_or_else(|e| {
+                tracing::warn!("archive on merge: saving pending state for {id} failed: {e}");
+                false
             })
         })
 }
 
-async fn set_pending(rt: &HyprlayerRuntime, id: &str, pending: &PendingMergeArchive) {
-    let (db, wid, pending) = (rt.db.clone(), id.to_string(), pending.clone());
+async fn clear_all_pending(rt: &HyprlayerRuntime) {
+    let db = rt.db.clone();
     if let Ok(Err(e)) =
-        tokio::task::spawn_blocking(move || db.set_archive_on_merge_pending(&wid, Some(&pending)))
-            .await
+        tokio::task::spawn_blocking(move || db.clear_all_archive_on_merge_pending()).await
     {
-        tracing::warn!("archive on merge: saving pending state for {id} failed: {e}");
-    }
-}
-
-async fn clear_pending(rt: &HyprlayerRuntime, id: &str) {
-    let (db, wid) = (rt.db.clone(), id.to_string());
-    if let Ok(Err(e)) =
-        tokio::task::spawn_blocking(move || db.set_archive_on_merge_pending(&wid, None)).await
-    {
-        tracing::warn!("archive on merge: clearing pending state for {id} failed: {e}");
+        tracing::warn!("archive on merge: clearing the queued archives failed: {e}");
     }
 }
