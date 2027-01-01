@@ -699,6 +699,7 @@ const RULE_SUB_DEPTH: usize = 8;
 pub struct RuleArg {
     pub text: String,
     pub literal: bool,
+    pub splittable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -772,10 +773,8 @@ enum RuleTok {
     Merge,
 }
 
-const SAFE_STATIC_TYPES: [&str; 26] = [
+const SAFE_STATIC_TYPES: [&str; 24] = [
     "io.path",
-    "io.file",
-    "io.directory",
     "string",
     "char",
     "math",
@@ -799,6 +798,24 @@ const SAFE_STATIC_TYPES: [&str; 26] = [
     "text.encoding",
     "text.regularexpressions.regex",
     "regex",
+];
+
+const SAFE_IO_FILE_METHODS: [&str; 6] = [
+    "exists",
+    "readalltext",
+    "readalllines",
+    "readallbytes",
+    "getcreationtime",
+    "getlastwritetime",
+];
+
+const SAFE_IO_DIR_METHODS: [&str; 6] = [
+    "exists",
+    "getfiles",
+    "getdirectories",
+    "getfilesystementries",
+    "getcurrentdirectory",
+    "getparent",
 ];
 
 const SAFE_ENV_METHODS: [&str; 12] = [
@@ -1105,7 +1122,7 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
             i += 1;
             let at_stmt_start = toks
                 .last()
-                .is_none_or(|t| matches!(t, RuleTok::End | RuleTok::Pipe));
+                .is_none_or(|t| matches!(t, RuleTok::End | RuleTok::Pipe | RuleTok::Eq));
             if at_stmt_start {
                 toks.push(RuleTok::CallOp);
             } else {
@@ -1323,8 +1340,11 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
         }
         let at_stmt_start = toks
             .last()
-            .is_none_or(|t| matches!(t, RuleTok::End | RuleTok::Pipe));
-        if at_stmt_start && b[i] == b'.' && b.get(i + 1).is_some_and(|&c| matches!(c, b' ' | b'\t'))
+            .is_none_or(|t| matches!(t, RuleTok::End | RuleTok::Pipe | RuleTok::Eq));
+        if at_stmt_start
+            && b[i] == b'.'
+            && b.get(i + 1)
+                .is_some_and(|&c| matches!(c, b' ' | b'\t' | b'"' | b'\'' | b'{' | b'(' | b'$'))
         {
             i += 1;
             toks.push(RuleTok::CallOp);
@@ -1647,10 +1667,13 @@ fn is_safe_static_call(raw_type: &str, method: &str) -> bool {
     if SAFE_STATIC_TYPES.contains(&norm) {
         return true;
     }
-    if norm == "environment" {
-        return SAFE_ENV_METHODS.contains(&method.to_ascii_lowercase().as_str());
+    let lower_method = method.to_ascii_lowercase();
+    match norm {
+        "environment" => SAFE_ENV_METHODS.contains(&lower_method.as_str()),
+        "io.file" => SAFE_IO_FILE_METHODS.contains(&lower_method.as_str()),
+        "io.directory" => SAFE_IO_DIR_METHODS.contains(&lower_method.as_str()),
+        _ => false,
     }
-    false
 }
 
 fn rules_type_expr(
@@ -2316,6 +2339,12 @@ fn rules_command(toks: &[RuleTok], out: &mut RuleScript) -> Result<(), String> {
                     if w.text.is_empty() {
                         return Err("an empty quoted command name".into());
                     }
+                    if w.text.contains(':') && !is_plain_drive_path(&w.text) {
+                        return Err("a provider-qualified command name".into());
+                    }
+                    if w.text.contains(['*', '?', '[', ']']) {
+                        return Err("a wildcard in a command name".into());
+                    }
                     (w.text.clone(), true)
                 }
             }
@@ -2342,6 +2371,7 @@ fn rules_command(toks: &[RuleTok], out: &mut RuleScript) -> Result<(), String> {
                 args.push(RuleArg {
                     text: w.text.clone(),
                     literal: w.literal,
+                    splittable: false,
                 });
             }
             RuleTok::HereString {
@@ -2356,6 +2386,7 @@ fn rules_command(toks: &[RuleTok], out: &mut RuleScript) -> Result<(), String> {
                 args.push(RuleArg {
                     text: text.clone(),
                     literal: *literal,
+                    splittable: false,
                 });
             }
             RuleTok::Var { name, subs, .. } => {
@@ -2366,6 +2397,7 @@ fn rules_command(toks: &[RuleTok], out: &mut RuleScript) -> Result<(), String> {
                 args.push(RuleArg {
                     text: format!("${name}"),
                     literal: false,
+                    splittable: true,
                 });
             }
             RuleTok::Value { subs } => {
@@ -2376,6 +2408,7 @@ fn rules_command(toks: &[RuleTok], out: &mut RuleScript) -> Result<(), String> {
                 args.push(RuleArg {
                     text: String::new(),
                     literal: false,
+                    splittable: true,
                 });
             }
             RuleTok::Splat(s) => {
@@ -2384,6 +2417,7 @@ fn rules_command(toks: &[RuleTok], out: &mut RuleScript) -> Result<(), String> {
                 args.push(RuleArg {
                     text: format!("@{s}"),
                     literal: false,
+                    splittable: true,
                 });
             }
             RuleTok::Sub { script, subs } | RuleTok::Group { script, subs } => {
@@ -2395,6 +2429,7 @@ fn rules_command(toks: &[RuleTok], out: &mut RuleScript) -> Result<(), String> {
                 args.push(RuleArg {
                     text: String::new(),
                     literal: false,
+                    splittable: true,
                 });
             }
             RuleTok::Block(inner) => {
@@ -2406,6 +2441,7 @@ fn rules_command(toks: &[RuleTok], out: &mut RuleScript) -> Result<(), String> {
                 args.push(RuleArg {
                     text: "=".into(),
                     literal: true,
+                    splittable: false,
                 });
             }
             RuleTok::ForeachHeader { .. } | RuleTok::CallOp | RuleTok::Pipe | RuleTok::End => {

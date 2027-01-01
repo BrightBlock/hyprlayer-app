@@ -3244,8 +3244,12 @@ async fn windows_command_rules_table() {
         "while ($i -lt 3) { npm test }",
         "try { npm test } catch { echo failed } finally { echo done }",
         "[System.IO.Path]::GetFileName('a')",
+        "[System.IO.File]::Exists('Cargo.toml')",
         "@(npm test; cargo check)",
         "& { npm test }",
+        "$x = & npm test",
+        "npm test -- --watch",
+        "cargo test -- --nocapture",
     ];
     let posix_everyday: &[&str] = &[
         "source venv/bin/activate",
@@ -3355,6 +3359,9 @@ async fn windows_command_rules_table() {
             Want::Deny,
         ),
         ("git --% push", Want::Deny),
+        (r#"."git" push"#, Want::Deny),
+        (".{ git push }", Want::Deny),
+        (r#"$x = & "git" push"#, Want::Deny),
         ("g`it push", Want::Unknown),
         (r#"iex "git push""#, Want::Unknown),
         (r#"Invoke-Expression "git push""#, Want::Unknown),
@@ -3403,6 +3410,24 @@ async fn windows_command_rules_table() {
         ("git \u{2014}c x push", Want::Unknown),
         ("g?t push", Want::Unknown),
         (r#"alias:iex "git push""#, Want::Unknown),
+        (r#"& "alias:iex" "git push""#, Want::Unknown),
+        (r#"& "g*t" push"#, Want::Unknown),
+        (r#"& "g?t" push"#, Want::Unknown),
+        (r#"& "g[i]t" push"#, Want::Unknown),
+        (
+            r#"& "C:\Program Files\Git\cmd\g*t.exe" push"#,
+            Want::Unknown,
+        ),
+        ("Set-Item alias:g git; g push", Want::Unknown),
+        (r#"New-Item function:f -Value "git push"; f"#, Want::Unknown),
+        ("Import-Alias aliases.txt", Want::Unknown),
+        ("wt git push", Want::Unknown),
+        ("conhost --headless git push", Want::Unknown),
+        (r#"wmic process call create "git push""#, Want::Unknown),
+        (
+            r#"[System.IO.File]::WriteAllText('a.ps1', 'git push')"#,
+            Want::Unknown,
+        ),
         (r#"& ("gi" + "t") push"#, Want::Unknown),
     ];
     let posix_bypasses: &[(&str, Want)] = &[
@@ -3502,6 +3527,18 @@ async fn windows_command_rules_table() {
         );
         let npm_exact_unquoted_one =
             evaluate_shell_rules_in_dialect(&deny_npm_publish_exact, "npm $TASK", None, dialect);
+        let npm_exact_droppable = evaluate_shell_rules_in_dialect(
+            &deny_npm_publish_exact,
+            "npm $TASK publish",
+            None,
+            dialect,
+        );
+        let npm_exact_quoted_two = evaluate_shell_rules_in_dialect(
+            &deny_npm_publish_exact,
+            r#"npm "$TASK" publish"#,
+            None,
+            dialect,
+        );
         if !matches!(&npm_dyn, Some(RuleVerdict::Ask(why)) if why.contains('('))
             || npm_ok.is_some()
             || !matches!(&npm_prefix_quoted, Some(RuleVerdict::Ask(why)) if why.contains('('))
@@ -3510,21 +3547,38 @@ async fn windows_command_rules_table() {
             || npm_exact_unquoted_extra.is_some()
             || !matches!(&npm_exact_quoted_one, Some(RuleVerdict::Ask(why)) if why.contains('('))
             || !matches!(&npm_exact_unquoted_one, Some(RuleVerdict::Ask(why)) if why.contains('('))
+            || !matches!(&npm_exact_droppable, Some(RuleVerdict::Ask(why)) if why.contains('('))
+            || npm_exact_quoted_two.is_some()
         {
             bypass_failures.push(format!(
-                "{dialect_name}: npm publish check -> dyn={npm_dyn:?} ok={npm_ok:?} pfx_q={npm_prefix_quoted:?} pfx_u={npm_prefix_unquoted:?} ex_q_extra={npm_exact_quoted_extra:?} ex_u_extra={npm_exact_unquoted_extra:?} ex_q1={npm_exact_quoted_one:?} ex_u1={npm_exact_unquoted_one:?}"
+                "{dialect_name}: npm publish check -> dyn={npm_dyn:?} ok={npm_ok:?} pfx_q={npm_prefix_quoted:?} pfx_u={npm_prefix_unquoted:?} ex_q_extra={npm_exact_quoted_extra:?} ex_u_extra={npm_exact_unquoted_extra:?} ex_q1={npm_exact_quoted_one:?} ex_u1={npm_exact_unquoted_one:?} ex_drop={npm_exact_droppable:?} ex_q2={npm_exact_quoted_two:?}"
             ));
         }
     }
-    let posix_exact_droppable = evaluate_shell_rules_in_dialect(
-        &deny_npm_publish_exact,
-        "npm $TASK publish",
+    let ps_dashdash_publish = evaluate_shell_rules_in_dialect(
+        &deny_npm_publish,
+        "npm -- publish",
         None,
-        ShellDialect::Posix,
+        ShellDialect::PowerShell,
     );
-    if !matches!(&posix_exact_droppable, Some(RuleVerdict::Ask(why)) if why.contains('(')) {
+    let ps_dashdash_publish_exact = evaluate_shell_rules_in_dialect(
+        &deny_npm_publish_exact,
+        "npm -- publish",
+        None,
+        ShellDialect::PowerShell,
+    );
+    let ps_dashdash_dyn = evaluate_shell_rules_in_dialect(
+        &deny_npm_publish,
+        "npm -- $TASK",
+        None,
+        ShellDialect::PowerShell,
+    );
+    if !matches!(ps_dashdash_publish, Some(RuleVerdict::Deny(_)))
+        || !matches!(ps_dashdash_publish_exact, Some(RuleVerdict::Deny(_)))
+        || !matches!(&ps_dashdash_dyn, Some(RuleVerdict::Ask(why)) if why.contains('('))
+    {
         bypass_failures.push(format!(
-            "posix: npm $TASK publish -> {posix_exact_droppable:?}"
+            "powershell: npm -- checks -> pfx={ps_dashdash_publish:?} exact={ps_dashdash_publish_exact:?} dyn={ps_dashdash_dyn:?}"
         ));
     }
 

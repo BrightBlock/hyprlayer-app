@@ -843,7 +843,7 @@ fn ambiguous_rule_arg_reason(
                         &cmd.plain_args_splittable,
                     )
                 };
-            if non_literal_can_match(
+            let matched = non_literal_can_match(
                 check_args,
                 check_lits,
                 check_split,
@@ -851,7 +851,19 @@ fn ambiguous_rule_arg_reason(
                 exact,
                 case_insensitive,
                 want_base == "git",
-            ) {
+            ) || (case_insensitive
+                && want_base != "git"
+                && check_args.first() == Some(&"--")
+                && non_literal_can_match(
+                    &check_args[1..],
+                    &check_lits[1..],
+                    &check_split[1..],
+                    want_args,
+                    exact,
+                    case_insensitive,
+                    false,
+                ));
+            if matched {
                 return Some(format!("a non-literal argument to `{}`", cmd.program));
             }
         }
@@ -1108,7 +1120,16 @@ fn single_command_refs_matches(
         let tail = &args[pos + 1..];
         return tail_matches(tail, &want_args[1..], exact, case_insensitive);
     }
-    tail_matches(args, want_args, exact, case_insensitive)
+    if tail_matches(args, want_args, exact, case_insensitive) {
+        return true;
+    }
+    if case_insensitive && let Some(pos) = args.iter().position(|&a| a == "--") {
+        let mut stripped = Vec::with_capacity(args.len() - 1);
+        stripped.extend_from_slice(&args[..pos]);
+        stripped.extend_from_slice(&args[pos + 1..]);
+        return tail_matches(&stripped, want_args, exact, case_insensitive);
+    }
+    false
 }
 
 pub fn shell_command_matches(command: &str, prefix: &str, exact: bool) -> bool {

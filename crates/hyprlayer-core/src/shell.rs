@@ -724,12 +724,18 @@ fn windows_dynamic_runner_reason(base: &str) -> Option<&'static str> {
         "invoke-item" | "ii" => Some("an indirect launcher (`Invoke-Item`)"),
         "invoke-history" | "ihy" | "r" => Some("history re-execution (`Invoke-History`)"),
         "invoke-cimmethod" | "invoke-wmimethod" | "iwmi" => Some("a WMI/CIM method invocation"),
-        "set-alias" | "sal" | "new-alias" | "nal" => Some("defining a shell alias"),
+        "set-alias" | "sal" | "new-alias" | "nal" | "import-alias" | "ipal" => {
+            Some("defining a shell alias")
+        }
+        "register-scheduledjob"
+        | "register-objectevent"
+        | "register-engineevent"
+        | "register-wmievent"
+        | "register-cimindicationevent" => Some("registering a background PowerShell action"),
         "add-type" | "new-object" => Some("dynamic .NET execution"),
         "call" => Some("cmd `call` indirection"),
-        "wscript" | "cscript" | "mshta" | "rundll32" | "regsvr32" | "forfiles" | "pcalua" => {
-            Some("an indirect Windows launcher")
-        }
+        "wscript" | "cscript" | "mshta" | "rundll32" | "regsvr32" | "forfiles" | "pcalua"
+        | "wt" | "conhost" | "wmic" | "runas" => Some("an indirect Windows launcher"),
         "eval" | "exec" => Some("dynamic shell execution"),
         "switch" | "function" | "filter" | "workflow" | "class" | "trap" => {
             Some("a PowerShell declaration or switch block")
@@ -828,15 +834,38 @@ fn analyze_windows_command(
     }
     let rest: Vec<String> = cmd.args.iter().map(|a| a.text.clone()).collect();
     let plain_args_literal: Vec<bool> = cmd.args.iter().map(|a| a.literal).collect();
-    let plain_args_splittable = vec![false; rest.len()];
+    let plain_args_splittable: Vec<bool> = cmd.args.iter().map(|a| a.splittable).collect();
     let base = rule_base_name(&cmd.program);
     let foreach_member_call = matches!(base.as_str(), "foreach-object" | "foreach" | "%")
         && (!cmd.has_block_arg
             || cmd.has_non_block_arg
             || rest.iter().any(|a| a.eq_ignore_ascii_case("-membername")));
-    let dynamic_reason = windows_dynamic_runner_reason(&base).or_else(|| {
-        foreach_member_call.then_some("`ForEach-Object` member invocation without a script block")
+    let provider_def_call = matches!(
+        base.as_str(),
+        "set-item"
+            | "si"
+            | "new-item"
+            | "ni"
+            | "copy-item"
+            | "cpi"
+            | "cp"
+            | "copy"
+            | "move-item"
+            | "mi"
+            | "mv"
+            | "move"
+    ) && rest.iter().any(|a| {
+        let lower = a.to_ascii_lowercase();
+        lower.starts_with("alias:") || lower.starts_with("function:")
     });
+    let dynamic_reason = windows_dynamic_runner_reason(&base)
+        .or_else(|| {
+            foreach_member_call
+                .then_some("`ForEach-Object` member invocation without a script block")
+        })
+        .or_else(|| {
+            provider_def_call.then_some("modifying the `alias:` or `function:` provider drive")
+        });
     let is_meta_runner = dynamic_reason.is_some()
         || matches!(
             base.as_str(),
