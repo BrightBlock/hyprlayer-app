@@ -1,23 +1,33 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use hyprlayer_core::agents::AgentOverlay;
 use hyprlayer_core::antigravity::{AgyLeadGuardConfig, write_lead_guard_dir};
-use hyprlayer_core::models::{AgentControlLevel, QuestionAnswers};
+use hyprlayer_core::models::{
+    ActionKind, AgentControlLevel, PtyAgent, PtyAgentState, QuestionAnswers,
+};
+use hyprlayer_core::repo_settings::ScriptSettings;
 use hyprlayer_core::runtime::setup::LeadNeed;
-use hyprlayer_core::settings::GuardrailRule;
-use hyprlayer_core::{Harness, LogCursor, PermissionMode, SessionEvent, SessionLogEntry};
-use hyprlayer_e2e::agent_stub::{McpDriver, agent_env, env_var, set_level, tool_failed, tool_text};
-use hyprlayer_e2e::flows::onboard_and_import;
+use hyprlayer_core::settings::{GuardrailRule, LeadPermissionMode};
+use hyprlayer_core::{Harness, LogCursor, PermissionMode, SessionEvent, SessionLogEntry, Stage};
+use hyprlayer_e2e::agent_stub::{
+    McpDriver, PTY_AGY, PTY_CLAUDE, PTY_CODEX, agent_env, appears, env_var, install, launch_log,
+    launch_pty, set_engine, set_level, tool_failed, tool_text, update_settings,
+};
+use hyprlayer_e2e::fake_gh::{self, FakePr, open_pr};
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::symlinks::folder_link;
 use hyprlayer_e2e::{
-    Journey, Request, Sandbox, Server, Value, agy_stub, eventually, goal_stub, json, text,
+    Journey, Request, Sandbox, Server, Value, agy_stub, codex_lead_stub, eventually, goal_stub,
+    json, server_binary, text,
 };
 use hyprlayer_proto::frame::encode_control;
 use hyprlayer_proto::{Features, Outcome, PROTOCOL_VERSION};
 use hyprlayer_server::client::{EventStream, RpcClient};
 use hyprlayer_server::events::TARGETED_EVENTS;
+use hyprlayer_server::streams::StreamStartOpts;
 use hyprlayer_server::transport::{Control, FrameReader, FrameWriter};
 use tokio::io::AsyncWriteExt;
 
@@ -25,6 +35,17 @@ const IO: Duration = Duration::from_secs(30);
 const QUIET: Duration = Duration::from_millis(500);
 
 const MEMORY: &str = "---\nname: Release\ndescription: how releases ship\nmetadata:\n  type: project\n---\nTag it.\n";
+
+const PTY_OPENCODE: &str = r#"#!/bin/sh
+dir="$(dirname "$0")/../agent-control/${HYPRLAYER_TERMINAL_ID:-opencode}"
+mkdir -p "$dir"
+for a in "$@"; do printf '%s\n' "$a"; done > "$dir/argv"
+env | grep -E '^HYPRLAYER_' > "$dir/env"
+printf 'opencode ready\n'
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$dir/stdin.log"
+done
+"#;
 
 struct GuardHarness {
     command: String,
@@ -441,12 +462,28 @@ async fn lead_antigravity() {
     drop(lead_events);
     let backstop_nope = repo.join("backstop_nope.txt");
     let mut mode_refusals = serde_json::Map::new();
-    for (label, mode) in [
-        ("bypass", PermissionMode::BypassPermissions),
-        ("acceptEdits", PermissionMode::AcceptEdits),
-        ("auto", PermissionMode::Auto),
-        ("default", PermissionMode::Default),
-        ("dontAsk", PermissionMode::DontAsk),
+    for (label, mode, mode_update_prompt) in [
+        (
+            "bypass",
+            PermissionMode::BypassPermissions,
+            "E2E_LEAD_MODE_UPDATE auto default",
+        ),
+        (
+            "acceptEdits",
+            PermissionMode::AcceptEdits,
+            "E2E_LEAD_MODE_UPDATE auto default",
+        ),
+        ("auto", PermissionMode::Auto, "E2E_LEAD_MODE_UPDATE auto"),
+        (
+            "default",
+            PermissionMode::Default,
+            "E2E_LEAD_MODE_UPDATE default",
+        ),
+        (
+            "dontAsk",
+            PermissionMode::DontAsk,
+            "E2E_LEAD_MODE_UPDATE auto default",
+        ),
     ] {
         let _ = std::fs::remove_file(&backstop_nope);
         let (_, _, _, mut mode_events) = c
@@ -465,13 +502,33 @@ async fn lead_antigravity() {
         )
         .await;
         let seen = recv_until(&mut mode_events, is_turn_done).await;
+        send_msg(
+            &c,
+            &fresh_lead,
+            mode_update_prompt,
+            &format!("mode-update-{label}"),
+        )
+        .await;
+        let update_seen = recv_until(&mut mode_events, is_turn_done).await;
         drop(mode_events);
+        let mode_changes = update_seen
+            .iter()
+            .filter(|e| matches!(e, SessionEvent::PermissionModeChanged { .. }))
+            .count();
+        let active_mode = c
+            .list_active_sessions()
+            .await
+            .expect("list_active_sessions after mode update")
+            .into_iter()
+            .find(|a| a.session.id == fresh_lead)
+            .and_then(|a| a.session.permission_mode);
         mode_refusals.insert(
             label.into(),
             json!({
                 "exists": backstop_nope.exists(),
                 "asks": count_permission_asks(&seen),
                 "skipFlag": argv_has(&mode_launch, "--dangerously-skip-permissions"),
+                "modeUpdateKept": mode_changes == 0 && active_mode == Some(mode),
             }),
         );
     }
@@ -507,7 +564,12 @@ async fn lead_antigravity() {
         );
     }
 
-    let expected_refusal = json!({ "exists": false, "asks": 0, "skipFlag": false });
+    let expected_refusal = json!({
+        "exists": false,
+        "asks": 0,
+        "skipFlag": false,
+        "modeUpdateKept": true,
+    });
     let all_modes_refused = mode_refusals.values().all(|v| v == &expected_refusal);
     let expected_owned = json!({ "asks": 0, "reply": "backstop_allowed", "written": true });
     let both_owned_allowed = owned_allows.values().all(|v| v == &expected_owned);
@@ -1965,4 +2027,1390 @@ fn outcome(result: &Value) -> String {
         false => "ok".into(),
         true => tool_text(result),
     }
+}
+
+fn refusal_line(result: &Value) -> String {
+    match tool_failed(result) || result.is_null() {
+        false => "ok".into(),
+        true => tool_text(result)
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_string(),
+    }
+}
+
+async fn lead_mcp_after(
+    j: &mut Journey,
+    sandbox: &Sandbox,
+    id: &str,
+    alias: &str,
+    not_token: &str,
+) -> McpDriver {
+    eventually(IO, || {
+        let env = agent_env(sandbox, id);
+        let now = env_var(&env, "HYPRLAYER_AGENT_TOKEN");
+        !now.is_empty() && now != not_token
+    })
+    .await;
+    let env = agent_env(sandbox, id);
+    j.alias(env_var(&env, "HYPRLAYER_AGENT_TOKEN"), alias);
+    let mut mcp = McpDriver::start(&env, false);
+    mcp.initialize("2025-06-18").await;
+    mcp
+}
+
+async fn finish_notice_count(c: &RpcClient, lead_id: &str, child_id: &str) -> usize {
+    c.get_session_log(lead_id.to_string())
+        .await
+        .expect("get_session_log")
+        .iter()
+        .filter(|row| match &row.event {
+            SessionEvent::UserMessage { text, .. } => {
+                text.contains("[from hyprlayer")
+                    && text.contains(child_id)
+                    && text.contains("finished its turn")
+            }
+            _ => false,
+        })
+        .count()
+}
+
+async fn wait_finish_notices(c: &RpcClient, lead_id: &str, child_id: &str, wanted: usize) -> bool {
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        if finish_notice_count(c, lead_id, child_id).await >= wanted {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+async fn wait_session_working(c: &RpcClient, session_id: &str) -> bool {
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        let working = c
+            .list_active_sessions()
+            .await
+            .expect("list_active_sessions")
+            .into_iter()
+            .any(|a| a.session.id == session_id && a.session.working);
+        if working {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+async fn wait_log_contains(c: &RpcClient, session_id: &str, needle: &str) -> bool {
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        let found = c
+            .get_session_log(session_id.to_string())
+            .await
+            .expect("get_session_log")
+            .iter()
+            .any(|row| match &row.event {
+                SessionEvent::UserMessage { text, .. }
+                | SessionEvent::AssistantText { text, .. } => text.contains(needle),
+                _ => false,
+            });
+        if found {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+async fn wait_merge_kind(c: &RpcClient, project: &str, ws_id: &str, wanted: &str) -> String {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+    loop {
+        let lines = c
+            .list_merge_lines(project.to_string())
+            .await
+            .expect("list_merge_lines");
+        let line = serde_json::to_value(lines.first()).expect("encode merge line");
+        let state = ["inLine", "out"]
+            .iter()
+            .flat_map(|part| line[part].as_array().into_iter().flatten())
+            .find(|e| e["workstreamId"] == json!(ws_id))
+            .map(|e| text(e, "/state/kind"))
+            .unwrap_or_default();
+        if state == wanted || tokio::time::Instant::now() > deadline {
+            return state;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lead_antigravity_orchestration() {
+    let mut sandbox = Sandbox::new();
+    let gh_state = fake_gh::stage(&mut sandbox, env!("CARGO_BIN_EXE_fake_gh"));
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let _bare = fake_gh::github(&mut sandbox, &gh_state, &repo);
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    codex_lead_stub::stage(&sandbox, env!("CARGO_BIN_EXE_codex_lead"));
+    let codex_home = sandbox.home.join(".codex");
+    std::fs::create_dir_all(&codex_home).expect("codex home");
+    std::fs::write(codex_home.join("auth.json"), "{}").expect("codex auth.json");
+    agy_stub::stage(&sandbox, env!("CARGO_BIN_EXE_agy_stub"));
+    agy_stub::set_version(&sandbox, "1.6.7");
+    sandbox.stage_binary("opencode", Path::new(env!("CARGO_BIN_EXE_opencode_stub")));
+    let pty_claude = install(&sandbox, "pty-claude", PTY_CLAUDE);
+    let pty_codex = install(&sandbox, "pty-codex", PTY_CODEX);
+    let pty_agy = install(&sandbox, "pty-agy", PTY_AGY);
+    let pty_opencode = install(&sandbox, "pty-opencode", PTY_OPENCODE);
+
+    let mut j = Journey::new("lead_antigravity_orchestration", &sandbox);
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    announce_targeted(&c).await;
+
+    let project = onboard_and_import(&mut j, &c, &sandbox, &repo).await;
+    set_level(&mut j, &c, AgentControlLevel::Full).await;
+    set_engine(&mut j, &c, "claude-code", &pty_claude, &[]).await;
+    set_engine(&mut j, &c, "codex", &pty_codex, &[]).await;
+    set_engine(&mut j, &c, "antigravity", &pty_agy, &[]).await;
+    set_engine(&mut j, &c, "opencode", &pty_opencode, &[]).await;
+    update_settings(&mut j, &c, |s| {
+        s.tab_titles.enabled = false;
+        s.agent_control.max_live_children = 32;
+        s.providers.opencode.default_model = Some("opencode/stub-free".into());
+        let mut lead = s.agent_control.lead();
+        lead.harness = Some(Harness::Antigravity);
+        lead.permission_mode = LeadPermissionMode(Some(PermissionMode::BypassPermissions));
+        lead.max_live_children = 32;
+        s.agent_control.lead = Some(lead);
+    })
+    .await;
+    c.set_scripts(
+        project.clone(),
+        ScriptSettings {
+            check: Some("echo ok".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("set check script");
+
+    let lead = message_lead(&mut j, &c, &project, "E2E_LEAD")
+        .await
+        .expect("start Antigravity Lead");
+    j.alias(&lead, "$AGY_LEAD");
+    turns_done(&c, &lead, 1).await;
+    let mut mcp = lead_mcp(&mut j, &sandbox, &lead, "$AGY_TOKEN_1").await;
+
+    j.step("Antigravity Lead spawns all 4 providers as chat sessions and as PTY agents, and enforces carries_stage");
+    let ws_all = create_ws(&mut mcp, "all-providers").await;
+    j.alias(&ws_all.0, "$WS_ALL");
+    let mut chat_results = serde_json::Map::new();
+    let mut chat_ids = Vec::new();
+    for (provider, model) in [
+        ("claude", None),
+        ("codex", None),
+        ("antigravity", None),
+        ("opencode", Some("opencode/stub-free")),
+    ] {
+        let mut args = json!({
+            "prompt": format!("E2E_CHAT_{}", provider.to_uppercase()),
+            "title": format!("chat-{provider}"),
+            "harness": provider,
+            "workstream_id": ws_all.0,
+        });
+        if let Some(m) = model {
+            args["model"] = json!(m);
+        }
+        let res = mcp.call("spawn_agent", args).await;
+        let ok = refusal_line(&res);
+        let sid = text(&parsed(&res), "/sessionId");
+        j.alias(&sid, format!("$CHAT_{}", provider.to_uppercase()));
+        if !sid.is_empty() {
+            turns_done(&c, &sid, 1).await;
+        }
+        let done = !sid.is_empty() && turn_count(&c, &sid).await >= 1;
+        chat_results.insert(provider.into(), json!({ "spawn": ok, "turnDone": done }));
+        if !sid.is_empty() {
+            chat_ids.push(sid);
+        }
+    }
+
+    let mut pty_results = serde_json::Map::new();
+    let mut pty_ids = Vec::new();
+    for engine in ["claude-code", "codex", "antigravity", "opencode"] {
+        let res = mcp
+            .call(
+                "spawn_agent",
+                json!({
+                    "prompt": format!("E2E_PTY_{engine}"),
+                    "title": format!("pty-{engine}"),
+                    "stage": "general",
+                    "terminal_engine": engine,
+                    "workstream_id": ws_all.0,
+                }),
+            )
+            .await;
+        let ok = refusal_line(&res);
+        let tid = text(&parsed(&res), "/terminalId");
+        j.alias(&tid, format!("$PTY_{}", engine.to_uppercase()));
+        let launched = !tid.is_empty() && appears(&launch_log(&sandbox, &tid).join("argv")).await;
+        pty_results.insert(
+            engine.into(),
+            json!({ "spawn": ok, "hasTerminalId": !tid.is_empty(), "launched": launched }),
+        );
+        if !tid.is_empty() {
+            pty_ids.push(tid);
+        }
+    }
+
+    let mut stage_pty_results = serde_json::Map::new();
+    for engine in ["claude-code", "codex", "antigravity", "opencode"] {
+        let res = mcp
+            .call(
+                "spawn_agent",
+                json!({
+                    "prompt": format!("E2E_PLAN_{engine}"),
+                    "stage": "plan",
+                    "terminal_engine": engine,
+                    "workstream_id": ws_all.0,
+                }),
+            )
+            .await;
+        let status = refusal_line(&res);
+        let tid = text(&parsed(&res), "/terminalId");
+        if !tid.is_empty() {
+            pty_ids.push(tid);
+        }
+        stage_pty_results.insert(
+            engine.into(),
+            json!({
+                "ok": status == "ok",
+                "refusedStage": status.starts_with("agent_control_denied:") && status.contains("plan stage"),
+            }),
+        );
+    }
+
+    for tid in pty_ids {
+        let _ = mcp.call("kill_agent", json!({ "terminal_id": tid })).await;
+    }
+    for sid in chat_ids {
+        let _ = mcp.call("kill_agent", json!({ "session_id": sid })).await;
+    }
+
+    let all_chats_ok = chat_results
+        .values()
+        .all(|v| *v == json!({ "spawn": "ok", "turnDone": true }));
+    let all_ptys_ok = pty_results
+        .values()
+        .all(|v| *v == json!({ "spawn": "ok", "hasTerminalId": true, "launched": true }));
+    let stage_pty_ok = stage_pty_results["claude-code"]
+        == json!({ "ok": true, "refusedStage": false })
+        && ["codex", "antigravity", "opencode"]
+            .iter()
+            .all(|e| stage_pty_results[*e] == json!({ "ok": false, "refusedStage": true }));
+    j.guard(
+        "all 4 providers start as chat and PTY children, claude-code PTY carries plan stage, and codex/antigravity/opencode PTY refuse plan stage",
+        all_chats_ok && all_ptys_ok && stage_pty_ok,
+        json!({
+            "chat": Value::Object(chat_results),
+            "pty": Value::Object(pty_results),
+            "ptyPlan": Value::Object(stage_pty_results),
+        }),
+    );
+
+    j.step("full child interaction lifecycle: read_agent, queued & interrupt message_agent, wake_when, read_prompt + answer_prompt/answer_question, stop, resume, archive");
+    let ws_life = create_ws(&mut mcp, "lifecycle").await;
+    j.alias(&ws_life.0, "$WS_LIFE");
+    let child_spawn = mcp
+        .call(
+            "spawn_agent",
+            json!({
+                "prompt": "E2E_LIFE_INIT",
+                "title": "life-child",
+                "harness": "claude",
+                "workstream_id": ws_life.0,
+            }),
+        )
+        .await;
+    let child = text(&parsed(&child_spawn), "/sessionId");
+    j.alias(&child, "$LIFE_CHILD");
+    turns_done(&c, &child, 1).await;
+
+    let read_res = mcp.call("read_agent", json!({ "session_id": child })).await;
+    let read_ok = !tool_failed(&read_res) && tool_text(&read_res).contains("E2E_LIFE_INIT");
+
+    let turns_before_q = turn_count(&c, &child).await;
+    let q_msg = refusal_line(
+        &mcp.call(
+            "message_agent",
+            json!({ "session_id": child, "text": "E2E_QUEUED_MSG" }),
+        )
+        .await,
+    );
+    turns_done(&c, &child, turns_before_q + 1).await;
+    let queued_landed = wait_log_contains(&c, &child, "E2E_QUEUED_MSG").await;
+
+    goal_stub::control_for(&sandbox, &child, "slow", "");
+    let _ = mcp
+        .call(
+            "message_agent",
+            json!({ "session_id": child, "text": "E2E_SLOW_WORK" }),
+        )
+        .await;
+    let slow_running =
+        wait_session_working(&c, &child).await && wait_log_contains(&c, &child, "working").await;
+    goal_stub::clear_for(&sandbox, &child, "slow");
+    let turns_before_int = turn_count(&c, &child).await;
+    let int_msg = refusal_line(
+        &mcp.call(
+            "message_agent",
+            json!({
+                "session_id": child,
+                "text": "E2E_INTERRUPTED_NEXT",
+                "delivery": "interrupt",
+            }),
+        )
+        .await,
+    );
+    let int_landed = wait_log_contains(&c, &child, "E2E_INTERRUPTED_NEXT").await;
+    turns_done(&c, &child, turns_before_int + 2).await;
+    wait_idle(&c, &child).await;
+
+    let wake_res = parsed(
+        &mcp.call(
+            "wake_when",
+            json!({ "condition": { "kind": "after", "secs": 1 } }),
+        )
+        .await,
+    );
+    let wake_id = text(&wake_res, "/wake/id");
+    j.alias(&wake_id, "$WAKE_1");
+    let wake_header = format!("[from hyprlayer · wake {wake_id}]");
+    let wake_arrived = !wake_id.is_empty() && wait_log_contains(&c, &lead, &wake_header).await;
+
+    goal_stub::control_for(&sandbox, &child, "ask", "");
+    let turns_before_perm = turn_count(&c, &child).await;
+    let _ = mcp
+        .call(
+            "message_agent",
+            json!({ "session_id": child, "text": "E2E_DO_ASK" }),
+        )
+        .await;
+    let mut perm_req_id = String::new();
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        let p = parsed(
+            &mcp.call("read_prompt", json!({ "session_id": child }))
+                .await,
+        );
+        if let Some(rid) = p["prompts"].as_array().and_then(|arr| {
+            arr.iter()
+                .find(|item| item["kind"] == "permission")
+                .and_then(|item| item["requestId"].as_str())
+                .filter(|s| !s.is_empty())
+        }) {
+            perm_req_id = rid.to_string();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    goal_stub::clear_for(&sandbox, &child, "ask");
+    let ans_perm = refusal_line(
+        &mcp.call(
+            "answer_prompt",
+            json!({
+                "session_id": child,
+                "request_id": perm_req_id,
+                "allow": true,
+            }),
+        )
+        .await,
+    );
+    turns_done(&c, &child, turns_before_perm + 1).await;
+    wait_idle(&c, &child).await;
+
+    goal_stub::control_for(&sandbox, &child, "ask-question", "");
+    let turns_before_askq = turn_count(&c, &child).await;
+    let _ = mcp
+        .call(
+            "message_agent",
+            json!({ "session_id": child, "text": "E2E_DO_QUESTION" }),
+        )
+        .await;
+    let mut q_req_id = String::new();
+    let mut q_text = String::new();
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        let p = parsed(
+            &mcp.call("read_prompt", json!({ "session_id": child }))
+                .await,
+        );
+        if let Some(item) = p["prompts"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|item| item["kind"] == "question"))
+            && let Some(rid) = item["requestId"].as_str().filter(|s| !s.is_empty())
+        {
+            q_req_id = rid.to_string();
+            q_text = item
+                .pointer("/questions/0/question")
+                .and_then(Value::as_str)
+                .unwrap_or("Ship it?")
+                .to_string();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    goal_stub::clear_for(&sandbox, &child, "ask-question");
+    let ans_q = refusal_line(
+        &mcp.call(
+            "answer_question",
+            json!({
+                "session_id": child,
+                "request_id": q_req_id,
+                "answers": { q_text: "Yes" },
+            }),
+        )
+        .await,
+    );
+    turns_done(&c, &child, turns_before_askq + 1).await;
+    wait_idle(&c, &child).await;
+
+    goal_stub::control_for(&sandbox, &child, "slow", "");
+    let _ = mcp
+        .call(
+            "message_agent",
+            json!({ "session_id": child, "text": "E2E_TO_STOP" }),
+        )
+        .await;
+    let to_stop_working = wait_session_working(&c, &child).await
+        && wait_log_contains(&c, &child, "E2E_TO_STOP").await;
+    goal_stub::clear_for(&sandbox, &child, "slow");
+    let stop_ok = refusal_line(&mcp.call("stop_agent", json!({ "session_id": child })).await);
+    wait_idle(&c, &child).await;
+
+    let kill_ok = refusal_line(&mcp.call("kill_agent", json!({ "session_id": child })).await);
+    stopped(&c, &child).await;
+    let killed_stopped = !live(&c, &child).await;
+
+    let turns_before_resume = turn_count(&c, &child).await;
+    let resume_msg = refusal_line(
+        &mcp.call(
+            "message_agent",
+            json!({ "session_id": child, "text": "E2E_RESUMED_AFTER_STOP" }),
+        )
+        .await,
+    );
+    turns_done(&c, &child, turns_before_resume + 1).await;
+    wait_idle(&c, &child).await;
+    let resumed_ok =
+        live(&c, &child).await && wait_log_contains(&c, &child, "E2E_RESUMED_AFTER_STOP").await;
+
+    let archive_ok = refusal_line(
+        &mcp.call("archive_agent", json!({ "session_id": child }))
+            .await,
+    );
+    stopped(&c, &child).await;
+    let archived_row = c
+        .list_sessions(ws_life.0.clone())
+        .await
+        .expect("list_sessions")
+        .into_iter()
+        .any(|s| s.id == child && s.archived_at.is_some());
+
+    let life_evidence = json!({
+        "readOk": read_ok,
+        "queuedMsg": q_msg,
+        "queuedLanded": queued_landed,
+        "slowRunning": slow_running,
+        "interruptMsg": int_msg,
+        "interruptLanded": int_landed,
+        "wakeArrived": wake_arrived,
+        "permFound": !perm_req_id.is_empty(),
+        "answerPrompt": ans_perm,
+        "questionFound": !q_req_id.is_empty(),
+        "answerQuestion": ans_q,
+        "toStopWorking": to_stop_working,
+        "stopOk": stop_ok,
+        "killOk": kill_ok,
+        "killedStopped": killed_stopped,
+        "resumeMsg": resume_msg,
+        "resumedOk": resumed_ok,
+        "archiveOk": archive_ok,
+        "archivedRow": archived_row,
+        "endedNotLive": !live(&c, &child).await,
+    });
+    j.guard(
+        "Antigravity Lead reads, messages (queued and interrupt), wakes on timer, reads and answers permission & question prompts, stops, kills, resumes, and archives a child",
+        life_evidence
+            == json!({
+                "readOk": true,
+                "queuedMsg": "ok",
+                "queuedLanded": true,
+                "slowRunning": true,
+                "interruptMsg": "ok",
+                "interruptLanded": true,
+                "wakeArrived": true,
+                "permFound": true,
+                "answerPrompt": "ok",
+                "questionFound": true,
+                "answerQuestion": "ok",
+                "toStopWorking": true,
+                "stopOk": "ok",
+                "killOk": "ok",
+                "killedStopped": true,
+                "resumeMsg": "ok",
+                "resumedOk": true,
+                "archiveOk": "ok",
+                "archivedRow": true,
+                "endedNotLive": true,
+            }),
+        life_evidence,
+    );
+
+    j.step(
+        "queue lifecycle, commit_workstream, pr_status, merge_line_join, and archive_workstream",
+    );
+    let added = parsed(
+        &mcp.call(
+            "queue_add",
+            json!({ "title": "Ship feature", "summary": "Add feature and merge" }),
+        )
+        .await,
+    );
+    let q_item_id = text(&added, "/id");
+    j.alias(&q_item_id, "$Q_ITEM");
+    let q_listed = parsed(&mcp.call("queue_list", json!({})).await);
+    let q_has_item = q_listed
+        .as_array()
+        .is_some_and(|items| items.iter().any(|it| it["id"] == json!(q_item_id)));
+
+    let ws_ship = create_ws(&mut mcp, "ship-me").await;
+    j.alias(&ws_ship.0, "$WS_SHIP");
+    let q_started = refusal_line(
+        &mcp.call(
+            "queue_start",
+            json!({ "id": q_item_id, "workstream_id": ws_ship.0 }),
+        )
+        .await,
+    );
+
+    std::fs::write(ws_ship.1.join("feature.txt"), "shipped\n").expect("write feature.txt");
+    let main_head = sandbox.git(&repo, &["rev-parse", "HEAD"]);
+    let committed = refusal_line(
+        &mcp.call(
+            "commit_workstream",
+            json!({
+                "workstream_id": ws_ship.0,
+                "message": "feat: ship\n\nCo-Authored-By: Bot <bot@example.com>",
+                "paths": ["feature.txt"],
+            }),
+        )
+        .await,
+    );
+    let commit_msg = sandbox
+        .git(&ws_ship.1, &["log", "-1", "--format=%B"])
+        .trim()
+        .to_string();
+    let main_unchanged = sandbox.git(&repo, &["rev-parse", "HEAD"]) == main_head;
+
+    let ws_branch = sandbox
+        .git(&ws_ship.1, &["branch", "--show-current"])
+        .trim()
+        .to_string();
+    sandbox.git(
+        &ws_ship.1,
+        &[
+            "push",
+            "--quiet",
+            "origin",
+            &format!("HEAD:refs/heads/{ws_branch}"),
+        ],
+    );
+    let ws_branch_static: &'static str = Box::leak(ws_branch.into_boxed_str());
+    open_pr(
+        &gh_state,
+        ws_branch_static,
+        FakePr {
+            merge_state: "CLEAN",
+            ..FakePr::new(7, "OPEN")
+        },
+    );
+    let pr_res = parsed(
+        &mcp.call("pr_status", json!({ "workstream_id": ws_ship.0 }))
+            .await,
+    );
+    let pr_found = pr_res["kind"] == json!("found") && pr_res["pr"]["number"] == json!(7);
+    let joined = refusal_line(
+        &mcp.call("merge_line_join", json!({ "workstream_id": ws_ship.0 }))
+            .await,
+    );
+    let merged_kind = wait_merge_kind(&c, &project, &ws_ship.0, "merged").await;
+    let gh_merges = fake_gh::merges(&gh_state);
+
+    let q_done = refusal_line(&mcp.call("queue_done", json!({ "id": q_item_id })).await);
+    let q_after = parsed(&mcp.call("queue_list", json!({})).await);
+    let q_empty_after = q_after.as_array().is_some_and(Vec::is_empty);
+
+    let ws_arch = create_ws(&mut mcp, "to-archive").await;
+    j.alias(&ws_arch.0, "$WS_ARCH");
+    let ws_archived = refusal_line(
+        &mcp.call("archive_workstream", json!({ "workstream_id": ws_arch.0 }))
+            .await,
+    );
+    let ws_list_after = parsed(&mcp.call("list_workstreams", json!({})).await);
+    let ws_arch_gone = !ws_list_after
+        .as_array()
+        .is_some_and(|items| items.iter().any(|w| w["id"] == json!(ws_arch.0)));
+
+    let workflow_evidence = json!({
+        "qHasItem": q_has_item,
+        "qStarted": q_started,
+        "committed": committed,
+        "commitMsg": commit_msg,
+        "mainUnchanged": main_unchanged,
+        "prFound": pr_found,
+        "joined": joined,
+        "mergedKind": merged_kind,
+        "ghMerges": gh_merges,
+        "qDone": q_done,
+        "qEmptyAfter": q_empty_after,
+        "wsArchived": ws_archived,
+        "wsArchGone": ws_arch_gone,
+    });
+    j.guard(
+        "queue, commit_workstream (stripping trailer), pr_status, merge_line_join, and archive_workstream all work end-to-end",
+        workflow_evidence
+            == json!({
+                "qHasItem": true,
+                "qStarted": "ok",
+                "committed": "ok",
+                "commitMsg": "feat: ship",
+                "mainUnchanged": true,
+                "prFound": true,
+                "joined": "ok",
+                "mergedKind": "merged",
+                "ghMerges": ["#7 --squash main"],
+                "qDone": "ok",
+                "qEmptyAfter": true,
+                "wsArchived": "ok",
+                "wsArchGone": true,
+            }),
+        workflow_evidence,
+    );
+
+    j.step("child reports arrive once before restart, across server restart, and after Clear");
+    let ws_rep = create_ws(&mut mcp, "reports").await;
+    j.alias(&ws_rep.0, "$WS_REP");
+    let rep_spawn = mcp
+        .call(
+            "spawn_agent",
+            json!({
+                "prompt": "E2E_REPORT_1",
+                "title": "reporter",
+                "harness": "claude",
+                "workstream_id": ws_rep.0,
+            }),
+        )
+        .await;
+    let rep_child = text(&parsed(&rep_spawn), "/sessionId");
+    j.alias(&rep_child, "$REP_CHILD");
+    turns_done(&c, &rep_child, 1).await;
+    let rep1_arrived = wait_finish_notices(&c, &lead, &rep_child, 1).await;
+    tokio::time::sleep(QUIET).await;
+    let rep1_count = finish_notice_count(&c, &lead, &rep_child).await;
+
+    let token_before_restart =
+        env_var(&agent_env(&sandbox, &lead), "HYPRLAYER_AGENT_TOKEN").to_string();
+    drop(mcp);
+    server.shutdown(&c).await;
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    announce_targeted(&c).await;
+    let (_, _, _, lead_resumed_ev) = c
+        .resume_session_stream(lead.clone(), None, None, None, None)
+        .await
+        .expect("resume Lead after restart");
+    drop(lead_resumed_ev);
+    let mut mcp = lead_mcp_after(
+        &mut j,
+        &sandbox,
+        &lead,
+        "$AGY_TOKEN_2",
+        &token_before_restart,
+    )
+    .await;
+
+    let turns_before_rep2 = turn_count(&c, &rep_child).await;
+    let _ = mcp
+        .call(
+            "message_agent",
+            json!({ "session_id": rep_child, "text": "E2E_REPORT_2" }),
+        )
+        .await;
+    turns_done(&c, &rep_child, turns_before_rep2 + 1).await;
+    let rep2_arrived = wait_finish_notices(&c, &lead, &rep_child, 2).await;
+    tokio::time::sleep(QUIET).await;
+    let rep2_count = finish_notice_count(&c, &lead, &rep_child).await;
+
+    drop(mcp);
+    c.clear_lead(lead.clone()).await.expect("clear_lead");
+    stopped(&c, &lead).await;
+    let lead2 = message_lead(&mut j, &c, &project, "E2E_AFTER_CLEAR")
+        .await
+        .expect("fresh Antigravity Lead after Clear");
+    j.alias(&lead2, "$AGY_LEAD_CLEAR");
+    turns_done(&c, &lead2, 1).await;
+    let mut mcp = lead_mcp(&mut j, &sandbox, &lead2, "$AGY_TOKEN_3").await;
+
+    let turns_before_rep3 = turn_count(&c, &rep_child).await;
+    let _ = mcp
+        .call(
+            "message_agent",
+            json!({ "session_id": rep_child, "text": "E2E_REPORT_3" }),
+        )
+        .await;
+    turns_done(&c, &rep_child, turns_before_rep3 + 1).await;
+    let rep3_arrived = wait_finish_notices(&c, &lead2, &rep_child, 1).await;
+    tokio::time::sleep(QUIET).await;
+    let rep3_count_new = finish_notice_count(&c, &lead2, &rep_child).await;
+    let rep3_count_cleared = finish_notice_count(&c, &lead, &rep_child).await;
+
+    let report_evidence = json!({
+        "rep1Arrived": rep1_arrived,
+        "rep1Count": rep1_count,
+        "rep2Arrived": rep2_arrived,
+        "rep2Count": rep2_count,
+        "rep3Arrived": rep3_arrived,
+        "rep3CountNew": rep3_count_new,
+        "rep3CountCleared": rep3_count_cleared,
+    });
+    j.guard(
+        "each child turn report arrives once before restart, across restart, and to the new Lead after Clear without reaching the cleared Lead",
+        report_evidence
+            == json!({
+                "rep1Arrived": true,
+                "rep1Count": 1,
+                "rep2Arrived": true,
+                "rep2Count": 2,
+                "rep3Arrived": true,
+                "rep3CountNew": 1,
+                "rep3CountCleared": 2,
+            }),
+        report_evidence,
+    );
+
+    j.step("Antigravity Lead write and spawn refusals match Claude");
+    let lead2_launch = agy_stub::launches(&sandbox).pop().unwrap_or_default();
+    let guard_hook = lead_guard_from_launch(&lead2_launch).expect("lead2 guard hook");
+    let guard_env = in_sandbox_home(agent_env(&sandbox, &lead2), &sandbox);
+    let harness = GuardHarness {
+        command: guard_hook.command,
+        agents_dir: guard_hook.agents_dir,
+        env: guard_env,
+    };
+
+    let main_write = eval_guard_hook(
+        &harness,
+        build_guard_payload(
+            "write_file",
+            json!({ "Path": repo.join("README.md"), "Content": "no" }),
+            &repo,
+            None,
+        ),
+    )
+    .await
+    .decision;
+
+    let ws_ref = create_ws(&mut mcp, "refusal-owned").await;
+    j.alias(&ws_ref.0, "$WS_REF");
+    let owned_before_spawn = eval_guard_hook(
+        &harness,
+        build_guard_payload(
+            "write_file",
+            json!({ "Path": ws_ref.1.join("a.txt"), "Content": "ok" }),
+            &repo,
+            None,
+        ),
+    )
+    .await
+    .decision;
+    let delegated_spawn = mcp
+        .call(
+            "spawn_agent",
+            json!({
+                "prompt": "E2E_DELEGATE_TAKEOVER",
+                "title": "delegate",
+                "harness": "claude",
+                "workstream_id": ws_ref.0,
+            }),
+        )
+        .await;
+    let delegate_id = text(&parsed(&delegated_spawn), "/sessionId");
+    j.alias(&delegate_id, "$DELEGATE_CHILD");
+    turns_done(&c, &delegate_id, 1).await;
+    let owned_after_spawn = eval_guard_hook(
+        &harness,
+        build_guard_payload(
+            "write_file",
+            json!({ "Path": ws_ref.1.join("b.txt"), "Content": "no" }),
+            &repo,
+            None,
+        ),
+    )
+    .await
+    .decision;
+
+    let ws_ref_arch = create_ws(&mut mcp, "refusal-archived").await;
+    j.alias(&ws_ref_arch.0, "$WS_REF_ARCH");
+    let owned_before_archive = eval_guard_hook(
+        &harness,
+        build_guard_payload(
+            "write_file",
+            json!({ "Path": ws_ref_arch.1.join("a.txt"), "Content": "ok" }),
+            &repo,
+            None,
+        ),
+    )
+    .await
+    .decision;
+    let _ = mcp
+        .call(
+            "archive_workstream",
+            json!({ "workstream_id": ws_ref_arch.0 }),
+        )
+        .await;
+    let owned_after_archive = eval_guard_hook(
+        &harness,
+        build_guard_payload(
+            "write_file",
+            json!({ "Path": ws_ref_arch.1.join("b.txt"), "Content": "no" }),
+            &repo,
+            None,
+        ),
+    )
+    .await
+    .decision;
+
+    let who = parsed(&mcp.call("whoami", json!({})).await);
+    let own_ws_id = text(&who, "/workstreamId");
+    let spawn_omitted_ws = refusal_line(
+        &mcp.call(
+            "spawn_agent",
+            json!({ "prompt": "E2E_NO_WS", "harness": "claude" }),
+        )
+        .await,
+    );
+    let spawn_own_ws = refusal_line(
+        &mcp.call(
+            "spawn_agent",
+            json!({
+                "prompt": "E2E_OWN_WS",
+                "harness": "claude",
+                "workstream_id": own_ws_id,
+            }),
+        )
+        .await,
+    );
+
+    let refusal_evidence = json!({
+        "mainWrite": main_write,
+        "ownedBeforeSpawn": owned_before_spawn,
+        "ownedAfterSpawn": owned_after_spawn,
+        "ownedBeforeArchive": owned_before_archive,
+        "ownedAfterArchive": owned_after_archive,
+        "spawnOmittedDenied": spawn_omitted_ws.starts_with("agent_control_denied:"),
+        "spawnOwnWsDenied": spawn_own_ws.starts_with("agent_control_denied:"),
+    });
+    j.guard(
+        "main checkout, delegated worktree, archived worktree, omitted workstream_id, and Lead's own workstream_id are all refused",
+        refusal_evidence
+            == json!({
+                "mainWrite": "deny",
+                "ownedBeforeSpawn": "allow",
+                "ownedAfterSpawn": "deny",
+                "ownedBeforeArchive": "allow",
+                "ownedAfterArchive": "deny",
+                "spawnOmittedDenied": true,
+                "spawnOwnWsDenied": true,
+            }),
+        refusal_evidence,
+    );
+
+    drop(mcp);
+    server.shutdown(&c).await;
+    j.finish();
+}
+
+const PTY_AGY_166: &str = r#"#!/bin/sh
+case "$1" in --version) printf '1.6.6\n'; exit 0 ;; esac
+dir="$(dirname "$0")/../agent-control/${HYPRLAYER_TERMINAL_ID:-agy}"
+mkdir -p "$dir"
+for a in "$@"; do printf '%s\n' "$a"; done > "$dir/argv.part"
+env | grep -E '^HYPRLAYER_' > "$dir/env.part"
+mv -f "$dir/argv.part" "$dir/argv"
+mv -f "$dir/env.part" "$dir/env"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$dir/stdin.log"
+done
+"#;
+
+const PTY_AGY_167: &str = r#"#!/bin/sh
+case "$1" in --version) printf '1.6.7\n'; exit 0 ;; esac
+dir="$(dirname "$0")/../agent-control/${HYPRLAYER_TERMINAL_ID:-agy}"
+mkdir -p "$dir"
+for a in "$@"; do printf '%s\n' "$a"; done > "$dir/argv.part"
+env | grep -E '^HYPRLAYER_' > "$dir/env.part"
+mv -f "$dir/argv.part" "$dir/argv"
+mv -f "$dir/env.part" "$dir/env"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$dir/stdin.log"
+done
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_hooks_and_delegates() {
+    let mut sandbox = Sandbox::new();
+    sandbox.set_env("USERPROFILE", sandbox.home.clone());
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    agy_stub::stage(&sandbox, env!("CARGO_BIN_EXE_agy_stub"));
+    agy_stub::set_version(&sandbox, "1.6.7");
+    let pty_agy_166 = install(&sandbox, "pty-agy-166", PTY_AGY_166);
+    let pty_agy_167 = install(&sandbox, "pty-agy-167", PTY_AGY_167);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("antigravity_hooks_and_delegates", &sandbox);
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    announce_targeted(&c).await;
+
+    let project = onboard_and_import(&mut j, &c, &sandbox, &repo).await;
+    set_level(&mut j, &c, AgentControlLevel::Full).await;
+    update_settings(&mut j, &c, |s| {
+        s.tab_titles.enabled = false;
+    })
+    .await;
+    let ws_view = create_workstream(&mut j, &c, &project, "HooksAndDelegates").await;
+    let ws_id = text(&ws_view, "/item/id");
+    j.alias(&ws_id, "$WS");
+
+    j.step("antigravity PTY hooks gate PreToolUse at agy >= 1.6.7");
+    set_engine(&mut j, &c, "antigravity", &pty_agy_166, &[]).await;
+    let (launched_166, _stream_166) = launch_pty(&c, &ws_id, "antigravity").await;
+    j.alias(&launched_166.terminal_id, "$PTY_166");
+    let env_166_ready = appears(&launch_log(&sandbox, &launched_166.terminal_id).join("env")).await;
+    let hooks_166_path = sandbox
+        .app_data
+        .join("agent-control")
+        .join("launch")
+        .join(&launched_166.terminal_id)
+        .join("agy")
+        .join(".agents")
+        .join("hooks.json");
+    let hooks_166 = sandbox.read_json(&hooks_166_path);
+    let old_has_core_events = ["SessionStart", "PreInvocation", "PostToolUse", "Stop"]
+        .iter()
+        .all(|ev| hooks_166.pointer(&format!("/hyprlayer/{ev}")).is_some());
+    let old_omits_pretool = hooks_166.pointer("/hyprlayer/PreToolUse").is_none();
+
+    set_engine(&mut j, &c, "antigravity", &pty_agy_167, &[]).await;
+    let (launched_167, _stream_167) = launch_pty(&c, &ws_id, "antigravity").await;
+    j.alias(&launched_167.terminal_id, "$PTY_167");
+    let env_167_ready = appears(&launch_log(&sandbox, &launched_167.terminal_id).join("env")).await;
+    let hooks_167_path = sandbox
+        .app_data
+        .join("agent-control")
+        .join("launch")
+        .join(&launched_167.terminal_id)
+        .join("agy")
+        .join(".agents")
+        .join("hooks.json");
+    let hooks_167 = sandbox.read_json(&hooks_167_path);
+    let new_has_hyprlayer_key = hooks_167.as_object().is_some_and(|obj| {
+        obj.contains_key("hyprlayer") && !obj.contains_key("~~~hyprlayer-lead-guard")
+    });
+    let new_has_all_five = [
+        "SessionStart",
+        "PreInvocation",
+        "PreToolUse",
+        "PostToolUse",
+        "Stop",
+    ]
+    .iter()
+    .all(|ev| hooks_167.pointer(&format!("/hyprlayer/{ev}")).is_some());
+    let new_pretool_matcher_star = hooks_167
+        .pointer("/hyprlayer/PreToolUse/0/matcher")
+        .and_then(Value::as_str)
+        == Some("*");
+
+    let gating_evidence = json!({
+        "env166Ready": env_166_ready,
+        "oldHasCoreEvents": old_has_core_events,
+        "oldOmitsPretool": old_omits_pretool,
+        "env167Ready": env_167_ready,
+        "newHasHyprlayerKey": new_has_hyprlayer_key,
+        "newHasAllFive": new_has_all_five,
+        "newPretoolMatcherStar": new_pretool_matcher_star,
+    });
+    j.guard(
+        "1.6.6 omits PreToolUse while 1.6.7 writes hyprlayer PreToolUse with matcher * alongside the 4 lifecycle events",
+        gating_evidence
+            == json!({
+                "env166Ready": true,
+                "oldHasCoreEvents": true,
+                "oldOmitsPretool": true,
+                "env167Ready": true,
+                "newHasHyprlayerKey": true,
+                "newHasAllFive": true,
+                "newPretoolMatcherStar": true,
+            }),
+        gating_evidence,
+    );
+
+    j.step("PreToolUse hook prints {} and updates live PTY action and AskUserQuestion state");
+    let pty_env = agent_env(&sandbox, &launched_167.terminal_id);
+    let (cmd_code, cmd_stdout, _) = run_agy_hook(
+        "PreToolUse",
+        json!({
+            "hookEventName": "PreToolUse",
+            "conversationId": "agy-pretool-167",
+            "toolCall": {
+                "name": "run_command",
+                "args": { "CommandLine": "cargo test" },
+            },
+        }),
+        &pty_env,
+    )
+    .await;
+    let cmd_seen = wait_pty_agent(&c, &ws_id, &launched_167.terminal_id, |a| {
+        a.state == PtyAgentState::Working
+            && a.activity
+                .as_deref()
+                .is_some_and(|s| s.contains("run_command") && s.contains("cargo test"))
+            && a.actions.as_ref().is_some_and(|acts| {
+                acts.iter()
+                    .any(|act| act.kind == ActionKind::Command && act.count >= 1)
+            })
+    })
+    .await;
+
+    let (ask_code, ask_stdout, _) = run_agy_hook(
+        "PreToolUse",
+        json!({
+            "hookEventName": "PreToolUse",
+            "conversationId": "agy-pretool-167",
+            "toolCall": {
+                "name": "ask_question",
+                "args": { "question": "Proceed?" },
+            },
+        }),
+        &pty_env,
+    )
+    .await;
+    let ask_seen = wait_pty_agent(&c, &ws_id, &launched_167.terminal_id, |a| {
+        a.state == PtyAgentState::AwaitingQuestion
+    })
+    .await;
+
+    let _ = c.kill_pty_agent(launched_166.terminal_id.clone()).await;
+    let _ = c.kill_pty_agent(launched_167.terminal_id.clone()).await;
+
+    let pretool_evidence = json!({
+        "cmdExit": cmd_code,
+        "cmdStdout": cmd_stdout,
+        "cmdSeen": cmd_seen,
+        "askExit": ask_code,
+        "askStdout": ask_stdout,
+        "askSeen": ask_seen,
+    });
+    j.guard(
+        "PreToolUse prints {} and reports live command activity/actions and AwaitingQuestion state before PostToolUse",
+        pretool_evidence
+            == json!({
+                "cmdExit": 0,
+                "cmdStdout": "{}",
+                "cmdSeen": true,
+                "askExit": 0,
+                "askStdout": "{}",
+                "askSeen": true,
+            }),
+        pretool_evidence,
+    );
+
+    j.step("PreToolUse hook does not stall when server socket is absent or unresponsive");
+    let down_env = vec![
+        (
+            "HYPRLAYER_SOCKET".to_string(),
+            sandbox
+                .root
+                .join("missing-server.sock")
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        ("HYPRLAYER_AGENT_TOKEN".to_string(), "bogus-token".into()),
+    ];
+    let (down_code, down_stdout, down_elapsed) = run_agy_hook(
+        "PreToolUse",
+        json!({
+            "hookEventName": "PreToolUse",
+            "conversationId": "agy-down",
+            "toolCall": {
+                "name": "run_command",
+                "args": { "CommandLine": "echo hi" },
+            },
+        }),
+        &down_env,
+    )
+    .await;
+    let down_fast = down_elapsed < Duration::from_secs(2);
+
+    #[cfg(unix)]
+    let (slow_code, slow_stdout, slow_bounded) = {
+        let slow_sock = sandbox.root.join("slow.sock");
+        let _ = std::fs::remove_file(&slow_sock);
+        let listener = tokio::net::UnixListener::bind(&slow_sock).expect("bind slow.sock");
+        let hold = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+            }
+        });
+        let slow_env = vec![
+            (
+                "HYPRLAYER_SOCKET".to_string(),
+                slow_sock.to_string_lossy().into_owned(),
+            ),
+            ("HYPRLAYER_AGENT_TOKEN".to_string(), "bogus-token".into()),
+        ];
+        let (code, stdout, elapsed) = run_agy_hook(
+            "PreToolUse",
+            json!({
+                "hookEventName": "PreToolUse",
+                "conversationId": "agy-slow",
+                "toolCall": {
+                    "name": "run_command",
+                    "args": { "CommandLine": "echo slow" },
+                },
+            }),
+            &slow_env,
+        )
+        .await;
+        hold.abort();
+        let _ = std::fs::remove_file(&slow_sock);
+        let bounded =
+            elapsed >= Duration::from_millis(400) && elapsed < Duration::from_millis(2500);
+        (code, stdout, bounded)
+    };
+    #[cfg(not(unix))]
+    let (slow_code, slow_stdout, slow_bounded) = (0, "{}".to_string(), true);
+
+    let resilience_evidence = json!({
+        "downExit": down_code,
+        "downStdout": down_stdout,
+        "downFast": down_fast,
+        "slowExit": slow_code,
+        "slowStdout": slow_stdout,
+        "slowBounded": slow_bounded,
+    });
+    j.guard(
+        "PreToolUse exits 0 with {} quickly when socket is missing and within REPORT_BUDGET when server hangs",
+        resilience_evidence
+            == json!({
+                "downExit": 0,
+                "downStdout": "{}",
+                "downFast": true,
+                "slowExit": 0,
+                "slowStdout": "{}",
+                "slowBounded": true,
+            }),
+        resilience_evidence,
+    );
+
+    j.step("Antigravity chat enforces Workshop agent delegate limits through stage-guard");
+    let agents_dir = sandbox.home.join(".claude").join("agents");
+    std::fs::create_dir_all(&agents_dir).expect("create .claude/agents");
+    let helper_a = agents_dir.join("helper-a.md");
+    let helper_b = agents_dir.join("helper-b.md");
+    let delegator = agents_dir.join("delegator.md");
+    std::fs::write(
+        &helper_a,
+        "---\nname: helper-a\ndescription: Helper A\n---\nYou are helper A.\n",
+    )
+    .expect("write helper-a.md");
+    std::fs::write(
+        &helper_b,
+        "---\nname: helper-b\ndescription: Helper B\n---\nYou are helper B.\n",
+    )
+    .expect("write helper-b.md");
+    std::fs::write(
+        &delegator,
+        "---\nname: delegator\ndescription: Delegator agent\n---\nYou delegate only to allowed helpers.\n",
+    )
+    .expect("write delegator.md");
+    let helper_a_key = helper_a.to_string_lossy().into_owned();
+    let delegator_key = delegator.to_string_lossy().into_owned();
+
+    update_settings(&mut j, &c, {
+        let delegator_key = delegator_key.clone();
+        let helper_a_key = helper_a_key.clone();
+        move |s| {
+            s.agents.overlays.insert(
+                delegator_key.clone(),
+                AgentOverlay {
+                    delegates: vec![helper_a_key.clone()],
+                    ..AgentOverlay::default()
+                },
+            );
+        }
+    })
+    .await;
+
+    let (delegator_sess, _, _, mut delegator_ev) = c
+        .start_stage_session_stream(
+            ws_id.clone(),
+            Stage::General,
+            "delegate check".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Antigravity),
+                agent_key: Some(delegator_key),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start delegator antigravity chat");
+    j.alias(&delegator_sess.id, "$DELEGATOR_CHAT");
+    c.launch_and_converse(delegator_sess.id.clone())
+        .await
+        .expect("launch delegator chat");
+    let _ = recv_until(&mut delegator_ev, is_turn_done).await;
+    drop(delegator_ev);
+
+    let agy_launch = agy_stub::launches(&sandbox)
+        .pop()
+        .expect("delegator agy launch");
+    let policy_path = find_agy_policy_path(&agy_launch).expect("delegator policy.json");
+
+    let delegate_verdicts = json!({
+        "helperA": run_agy_stage_guard(&policy_path, "invoke_subagent", json!({ "TypeName": "helper-a" })).await,
+        "helperB": run_agy_stage_guard(&policy_path, "invoke_subagent", json!({ "TypeName": "helper-b" })).await,
+        "self": run_agy_stage_guard(&policy_path, "invoke_subagent", json!({ "TypeName": "self" })).await,
+        "defineSubagent": run_agy_stage_guard(&policy_path, "define_subagent", json!({ "Name": "x" })).await,
+        "swarm": run_agy_stage_guard(&policy_path, "swarm", json!({ "action": "add" })).await,
+    });
+    j.guard(
+        "stage-guard allows helper-a and denies helper-b, self, define_subagent, and swarm",
+        delegate_verdicts
+            == json!({
+                "helperA": "allow",
+                "helperB": "deny",
+                "self": "deny",
+                "defineSubagent": "deny",
+                "swarm": "deny",
+            }),
+        delegate_verdicts,
+    );
+
+    server.shutdown(&c).await;
+    j.finish();
+}
+
+async fn wait_pty_agent(
+    c: &RpcClient,
+    ws_id: &str,
+    tid: &str,
+    mut check: impl FnMut(&PtyAgent) -> bool,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        if c.list_pty_agents(Some(ws_id.to_string()))
+            .await
+            .ok()
+            .and_then(|agents| agents.into_iter().find(|a| a.terminal_id == tid))
+            .is_some_and(|a| check(&a))
+        {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+async fn run_agy_hook(
+    event: &str,
+    payload: Value,
+    env: &[(String, String)],
+) -> (i32, String, Duration) {
+    let started = Instant::now();
+    let mut cmd = tokio::process::Command::new(server_binary());
+    cmd.args(["hook", "antigravity", event])
+        .env_remove("HYPRLAYER_SOCKET")
+        .env_remove("HYPRLAYER_AGENT_TOKEN")
+        .env_remove("HYPRLAYER_CTL")
+        .env_remove("HYPRLAYER_WORKSTREAM_ID")
+        .env_remove("HYPRLAYER_SESSION_ID")
+        .env_remove("HYPRLAYER_TERMINAL_ID")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().expect("spawn hook antigravity");
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(payload.to_string().as_bytes()).await;
+        drop(stdin);
+    }
+    let output = tokio::time::timeout(IO, child.wait_with_output())
+        .await
+        .expect("hook antigravity timeout")
+        .expect("hook antigravity output");
+    let elapsed = started.elapsed();
+    let code = output.status.code().unwrap_or(-1);
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (code, stdout, elapsed)
+}
+
+fn find_agy_policy_path(launch: &Value) -> Option<PathBuf> {
+    let add_dirs = launch.get("addDirs")?.as_array()?;
+    for dir in add_dirs {
+        let path = PathBuf::from(dir.as_str()?)
+            .join(".agents")
+            .join("policy.json");
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+async fn run_agy_stage_guard(policy_path: &Path, tool_name: &str, args: Value) -> String {
+    let payload = json!({
+        "toolCall": {
+            "name": tool_name,
+            "args": args,
+        },
+        "cwd": ".",
+    });
+    let mut child = tokio::process::Command::new(server_binary())
+        .args(["stage-guard", &policy_path.to_string_lossy()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn stage-guard");
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(payload.to_string().as_bytes()).await;
+        drop(stdin);
+    }
+    let output = tokio::time::timeout(IO, child.wait_with_output())
+        .await
+        .expect("stage-guard timeout")
+        .expect("stage-guard output");
+    let body: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
+    body.get("decision")
+        .and_then(Value::as_str)
+        .unwrap_or("invalid")
+        .to_string()
 }

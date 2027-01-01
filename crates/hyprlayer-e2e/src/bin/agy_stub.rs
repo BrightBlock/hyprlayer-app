@@ -882,6 +882,32 @@ impl AcpState {
             self.open_tagged_question_turn(id, text, &tag, &question);
             return;
         }
+        if let Some(at) = text.find("E2E_LEAD_MODE_UPDATE") {
+            let rest = text[at + "E2E_LEAD_MODE_UPDATE".len()..]
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim();
+            let modes: Vec<&str> = rest.split_whitespace().collect();
+            if modes.is_empty() {
+                self.emit_update(json!({
+                    "sessionUpdate": "current_mode_update",
+                    "currentModeId": self.mode,
+                }));
+            } else {
+                for mode in modes {
+                    self.emit_update(json!({
+                        "sessionUpdate": "current_mode_update",
+                        "currentModeId": mode,
+                    }));
+                }
+            }
+            let reply = "mode_updates_sent".to_string();
+            let msg_id = self.alloc_msg_id();
+            self.emit_message_chunk(&msg_id, &reply);
+            self.finish_simple_turn(&id, text, reply, 40, 10);
+            return;
+        }
         if let Some((tool, arg)) = extract_hook_args(&text, "E2E_HOOK_TEST ") {
             self.run_hook_prompt(id, text, &tool, &arg, false);
             return;

@@ -16,6 +16,7 @@ use hyprlayer_server::streams::StreamStartOpts;
 const IO: Duration = Duration::from_secs(30);
 
 const PTY_AGY_SUBAGENT: &str = r#"#!/bin/sh
+case "$1" in --version) printf '%s\n' "${PTY_AGY_VERSION:-1.6.7}"; exit 0 ;; esac
 dir="$(dirname "$0")/../agent-control/${HYPRLAYER_TERMINAL_ID:-agy}"
 mkdir -p "$dir"
 stty -icanon -echo -icrnl min 0 time 1 2>/dev/null || true
