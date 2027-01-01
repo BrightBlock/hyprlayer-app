@@ -509,6 +509,7 @@ impl Session {
 
     fn slow(&self, stdin: &mut impl BufRead) {
         self.reply("working");
+        let with_lifecycle = self.ctl("lifecycle");
         loop {
             let Some(next) = self.read(stdin) else {
                 if self.ctl("linger") {
@@ -516,6 +517,26 @@ impl Session {
                 }
                 std::process::exit(0);
             };
+            if with_lifecycle && next.contains(r#""type":"user""#) {
+                lifecycle(&next, "queued");
+                continue;
+            }
+            if with_lifecycle && next.contains(r#""subtype":"cancel_async_message""#) {
+                let req_id = request_id(&next);
+                let parsed: serde_json::Value = serde_json::from_str(&next).unwrap_or_default();
+                let msg_uuid = parsed["request"]["message_uuid"]
+                    .as_str()
+                    .unwrap_or_default();
+                emit(&format!(
+                    r#"{{"type":"control_response","response":{{"subtype":"success","request_id":"{req_id}","response":{{"cancelled":true}}}}}}"#
+                ));
+                if !msg_uuid.is_empty() {
+                    emit(&format!(
+                        r#"{{"type":"command_lifecycle","command_uuid":"{msg_uuid}","state":"cancelled"}}"#
+                    ));
+                }
+                continue;
+            }
             if next.contains(r#""subtype":"interrupt""#) && !self.ctl("deaf") {
                 break;
             }

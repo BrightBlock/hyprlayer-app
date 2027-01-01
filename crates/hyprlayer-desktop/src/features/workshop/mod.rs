@@ -59,6 +59,16 @@ fn follow<T: EventEmitter<WorkshopRequest>>(
     ]
 }
 
+pub enum WorkshopEvent {
+    StartChat {
+        key: String,
+        name: String,
+        project: Option<String>,
+    },
+}
+
+impl EventEmitter<WorkshopEvent> for WorkshopPage {}
+
 pub struct WorkshopPage {
     services: Services,
     section: Section,
@@ -182,6 +192,9 @@ impl WorkshopPage {
                 if let Shown::Agents(view) = self.shown(window, cx) {
                     view.update(cx, |v, cx| v.select(Some(path), cx));
                 }
+            }
+            WorkshopRequest::StartChat { key, name, project } => {
+                cx.emit(WorkshopEvent::StartChat { key, name, project });
             }
         }
     }

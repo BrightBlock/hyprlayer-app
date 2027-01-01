@@ -22,6 +22,12 @@ pub const HANDOFF: &str = "handoff";
 /// The doc tab kind's id.
 pub const DOC: &str = "doc";
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeedAgent {
+    pub key: String,
+    pub name: String,
+}
+
 /// What a tab holds; a registered `TabKind` turns it into a view (`tabs::kinds`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TabSpec {
@@ -64,6 +70,10 @@ pub struct TabSpec {
     /// resumes once the agent has stopped, after this client restarts too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default_agent_dismissed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed_agent: Option<SeedAgent>,
     #[serde(skip, default = "from_saved_file")]
     pub restored: bool,
 }
@@ -171,6 +181,12 @@ impl TabSpec {
         self.adopted = update.adopted.unwrap_or(self.adopted);
         self.handoff_nudge_dismissed =
             (update.nudge_dismissed).unwrap_or(self.handoff_nudge_dismissed);
+        if let Some(dismissed) = update.default_agent_dismissed {
+            self.default_agent_dismissed = dismissed;
+        }
+        if let Some(seed_agent) = update.seed_agent {
+            self.seed_agent = seed_agent;
+        }
     }
 
     pub fn unbind(&mut self) {

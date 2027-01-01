@@ -21,7 +21,7 @@ pub(crate) mod search;
 pub mod session;
 pub(crate) mod session_extras;
 pub mod settings;
-pub(crate) mod statusbar;
+pub mod statusbar;
 pub(crate) mod system;
 pub mod terminal;
 pub mod tour;

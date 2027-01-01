@@ -30,7 +30,7 @@ use hyprlayer_client::hosts::Target;
 
 mod breakdown;
 mod cluster;
-mod controls;
+pub mod controls;
 mod goal_chip;
 mod server;
 

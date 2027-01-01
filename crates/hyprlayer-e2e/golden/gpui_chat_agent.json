@@ -1,0 +1,54 @@
+{
+  "scenario": "gpui_chat_agent",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agents_above_files": true,
+            "bar_and_transcript": true,
+            "broken_blocked": true,
+            "broken_listed": true,
+            "bypass_blocked_on_main": true,
+            "bypass_unblocked_by_pick": true,
+            "cleared_clean": true,
+            "collision_disambiguated": true,
+            "collision_tip_ok": true,
+            "default_filled": true,
+            "default_model_overrode_agent": true,
+            "default_stayed_dismissed": true,
+            "draft_hidden": true,
+            "goal_stripped": true,
+            "guarded_blocked": true,
+            "handed_back_chip": true,
+            "handed_back_plain": true,
+            "helper_chip_painted": true,
+            "helper_copy_raw": true,
+            "helper_mention_sent": true,
+            "launched_from_flags": true,
+            "long_capped": true,
+            "missing_toast": true,
+            "old_server_gated": true,
+            "opened_in_workshop": true,
+            "paste_inert": true,
+            "picked": true,
+            "plain_after_rewind": true,
+            "queued_chip_painted": true,
+            "removed_by_backspace": true,
+            "replaced_kept_override": true,
+            "restored_after_restart": true,
+            "rewound_first": true,
+            "running_filtered": true,
+            "started_without_mention": true,
+            "tip_has_name": true,
+            "utf8_shifted": true,
+            "workshop_open": true
+          },
+          "guard": "chat agent picker, inline tokens, draft persistence, blocks, running bar/transcript, default agent, helper mentions, goal strip, rewind/clear, and older server gate work end-to-end",
+          "ok": true
+        }
+      ],
+      "step": "chat agent"
+    }
+  ]
+}
