@@ -158,7 +158,8 @@ with `hosts.json` as the switch. The launch connect never asks; a launch
 that needed a sign-in gets one asking attempt, and a drop's retries may ask. A cancelled sign-in
 or a protocol mismatch halts the retries until the user acts. ssh's questions are answered in the
 window, through this binary as `SSH_ASKPASS` (`main` answers before GPUI starts). A host switch
-relaunches with the same `--identifier` and `--profile-dir`, never `--attach`; the new process
+relaunches with the same `--identifier` and `--profile-dir`, never `--attach`, and with `--open`
+when a click on something on another server asked for the switch; the new process
 waits up to 10 s for this one's instance lock (`HYPRLAYER_NATIVE_RELAUNCH`). The idle server
 auto-update runs only in a `packaged` build or with `HYPRLAYER_AUTO_UPDATE_SERVER` set, and never
 for another profile's server: a debug build reads every rebuild as outdated, and a drive-bridge
