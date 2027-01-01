@@ -78,6 +78,7 @@ impl WatchService<'_> {
                 WatchSessionInput {
                     session,
                     workstream_title: meta.title,
+                    workstream_lead: meta.lead,
                     project_path: meta.project_path,
                     turn_started_at,
                     open_ask,

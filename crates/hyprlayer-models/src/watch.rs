@@ -331,6 +331,8 @@ pub struct WatchFeedItem {
 pub struct WatchReady {
     pub id: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_title: Option<String>,
     #[serde(default)]
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -394,6 +396,8 @@ pub struct WatchNeed {
     #[serde(default)]
     pub label: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_title: Option<String>,
     #[serde(default)]
     pub since: Option<f64>,
     #[serde(default)]
@@ -415,6 +419,8 @@ where
 pub struct WatchRun {
     pub id: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_title: Option<String>,
     #[serde(default, deserialize_with = "deserialize_optional_stage")]
     pub stage: Option<Stage>,
     #[serde(default)]

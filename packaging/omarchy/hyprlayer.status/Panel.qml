@@ -507,6 +507,13 @@ Panel {
         text: entry.title
       }
 
+      TextMetrics {
+        id: titleSuffixMetrics
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.body
+        text: entry.titleSuffix
+      }
+
       Flow {
         id: titleFlow
         width: parent.width
@@ -522,7 +529,7 @@ Panel {
         }
         T {
           visible: entry.titleSuffix !== ""
-          width: visible ? Math.min(Math.ceil(implicitWidth) + 1, titleFlow.width) : 0
+          width: visible ? Math.min(Math.ceil(titleSuffixMetrics.advanceWidth) + 1, titleFlow.width) : 0
           text: entry.titleSuffix
           font.bold: false
           color: root.dim
@@ -588,10 +595,9 @@ Panel {
     T {
       id: foldMark
       visible: entry.fold !== ""
-      width: visible ? Math.ceil(implicitWidth) : 0
       anchors.right: parent.right
       anchors.verticalCenter: parent.verticalCenter
-      text: entry.fold
+      text: visible ? entry.fold : ""
       color: root.dim
       elide: Text.ElideNone
     }
@@ -663,10 +669,9 @@ Panel {
       T {
         id: chev
         visible: fold.row.folds
-        width: visible ? Math.ceil(implicitWidth) : 0
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
-        text: fold.row.open ? "󰅀" : "󰅂"
+        text: visible ? (fold.row.open ? "󰅀" : "󰅂") : ""
         color: root.dim
         elide: Text.ElideNone
       }
