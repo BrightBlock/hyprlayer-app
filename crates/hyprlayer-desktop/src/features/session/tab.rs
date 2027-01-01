@@ -1067,11 +1067,13 @@ impl SessionTab {
         let draft = drafts::tab(&self.place.workstream, self.place.tab);
         let composer = self.view.take().map(|v| v.read(cx).composer.clone());
         self.session = None;
+        self.active_agent = None;
         self.model = None;
         self._model.clear();
         self.shared.watch.update(cx, |w, _| w.schedule());
         if let Some(composer) = composer {
-            composer.update(cx, |c, cx| c.detach(&draft, cx));
+            composer.update(cx, |c, cx| c.detach(&draft, window, cx));
+            self.active_agent = composer.read(cx).active_agent(cx);
             if let Some(controls) = controls {
                 let weak = cx.weak_entity();
                 controls.update(cx, |c, cx| c.wire_launch_for(weak, &composer, cx));
@@ -1088,6 +1090,15 @@ impl SessionTab {
     /// `onRewind`'s draft, set after a reset so it is saved under the unstarted tab's key.
     fn rewound(&mut self, text: &str, first: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.to_string();
+        let old_agent = first
+            .then(|| {
+                self.session.as_ref().and_then(|s| {
+                    let key = s.agent_key.clone()?;
+                    let name = s.agent_name.clone().unwrap_or_else(|| key.clone());
+                    Some((key, name))
+                })
+            })
+            .flatten();
         let set = |this: &mut Self, text: &str, window: &mut Window, cx: &mut Context<Self>| {
             if let Some(composer) = this.composer(cx) {
                 composer.update(cx, |c, cx| {
@@ -1099,7 +1110,11 @@ impl SessionTab {
         match first {
             true if self.lead_id(cx).is_none() || self.clears_leads(cx).is_err() => {
                 self.reset(true, true, window, cx);
-                set(self, &text, window, cx);
+                if let Some(composer) = self.composer(cx) {
+                    composer.update(cx, |c, cx| {
+                        c.restore_first_message(&text, old_agent.clone(), window, cx);
+                    });
+                }
             }
             true => self.start_over(
                 move |this, window, cx| {

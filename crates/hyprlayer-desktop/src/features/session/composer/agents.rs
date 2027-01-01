@@ -204,6 +204,45 @@ impl Composer {
         None
     }
 
+    pub fn restore_first_message(
+        &mut self,
+        text: &str,
+        agent: Option<(String, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session.is_none()
+            && self.panel.is_none()
+            && let Some((key, fallback_name)) = agent
+            && let Some(agents) = self.agent_files(cx)
+            && let Some(found) = self.find_agent(agents, &key)
+        {
+            let name = if found.name.trim().is_empty() {
+                fallback_name
+            } else {
+                found.name.clone()
+            };
+            let resolved_key = self.agent_key_for(found);
+            let joined = if text.trim().is_empty() {
+                format!("{name} ")
+            } else {
+                format!("{name} {text}")
+            };
+            let token = InlineToken::new(resolved_key, name.clone()).with_label(name.clone());
+            if let Ok(content) = InputContent::new(joined.clone()).with_token(0..name.len(), token)
+            {
+                let caret = joined.len();
+                self.suppress_typed_flag = true;
+                self.set_content(content, caret, window, cx);
+                self.suppress_typed_flag = false;
+                self.keep_draft(cx);
+                return;
+            }
+        }
+        self.set_draft(text, window, cx);
+        self.keep_draft(cx);
+    }
+
     pub(super) fn effective_message_text(&self, cx: &App) -> String {
         let raw = self.text(cx);
         if let Some((range, _, name)) = self.active_chat_token(cx) {

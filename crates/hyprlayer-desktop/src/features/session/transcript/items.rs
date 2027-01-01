@@ -278,19 +278,10 @@ impl Transcript {
                     .child(stage.to_uppercase()),
             );
         }
-        let first_user_id = self.model.read(cx).entry().and_then(|e| {
-            e.view.items.iter().find_map(|item| {
-                matches!(
-                    item.kind,
-                    hyprlayer_client::session::transcript::ItemKind::User { .. }
-                )
-                .then(|| item.id.clone())
-            })
-        });
         let agent_chip = self
             .agent_name
             .as_ref()
-            .filter(|_| first_user_id.as_deref() == Some(id))
+            .filter(|_| self.built.first_agent_message_id.as_deref() == Some(id))
             .map(|name| {
                 let tip_name = name.clone();
                 tracked(

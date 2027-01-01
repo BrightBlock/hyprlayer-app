@@ -467,11 +467,25 @@ impl Composer {
     }
 
     /// Back to an unstarted tab's composer, keeping the mode it ran in.
-    pub fn detach(&mut self, draft: &str, cx: &mut Context<Self>) {
+    pub fn detach(&mut self, draft: &str, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.connection.read(cx).target().name();
         let key = drafts::key(&target, draft);
         let old = std::mem::replace(&mut self.draft_key, key.clone());
-        let text = self.text(cx);
+        let text = if self.session.is_some() && !self.input.read(cx).tokens().is_empty() {
+            let plain = self.serialized_running_text(cx);
+            let caret = plain.len();
+            self.input.update(cx, |s, cx| {
+                s.set_value(
+                    hyprlayer_ui::input::InputContent::new(plain.clone()),
+                    window,
+                    cx,
+                );
+                s.set_selected_range(caret..caret, cx);
+            });
+            plain
+        } else {
+            self.text(cx)
+        };
         let tokens = self.draft_tokens(cx);
         self.drafts.update(cx, |d, _| {
             d.set_with_tokens(&old, "", Vec::new());
