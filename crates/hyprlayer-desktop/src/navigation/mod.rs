@@ -415,6 +415,7 @@ pub struct Navigation {
     pub os: hyprlayer_ui::theme::Mode,
     /// The detected Omarchy palette, which the `omarchy` mode paints with; `Desktop` follows it.
     pub omarchy: Option<hyprlayer_core::omarchy::OmarchyTheme>,
+    pub omarchy_bar: Entity<crate::omarchy_bar::OmarchyBar>,
     pub settings_view: Option<Entity<SettingsPage>>,
     pub library: Library,
     pub project_settings_dialog: Option<WeakEntity<ProjectSettings>>,
@@ -544,6 +545,11 @@ impl Navigation {
         cx: &mut Context<Self>,
     ) -> Self {
         let (connection, io) = (services.connection.clone(), services.io.clone());
+        let omarchy_bar = {
+            let cfg = connection.read(cx).config().omarchy_bar.clone();
+            let io = io.clone();
+            cx.new(|cx| crate::omarchy_bar::OmarchyBar::new(cfg, io, cx))
+        };
         let hosts = crate::features::hosts::new(&connection, &io, cx);
         let kept_reads = {
             let (connection, io) = (connection.clone(), io.clone());
@@ -894,6 +900,7 @@ impl Navigation {
             appearance,
             os: hyprlayer_ui::theme::Mode::from_appearance(window.appearance()),
             omarchy: None,
+            omarchy_bar,
             settings_view: None,
             library: Library::default(),
             project_settings_dialog: None,
@@ -1474,6 +1481,10 @@ impl Navigation {
             self.follow_project(cx);
             cx.notify();
         }
+    }
+
+    pub fn refresh_omarchy_bar(&mut self, cx: &mut Context<Self>) {
+        self.omarchy_bar.update(cx, |bar, cx| bar.refresh(cx));
     }
 
     pub fn open_workstream(&mut self, id: &str, cx: &mut Context<Self>) {

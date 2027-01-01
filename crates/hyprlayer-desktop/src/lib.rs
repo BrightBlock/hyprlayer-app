@@ -23,6 +23,7 @@ pub mod navigation;
 pub mod notifications;
 pub mod notify;
 pub mod omarchy;
+pub mod omarchy_bar;
 #[cfg(feature = "perf-probe")]
 pub mod perf;
 pub mod persist;

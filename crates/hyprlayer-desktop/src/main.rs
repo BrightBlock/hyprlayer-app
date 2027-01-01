@@ -87,15 +87,27 @@ fn main() {
         cfg!(feature = "packaged"),
         std::env::var("HYPRLAYER_AUTO_UPDATE_CLI").ok().as_deref(),
     );
-    let mut config = Config::new(identifier, paths, launch.attach.map(Target::LocalProfile))
-        .unwrap_or_else(|e| {
-            log::error!("cannot prepare the profile dirs: {e}");
-            std::process::exit(1);
-        });
+    let mut config = Config::new(
+        identifier,
+        paths,
+        launch.attach.clone().map(Target::LocalProfile),
+    )
+    .unwrap_or_else(|e| {
+        log::error!("cannot prepare the profile dirs: {e}");
+        std::process::exit(1);
+    });
     config.omarchy = hyprlayer_desktop::omarchy::current_dir();
     config.editors = Editors::for_launch("HYPRLAYER_EDITORS");
     config.browsers = Editors::for_launch("HYPRLAYER_BROWSERS");
     config.home = std::env::home_dir();
+    config.omarchy_bar = hyprlayer_desktop::omarchy_bar::OmarchyBarConfig::for_launch(
+        &launch,
+        &config.identifier,
+        config.omarchy.as_deref(),
+        config.home.as_deref(),
+        &config.paths.data,
+        &config.release.version,
+    );
     config.disk_access = DiskAccess::for_launch();
     config.updates = update::config_for_launch();
     config.autostart = hyprlayer_client::autostart::Autostart::for_launch(
