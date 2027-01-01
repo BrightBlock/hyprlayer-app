@@ -1416,12 +1416,19 @@ pub fn evaluate_helper_guard_with_context(
         }
     }
 
-    if matches!(tool_name, "Read" | "Glob" | "Grep") {
-        let paths = tool_input.map(extract_file_paths).unwrap_or_default();
+    if matches!(
+        tool_name,
+        "Read" | "Glob" | "Grep" | "read" | "glob" | "grep" | "find_by_name" | "grep_search"
+    ) {
+        let mut paths = tool_input.map(extract_file_paths).unwrap_or_default();
+        if let Some(input) = tool_input {
+            paths.extend(extract_glob_pattern_paths(tool_name, input, cwd));
+        }
         if !policy.protected_read_paths.is_empty()
-            && paths
-                .iter()
-                .any(|p| path_within_roots(p, cwd, &policy.protected_read_paths))
+            && paths.iter().any(|p| {
+                path_within_roots(p, cwd, &policy.protected_read_paths)
+                    || search_root_contains_protected(p, cwd, &policy.protected_read_paths)
+            })
         {
             return HelperGuardVerdict::Deny(format!(
                 "Agent '{}' cannot read protected credential files.",
@@ -1579,6 +1586,100 @@ pub fn evaluate_helper_guard_with_context(
         }
         _ => HelperGuardVerdict::Allow,
     }
+}
+
+fn extract_glob_pattern_paths(tool_name: &str, input: &Value, cwd: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let keys: &[&str] = match tool_name {
+        "Glob" | "glob" | "find_by_name" => &["pattern", "Pattern", "glob"],
+        "Grep" | "grep" | "grep_search" => &["glob"],
+        _ => &[],
+    };
+    let base = input
+        .get("path")
+        .or_else(|| input.get("Path"))
+        .or_else(|| input.get("SearchDirectory"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(|raw| {
+            let p = Path::new(raw);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                cwd.join(p)
+            }
+        })
+        .unwrap_or_else(|| cwd.to_path_buf());
+    for key in keys {
+        let Some(raw) = input.get(*key).and_then(Value::as_str) else {
+            continue;
+        };
+        let norm = raw.trim().replace('\\', "/");
+        if norm.is_empty() {
+            continue;
+        }
+        let static_prefix = norm
+            .split(['*', '?', '[', '{'])
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('/');
+        let is_windows_abs = norm.len() >= 3
+            && norm.as_bytes()[0].is_ascii_alphabetic()
+            && norm.as_bytes()[1] == b':'
+            && norm.as_bytes()[2] == b'/';
+        if norm.starts_with('/') || norm.starts_with("//") || is_windows_abs {
+            let target = if static_prefix.is_empty() {
+                if is_windows_abs {
+                    &norm[..3]
+                } else {
+                    "/"
+                }
+            } else {
+                static_prefix
+            };
+            out.push(target.to_string());
+        } else if norm.starts_with("~/") || norm == "~" {
+            let rest = norm.strip_prefix("~/").unwrap_or("");
+            let rest_prefix = rest
+                .split(['*', '?', '[', '{'])
+                .next()
+                .unwrap_or("")
+                .trim_end_matches('/');
+            let expanded = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from)
+                .map(|home| {
+                    if rest_prefix.is_empty() {
+                        home
+                    } else {
+                        home.join(rest_prefix)
+                    }
+                })
+                .unwrap_or_else(|| PathBuf::from("/"));
+            out.push(expanded.to_string_lossy().into_owned());
+        } else if norm.split('/').any(|seg| seg == "..") {
+            let probe = if static_prefix.is_empty() {
+                norm.as_str()
+            } else {
+                static_prefix
+            };
+            out.push(base.join(probe).to_string_lossy().into_owned());
+        }
+    }
+    out
+}
+
+fn search_root_contains_protected(raw: &str, cwd: &Path, protected: &[PathBuf]) -> bool {
+    let joined = if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else {
+        cwd.join(raw)
+    };
+    let root = crate::agent_protections::resolve_path_strict(&joined);
+    protected.iter().any(|p| {
+        let target = crate::agent_protections::resolve_path_strict(p);
+        target.starts_with(&root)
+    })
 }
 
 fn is_read_only_hyprlayer_mcp(tool_name: &str) -> bool {

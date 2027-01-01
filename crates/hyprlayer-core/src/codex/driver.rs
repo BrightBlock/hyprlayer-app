@@ -140,6 +140,28 @@ struct TurnSettings {
     thread_model: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+struct ProtectedSandboxGuard {
+    agent_name: String,
+    network_off: bool,
+    confined: bool,
+}
+
+impl ProtectedSandboxGuard {
+    fn reason(&self) -> String {
+        let desc = match (self.network_off, self.confined) {
+            (true, true) => "offline and confined to the worktree",
+            (true, false) => "offline",
+            (false, true) => "confined to the worktree",
+            (false, false) => "protected",
+        };
+        format!(
+            "Refused: agent '{}' is {} and cannot run commands or grant permissions outside its sandbox.",
+            self.agent_name, desc
+        )
+    }
+}
+
 struct Link {
     stdin: mpsc::WeakUnboundedSender<String>,
     events: broadcast::Sender<SessionEvent>,
@@ -147,6 +169,7 @@ struct Link {
     settings: StdMutex<TurnSettings>,
     pending: StdMutex<HashMap<u64, oneshot::Sender<RpcReply>>>,
     state: StdMutex<Translator>,
+    protected_sandbox: Option<ProtectedSandboxGuard>,
 }
 
 pub struct CodexDriver {
@@ -234,6 +257,15 @@ impl CodexDriver {
         let (stdin_tx, stdin_rx) = mpsc::unbounded_channel::<String>();
         let stderr_ring = Arc::new(StdMutex::new(Vec::<String>::new()));
         let kill_flag = Arc::new(KillFlag::default());
+        let protected_sandbox = config
+            .agent_sandbox
+            .as_ref()
+            .filter(|s| s.uses_profile())
+            .map(|s| ProtectedSandboxGuard {
+                agent_name: s.agent_name.clone(),
+                network_off: s.network_off,
+                confined: s.confined,
+            });
         let link = Arc::new(Link {
             stdin: stdin_tx.downgrade(),
             events: events_tx,
@@ -245,6 +277,7 @@ impl CodexDriver {
             }),
             pending: StdMutex::new(HashMap::new()),
             state: StdMutex::new(Translator::resumed(&config.prior_turns)),
+            protected_sandbox,
         });
 
         tokio::spawn(write_loop(stdin, stdin_rx));
@@ -1208,6 +1241,16 @@ fn thread_params(config: &SpawnConfig) -> (&'static str, Value) {
             .as_object_mut()
             .expect("thread params object")
             .remove("sandbox");
+        if approval_policy != "never" {
+            params["approvalPolicy"] = json!({
+                "granular": {
+                    "sandbox_approval": false,
+                    "rules": false,
+                    "mcp_elicitations": false,
+                    "request_permissions": false,
+                }
+            });
+        }
     }
     if let Some(model) = &config.model {
         params["model"] = json!(model);
@@ -1707,6 +1750,12 @@ fn route_incoming(incoming: Incoming, link: &Arc<Link>) -> bool {
             closes_root
         }
         Incoming::ServerRequest { id, method, params } => {
+            if let Some(guard) = &link.protected_sandbox
+                && is_codex_sandbox_escape_request(&method, &params)
+            {
+                decline_protected_request(link, &id, &method, &guard.reason());
+                return false;
+            }
             // Child-thread requests must remain routable: their agent cannot
             // continue until an approval or user-input response is delivered.
             let out = link.state().server_request(&id, &method, &params);
@@ -1719,6 +1768,34 @@ fn route_incoming(incoming: Incoming, link: &Arc<Link>) -> bool {
             false
         }
     }
+}
+
+fn is_codex_sandbox_escape_request(method: &str, _params: &Value) -> bool {
+    matches!(
+        method,
+        "item/commandExecution/requestApproval"
+            | "item/fileChange/requestApproval"
+            | "item/permissions/requestApproval"
+            | "execCommandApproval"
+            | "applyPatchApproval"
+    )
+}
+
+fn decline_protected_request(link: &Link, id: &Value, method: &str, reason: &str) {
+    tracing::info!("codex protected chat declined {method} (request {id}): {reason}");
+    let result = match method {
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+            json!({ "decision": "decline" })
+        }
+        "item/permissions/requestApproval" => {
+            json!({ "permissions": {}, "scope": "turn" })
+        }
+        "execCommandApproval" | "applyPatchApproval" => json!({
+            "decision": { "denied": { "rejection": reason } }
+        }),
+        _ => json!({}),
+    };
+    link.write(json!({ "id": id, "result": result }));
 }
 
 fn auto_decline(link: &Link, id: &Value, method: &str) {

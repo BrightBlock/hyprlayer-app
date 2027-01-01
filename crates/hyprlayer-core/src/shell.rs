@@ -641,6 +641,8 @@ pub const SHELLS: [&str; 5] = ["sh", "bash", "zsh", "dash", "ksh"];
 pub struct AnalyzedCommand {
     pub program: String,
     pub args: Vec<String>,
+    pub plain_for_allow: bool,
+    pub plain_args_literal: Vec<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -648,6 +650,7 @@ pub struct CommandAnalysis {
     pub commands: Vec<AnalyzedCommand>,
     pub has_writes: bool,
     pub ununderstood: bool,
+    pub unknown_command: bool,
     pub depth_exceeded: bool,
 }
 
@@ -655,6 +658,7 @@ pub fn analyze_commands(command: &str) -> CommandAnalysis {
     let mut out = CommandAnalysis::default();
     if has_unclosed_syntax(command) {
         out.ununderstood = true;
+        out.unknown_command = true;
     }
     analyze_raw_shell(command, 0, &mut out);
     out
@@ -770,11 +774,13 @@ fn analyze_simple(simple: &Simple, fed: bool, depth: usize, out: &mut CommandAna
             match part {
                 Part::Opaque(sub) => {
                     out.ununderstood = true;
+                    out.unknown_command = true;
                     analyze_script(sub, depth + 1, out);
                 }
                 Part::Sub(sub) => {
                     if sub.0.is_empty() {
                         out.ununderstood = true;
+                        out.unknown_command = true;
                     }
                     analyze_script(sub, depth + 1, out);
                 }
@@ -804,6 +810,7 @@ fn analyze_words(
     if depth > WALK_SHELL_DEPTH {
         out.depth_exceeded = true;
         out.ununderstood = true;
+        out.unknown_command = true;
         return;
     }
     let start = program_start(words);
@@ -818,6 +825,7 @@ fn analyze_words(
                     .is_some_and(|slice| slice.iter().any(|w| w.literal().is_none()))
             }) {
                 out.ununderstood = true;
+                out.unknown_command = true;
             }
             analyze_raw_shell(split, depth + 1, out);
         }
@@ -825,23 +833,41 @@ fn analyze_words(
     let Some((program, rest)) = words.get(start..).and_then(|s| s.split_first()) else {
         return;
     };
-    if raw_words
+    let program_is_literal = raw_words
         .and_then(|rw| rw.get(start))
-        .is_some_and(|w| w.literal().is_none())
-    {
+        .is_none_or(|w| w.literal().is_some());
+    if !program_is_literal {
         out.ununderstood = true;
+        out.unknown_command = true;
     }
+    let plain_args_literal: Vec<bool> = match raw_words.and_then(|rw| rw.get(start + 1..)) {
+        Some(slice) => slice.iter().map(|w| w.literal().is_some()).collect(),
+        None => vec![true; rest.len()],
+    };
+    let base = base_name(program);
+    let is_meta_runner = matches!(
+        base.as_str(),
+        "eval" | "xargs" | "cmd" | "powershell" | "pwsh"
+    ) || SHELLS.contains(&base.as_str())
+        || (base == "find"
+            && rest
+                .iter()
+                .any(|a| matches!(a.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir")));
+    let plain_for_allow = depth == 0 && start == 0 && program_is_literal && !is_meta_runner;
     out.commands.push(AnalyzedCommand {
         program: program.clone(),
         args: rest.to_vec(),
+        plain_for_allow,
+        plain_args_literal: plain_args_literal.clone(),
     });
-    let base = base_name(program);
-    let rest_has_non_literal = raw_words
-        .and_then(|rw| rw.get(start + 1..))
-        .is_some_and(|slice| slice.iter().any(|w| w.literal().is_none()));
+    if base == "git" && git_has_unknown_subcommand(rest, &plain_args_literal) {
+        out.unknown_command = true;
+    }
+    let rest_has_non_literal = plain_args_literal.iter().any(|&lit| !lit);
     if fed && matches!(base.as_str(), "echo" | "printf") {
         if rest_has_non_literal {
             out.ununderstood = true;
+            out.unknown_command = true;
         }
         analyze_raw_shell(&rest.join(" "), depth + 1, out);
     }
@@ -849,6 +875,7 @@ fn analyze_words(
         "eval" => {
             if rest.is_empty() || rest_has_non_literal {
                 out.ununderstood = true;
+                out.unknown_command = true;
             }
             if !rest.is_empty() {
                 analyze_raw_shell(&rest.join(" "), depth + 1, out);
@@ -858,21 +885,50 @@ fn analyze_words(
             let (taken, _) = xargs_options(rest);
             if taken >= rest.len() {
                 out.ununderstood = true;
+                out.unknown_command = true;
             } else {
                 let tail_raw = raw_words.and_then(|rw| rw.get(start + 1 + taken..));
                 analyze_words(&rest[taken..], tail_raw, false, depth + 1, out);
+            }
+        }
+        "find" => {
+            let mut idx = 0;
+            while idx < rest.len() {
+                if matches!(
+                    rest[idx].as_str(),
+                    "-exec" | "-execdir" | "-ok" | "-okdir"
+                ) {
+                    let cmd_start = idx + 1;
+                    let mut end = cmd_start;
+                    while end < rest.len() && !matches!(rest[end].as_str(), ";" | "+") {
+                        end += 1;
+                    }
+                    if cmd_start >= end {
+                        out.ununderstood = true;
+                        out.unknown_command = true;
+                    } else {
+                        let sub_raw = raw_words
+                            .and_then(|rw| rw.get(start + 1 + cmd_start..start + 1 + end));
+                        analyze_words(&rest[cmd_start..end], sub_raw, false, depth + 1, out);
+                    }
+                    idx = end + 1;
+                } else {
+                    idx += 1;
+                }
             }
         }
         sh if SHELLS.contains(&sh) => match shell_command(rest) {
             Some(inner) => {
                 if rest_has_non_literal {
                     out.ununderstood = true;
+                    out.unknown_command = true;
                 }
                 analyze_raw_shell(inner, depth + 1, out);
             }
             None => {
                 if !fed {
                     out.ununderstood = true;
+                    out.unknown_command = true;
                 }
             }
         },
@@ -884,10 +940,14 @@ fn analyze_words(
                 Some(idx) if idx + 1 < rest.len() => {
                     if rest_has_non_literal {
                         out.ununderstood = true;
+                        out.unknown_command = true;
                     }
                     analyze_raw_shell(&rest[idx + 1..].join(" "), depth + 1, out);
                 }
-                _ => out.ununderstood = true,
+                _ => {
+                    out.ununderstood = true;
+                    out.unknown_command = true;
+                }
             }
         }
         "powershell" | "pwsh" => {
@@ -901,14 +961,45 @@ fn analyze_words(
                 Some(idx) if idx + 1 < rest.len() => {
                     if rest_has_non_literal {
                         out.ununderstood = true;
+                        out.unknown_command = true;
                     }
                     analyze_raw_shell(&rest[idx + 1..].join(" "), depth + 1, out);
                 }
-                _ => out.ununderstood = true,
+                _ => {
+                    out.ununderstood = true;
+                    out.unknown_command = true;
+                }
             }
         }
         _ => {}
     }
+}
+
+fn git_has_unknown_subcommand(args: &[String], literal: &[bool]) -> bool {
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "-c"
+            || arg == "--config-env"
+            || arg.starts_with("--config-env=")
+            || (arg.starts_with("-c") && arg.len() > 2)
+        {
+            return true;
+        }
+        if matches!(
+            arg,
+            "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--super-prefix" | "--exec-path"
+        ) {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        return literal.get(i).copied() == Some(false);
+    }
+    false
 }
 
 pub fn walk_commands<T>(

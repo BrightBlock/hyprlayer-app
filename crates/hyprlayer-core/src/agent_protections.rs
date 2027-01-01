@@ -475,6 +475,9 @@ fn evaluate_shell_call(
 ) -> Option<RuleVerdict> {
     let command = extract_shell_command(tool_input);
     let analysis = command.map(shell::analyze_commands);
+    let has_shell_deny = parsed.iter().any(|(action, _, target)| {
+        *action == AgentRuleAction::Deny && target_applies_to_shell(target, tool_name)
+    });
     let has_shell_deny_or_ask = parsed.iter().any(|(action, _, target)| {
         matches!(action, AgentRuleAction::Deny | AgentRuleAction::Ask)
             && target_applies_to_shell(target, tool_name)
@@ -502,6 +505,23 @@ fn evaluate_shell_call(
             "Blocked because this shell command is too deeply nested to verify against agent rules."
                 .into(),
         ));
+    }
+    if has_shell_deny
+        && analysis
+            .as_ref()
+            .is_some_and(|a| a.unknown_command || a.ununderstood)
+    {
+        return Some(if live_mode == Some(PermissionMode::DontAsk) {
+            RuleVerdict::Deny(
+                "Blocked because this shell command cannot be verified against agent deny rules in Don't ask mode."
+                    .into(),
+            )
+        } else {
+            RuleVerdict::Ask(
+                "Approval required because this shell command cannot be verified against agent deny rules."
+                    .into(),
+            )
+        });
     }
     for (action, raw, target) in parsed {
         if *action != AgentRuleAction::Ask {
@@ -541,6 +561,7 @@ fn evaluate_shell_call(
     if analysis.commands.is_empty()
         || analysis.has_writes
         || analysis.ununderstood
+        || analysis.unknown_command
         || analysis.depth_exceeded
     {
         return None;
@@ -548,7 +569,7 @@ fn evaluate_shell_call(
     let all_allowed = analysis.commands.iter().all(|cmd| {
         allow_targets
             .iter()
-            .any(|target| analyzed_command_matches_target(cmd, target))
+            .any(|target| analyzed_command_matches_allow(cmd, target))
     });
     all_allowed.then_some(RuleVerdict::Allow)
 }
@@ -600,16 +621,72 @@ fn shell_target_matches_any(
     }
 }
 
-fn analyzed_command_matches_target(cmd: &shell::AnalyzedCommand, target: &RuleTarget) -> bool {
+fn analyzed_command_matches_allow(cmd: &shell::AnalyzedCommand, target: &RuleTarget) -> bool {
+    if !cmd.plain_for_allow {
+        return false;
+    }
     match target {
         RuleTarget::Bash { prefix, exact } | RuleTarget::PowerShell { prefix, exact } => {
             match prefix.as_deref() {
                 None => true,
-                Some(prefix) => single_command_matches(&cmd.program, &cmd.args, prefix, *exact),
+                Some(prefix) => single_command_matches_allow(
+                    &cmd.program,
+                    &cmd.args,
+                    &cmd.plain_args_literal,
+                    prefix,
+                    *exact,
+                ),
             }
         }
         RuleTarget::Tool { .. } => false,
     }
+}
+
+fn single_command_matches_allow(
+    program: &str,
+    args: &[String],
+    args_literal: &[bool],
+    prefix: &str,
+    exact: bool,
+) -> bool {
+    let want_words = parse_rule_prefix_words(prefix);
+    let Some((want_prog, want_args)) = want_words.split_first() else {
+        return false;
+    };
+    let rule_names_path = want_prog.contains('/') || want_prog.contains('\\');
+    if rule_names_path {
+        if program != want_prog {
+            return false;
+        }
+    } else if program.contains('/') || program.contains('\\') || program != want_prog {
+        return false;
+    }
+    if exact && args.len() != want_args.len() {
+        return false;
+    }
+    if args.len() < want_args.len() {
+        return false;
+    }
+    want_args.iter().enumerate().all(|(i, want)| {
+        args_literal.get(i).copied() == Some(true) && glob_match(want, &args[i])
+    })
+}
+
+fn parse_rule_prefix_words(prefix: &str) -> Vec<String> {
+    shell::parse(prefix)
+        .0
+        .into_iter()
+        .find_map(|item| match item.command {
+            shell::Command::Simple(simple) => Some(
+                simple
+                    .words
+                    .into_iter()
+                    .map(|w| w.literal().unwrap_or(w.text))
+                    .collect::<Vec<_>>(),
+            ),
+            shell::Command::Subshell(_) => None,
+        })
+        .unwrap_or_else(|| prefix.split_whitespace().map(str::to_string).collect())
 }
 
 fn rule_matches_non_shell(
@@ -663,20 +740,7 @@ fn single_command_matches(program: &str, args: &[String], prefix: &str, exact: b
 }
 
 fn single_command_refs_matches(program: &str, args: &[&str], prefix: &str, exact: bool) -> bool {
-    let want_words: Vec<String> = shell::parse(prefix)
-        .0
-        .into_iter()
-        .find_map(|item| match item.command {
-            shell::Command::Simple(simple) => Some(
-                simple
-                    .words
-                    .into_iter()
-                    .map(|w| w.literal().unwrap_or(w.text))
-                    .collect::<Vec<_>>(),
-            ),
-            shell::Command::Subshell(_) => None,
-        })
-        .unwrap_or_else(|| prefix.split_whitespace().map(str::to_string).collect());
+    let want_words = parse_rule_prefix_words(prefix);
     let Some((want_prog, want_args)) = want_words.split_first() else {
         return false;
     };
