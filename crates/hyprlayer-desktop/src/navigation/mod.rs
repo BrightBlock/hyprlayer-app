@@ -1410,7 +1410,7 @@ impl Navigation {
         if let Some(tour) = self.tour.as_ref().and_then(WeakEntity::upgrade)
             && tour.read(cx).practice_board().is_some()
         {
-            tour.update(cx, |t, cx| t.pause(cx));
+            tour.update(cx, |t, cx| t.pause_in(self, cx));
         }
     }
 
@@ -2616,7 +2616,7 @@ impl Navigation {
         self.tour
             .as_ref()
             .and_then(WeakEntity::upgrade)
-            .is_some_and(|t| t.read(cx).active_step(cx))
+            .is_some_and(|t| t.read(cx).active_step(self, cx))
     }
 
     fn tour_intro_open(&self, cx: &App) -> bool {

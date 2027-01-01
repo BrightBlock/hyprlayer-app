@@ -52,12 +52,12 @@ pub fn register(cx: &mut gpui::App) {
     );
     register(
         Destination::Tour,
-        |n, _, cx| tour::with(n, cx, tour::Tour::take_the_tour),
+        |n, _, cx| tour::with(n, cx, tour::Tour::take_the_tour_in),
         cx,
     );
     register(
         Destination::WhatsNew,
-        |n, _, cx| tour::with(n, cx, tour::Tour::show_whats_new),
+        |n, _, cx| tour::with(n, cx, tour::Tour::show_whats_new_in),
         cx,
     );
     register(

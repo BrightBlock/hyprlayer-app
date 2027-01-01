@@ -517,6 +517,165 @@ fn gpui_whats_new() {
         }),
     );
 
+    j.step("Escape and tour commands work across surfaces while the rings notice is still unseen");
+    let mut shell = shell.reopen_after(&io, &sandbox, |config| {
+        std::fs::write(config.join("native-tour.json"), &old_tour).expect("write old tour");
+        std::fs::write(config.join(RELEASE_NOTES_FILE), &settled_notes).expect("settle notes");
+        let _ = std::fs::remove_file(config.join("native-client-state.json"));
+    });
+    let (unseen_ready, d_home) = shell.wait(SETTLE, |d| {
+        connected(d)
+            && tour(d)["decided"] == json!(true)
+            && page(d) == "home"
+            && painted(d, &project_btn)
+    });
+    let starts_unseen = !tour(&d_home)["seen"]
+        .as_array()
+        .is_some_and(|arr| arr.contains(&json!("critters.rings")));
+
+    shell.key("escape");
+    let (home_ok, _) = shell.wait(SETTLE, |d| page(d) == "home");
+
+    shell.chord("nav.settings");
+    let (popover_opened, _) =
+        shell.wait(SETTLE, |d| painted(d, "quick-settings:link:all-settings"));
+    shell.key("escape");
+    let (popover_closed, _) =
+        shell.wait(SETTLE, |d| !painted(d, "quick-settings:link:all-settings"));
+
+    let opened_settings = open_settings(&mut shell);
+    let (in_settings, _) = shell.wait(SETTLE, |d| page(d) == "settings");
+    shell.key("escape");
+    let (left_settings, _) = shell.wait(SETTLE, |d| page(d) == "home");
+
+    shell.chord("search.open");
+    let (search_opened, _) = shell.wait(SETTLE, |d| !d["shell"]["overlay"].is_null());
+    shell.key("escape");
+    let (search_closed, _) = shell.wait(SETTLE, |d| d["shell"]["overlay"].is_null());
+
+    shell.chord("nav.library");
+    let (on_library, _) = shell.wait(SETTLE, |d| page(d) == "library");
+    shell.resize(760.0, 800.0);
+    let (narrow, _) = shell.wait(SETTLE, |d| d["shell"]["narrow"] == json!(true));
+    shell.chord("view.toggleProjectSidebar");
+    let (drawer_opened, _) = shell.wait(SETTLE, |d| d["shell"]["drawer"] == json!("library"));
+    shell.key("escape");
+    let (drawer_closed, _) = shell.wait(SETTLE, |d| d["shell"]["drawer"].is_null());
+    shell.resize(1280.0, 800.0);
+    shell.chord("nav.dashboard");
+    let (back_home, _) = shell.wait(SETTLE, |d| page(d) == "home");
+
+    shell.chord("nav.settings");
+    let (qs_for_wn, _) = shell.wait(SETTLE, |d| painted(d, "quick-settings:link:whats-new"));
+    let clicked_qs_wn = qs_for_wn && shell.click("quick-settings:link:whats-new");
+    let (qs_wn_shown, _) = shell.wait(SETTLE, |d| painted(d, "release-notes"));
+    shell.click("release-notes-dismiss");
+    let (qs_wn_closed, _) = shell.wait(SETTLE, |d| !painted(d, "release-notes"));
+
+    let search_wn_picked = help(&mut shell, "What's New", "help.whatsNew");
+    let (search_wn_shown, _) = shell.wait(SETTLE, |d| painted(d, "release-notes"));
+    shell.click("release-notes-dismiss");
+    let (search_wn_closed, _) = shell.wait(SETTLE, |d| !painted(d, "release-notes"));
+
+    let search_tour_picked = help(&mut shell, "Take the Tour", "help.tour");
+    let (search_tour_shown, _) = shell.wait(SETTLE, |d| {
+        painted(d, "tour-coach") && tour(d)["active"]["path"] == json!("firstRun")
+    });
+    shell.click("tour-skip-tour");
+    let (search_tour_ended, _) = shell.wait(SETTLE, |d| tour(d)["active"].is_null());
+
+    shell.chord("nav.settings");
+    let (qs_for_tour, _) = shell.wait(SETTLE, |d| painted(d, "quick-settings:link:tour"));
+    let opened_mq = qs_for_tour
+        && shell.click("quick-settings:link:tour")
+        && shell
+            .wait(SETTLE, |d| painted(d, "quick-settings:tour:merge-queue"))
+            .0
+        && shell.click("quick-settings:tour:merge-queue");
+    let (in_practice, _) = shell.wait(SETTLE, |d| tour(d)["practice"] == json!(true));
+    let (nav_left_practice, _) = if in_practice {
+        shell.nav(|n, _, cx| n.go(hyprlayer_desktop::navigation::Route::Settings, cx));
+        shell.wait(SETTLE, |d| {
+            tour(d)["practice"] == json!(false) && page(d) == "settings"
+        })
+    } else {
+        (false, Value::Null)
+    };
+    shell.key("escape");
+    let (left_settings_after_practice, _) = shell.wait(SETTLE, |d| page(d) == "home");
+
+    shell.click(&project_btn);
+    let (rings_shown, _) = shell.wait(SETTLE, |d| {
+        painted(d, "tour-coach") && tour(d)["active"]["step"] == json!("wn.rings")
+    });
+    shell.chord("nav.settings");
+    let (popover_over_rings, _) =
+        shell.wait(SETTLE, |d| painted(d, "quick-settings:link:all-settings"));
+    shell.key("escape");
+    let (popover_closed_first, _) = shell.wait(SETTLE, |d| {
+        !painted(d, "quick-settings:link:all-settings")
+            && painted(d, "tour-coach")
+            && tour(d)["active"]["step"] == json!("wn.rings")
+    });
+    shell.key("escape");
+    let (rings_dismissed, d_dismissed) = shell.wait(SETTLE, |d| {
+        !painted(d, "tour-coach")
+            && tour(d)["active"].is_null()
+            && tour(d)["seen"]
+                .as_array()
+                .is_some_and(|arr| arr.contains(&json!("critters.rings")))
+    });
+
+    j.guard(
+        "Escape and tour commands do not panic while the rings notice is unseen, and Escape closes popovers before dismissing the notice",
+        unseen_ready
+            && starts_unseen
+            && home_ok
+            && popover_opened
+            && popover_closed
+            && opened_settings
+            && in_settings
+            && left_settings
+            && search_opened
+            && search_closed
+            && on_library
+            && narrow
+            && drawer_opened
+            && drawer_closed
+            && back_home
+            && clicked_qs_wn
+            && qs_wn_shown
+            && qs_wn_closed
+            && search_wn_picked
+            && search_wn_shown
+            && search_wn_closed
+            && search_tour_picked
+            && search_tour_shown
+            && search_tour_ended
+            && opened_mq
+            && in_practice
+            && nav_left_practice
+            && left_settings_after_practice
+            && rings_shown
+            && popover_over_rings
+            && popover_closed_first
+            && rings_dismissed
+            && d_dismissed["tour"]["seen"]
+                .as_array()
+                .is_some_and(|arr| arr.contains(&json!("critters.rings"))),
+        json!({
+            "homeOk": home_ok,
+            "popover": popover_opened && popover_closed,
+            "settings": opened_settings && in_settings && left_settings,
+            "search": search_opened && search_closed,
+            "drawer": on_library && narrow && drawer_opened && drawer_closed,
+            "whatsNew": clicked_qs_wn && qs_wn_shown && qs_wn_closed && search_wn_picked && search_wn_shown && search_wn_closed,
+            "takeTour": search_tour_picked && search_tour_shown && search_tour_ended,
+            "practiceNav": opened_mq && in_practice && nav_left_practice && left_settings_after_practice,
+            "boardRings": rings_shown && popover_over_rings && popover_closed_first && rings_dismissed,
+        }),
+    );
+
     shell.quit();
     drop(server);
     j.finish();

@@ -250,6 +250,26 @@
         }
       ],
       "step": "the rings notice shows once on upgrade in Volt Match theme, never on fresh installs or explicit/other styles"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "boardRings": true,
+            "drawer": true,
+            "homeOk": true,
+            "popover": true,
+            "practiceNav": true,
+            "search": true,
+            "settings": true,
+            "takeTour": true,
+            "whatsNew": true
+          },
+          "guard": "Escape and tour commands do not panic while the rings notice is unseen, and Escape closes popovers before dismissing the notice",
+          "ok": true
+        }
+      ],
+      "step": "Escape and tour commands work across surfaces while the rings notice is still unseen"
     }
   ]
 }
