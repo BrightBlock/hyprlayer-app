@@ -687,9 +687,17 @@ pub fn analyze_shell_command(command: &str, windows_shell: bool) -> CommandAnaly
 }
 
 pub fn analyze_shell_command_with_dialect(command: &str, dialect: ShellDialect) -> CommandAnalysis {
+    analyze_shell_command_for_dialect(command, dialect, false)
+}
+
+pub fn analyze_shell_command_for_dialect(
+    command: &str,
+    dialect: ShellDialect,
+    may_be_cmd: bool,
+) -> CommandAnalysis {
     let mut out = CommandAnalysis::default();
     match dialect {
-        ShellDialect::PowerShell => analyze_windows_shell_depth(command, 0, &mut out),
+        ShellDialect::PowerShell => analyze_windows_shell_depth(command, 0, may_be_cmd, &mut out),
         ShellDialect::Posix => {
             if has_unclosed_syntax(command) {
                 out.ununderstood = true;
@@ -774,27 +782,6 @@ fn quote_cmd_arg(arg: &str) -> String {
     }
 }
 
-fn has_cmd_var_expansion(payload: &str) -> bool {
-    for line in payload.split('\n') {
-        let mut pct = 0usize;
-        let mut bang = 0usize;
-        for b in line.bytes() {
-            if b == b'%' {
-                pct += 1;
-                if pct >= 2 {
-                    return true;
-                }
-            } else if b == b'!' {
-                bang += 1;
-                if bang >= 2 {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
 fn extract_cmd_payload(rest: &[String]) -> Option<(usize, String)> {
     for (idx, arg) in rest.iter().enumerate() {
         let Some(flag) = arg.strip_prefix('/') else {
@@ -835,14 +822,19 @@ fn extract_cmd_payload(rest: &[String]) -> Option<(usize, String)> {
     None
 }
 
-fn analyze_windows_shell_depth(command: &str, depth: usize, out: &mut CommandAnalysis) {
+fn analyze_windows_shell_depth(
+    command: &str,
+    depth: usize,
+    may_be_cmd: bool,
+    out: &mut CommandAnalysis,
+) {
     if depth > WALK_SHELL_DEPTH {
         out.depth_exceeded = true;
         out.ununderstood = true;
         out.simple_windows_shape = false;
         return;
     }
-    match crate::powershell::read_for_rules(command) {
+    match crate::powershell::read_for_rules_with_cmd(command, may_be_cmd) {
         Ok(script) => {
             if script.depth_exceeded {
                 out.depth_exceeded = true;
@@ -854,6 +846,11 @@ fn analyze_windows_shell_depth(command: &str, depth: usize, out: &mut CommandAna
                 out.simple_windows_shape = script.simple_shape;
             } else {
                 out.simple_windows_shape = false;
+            }
+            if let Some(why) = script.cmd_discrepancy {
+                out.ununderstood = true;
+                out.simple_windows_shape = false;
+                out.mark_unknown(why);
             }
             out.has_writes |= script.has_writes;
             for cmd in script.commands {
@@ -1066,7 +1063,10 @@ fn is_literal_stdin_feeder(item: &Item) -> bool {
     let Some(prog) = words.get(start) else {
         return false;
     };
-    rule_base_name(prog) == "echo" && !words[start + 1..].iter().any(|w| w.starts_with('-'))
+    rule_base_name(prog) == "echo"
+        && !words[start + 1..]
+            .iter()
+            .any(|w| w.starts_with('-') || w.contains('\\'))
 }
 
 fn word_has_unquoted_expansion(text: &str) -> bool {
@@ -1297,7 +1297,7 @@ fn analyze_words(
         out.mark_unknown(why);
     }
     let rest_has_non_literal = plain_args_literal.iter().any(|&lit| !lit);
-    if fed && base == "echo" && !rest.iter().any(|a| a.starts_with('-')) {
+    if fed && base == "echo" && !rest.iter().any(|a| a.starts_with('-') || a.contains('\\')) {
         if rest_has_non_literal {
             out.ununderstood = true;
             out.mark_unknown("a non-literal script piped to a shell");
@@ -1389,11 +1389,7 @@ fn analyze_nested_runner(
                     out.ununderstood = true;
                     out.mark_unknown("a nested shell (`cmd`) with dynamic arguments");
                 }
-                if has_cmd_var_expansion(&payload) {
-                    out.ununderstood = true;
-                    out.mark_unknown("a dynamic `%VAR%` or `!VAR!` expansion in `cmd`");
-                }
-                analyze_windows_shell_depth(&payload, depth + 1, out);
+                analyze_windows_shell_depth(&payload, depth + 1, true, out);
             }
             None => {
                 out.ununderstood = true;
@@ -1415,7 +1411,7 @@ fn analyze_nested_runner(
                             "a nested shell (`{base}`) with dynamic arguments"
                         ));
                     }
-                    analyze_windows_shell_depth(&rest[idx + 1..].join(" "), depth + 1, out);
+                    analyze_windows_shell_depth(&rest[idx + 1..].join(" "), depth + 1, false, out);
                 }
                 _ => {
                     out.ununderstood = true;

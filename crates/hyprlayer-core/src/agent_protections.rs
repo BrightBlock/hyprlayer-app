@@ -537,6 +537,26 @@ pub fn evaluate_rules_for_harness(
     )
 }
 
+#[derive(Clone, Copy)]
+struct ShellEvalContext {
+    dialect: shell::ShellDialect,
+    codex: bool,
+    may_be_cmd: bool,
+}
+
+fn explicit_shell_override(tool_input: Option<&Value>) -> Option<(shell::ShellDialect, bool)> {
+    let raw = tool_input?.get("shell")?.as_str()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    match command_base_name(raw).as_str() {
+        "bash" | "sh" | "zsh" | "dash" | "ksh" => Some((shell::ShellDialect::Posix, false)),
+        "pwsh" | "powershell" => Some((shell::ShellDialect::PowerShell, false)),
+        "cmd" => Some((shell::ShellDialect::PowerShell, true)),
+        _ => None,
+    }
+}
+
 pub fn evaluate_rules_for_harness_on_platform(
     rules: &[AgentRule],
     tool_name: &str,
@@ -559,9 +579,24 @@ pub fn evaluate_rules_for_harness_on_platform(
         .collect();
     let codex = harness == Some(Harness::Codex);
     if is_shell_tool(tool_name) {
-        let dialect = shell_dialect_for_tool(harness, tool_name, windows);
+        let (dialect, may_be_cmd) = if let Some(explicit) = explicit_shell_override(tool_input) {
+            explicit
+        } else {
+            let dialect = shell_dialect_for_tool(harness, tool_name, windows);
+            let may_be_cmd = windows && codex && dialect == shell::ShellDialect::PowerShell;
+            (dialect, may_be_cmd)
+        };
         return evaluate_shell_call(
-            &parsed, tool_name, tool_input, cwd, live_mode, dialect, codex,
+            &parsed,
+            tool_name,
+            tool_input,
+            cwd,
+            live_mode,
+            ShellEvalContext {
+                dialect,
+                codex,
+                may_be_cmd,
+            },
         );
     }
     for want in [
@@ -614,11 +649,16 @@ fn evaluate_shell_call(
     tool_input: Option<&Value>,
     cwd: &Path,
     live_mode: Option<PermissionMode>,
-    dialect: shell::ShellDialect,
-    codex: bool,
+    ctx: ShellEvalContext,
 ) -> Option<RuleVerdict> {
+    let ShellEvalContext {
+        dialect,
+        codex,
+        may_be_cmd,
+    } = ctx;
     let command = extract_shell_command(tool_input);
-    let analysis = command.map(|cmd| shell::analyze_shell_command_with_dialect(cmd, dialect));
+    let analysis =
+        command.map(|cmd| shell::analyze_shell_command_for_dialect(cmd, dialect, may_be_cmd));
     let has_shell_deny_or_ask = parsed.iter().any(|(action, _, target)| {
         matches!(action, AgentRuleAction::Deny | AgentRuleAction::Ask)
             && target_applies_to_shell(target, tool_name)
@@ -830,60 +870,107 @@ fn strip_windows_exec_suffix(word: &str) -> &str {
         .unwrap_or(word)
 }
 
-fn extract_floor_words(raw: &str, split_quotes: bool) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut cur = String::new();
-    let flush = |cur: &mut String, words: &mut Vec<String>| {
-        if !cur.is_empty() {
-            let trimmed = strip_windows_exec_suffix(cur).to_string();
-            if !trimmed.is_empty() {
-                words.push(trimmed);
-            }
-            cur.clear();
+fn floor_prog_base(word: &str) -> &str {
+    if word.ends_with('/') || word.ends_with('\\') {
+        return "";
+    }
+    let tail = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    strip_windows_exec_suffix(tail)
+}
+
+fn extract_floor_segments(raw: &str, split_quotes: bool) -> Vec<Vec<String>> {
+    let mut segs: Vec<Vec<String>> = Vec::new();
+    let mut cur_seg: Vec<String> = Vec::new();
+    let mut cur_word = String::new();
+    let flush_word = |cur_word: &mut String, cur_seg: &mut Vec<String>| {
+        if !cur_word.is_empty() {
+            cur_seg.push(std::mem::take(cur_word));
         }
     };
+    let flush_seg =
+        |cur_word: &mut String, cur_seg: &mut Vec<String>, segs: &mut Vec<Vec<String>>| {
+            flush_word(cur_word, cur_seg);
+            if !cur_seg.is_empty() {
+                segs.push(std::mem::take(cur_seg));
+            }
+        };
     let mut chars = raw.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
             '`' | '^' => {}
+            '|' | ';' | '&' | '\n' | '\r' | '{' | '}' | '(' | ')' => {
+                flush_seg(&mut cur_word, &mut cur_seg, &mut segs);
+            }
             '<' if chars.peek() == Some(&'#') => {
                 chars.next();
-                flush(&mut cur, &mut words);
+                flush_word(&mut cur_word, &mut cur_seg);
             }
             '#' if chars.peek() == Some(&'>') => {
                 chars.next();
-                flush(&mut cur, &mut words);
+                flush_word(&mut cur_word, &mut cur_seg);
             }
-            '#' => flush(&mut cur, &mut words),
+            '#' => flush_word(&mut cur_word, &mut cur_seg),
             '"' | '\'' | '\u{2018}'..='\u{201f}' | '\u{2032}'..='\u{2037}' => {
                 if split_quotes {
-                    flush(&mut cur, &mut words);
+                    flush_word(&mut cur_word, &mut cur_seg);
                 }
             }
-            '\u{2013}'..='\u{2015}' | '\u{2212}' => cur.push('-'),
-            c if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') => {
-                cur.push(c.to_ascii_lowercase());
+            '\u{2013}'..='\u{2015}' | '\u{2212}' => cur_word.push('-'),
+            c if c.is_ascii_alphanumeric()
+                || matches!(c, '-' | '_' | '.' | '/' | '\\' | ':' | '=' | '*') =>
+            {
+                cur_word.push(c.to_ascii_lowercase());
             }
-            _ => flush(&mut cur, &mut words),
+            _ => flush_word(&mut cur_word, &mut cur_seg),
         }
     }
-    flush(&mut cur, &mut words);
-    words
+    flush_seg(&mut cur_word, &mut cur_seg, &mut segs);
+    segs
 }
 
-fn floor_words_match(words: &[String], want_base: &str, want_args: &[String]) -> bool {
-    let Some(prog_pos) = words.iter().position(|w| w == want_base) else {
-        return false;
-    };
-    let mut idx = prog_pos + 1;
+fn floor_segment_matches_args(args: &[String], want_args: &[String]) -> bool {
+    if want_args.is_empty() {
+        return true;
+    }
+    let m = args.len();
+    let mut positions = vec![false; m + 1];
+    positions[0] = true;
     for want in want_args {
-        let lower_want = want.to_ascii_lowercase();
-        let Some(rel) = words[idx..].iter().position(|w| glob_match(&lower_want, w)) else {
+        let mut next = vec![false; m + 1];
+        let mut reachable = positions;
+        for p in 0..m {
+            if !reachable[p] {
+                continue;
+            }
+            if glob_match(want, &args[p]) {
+                next[p + 1] = true;
+            }
+            if args[p].starts_with('-') {
+                reachable[p + 1] = true;
+                if args[p] != "--" && !args[p].contains('=') && p + 2 <= m {
+                    reachable[p + 2] = true;
+                }
+            }
+        }
+        if !next.iter().any(|&v| v) {
             return false;
-        };
-        idx += rel + 1;
+        }
+        positions = next;
     }
     true
+}
+
+fn floor_segments_match(segs: &[Vec<String>], want_base: &str, want_args: &[String]) -> bool {
+    for seg in segs {
+        for (start, word) in seg.iter().enumerate() {
+            if floor_prog_base(word) == want_base
+                && floor_segment_matches_args(&seg[start + 1..], want_args)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn windows_floor_reason(
@@ -892,8 +979,8 @@ fn windows_floor_reason(
     command: &str,
     want_action: AgentRuleAction,
 ) -> Option<String> {
-    let joined_words = extract_floor_words(command, false);
-    let split_words = extract_floor_words(command, true);
+    let joined_segs = extract_floor_segments(command, false);
+    let split_segs = extract_floor_segments(command, true);
     for (action, raw, target) in parsed {
         if *action != want_action || !target_applies_to_shell(target, tool_name) {
             continue;
@@ -907,13 +994,19 @@ fn windows_floor_reason(
         let Some(prefix) = prefix else {
             continue;
         };
-        let want_words = parse_rule_prefix_words(prefix);
-        let Some((want_prog, want_args)) = want_words.split_first() else {
+        let rule_words: Vec<String> = extract_floor_segments(prefix, false)
+            .into_iter()
+            .flatten()
+            .collect();
+        let Some((want_prog, want_args)) = rule_words.split_first() else {
             continue;
         };
-        let want_base = strip_windows_exec_suffix(&command_base_name(want_prog)).to_string();
-        if floor_words_match(&joined_words, &want_base, want_args)
-            || floor_words_match(&split_words, &want_base, want_args)
+        let want_base = floor_prog_base(want_prog);
+        if want_base.is_empty() {
+            continue;
+        }
+        if floor_segments_match(&joined_segs, want_base, want_args)
+            || floor_segments_match(&split_segs, want_base, want_args)
         {
             return Some(format!(
                 "raw command text contains terms matching rule \"{raw}\" in a non-plain command"
@@ -1228,8 +1321,11 @@ pub fn evaluate_shell_rules_in_dialect(
         Some(&input),
         Path::new("."),
         live_mode,
-        dialect,
-        false,
+        ShellEvalContext {
+            dialect,
+            codex: false,
+            may_be_cmd: false,
+        },
     )
 }
 

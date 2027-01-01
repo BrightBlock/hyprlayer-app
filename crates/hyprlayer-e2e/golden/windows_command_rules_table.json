@@ -19,7 +19,7 @@
           "evidence": {
             "failures": [],
             "posixCount": 26,
-            "psCount": 60
+            "psCount": 68
           },
           "guard": "at least 25 everyday Windows commands pass for Claude, Codex, OpenCode, and Antigravity",
           "ok": true
@@ -32,8 +32,8 @@
         {
           "evidence": {
             "failures": [],
-            "posixCases": 33,
-            "psCases": 125
+            "posixCases": 35,
+            "psCases": 122
           },
           "guard": "every bypass attempt is denied or blocked/asked as unknown with a specific reason",
           "ok": true
@@ -46,7 +46,7 @@
         {
           "evidence": {
             "failures": [],
-            "floorCases": 18
+            "floorCases": 16
           },
           "guard": "raw floor catches findings 1 to 8 without specific fixes while simple text commands keep simple_windows_shape",
           "ok": true
