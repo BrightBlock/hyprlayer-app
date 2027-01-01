@@ -1054,7 +1054,8 @@ impl LeadDockView {
             .child(title)
             .children((expanded && started).then(|| self.restart_button(cx)))
             .when(
-                lead.harness == Harness::Claude || lead.remote_control,
+                lead.harness == Harness::Claude
+                    || (lead.session_harness == Some(Harness::Claude) && lead.remote_control),
                 |el| el.child(self.remote_control(lead, prefix, cx)),
             )
             .children(chevron);

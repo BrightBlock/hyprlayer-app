@@ -223,6 +223,7 @@ fn verify_claude_default_model_override() {
         opencode: &[],
         binaries: &[],
         antigravity_supported: false,
+        antigravity_lead_supported: false,
     };
     let live_sources = Sources {
         claude: &live,

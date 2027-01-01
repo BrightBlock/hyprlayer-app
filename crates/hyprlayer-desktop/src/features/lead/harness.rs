@@ -1,24 +1,9 @@
+pub use hyprlayer_client::setup::{
+    effective_lead_harness as effective_harness, lead_harnesses, parse_lead_harness,
+};
 use hyprlayer_models::Harness;
 
-pub const LEAD_HARNESSES: [(Harness, &str); 2] =
-    [(Harness::Claude, "Claude"), (Harness::Codex, "Codex")];
-
 pub const SWITCH_NOTE: &str = "Switching keeps the conversation.";
-
-pub fn effective_harness(stored: Option<Harness>) -> Harness {
-    match stored {
-        Some(Harness::Codex) => Harness::Codex,
-        _ => Harness::Claude,
-    }
-}
-
-pub fn parse_lead_harness(raw: &str) -> Option<Harness> {
-    match raw {
-        "claude" => Some(Harness::Claude),
-        "codex" => Some(Harness::Codex),
-        _ => None,
-    }
-}
 
 pub fn short_label(harness: Harness) -> &'static str {
     match harness {
@@ -27,4 +12,11 @@ pub fn short_label(harness: Harness) -> &'static str {
         Harness::Antigravity => "Antigravity",
         Harness::Claude => "Claude",
     }
+}
+
+pub fn lead_options(antigravity_lead: bool) -> Vec<(&'static str, &'static str)> {
+    lead_harnesses(antigravity_lead)
+        .iter()
+        .map(|h| (h.as_str(), short_label(*h)))
+        .collect()
 }

@@ -4,13 +4,13 @@ use gpui::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div,
 };
 use hyprlayer_client::setup::{
-    self, LEAD_HARNESSES, first_available_method, harness_kind, lead_need_for, lead_show_skip,
+    self, first_available_method, harness_kind, lead_harnesses, lead_need_for, lead_show_skip,
     tool_link, tool_name,
 };
 use hyprlayer_core::Harness;
 use hyprlayer_core::process::binaries::BinaryState;
 use hyprlayer_core::runtime::setup::{LeadNeed, SetupStatus};
-use hyprlayer_ui::brand::{Brand, mark};
+use hyprlayer_ui::brand::mark;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Ground, Tokens, tokens};
@@ -60,9 +60,11 @@ impl Onboarding {
             .cloned()
             .unwrap_or_default();
         let can_tools = self.can_install_tools(cx);
+        let agy_lead = self.antigravity_lead_supported(cx);
 
-        let cards: Vec<AnyElement> = LEAD_HARNESSES
-            .into_iter()
+        let cards: Vec<AnyElement> = lead_harnesses(agy_lead)
+            .iter()
+            .copied()
             .map(|harness| {
                 self.render_lead_card(
                     harness,
@@ -76,6 +78,7 @@ impl Onboarding {
                 .into_any_element()
             })
             .collect();
+        let cols = cards.len() as u16;
 
         let notice = self
             .lead
@@ -100,7 +103,7 @@ impl Onboarding {
             .map(|e| error_note(e, None, t));
 
         let can_next = self.can_continue(cx);
-        let show_skip = lead_show_skip(self.lead.selected, &status);
+        let show_skip = lead_show_skip(self.lead.selected, &status, agy_lead);
         let back = self.back_visible();
         let next_label = self.lead_next_label();
         let busy = self.lead.saving || self.lead.installing.is_some();
@@ -134,7 +137,7 @@ impl Onboarding {
                 .flex()
                 .flex_col()
                 .gap(zpx(12.0))
-                .child(div().grid().grid_cols(2).gap(zpx(8.0)).children(cards))
+                .child(div().grid().grid_cols(cols).gap(zpx(8.0)).children(cards))
                 .children(notice)
                 .children(install_err)
                 .children(save_err)
@@ -173,10 +176,10 @@ impl Onboarding {
                 .w_full()
                 .min_w_0()
                 .h(zpx(60.0))
-                .px(zpx(14.0))
+                .px(zpx(12.0))
                 .flex()
                 .items_center()
-                .gap(zpx(10.0))
+                .gap(zpx(8.0))
                 .rounded(zpx(5.0))
                 .border_1()
                 .cursor_pointer()
@@ -235,6 +238,7 @@ impl Onboarding {
                     t,
                 )
                 .h(zpx(26.0))
+                .px(zpx(10.0))
                 .py_0()
                 .typed(Type::Ui)
                 .bg(gpui::transparent_black())
@@ -252,6 +256,7 @@ impl Onboarding {
                 id.clone(),
                 button(SharedString::from(id), false, true, Ground::Panel, t)
                     .h(zpx(26.0))
+                    .px(zpx(10.0))
                     .py_0()
                     .typed(Type::Ui)
                     .bg(gpui::transparent_black())
@@ -269,10 +274,10 @@ impl Onboarding {
             .w_full()
             .min_w_0()
             .h(zpx(60.0))
-            .px(zpx(14.0))
+            .px(zpx(12.0))
             .flex()
             .items_center()
-            .gap(zpx(10.0))
+            .gap(zpx(8.0))
             .rounded(zpx(5.0))
             .border_1()
             .border_color(t.edge)
@@ -348,7 +353,7 @@ impl Onboarding {
                             .tab_index(0)
                             .focus_visible(move |s| s.text_color(t.ink))
                             .hover(move |s| s.text_color(t.ink))
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_codex_sign_in(cx)))
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_lead_sign_in(cx)))
                             .child("Cancel"),
                     ))
                     .child(tracked(
@@ -358,8 +363,8 @@ impl Onboarding {
                             .py_0()
                             .typed(Type::Ui)
                             .bg(t.panel_2)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_codex_sign_in(window, cx);
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.start_lead_sign_in(harness, window, cx);
                             }))
                             .child("Open again"),
                     )),
@@ -370,14 +375,14 @@ impl Onboarding {
                         div()
                             .flex_none()
                             .text_color(t.ink_dim)
-                            .child(mark(Brand::OpenAi, IconSize::Sm)),
+                            .child(mark(brand_for(harness), IconSize::Sm)),
                     )
                     .child(
                         div()
                             .typed(Type::Body)
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(t.ink)
-                            .child("Sign in to Codex for your Lead"),
+                            .child(format!("Sign in to {} for your Lead", tool_name(kind))),
                     )
                     .child(div().flex_1())
                     .child(tracked(
@@ -387,8 +392,8 @@ impl Onboarding {
                             .py_0()
                             .typed(Type::Ui)
                             .bg(t.panel_2)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_codex_sign_in(window, cx);
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.start_lead_sign_in(harness, window, cx);
                             }))
                             .child("Sign in")
                             .child(icon(Key::External, IconSize::Xs)),

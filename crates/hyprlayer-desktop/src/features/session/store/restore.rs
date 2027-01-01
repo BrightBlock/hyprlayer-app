@@ -22,7 +22,7 @@ use super::dispatch::receive;
 use super::sync::{finish_reload, sync_input};
 use super::{
     Ctx, Effect, Fetched, Fold, Hold, Link, Meta, Pull, Read, ReadFor, Revs, SessionEntry, Until,
-    epoch_advanced, stamp, truthy,
+    agy_lead_runs_in_default, epoch_advanced, stamp, truthy,
 };
 
 /// Who opened a fold's turns, and where it ended.
@@ -145,6 +145,7 @@ pub fn restore(meta: Meta, read: &Read, live: bool, ctx: &Ctx) -> (SessionEntry,
         });
     let mut entry = SessionEntry {
         id: meta.id,
+        lead: meta.lead,
         view: restored_view(view, live),
         workstream_id: meta.workstream_id,
         stage: meta.stage,
@@ -295,11 +296,11 @@ pub fn attached(
         .into_iter()
         .flat_map(|frame| receive(entry, frame, ctx))
         .collect();
+    entry.harness = Some(attach.harness);
     // A mode picked while it came up is the one to keep.
     if entry.owed.is_none() {
         adopt_running_mode(entry, attach.permission_mode);
     }
-    entry.harness = Some(attach.harness);
     effects.extend(settle_folded(entry, true, ctx));
     if ctx.asks_again && !entry.stopped {
         confirm(entry, |_| true);
@@ -383,7 +384,9 @@ fn show_open_turn(entry: &mut SessionEntry, started_at: Option<f64>) {
 
 // "Auto" (None) never disagrees; only an explicit mode can be stale.
 pub(super) fn adopt_running_mode(entry: &mut SessionEntry, running: Option<PermissionMode>) {
-    if let (Some(running), Some(_)) = (running, entry.permission_mode) {
+    if let (Some(running), Some(_)) = (running, entry.permission_mode)
+        && !(running == PermissionMode::Default && agy_lead_runs_in_default(entry))
+    {
         entry.permission_mode = Some(running);
     }
     entry.confirmed_permission_mode = entry.permission_mode;

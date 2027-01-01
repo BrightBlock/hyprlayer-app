@@ -119,7 +119,38 @@ pub const AGENT_ORDER: [Harness; 4] = [
     Harness::Opencode,
 ];
 
-pub const LEAD_HARNESSES: [Harness; 2] = [Harness::Claude, Harness::Codex];
+const ALL_LEAD_HARNESSES: [Harness; 3] = [Harness::Claude, Harness::Codex, Harness::Antigravity];
+const LEGACY_LEAD_HARNESSES: [Harness; 2] = [Harness::Claude, Harness::Codex];
+
+pub fn lead_harnesses(antigravity_lead: bool) -> &'static [Harness] {
+    if antigravity_lead {
+        &ALL_LEAD_HARNESSES
+    } else {
+        &LEGACY_LEAD_HARNESSES
+    }
+}
+
+pub fn is_lead_harness(harness: Harness, antigravity_lead: bool) -> bool {
+    harness.supports_lead() && (antigravity_lead || harness != Harness::Antigravity)
+}
+
+pub fn effective_lead_harness(stored: Option<Harness>, antigravity_lead: bool) -> Harness {
+    match stored {
+        Some(h) if is_lead_harness(h, antigravity_lead) => h,
+        Some(Harness::Claude | Harness::Codex | Harness::Antigravity | Harness::Opencode)
+        | None => Harness::Claude,
+    }
+}
+
+pub fn parse_lead_harness(raw: &str, antigravity_lead: bool) -> Option<Harness> {
+    match raw {
+        "claude" => Some(Harness::Claude),
+        "codex" => Some(Harness::Codex),
+        "antigravity" => Some(Harness::Antigravity),
+        _ => None,
+    }
+    .filter(|h| is_lead_harness(*h, antigravity_lead))
+}
 
 pub fn harness_kind(harness: Harness) -> BinaryKind {
     match harness {
@@ -362,9 +393,12 @@ pub fn lead_need_for(harness: Harness, status: &SetupStatus) -> Option<LeadNeed>
     })
 }
 
-pub fn default_lead_selection(status: &SetupStatus) -> Option<Harness> {
+pub fn default_lead_selection(status: &SetupStatus, antigravity_lead: bool) -> Option<Harness> {
+    if status.lead.harness == Some(Harness::Antigravity) && !antigravity_lead {
+        return None;
+    }
     if let Some(harness) = status.lead.harness
-        && LEAD_HARNESSES.contains(&harness)
+        && is_lead_harness(harness, antigravity_lead)
         && status
             .agents
             .iter()
@@ -372,11 +406,13 @@ pub fn default_lead_selection(status: &SetupStatus) -> Option<Harness> {
     {
         return Some(harness);
     }
-    LEAD_HARNESSES
-        .into_iter()
+    let harnesses = lead_harnesses(antigravity_lead);
+    harnesses
+        .iter()
+        .copied()
         .find(|&h| lead_need_for(h, status).is_none())
         .or_else(|| {
-            LEAD_HARNESSES.into_iter().find(|&h| {
+            harnesses.iter().copied().find(|&h| {
                 status
                     .agents
                     .iter()
@@ -385,12 +421,25 @@ pub fn default_lead_selection(status: &SetupStatus) -> Option<Harness> {
         })
 }
 
-pub fn lead_can_next(selected: Option<Harness>, status: &SetupStatus, busy: bool) -> bool {
-    !busy && selected.is_some_and(|h| lead_need_for(h, status).is_none())
+pub fn lead_can_next(
+    selected: Option<Harness>,
+    status: &SetupStatus,
+    busy: bool,
+    antigravity_lead: bool,
+) -> bool {
+    !busy
+        && selected.is_some_and(|h| {
+            is_lead_harness(h, antigravity_lead) && lead_need_for(h, status).is_none()
+        })
 }
 
-pub fn lead_show_skip(selected: Option<Harness>, status: &SetupStatus) -> bool {
-    selected.is_none_or(|h| lead_need_for(h, status).is_some())
+pub fn lead_show_skip(
+    selected: Option<Harness>,
+    status: &SetupStatus,
+    antigravity_lead: bool,
+) -> bool {
+    selected
+        .is_none_or(|h| !is_lead_harness(h, antigravity_lead) || lead_need_for(h, status).is_some())
 }
 
 pub fn default_conflict_action(conflict: &AgentConflict) -> ConflictAction {

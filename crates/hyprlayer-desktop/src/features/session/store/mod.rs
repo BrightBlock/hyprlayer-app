@@ -8,6 +8,7 @@ use std::time::Duration;
 use hyprlayer_client::session::transcript::{
     Attachment, ItemKind, SessionView, has_pending_permission, is_terminal,
 };
+use hyprlayer_core::antigravity::AgyPosture;
 use hyprlayer_core::models::{LogCursor, QuestionAnswers, SessionLogEntry};
 use hyprlayer_core::{Harness, PermissionMode, SessionState, Stage};
 use hyprlayer_models::SessionContext;
@@ -210,6 +211,7 @@ pub enum Until {
 
 pub struct SessionEntry {
     pub id: String,
+    pub lead: bool,
     pub view: SessionView,
     pub workstream_id: String,
     pub stage: Stage,
@@ -283,6 +285,7 @@ pub struct Divider {
 /// What opening a session knows before its log is read.
 pub struct Meta {
     pub id: String,
+    pub lead: bool,
     pub workstream_id: String,
     pub stage: Stage,
     pub harness: Harness,
@@ -574,6 +577,14 @@ pub fn is_awaiting(view: &SessionView) -> bool {
 }
 
 pub(super) use crate::format::truthy;
+
+pub(super) fn agy_lead_runs_in_default(entry: &SessionEntry) -> bool {
+    entry.lead
+        && entry.harness.unwrap_or(entry.opened_as) == Harness::Antigravity
+        && entry.permission_mode.is_some_and(|m| {
+            m != PermissionMode::Default && AgyPosture::for_lead(m).acp_mode == "default"
+        })
+}
 
 pub(super) fn epoch_advanced(error: &WireError) -> bool {
     error.code == "session_epoch_advanced"

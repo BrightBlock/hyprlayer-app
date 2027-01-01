@@ -608,7 +608,10 @@ impl ProjectSettings {
         self.call(
             move |c, path| async move {
                 let features = c.server_features();
-                if !features.lead_harness || (harness.is_none() && !features.lead_harness_default) {
+                if !features.lead_harness
+                    || (harness.is_none() && !features.lead_harness_default)
+                    || (harness == Some(Harness::Antigravity) && !features.antigravity_lead)
+                {
                     return Err(AppError::server_unavailable_with(
                         "This Hyprlayer server can't change the Lead's engine.",
                         "Update it from the Hyprlayer server panel.",
@@ -1137,17 +1140,24 @@ impl ProjectSettings {
             .unwrap_or_default()
     }
 
+    pub(super) fn antigravity_lead_supported(&self, cx: &App) -> bool {
+        self.connection.read(cx).antigravity_lead_supported()
+    }
+
     /// The harness set for this project alone; `None` when it follows the global one.
     fn own_harness(&self, cx: &App) -> Option<Harness> {
         self.lead_settings(cx)
             .project_harnesses
             .get(&self.path)
             .copied()
-            .filter(|h| matches!(h, Harness::Claude | Harness::Codex))
+            .filter(|h| h.supports_lead())
     }
 
     fn global_harness(&self, cx: &App) -> Harness {
-        crate::features::lead::harness::effective_harness(self.lead_settings(cx).harness)
+        self.lead_settings(cx)
+            .harness
+            .filter(|h| h.supports_lead())
+            .unwrap_or_default()
     }
 
     pub fn dump(&self, cx: &App) -> Value {

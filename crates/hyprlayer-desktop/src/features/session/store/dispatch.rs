@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem, reduce_event};
-use hyprlayer_core::SessionEvent;
 use hyprlayer_core::models::{LogCursor, SessionStreamItem};
+use hyprlayer_core::{PermissionMode, SessionEvent};
 use hyprlayer_server::streams::SessionFrame;
 
 use super::super::sync::{
@@ -14,7 +14,9 @@ use super::delivery::{
     settle_taken_back, settle_unechoed,
 };
 use super::sync::{pull_now, sync_input};
-use super::{Ctx, Effect, Hold, Link, Pull, SessionEntry, is_awaiting, stamp};
+use super::{
+    Ctx, Effect, Hold, Link, Pull, SessionEntry, agy_lead_runs_in_default, is_awaiting, stamp,
+};
 
 pub fn dispatch(entry: &mut SessionEntry, frame: SessionFrame, ctx: &Ctx) -> Vec<Effect> {
     let mut effects = receive(entry, frame, ctx);
@@ -251,6 +253,9 @@ fn hold_after(hold: Hold, event: &SessionEvent) -> Hold {
 fn mode_fields(entry: &mut SessionEntry, event: &SessionEvent) {
     match event {
         SessionEvent::PermissionModeChanged { mode } => {
+            if *mode == PermissionMode::Default && agy_lead_runs_in_default(entry) {
+                return;
+            }
             entry.permission_mode = Some(*mode);
             entry.confirmed_permission_mode = Some(*mode);
         }

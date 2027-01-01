@@ -422,7 +422,8 @@ impl Onboarding {
                         cx.stop_propagation();
                     }
                     ("left" | "right", false) if me.read(cx).step == SetupStep::Lead => {
-                        me.update(cx, |this, cx| this.cycle_lead(cx));
+                        let back = k.key == "left";
+                        me.update(cx, |this, cx| this.cycle_lead(back, cx));
                         cx.stop_propagation();
                     }
                     ("left" | "right", false) if me.read(cx).step == SetupStep::Thoughts => {
@@ -543,6 +544,13 @@ impl Onboarding {
             .read(cx)
             .client()
             .is_some_and(|c| c.server_features().tool_install)
+    }
+
+    pub(super) fn antigravity_lead_supported(&self, cx: &App) -> bool {
+        self.services
+            .connection
+            .read(cx)
+            .antigravity_lead_supported()
     }
 
     pub(super) fn is_windows_server(&self, cx: &App) -> bool {
@@ -767,8 +775,14 @@ impl Onboarding {
             self.clis.edited_paths.clear();
             self.clis.edited_changed = false;
         }
-        if !self.lead.picked_by_user {
-            self.lead.selected = default_lead_selection(&status);
+        let agy_lead = self.antigravity_lead_supported(cx);
+        if !self.lead.picked_by_user
+            || self
+                .lead
+                .selected
+                .is_some_and(|h| !setup::is_lead_harness(h, agy_lead))
+        {
+            self.lead.selected = default_lead_selection(&status, agy_lead);
         }
         if !self.step_resolved {
             self.step_resolved = true;
@@ -890,7 +904,7 @@ impl Onboarding {
         self.skipped.iter().copied().collect()
     }
 
-    pub(super) fn can_continue(&self, _cx: &App) -> bool {
+    pub(super) fn can_continue(&self, cx: &App) -> bool {
         let Some(status) = &self.status else {
             return false;
         };
@@ -907,6 +921,7 @@ impl Onboarding {
                 self.lead.selected,
                 status,
                 self.lead.saving || self.lead.installing.is_some() || self.lead.signing_in,
+                self.antigravity_lead_supported(cx),
             ),
             SetupStep::Thoughts => false,
         }
@@ -981,10 +996,15 @@ impl Onboarding {
         match step {
             SetupStep::Clis => self.maybe_auto_link(cx),
             SetupStep::Lead => {
-                if !self.lead.picked_by_user
+                let agy_lead = self.antigravity_lead_supported(cx);
+                if (!self.lead.picked_by_user
+                    || self
+                        .lead
+                        .selected
+                        .is_some_and(|h| !setup::is_lead_harness(h, agy_lead)))
                     && let Some(status) = &self.status
                 {
-                    self.lead.selected = default_lead_selection(status);
+                    self.lead.selected = default_lead_selection(status, agy_lead);
                 }
             }
             SetupStep::Thoughts => self.enter_thoughts(cx),
@@ -2021,12 +2041,13 @@ impl Onboarding {
         cx.notify();
     }
 
-    fn cycle_lead(&mut self, cx: &mut Context<Self>) {
+    fn cycle_lead(&mut self, back: bool, cx: &mut Context<Self>) {
         let Some(status) = &self.status else {
             return;
         };
-        let available: Vec<Harness> = setup::LEAD_HARNESSES
-            .into_iter()
+        let available: Vec<Harness> = setup::lead_harnesses(self.antigravity_lead_supported(cx))
+            .iter()
+            .copied()
             .filter(|h| {
                 status
                     .agents
@@ -2037,32 +2058,49 @@ impl Onboarding {
         if available.len() < 2 {
             return;
         }
+        let step = if back { available.len() - 1 } else { 1 };
         let next = match self.lead.selected {
             Some(current) => available
                 .iter()
                 .position(|h| *h == current)
-                .map(|i| available[(i + 1) % available.len()])
+                .map(|i| available[(i + step) % available.len()])
                 .unwrap_or(available[0]),
             None => available[0],
         };
         self.select_lead(next, cx);
     }
 
-    pub(super) fn start_codex_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_lead_sign_in(
+        &mut self,
+        harness: Harness,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.lead.signing_in = true;
         let entity = cx.entity().downgrade();
         let weak_window = window.window_handle();
         let connection = self.services.connection.clone();
         let target = connection.read(cx).target().name();
         let io = self.services.io.clone();
-        crate::features::settings::open_lead_codex_login(
+        crate::features::settings::open_lead_login(
+            harness,
             &connection,
             &io,
             move |cx| {
-                let target = target.clone();
-                cx.update_default_global::<crate::navigation::SignIns, _>(|s, _| {
-                    s.latest = Some(crate::navigation::SignedIn::LeadCodex(target));
-                });
+                let signed = match harness {
+                    Harness::Codex => Some(crate::navigation::SignedIn::LeadCodex(target.clone())),
+                    Harness::Claude | Harness::Antigravity => {
+                        Some(crate::navigation::SignedIn::Harness(
+                            crate::navigation::HarnessTab::from(harness),
+                        ))
+                    }
+                    Harness::Opencode => None,
+                };
+                if let Some(signed) = signed {
+                    cx.update_default_global::<crate::navigation::SignIns, _>(|s, _| {
+                        s.latest = Some(signed);
+                    });
+                }
                 let _ = weak_window.update(cx, |_, window, cx| {
                     if let Some(entity) = entity.upgrade() {
                         entity.update(cx, |this, cx| {
@@ -2079,7 +2117,7 @@ impl Onboarding {
         cx.notify();
     }
 
-    pub(super) fn cancel_codex_sign_in(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn cancel_lead_sign_in(&mut self, cx: &mut Context<Self>) {
         self.lead.signing_in = false;
         cx.notify();
     }
@@ -2481,7 +2519,7 @@ impl Onboarding {
                 "signingIn": self.lead.signing_in,
                 "error": self.lead.save_error.as_ref().map(|e| &e.message).or(self.lead.install_error.as_ref().map(|(_, msg)| msg)),
                 "need": self.status.as_ref().and_then(|s| self.lead.selected.and_then(|h| setup::lead_need_for(h, s))),
-                "showSkip": self.status.as_ref().is_some_and(|s| setup::lead_show_skip(self.lead.selected, s)),
+                "showSkip": self.status.as_ref().is_some_and(|s| setup::lead_show_skip(self.lead.selected, s, self.antigravity_lead_supported(cx))),
             }),
             SetupStep::Thoughts => json!({
                 "probed": self.thoughts.probe.is_some(),

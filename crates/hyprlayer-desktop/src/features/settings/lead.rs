@@ -9,10 +9,12 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
 };
 use gpui_component::input::{InputEvent, InputState};
+use hyprlayer_core::antigravity::{AntigravityModel, AntigravityProbe};
 use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::codex::{CodexModel, CodexProbe};
 use hyprlayer_core::settings::{
-    CodexSettings, GuardrailRule, LeadModelSettings, LeadPermissionMode, LeadSettings,
+    AntigravitySettings, CodexSettings, GuardrailRule, LeadModelSettings, LeadPermissionMode,
+    LeadSettings, ProviderSettings,
 };
 use hyprlayer_models::{Harness, PermissionMode};
 use hyprlayer_ui::button::{Variant, button};
@@ -26,7 +28,7 @@ use super::ui::{self, Choice, Committed, Field, Spin, click, pick};
 use super::{Ctx, Tab};
 use crate::catalog;
 use crate::features::lead::harness::{
-    LEAD_HARNESSES, SWITCH_NOTE, effective_harness, parse_lead_harness,
+    SWITCH_NOTE, effective_harness, lead_options, parse_lead_harness,
 };
 use crate::navigation::toast::{Toast, Tone};
 use crate::query::Query;
@@ -73,6 +75,7 @@ pub struct Lead {
     this: WeakEntity<Self>,
     probe: Entity<Query<(), ClaudeProbe>>,
     codex: Option<Entity<Query<(), CodexProbe>>>,
+    antigravity: Option<Entity<Query<(), AntigravityProbe>>>,
     live: Entity<Field>,
     draft: Option<RuleDraft>,
     /// The new rule's id while its save is in flight; the draft clears once it lands.
@@ -106,6 +109,29 @@ fn codex_choices(codex: &CodexSettings, models: &[CodexModel]) -> Vec<(String, S
         .collect()
 }
 
+fn antigravity_choices(
+    antigravity: &AntigravitySettings,
+    models: &[AntigravityModel],
+) -> Vec<(String, String)> {
+    let display = |id: &str| {
+        models
+            .iter()
+            .find(|m| m.id == id)
+            .map_or_else(|| id.to_string(), |m| m.display_name.clone())
+    };
+    let default = antigravity.preferred_model().map_or_else(
+        || "Default".to_string(),
+        |id| format!("Default ({})", display(&id)),
+    );
+    let ids: Vec<&String> = match antigravity.selected_models.is_empty() {
+        true => models.iter().map(|m| &m.id).collect(),
+        false => antigravity.selected_models.iter().collect(),
+    };
+    std::iter::once((String::new(), default))
+        .chain(ids.into_iter().map(|id| (id.clone(), display(id))))
+        .collect()
+}
+
 impl Lead {
     pub fn new(ctx: &Ctx, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let saved = ctx
@@ -128,6 +154,7 @@ impl Lead {
             this: cx.weak_entity(),
             probe: catalog::claude_probe(&ctx.connection, &ctx.io, cx),
             codex: None,
+            antigravity: None,
             live,
             draft: None,
             adding: None,
@@ -268,60 +295,107 @@ impl Lead {
         &self,
         harness: Harness,
         configured: &LeadModelSettings,
-        codex: &CodexSettings,
+        providers: &ProviderSettings,
         cx: &App,
     ) -> (Vec<Choice>, Vec<catalog::Tier>) {
         let value = configured.model.clone().unwrap_or_default();
-        let (mut choices, tiers) = if harness == Harness::Codex {
-            let models = self
-                .codex
-                .as_ref()
-                .and_then(|q| q.read(cx).last())
-                .map_or(&[][..], |p| p.models.as_slice());
-            let selected = configured.model.clone().or_else(|| codex.preferred_model());
-            let supported = models
-                .iter()
-                .find(|m| Some(&m.id) == selected.as_ref())
-                .map_or(&[][..], |m| m.supported_efforts.as_slice());
-            let choices = codex_choices(codex, models)
-                .into_iter()
-                .map(|(value, label)| Choice::new(value, label))
-                .collect::<Vec<_>>();
-            (choices, catalog::codex_efforts(supported))
-        } else {
-            let probe = self.probe.read(cx).last();
-            let catalog = catalog::claude_models(probe.map(|p| p.models.as_slice()));
-            let choices = catalog
-                .iter()
-                .filter(|m| !m.disabled)
-                .map(|m| Choice::new(m.flag.clone().unwrap_or_default(), m.display()))
-                .collect();
-            let tiers = catalog
-                .iter()
-                .find(|m| m.flag.as_deref().unwrap_or("") == value)
-                .map(catalog::efforts_for)
-                .unwrap_or_default();
-            (choices, tiers)
+        let (mut choices, tiers) = match harness {
+            Harness::Claude => {
+                let probe = self.probe.read(cx).last();
+                let catalog = catalog::claude_models(probe.map(|p| p.models.as_slice()));
+                let choices = catalog
+                    .iter()
+                    .filter(|m| !m.disabled)
+                    .map(|m| Choice::new(m.flag.clone().unwrap_or_default(), m.display()))
+                    .collect();
+                let tiers = catalog
+                    .iter()
+                    .find(|m| m.flag.as_deref().unwrap_or("") == value)
+                    .map(catalog::efforts_for)
+                    .unwrap_or_default();
+                (choices, tiers)
+            }
+            Harness::Codex => {
+                let models = self
+                    .codex
+                    .as_ref()
+                    .and_then(|q| q.read(cx).last())
+                    .map_or(&[][..], |p| p.models.as_slice());
+                let selected = configured
+                    .model
+                    .clone()
+                    .or_else(|| providers.codex.preferred_model());
+                let supported = models
+                    .iter()
+                    .find(|m| Some(&m.id) == selected.as_ref())
+                    .map_or(&[][..], |m| m.supported_efforts.as_slice());
+                let choices = codex_choices(&providers.codex, models)
+                    .into_iter()
+                    .map(|(value, label)| Choice::new(value, label))
+                    .collect::<Vec<_>>();
+                (choices, catalog::codex_efforts(supported))
+            }
+            Harness::Antigravity => {
+                let models = self
+                    .antigravity
+                    .as_ref()
+                    .and_then(|q| q.read(cx).last())
+                    .map_or(&[][..], |p| p.models.as_slice());
+                let selected = configured
+                    .model
+                    .clone()
+                    .or_else(|| providers.antigravity.preferred_model());
+                let supported = models
+                    .iter()
+                    .find(|m| Some(&m.id) == selected.as_ref())
+                    .map_or(&[][..], |m| m.supported_efforts.as_slice());
+                let choices = antigravity_choices(&providers.antigravity, models)
+                    .into_iter()
+                    .map(|(value, label)| Choice::new(value, label))
+                    .collect::<Vec<_>>();
+                (choices, catalog::antigravity_efforts(supported))
+            }
+            Harness::Opencode => (Vec::new(), Vec::new()),
         };
         if !choices.iter().any(|c| c.value == value) {
-            choices.push(Choice::new(value.clone(), value));
+            let label = if harness == Harness::Antigravity {
+                self.antigravity
+                    .as_ref()
+                    .and_then(|q| q.read(cx).last())
+                    .and_then(|p| p.models.iter().find(|m| m.id == value))
+                    .map_or_else(|| value.clone(), |m| m.display_name.clone())
+            } else {
+                value.clone()
+            };
+            choices.push(Choice::new(value, label));
         }
         (choices, tiers)
     }
 
-    fn render_defaults(&self, lead: &LeadSettings, codex: &CodexSettings, cx: &App) -> gpui::Div {
-        let harness = effective_harness(lead.harness);
-        let harness_options: Vec<(&str, &str)> = LEAD_HARNESSES
-            .iter()
-            .map(|(h, label)| (h.as_str(), *label))
-            .collect();
+    fn render_defaults(
+        &self,
+        lead: &LeadSettings,
+        providers: &ProviderSettings,
+        cx: &App,
+    ) -> gpui::Div {
+        let agy_lead = self.ctx.connection.read(cx).antigravity_lead_supported();
+        let unsupported_saved = !agy_lead && lead.harness == Some(Harness::Antigravity);
+        let harness = effective_harness(lead.harness, agy_lead);
+        let harness_options = lead_options(agy_lead);
+        let active_harness = if unsupported_saved {
+            Harness::Antigravity.as_str()
+        } else {
+            harness.as_str()
+        };
         let this = self.this.clone();
         let harness_picker = ui::segmented(
             "settings:agent-control:lead:harness",
             &harness_options,
-            harness.as_str(),
+            active_harness,
             pick(move |v, _, cx| {
-                let Some(next) = parse_lead_harness(v).filter(|h| *h != harness) else {
+                let Some(next) =
+                    parse_lead_harness(v, agy_lead).filter(|h| unsupported_saved || *h != harness)
+                else {
                     return;
                 };
                 let _ = this.update(cx, |this, cx| {
@@ -334,7 +408,7 @@ impl Lead {
 
         let configured = lead.model_settings(harness);
         let value = configured.model.clone().unwrap_or_default();
-        let (choices, tiers) = self.models(harness, &configured, codex, cx);
+        let (choices, tiers) = self.models(harness, &configured, providers, cx);
         let (this, current) = (self.this.clone(), value.clone());
         let model = ui::select(
             "settings:agent-control:lead:model",
@@ -406,18 +480,27 @@ impl Lead {
                 .read(cx)
                 .client()
                 .is_some_and(|client| !client.server_features().lead_chat_handoff);
-        let model_rows = match unsavable {
-            true => vec![ui::row(
+        let model_rows = if unsupported_saved {
+            vec![ui::row(
+                "Model",
+                Some("This Lead is set to Antigravity, which this Hyprlayer server doesn't support. Update it from the Hyprlayer server panel."),
+                div(),
+                cx,
+            )
+            .into_any_element()]
+        } else if unsavable {
+            vec![ui::row(
                 "Model",
                 Some("This Hyprlayer server can't save a codex Lead's model. Update it from the Hyprlayer server panel."),
                 div(),
                 cx,
             )
-            .into_any_element()],
-            false => vec![
-                ui::row("Model", None, model.w(zpx(170.0)), cx).into_any_element(),
+            .into_any_element()]
+        } else {
+            vec![
+                ui::row("Model", None, model.w(zpx(200.0)), cx).into_any_element(),
                 ui::row("Effort", None, effort.w(zpx(170.0)), cx).into_any_element(),
-            ],
+            ]
         };
 
         let mode = lead.permission_mode();
@@ -659,8 +742,20 @@ impl Render for Lead {
         let Some(lead) = a.agent_control.lead.as_ref() else {
             return div();
         };
-        if self.codex.is_none() && effective_harness(lead.harness) == Harness::Codex {
-            self.codex = Some(catalog::codex_probe(&self.ctx.connection, &self.ctx.io, cx));
+        let agy_lead = self.ctx.connection.read(cx).antigravity_lead_supported();
+        let harness = effective_harness(lead.harness, agy_lead);
+        if self.codex.is_none() && harness == Harness::Codex {
+            let q = catalog::codex_probe(&self.ctx.connection, &self.ctx.io, cx);
+            cx.observe(&q, |_, _, cx| cx.notify()).detach();
+            self.codex = Some(q);
+        }
+        if self.antigravity.is_none()
+            && harness == Harness::Antigravity
+            && self.ctx.connection.read(cx).antigravity_supported()
+        {
+            let q = catalog::antigravity_probe(&self.ctx.connection, &self.ctx.io, cx);
+            cx.observe(&q, |_, _, cx| cx.notify()).detach();
+            self.antigravity = Some(q);
         }
         let settings = self.ctx.settings.clone();
         let error_banner = error.map(|err| {
@@ -678,7 +773,7 @@ impl Render for Lead {
             .flex_col()
             .gap(zpx(14.0))
             .children(error_banner)
-            .child(self.render_defaults(lead, &a.providers.codex, cx))
+            .child(self.render_defaults(lead, &a.providers, cx))
             .child(self.render_guardrails(lead, window, cx))
     }
 }
@@ -689,12 +784,18 @@ impl Tab for Lead {
         let Some(a) = store.view() else {
             return Value::Null;
         };
+        let agy_lead = self.ctx.connection.read(cx).antigravity_lead_supported();
         let lead = a.agent_control.lead.as_ref().map(|l| {
             json!({
                 "enabled": l.enabled,
-                "harness": effective_harness(l.harness).as_str(),
+                "harness": if !agy_lead && l.harness == Some(Harness::Antigravity) {
+                    Harness::Antigravity.as_str()
+                } else {
+                    effective_harness(l.harness, agy_lead).as_str()
+                },
                 "model": l.model,
                 "effort": l.effort,
+                "engineModels": l.engine_models,
                 "permissionMode": l.permission_mode().as_str(),
                 "maxLiveChildren": l.max_live_children,
                 "rules": l.rules.iter().map(|r| json!({
@@ -708,6 +809,7 @@ impl Tab for Lead {
             "lead": lead,
             "fields": { LIVE: self.live.read(cx).dump(cx) },
             "modelsLoaded": self.probe.read(cx).last().is_some(),
+            "antigravityLoaded": self.antigravity.as_ref().is_some_and(|q| q.read(cx).last().is_some()),
             "draft": self.draft.as_ref().map(|d| {
                 let (title, text) = d.values(cx);
                 json!({ "title": title, "text": text })

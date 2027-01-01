@@ -177,6 +177,11 @@ impl Connection {
             .is_some_and(|client| client.server_features().antigravity_harness)
     }
 
+    pub fn antigravity_lead_supported(&self) -> bool {
+        self.client()
+            .is_some_and(|client| client.server_features().antigravity_lead)
+    }
+
     pub fn merge_line_supported(&self) -> bool {
         self.client()
             .is_some_and(|client| client.server_features().merge_line)

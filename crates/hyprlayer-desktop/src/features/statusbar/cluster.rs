@@ -812,6 +812,11 @@ impl SessionControls {
             opencode,
             binaries: bootstrap.map_or(&[][..], |b| b.binaries.as_slice()),
             antigravity_supported: self.services.connection.read(cx).antigravity_supported(),
+            antigravity_lead_supported: self
+                .services
+                .connection
+                .read(cx)
+                .antigravity_lead_supported(),
         };
         let Some((view, lead)) = starts else {
             return f(tab.picks(), facts, sources);

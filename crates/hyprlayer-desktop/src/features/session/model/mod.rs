@@ -403,6 +403,7 @@ impl SessionModel {
             lead: session.lead,
             meta: Some(Meta {
                 id: session.id.clone(),
+                lead: session.lead,
                 workstream_id: session.workstream_id.clone(),
                 stage: session.stage,
                 harness: session.harness,

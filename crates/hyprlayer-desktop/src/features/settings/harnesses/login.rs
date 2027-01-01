@@ -7,6 +7,7 @@ use gpui::{
     ParentElement as _, Render, Styled as _, Subscription, Window, div,
 };
 use gpui_component::WindowExt as _;
+use hyprlayer_models::Harness;
 use hyprlayer_ui::dialog::{Size, sized};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::tokens;
@@ -25,9 +26,21 @@ pub struct Spec {
     pub tail: &'static str,
 }
 
+pub const CLAUDE: Spec = Spec {
+    title: "Sign in to Claude Code",
+    command: "claude auth login",
+    tail: "in a terminal.",
+};
+
 pub const CODEX: Spec = Spec {
     title: "Sign in to Codex",
     command: "codex login",
+    tail: "in a terminal; it opens a browser to finish signing in.",
+};
+
+pub const ANTIGRAVITY: Spec = Spec {
+    title: "Sign in to Antigravity",
+    command: "agy login",
     tail: "in a terminal; it opens a browser to finish signing in.",
 };
 
@@ -67,6 +80,38 @@ pub(crate) fn open_lead_codex(
 ) {
     let command = SetupCommand::LeadCodexSignIn;
     show(connection, io, CODEX, command, signed_in, window, cx);
+}
+
+pub(crate) fn open_lead(
+    harness: Harness,
+    connection: &Entity<Connection>,
+    io: &Io,
+    signed_in: impl Fn(&mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    match harness {
+        Harness::Codex => open_lead_codex(connection, io, signed_in, window, cx),
+        Harness::Antigravity => show(
+            connection,
+            io,
+            ANTIGRAVITY,
+            SetupCommand::Shell(ANTIGRAVITY.command.into()),
+            signed_in,
+            window,
+            cx,
+        ),
+        Harness::Claude => show(
+            connection,
+            io,
+            CLAUDE,
+            SetupCommand::Shell(CLAUDE.command.into()),
+            signed_in,
+            window,
+            cx,
+        ),
+        Harness::Opencode => {}
+    }
 }
 
 fn show(

@@ -61,6 +61,7 @@ pub struct Sources<'a> {
     /// The bootstrap's binaries; empty before it is read.
     pub binaries: &'a [BinaryStatus],
     pub antigravity_supported: bool,
+    pub antigravity_lead_supported: bool,
 }
 
 /// What an empty group says: its binary is missing, or it is there and reports no models. An
@@ -190,7 +191,12 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
     .or_else(|| agent.and_then(|a| a.harness))
     .or(facts.lead_harness)
     .unwrap_or_else(|| default_harness(settings));
-    let harness = if !sources.antigravity_supported && !started && harness == Harness::Antigravity {
+    let agy_allowed = if facts.starts_lead {
+        sources.antigravity_lead_supported
+    } else {
+        sources.antigravity_supported
+    };
+    let harness = if !agy_allowed && !started && harness == Harness::Antigravity {
         Harness::Claude
     } else {
         harness
@@ -626,15 +632,20 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
 
 pub fn lead_picks(picks: &Picks, lead: &LeadSettings, project: &str, sources: Sources) -> Picks {
     let providers = (sources.settings).map_or_else(Default::default, |s| s.providers.clone());
-    let harness = lead.harness(project);
+    let harness = match lead.harness(project) {
+        Harness::Antigravity if !sources.antigravity_lead_supported => Harness::Claude,
+        h => h,
+    };
     let chosen = lead.launch_model(harness, &providers);
     let key = |model: Option<String>| match harness {
         Harness::Claude => model.map(|m| claude_model_key(&m, sources.claude)),
-        _ => model,
+        Harness::Codex | Harness::Antigravity | Harness::Opencode => model,
     };
     let (picked_model, picked_effort) = match harness {
+        Harness::Claude => (&picks.model, &picks.effort),
         Harness::Codex => (&picks.codex_model, &picks.codex_effort),
-        _ => (&picks.model, &picks.effort),
+        Harness::Antigravity => (&picks.antigravity_model, &picks.antigravity_effort),
+        Harness::Opencode => (&picks.opencode_model, &None),
     };
     let model = picked_model.clone().or_else(|| key(chosen.model));
     let effort = picked_effort.clone().or(chosen.effort);
@@ -647,14 +658,23 @@ pub fn lead_picks(picks: &Picks, lead: &LeadSettings, project: &str, sources: So
         ..picks.clone()
     };
     match harness {
+        Harness::Claude => Picks {
+            model,
+            effort,
+            ..own
+        },
         Harness::Codex => Picks {
             codex_model: model,
             codex_effort: effort,
             ..own
         },
-        _ => Picks {
-            model,
-            effort,
+        Harness::Antigravity => Picks {
+            antigravity_model: model,
+            antigravity_effort: effort,
+            ..own
+        },
+        Harness::Opencode => Picks {
+            opencode_model: model,
             ..own
         },
     }
@@ -769,12 +789,20 @@ impl Resolved {
                 let in_place = match harness {
                     Harness::Claude => true,
                     Harness::Antigravity => {
-                        let stage = facts.row.map_or(facts.stage, |r| r.stage);
                         let current = self.controls.permission.map_or(mode, |p| p.mode);
-                        !AgyPosture::for_stage(stage, current)
-                            .needs_relaunch(AgyPosture::for_stage(stage, mode))
+                        let is_lead = facts.lead_harness.is_some()
+                            || facts.starts_lead
+                            || facts.row.is_some_and(|r| r.lead);
+                        if is_lead {
+                            !AgyPosture::for_lead(current)
+                                .needs_relaunch(AgyPosture::for_lead(mode))
+                        } else {
+                            let stage = facts.row.map_or(facts.stage, |r| r.stage);
+                            !AgyPosture::for_stage(stage, current)
+                                .needs_relaunch(AgyPosture::for_stage(stage, mode))
+                        }
                     }
-                    _ => false,
+                    Harness::Codex | Harness::Opencode => false,
                 };
                 let changes = facts.entry.and_then(|e| e.permission_mode) != Some(mode);
                 Some(Plan {

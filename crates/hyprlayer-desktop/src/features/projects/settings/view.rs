@@ -22,7 +22,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::{ProjectSettings, ScriptSlot, script};
 use crate::error::UiError;
-use crate::features::lead::harness::parse_lead_harness;
+use crate::features::lead::harness::{lead_harnesses, parse_lead_harness};
 use crate::features::settings::branch_types::row_button;
 
 struct Row {
@@ -377,12 +377,21 @@ impl ProjectSettings {
 
     fn render_lead(&self, cx: &App) -> Div {
         let t = tokens(cx);
+        let agy_lead = self.antigravity_lead_supported(cx);
         let own = self.own_harness(cx);
-        let options = [
-            (DEFAULT_HARNESS, "Default"),
-            (Harness::Claude.as_str(), harness_label(Harness::Claude)),
-            (Harness::Codex.as_str(), harness_label(Harness::Codex)),
-        ];
+        let unsupported_saved = !agy_lead && own == Some(Harness::Antigravity);
+        let harness_copy = if unsupported_saved {
+            "This project is set to Antigravity, which this Hyprlayer server doesn't support."
+        } else {
+            "Switching keeps the conversation."
+        };
+        let options: Vec<(&str, &str)> = std::iter::once((DEFAULT_HARNESS, "Default"))
+            .chain(
+                lead_harnesses(agy_lead)
+                    .iter()
+                    .map(|h| (h.as_str(), harness_label(*h))),
+            )
+            .collect();
         let value = own.map_or(DEFAULT_HARNESS, Harness::as_str);
         let saving = self.lead.save.pending();
         let harness = hyprlayer_ui::segmented::segmented(
@@ -392,7 +401,7 @@ impl ProjectSettings {
             hyprlayer_ui::segmented::pick({
                 let this = self.this.clone();
                 move |v, window, cx| {
-                    let next = parse_lead_harness(v);
+                    let next = parse_lead_harness(v, agy_lead);
                     if next.is_none() && v != DEFAULT_HARNESS {
                         return;
                     }
@@ -461,13 +470,8 @@ impl ProjectSettings {
             }))
             .child(hyprlayer_ui::card::rows(
                 [
-                    hyprlayer_ui::card::row(
-                        "Harness",
-                        Some("Switching keeps the conversation."),
-                        harness,
-                        cx,
-                    )
-                    .into_any_element(),
+                    hyprlayer_ui::card::row("Harness", Some(harness_copy), harness, cx)
+                        .into_any_element(),
                     hyprlayer_ui::card::row(
                         "Remote Control",
                         Some(remote_copy.as_str()),
