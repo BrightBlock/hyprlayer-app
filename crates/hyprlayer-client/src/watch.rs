@@ -25,6 +25,7 @@ const UPDATE_NEEDED_RECHECK: Duration = Duration::from_secs(300);
 const BACKOFF_BASE_SECS: u64 = 5;
 const BACKOFF_MAX_SECS: u64 = 300;
 const STDERR_CAP: usize = 16 * 1024;
+const MAX_REMOTE_LINE_BYTES: usize = 4 * 1024 * 1024;
 const EOF_EXIT_GRACE: Duration = Duration::from_millis(500);
 const MISSING_MARKER: &str = "@hl-watch-missing";
 
@@ -146,6 +147,13 @@ fn write_line(stdout: &mut io::Stdout, line: &WatchLine) -> io::Result<()> {
     stdout.flush()
 }
 
+fn is_valid_destination(dest: &str) -> bool {
+    !dest.is_empty()
+        && dest != LOCAL_PROFILE
+        && !dest.starts_with('-')
+        && !dest.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 fn read_hosts_strict(path: &Path) -> Result<Vec<Host>, String> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
@@ -158,7 +166,7 @@ fn read_hosts_strict(path: &Path) -> Result<Vec<Host>, String> {
     let mut out = Vec::new();
     for host in parsed.hosts {
         let dest = host.destination.trim().to_string();
-        if dest.is_empty() || dest == LOCAL_PROFILE || !seen.insert(dest.clone()) {
+        if !is_valid_destination(&dest) || !seen.insert(dest.clone()) {
             continue;
         }
         let label = host.label.trim().to_string();
@@ -291,6 +299,65 @@ async fn read_capped(mut reader: impl tokio::io::AsyncRead + Unpin, cap: usize) 
         }
     }
     String::from_utf8_lossy(&buf).into_owned()
+}
+
+enum CappedLine {
+    Line(String),
+    Eof,
+    TooLong,
+    Err,
+}
+
+struct CappedLineReader<R> {
+    reader: BufReader<R>,
+    buf: Vec<u8>,
+    cap: usize,
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> CappedLineReader<R> {
+    fn new(reader: R, cap: usize) -> Self {
+        Self {
+            reader: BufReader::new(reader),
+            buf: Vec::new(),
+            cap,
+        }
+    }
+
+    async fn next_line(&mut self) -> CappedLine {
+        loop {
+            let available = match self.reader.fill_buf().await {
+                Ok(bytes) => bytes,
+                Err(_) => return CappedLine::Err,
+            };
+            if available.is_empty() {
+                if self.buf.is_empty() {
+                    return CappedLine::Eof;
+                }
+                let line = std::mem::take(&mut self.buf);
+                return CappedLine::Line(String::from_utf8_lossy(&line).into_owned());
+            }
+            if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+                if self.buf.len() + pos > self.cap {
+                    self.buf.clear();
+                    return CappedLine::TooLong;
+                }
+                self.buf.extend_from_slice(&available[..pos]);
+                self.reader.consume(pos + 1);
+                if self.buf.last() == Some(&b'\r') {
+                    self.buf.pop();
+                }
+                let line = std::mem::take(&mut self.buf);
+                return CappedLine::Line(String::from_utf8_lossy(&line).into_owned());
+            }
+            let take = available.len();
+            if self.buf.len() + take > self.cap {
+                self.buf.clear();
+                return CappedLine::TooLong;
+            }
+            self.buf.extend_from_slice(available);
+            self.reader.consume(take);
+        }
+    }
 }
 
 async fn kill_child(child: &mut tokio::process::Child) {
@@ -505,7 +572,7 @@ async fn run_remote_worker(
         let stdout = child.stdout.take().expect("piped ssh stdout");
         let stderr = child.stderr.take().expect("piped ssh stderr");
         let stderr_task = tokio::spawn(read_capped(stderr, STDERR_CAP));
-        let mut lines = BufReader::new(stdout).lines();
+        let mut lines = CappedLineReader::new(stdout, MAX_REMOTE_LINE_BYTES);
 
         let mut panel_open = *open_rx.borrow_and_update();
         if panel_open && let Some(stdin) = child_stdin.as_mut() {
@@ -515,6 +582,7 @@ async fn run_remote_worker(
 
         let mut saw_valid_line = false;
         let mut timed_out = false;
+        let mut line_too_long = false;
         let first_deadline = Instant::now() + FIRST_LINE_TIMEOUT;
 
         loop {
@@ -558,7 +626,7 @@ async fn run_remote_worker(
                     }
                 }
                 next = lines.next_line() => match next {
-                    Ok(Some(raw)) => {
+                    CappedLine::Line(raw) => {
                         let Ok(parsed) = serde_json::from_str::<WatchLine>(&raw) else {
                             continue;
                         };
@@ -589,7 +657,13 @@ async fn run_remote_worker(
                             return;
                         }
                     }
-                    Ok(None) | Err(_) => break,
+                    CappedLine::TooLong => {
+                        line_too_long = true;
+                        drop(child_stdin.take());
+                        kill_child(&mut child).await;
+                        break;
+                    }
+                    CappedLine::Eof | CappedLine::Err => break,
                 }
             }
         }
@@ -612,7 +686,7 @@ async fn run_remote_worker(
             return;
         }
 
-        let next_state = if timed_out {
+        let next_state = if timed_out || line_too_long {
             WatchServerState::Offline
         } else {
             classify_remote_exit(status.and_then(|s| s.code()), &stderr_text, saw_valid_line)

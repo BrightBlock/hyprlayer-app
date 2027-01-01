@@ -160,12 +160,13 @@ fn workstream_meta(
     workstream_id: &str,
 ) -> rusqlite::Result<Option<WatchWorkstreamMeta>> {
     conn.query_row(
-        "SELECT project_path, title FROM workstreams WHERE id = ?1",
+        "SELECT project_path, title, lead != 0 FROM workstreams WHERE id = ?1",
         params![workstream_id],
         |row| {
             Ok(WatchWorkstreamMeta {
                 project_path: row.get(0)?,
                 title: row.get(1)?,
+                lead: row.get(2)?,
             })
         },
     )
@@ -189,7 +190,7 @@ impl Db {
 
             let workstreams: HashMap<String, WatchWorkstreamMeta> = {
                 let mut stmt = conn.prepare_cached(
-                    "SELECT id, project_path, title FROM workstreams WHERE status = 'active'",
+                    "SELECT id, project_path, title, lead != 0 FROM workstreams WHERE status = 'active'",
                 )?;
                 let rows = stmt.query_map([], |row| {
                     Ok((
@@ -197,6 +198,7 @@ impl Db {
                         WatchWorkstreamMeta {
                             project_path: row.get(1)?,
                             title: row.get(2)?,
+                            lead: row.get(3)?,
                         },
                     ))
                 })?;

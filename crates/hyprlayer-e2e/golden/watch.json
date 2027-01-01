@@ -152,6 +152,19 @@
       "guards": [
         {
           "evidence": {
+            "oneChatOk": true,
+            "twoChatsOk": true
+          },
+          "guard": "live workstream rows use workstream title and disambiguate duplicate chats in-section",
+          "ok": true
+        }
+      ],
+      "step": "rows use workstream title first and append chat title only when duplicated in a section"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "burstCoalesced": true,
             "sawAll11": true,
             "statsOk": true,
@@ -214,7 +227,8 @@
             "remoteDropped": true,
             "removedSkew": true,
             "signinTries": 1,
-            "tenHostsOk": true
+            "tenHostsOk": true,
+            "titlesAndDisambiguationOk": true
           },
           "guard": "multi-server merge covers states, dedup, clock skew, stats, live edits, and 10-host rollup",
           "ok": true

@@ -14,6 +14,7 @@ use serde::Serialize;
 
 pub const ACTIVE_WINDOW_MS: f64 = 48.0 * 60.0 * 60.0 * 1000.0;
 pub const FAILED_WINDOW_MS: f64 = 30.0 * 60.0 * 1000.0;
+const LEAD_TITLE: &str = "Lead Engineer";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -159,6 +160,7 @@ pub struct WatchProjectInput {
 pub struct WatchWorkstreamMeta {
     pub project_path: String,
     pub title: String,
+    pub lead: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,6 +181,7 @@ pub struct WatchOpenAsk {
 pub struct WatchSessionInput {
     pub session: Session,
     pub workstream_title: String,
+    pub workstream_lead: bool,
     pub project_path: String,
     pub turn_started_at: Option<f64>,
     pub open_ask: Option<WatchOpenAsk>,
@@ -258,7 +261,7 @@ pub fn need_kind_label(kind: WatchNeedKind) -> &'static str {
 
 pub fn stage_present_label(stage: Option<Stage>, lead: bool) -> &'static str {
     if lead {
-        return "Lead";
+        return "Working";
     }
     match stage {
         Some(Stage::Research) => "Research",
@@ -272,6 +275,21 @@ pub fn stage_present_label(stage: Option<Stage>, lead: bool) -> &'static str {
     }
 }
 
+fn row_title(is_lead: bool, workstream_title: &str, chat_title: Option<&str>) -> String {
+    if is_lead {
+        return LEAD_TITLE.to_string();
+    }
+    non_empty(Some(workstream_title))
+        .or_else(|| non_empty(chat_title))
+        .unwrap_or("")
+        .to_string()
+}
+
+fn disambiguation_chat_title<'a>(row_title: &str, chat_title: Option<&'a str>) -> Option<&'a str> {
+    let chat = non_empty(chat_title)?;
+    (!chat.eq_ignore_ascii_case(row_title.trim())).then_some(chat)
+}
+
 fn format_sub_tail(server_tag: &str, detail: &str) -> String {
     match (server_tag.trim(), detail.trim()) {
         ("", "") => String::new(),
@@ -279,6 +297,15 @@ fn format_sub_tail(server_tag: &str, detail: &str) -> String {
         (s, "") => s.to_string(),
         (s, d) => format!("{s} · {d}"),
     }
+}
+
+fn format_sub_tail_with_chat(server_tag: &str, detail: &str, chat_title: Option<&str>) -> String {
+    let detail_with_chat = match (detail.trim(), non_empty(chat_title)) {
+        ("", Some(chat)) => chat.to_string(),
+        (d, Some(chat)) => format!("{d} · {chat}"),
+        (d, None) => d.to_string(),
+    };
+    format_sub_tail(server_tag, &detail_with_chat)
 }
 
 pub fn run_sub_label(stage: Option<Stage>, lead: bool) -> String {
@@ -446,9 +473,9 @@ fn session_need_or_run(
     if stale_lead(sitting_lead, session.lead, &session.id) {
         return (None, None);
     }
-    let title = non_empty(session.title.as_deref())
-        .unwrap_or(&item.workstream_title)
-        .to_string();
+    let is_lead = session.lead || item.workstream_lead;
+    let title = row_title(is_lead, &item.workstream_title, session.title.as_deref());
+    let chat_title = non_empty(session.title.as_deref()).map(str::to_string);
     let target = NoticeAbout::Session {
         session_id: session.id.clone(),
     };
@@ -520,6 +547,7 @@ fn session_need_or_run(
                     kind,
                     label: need_kind_label(kind).to_string(),
                     title,
+                    chat_title,
                     since,
                     workstream_id: Some(session.workstream_id.clone()),
                     target,
@@ -532,9 +560,10 @@ fn session_need_or_run(
             Some(WatchRun {
                 id: format!("session:{}", session.id),
                 title,
+                chat_title,
                 stage: Some(session.stage),
-                sub: run_sub_label(Some(session.stage), session.lead),
-                lead: session.lead,
+                sub: run_sub_label(Some(session.stage), is_lead),
+                lead: is_lead,
                 since: item.turn_started_at.or(Some(session.started_at)),
                 workstream_id: Some(session.workstream_id.clone()),
                 target,
@@ -552,9 +581,8 @@ fn pty_need_or_run(
     if !agent.hooked {
         return (None, None);
     }
-    let title = non_empty(agent.title.as_deref())
-        .unwrap_or(&ws.title)
-        .to_string();
+    let title = row_title(ws.lead, &ws.title, agent.title.as_deref());
+    let chat_title = non_empty(agent.title.as_deref()).map(str::to_string);
     let target = NoticeAbout::Terminal {
         terminal_id: agent.terminal_id.clone(),
     };
@@ -570,6 +598,7 @@ fn pty_need_or_run(
                     kind,
                     label: need_kind_label(kind).to_string(),
                     title,
+                    chat_title,
                     since: None,
                     workstream_id: Some(agent.workstream_id.clone()),
                     target,
@@ -582,9 +611,10 @@ fn pty_need_or_run(
             Some(WatchRun {
                 id: format!("terminal:{}", agent.terminal_id),
                 title,
+                chat_title,
                 stage: agent.stage,
-                sub: run_sub_label(agent.stage, false),
-                lead: false,
+                sub: run_sub_label(agent.stage, ws.lead),
+                lead: ws.lead,
                 since: agent.turn_started_at,
                 workstream_id: Some(agent.workstream_id.clone()),
                 target,
@@ -644,6 +674,7 @@ fn merge_line_summary(lines: &[MergeLine]) -> (Vec<WatchNeed>, u32, bool, Option
                         kind: WatchNeedKind::MergeOk,
                         label: need_kind_label(WatchNeedKind::MergeOk).to_string(),
                         title: entry.title.clone(),
+                        chat_title: None,
                         since,
                         workstream_id: Some(entry.workstream_id.clone()),
                         target: target.clone(),
@@ -663,6 +694,7 @@ fn merge_line_summary(lines: &[MergeLine]) -> (Vec<WatchNeed>, u32, bool, Option
                         kind: WatchNeedKind::MergeStopped,
                         label: need_kind_label(WatchNeedKind::MergeStopped).to_string(),
                         title: entry.title.clone(),
+                        chat_title: None,
                         since,
                         workstream_id: Some(entry.workstream_id.clone()),
                         target: target.clone(),
@@ -684,6 +716,7 @@ fn merge_line_summary(lines: &[MergeLine]) -> (Vec<WatchNeed>, u32, bool, Option
                     kind: WatchNeedKind::MergeFailed,
                     label: need_kind_label(WatchNeedKind::MergeFailed).to_string(),
                     title: entry.title.clone(),
+                    chat_title: None,
                     since: Some(since),
                     workstream_id: Some(entry.workstream_id.clone()),
                     target: target.clone(),
@@ -696,6 +729,7 @@ fn merge_line_summary(lines: &[MergeLine]) -> (Vec<WatchNeed>, u32, bool, Option
                     kind: WatchNeedKind::MergeConflict,
                     label: need_kind_label(WatchNeedKind::MergeConflict).to_string(),
                     title: entry.title.clone(),
+                    chat_title: None,
                     since: Some(since),
                     workstream_id: Some(entry.workstream_id.clone()),
                     target: target.clone(),
@@ -973,9 +1007,8 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
                     continue;
                 }
                 let sess_at = max_time(ws.latest_session_event_at, ws.latest_session_ended_at);
-                let title = non_empty(ws.latest_session_title.as_deref())
-                    .unwrap_or(&ws.title)
-                    .to_string();
+                let title = row_title(false, &ws.title, ws.latest_session_title.as_deref());
+                let chat_title = non_empty(ws.latest_session_title.as_deref()).map(str::to_string);
                 let pr_closed_or_merged = ws
                     .observed_pr
                     .is_some_and(|p| matches!(p.state, PrState::Merged | PrState::Closed));
@@ -1011,6 +1044,7 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
                         kind: WatchNeedKind::SessionFailed,
                         label: need_kind_label(WatchNeedKind::SessionFailed).to_string(),
                         title,
+                        chat_title,
                         since: Some(at),
                         workstream_id: Some(ws.workstream_id.clone()),
                         target: NoticeAbout::Session {
@@ -1020,7 +1054,8 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
                 } else if let Some(pr) = open_pr {
                     ready.push(WatchReady {
                         id: format!("ready:pr:{}:{pr}", ws.workstream_id),
-                        title: ws.title.clone(),
+                        title,
+                        chat_title,
                         label: format!("PR #{pr} open"),
                         pr_number: Some(pr),
                         since: max_time(sess_at, Some(ws.updated_at)),
@@ -1050,6 +1085,7 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
                     ready.push(WatchReady {
                         id: format!("ready:session:{sid}"),
                         title,
+                        chat_title,
                         label: "Finished".to_string(),
                         pr_number: None,
                         since: Some(at),
@@ -1188,6 +1224,28 @@ fn click_target_from_notice(
 fn build_feed_sections(
     projects: &[WatchProject],
 ) -> (Vec<WatchFeedItem>, Vec<WatchFeedItem>, Vec<WatchFeedItem>) {
+    let mut needs_ws_counts: HashMap<(&str, &str), usize> = HashMap::new();
+    let mut running_ws_counts: HashMap<(&str, &str), usize> = HashMap::new();
+    let mut ready_ws_counts: HashMap<(&str, &str), usize> = HashMap::new();
+    for proj in projects {
+        let server_id = proj.server_id.as_deref().unwrap_or("local");
+        for need in &proj.needs {
+            if let Some(ws_id) = need.workstream_id.as_deref() {
+                *needs_ws_counts.entry((server_id, ws_id)).or_insert(0) += 1;
+            }
+        }
+        for run in &proj.running {
+            if let Some(ws_id) = run.workstream_id.as_deref() {
+                *running_ws_counts.entry((server_id, ws_id)).or_insert(0) += 1;
+            }
+        }
+        for item in &proj.ready {
+            if let Some(ws_id) = item.workstream_id.as_deref() {
+                *ready_ws_counts.entry((server_id, ws_id)).or_insert(0) += 1;
+            }
+        }
+    }
+
     let mut needs = Vec::new();
     let mut running = Vec::new();
     let mut ready = Vec::new();
@@ -1200,7 +1258,16 @@ fn build_feed_sections(
             } else {
                 need.label.clone()
             };
-            let sub_tail = format_sub_tail(&proj.server_tag, &detail);
+            let duplicate = need
+                .workstream_id
+                .as_deref()
+                .and_then(|ws_id| needs_ws_counts.get(&(server_id, ws_id)).copied())
+                .unwrap_or(0)
+                > 1;
+            let chat = duplicate
+                .then(|| disambiguation_chat_title(&need.title, need.chat_title.as_deref()))
+                .flatten();
+            let sub_tail = format_sub_tail_with_chat(&proj.server_tag, &detail, chat);
             let click_target = click_target_from_notice(
                 server_id,
                 &proj.path,
@@ -1226,7 +1293,16 @@ fn build_feed_sections(
         }
         for run in &proj.running {
             let detail = stage_present_label(run.stage, run.lead).to_string();
-            let sub_tail = format_sub_tail(&proj.server_tag, &detail);
+            let duplicate = run
+                .workstream_id
+                .as_deref()
+                .and_then(|ws_id| running_ws_counts.get(&(server_id, ws_id)).copied())
+                .unwrap_or(0)
+                > 1;
+            let chat = duplicate
+                .then(|| disambiguation_chat_title(&run.title, run.chat_title.as_deref()))
+                .flatten();
+            let sub_tail = format_sub_tail_with_chat(&proj.server_tag, &detail, chat);
             let click_target = click_target_from_notice(
                 server_id,
                 &proj.path,
@@ -1256,7 +1332,16 @@ fn build_feed_sections(
             } else {
                 item.label.clone()
             };
-            let sub_tail = format_sub_tail(&proj.server_tag, &detail);
+            let duplicate = item
+                .workstream_id
+                .as_deref()
+                .and_then(|ws_id| ready_ws_counts.get(&(server_id, ws_id)).copied())
+                .unwrap_or(0)
+                > 1;
+            let chat = duplicate
+                .then(|| disambiguation_chat_title(&item.title, item.chat_title.as_deref()))
+                .flatten();
+            let sub_tail = format_sub_tail_with_chat(&proj.server_tag, &detail, chat);
             let click_target = click_target_from_notice(
                 server_id,
                 &proj.path,
