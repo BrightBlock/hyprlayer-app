@@ -1,4 +1,4 @@
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Db, now_ms};
@@ -26,6 +26,17 @@ pub struct PrObservation {
     pub head: Option<String>,
     pub tip: Option<String>,
     pub pending_archive: Option<PendingMergeArchive>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PrRecorded {
+    pub changed: bool,
+    pub queued_archive: bool,
+}
+
+pub struct LinkedPr {
+    pub observed: ObservedPr,
+    pub head: String,
 }
 
 pub struct NewWorkstream {
@@ -76,6 +87,24 @@ fn row_to_item(row: &Row<'_>) -> rusqlite::Result<Workstream> {
         parent_workstream_id: row.get("parent_workstream_id")?,
         lead: row.get("lead")?,
     })
+}
+
+fn pending_json(pending: Option<&PendingMergeArchive>) -> Result<Option<String>> {
+    pending.map(serde_json::to_string).transpose().map_err(|e| {
+        crate::error::CoreError::OutputParse {
+            program: "archive_on_merge_pending".into(),
+            detail: e.to_string(),
+        }
+    })
+}
+
+fn stored_pending(conn: &Connection, id: &str) -> rusqlite::Result<Option<PendingMergeArchive>> {
+    let raw: Option<String> = conn.query_row(
+        "SELECT archive_on_merge_pending FROM workstreams WHERE id = ?1",
+        [id],
+        |row| row.get(0),
+    )?;
+    Ok(raw.and_then(|raw| serde_json::from_str(&raw).ok()))
 }
 
 const COLS: &str = "id, project_path, title, slug, branch, worktree_path, base_branch, \
@@ -520,37 +549,56 @@ impl Db {
         })
     }
 
-    pub fn set_workstream_pr(&self, id: &str, pr_number: Option<u32>) -> Result<()> {
+    // WHY: a watcher that reads a link without its PR's state takes an old merge for a new one.
+    pub fn follow_pr(
+        &self,
+        id: &str,
+        linked: Option<&LinkedPr>,
+        and_cache: impl FnOnce(),
+    ) -> Result<()> {
         self.with(|conn| {
             conn.execute(
-                "UPDATE workstreams SET pr_number = ?2, observed_pr_number = NULL,
-                    observed_pr_state = NULL, observed_ref = NULL, observed_pr_head = NULL,
-                    observed_pr_tip = NULL, archive_on_merge_pending = NULL, updated_at = ?3
+                "UPDATE workstreams SET pr_number = ?2, observed_pr_number = ?3,
+                    observed_pr_state = ?4, observed_ref = ?5, observed_pr_head = ?6,
+                    observed_pr_tip = NULL, archive_on_merge_pending = NULL, updated_at = ?7
                  WHERE id = ?1",
-                params![id, pr_number, now_ms()],
+                params![
+                    id,
+                    linked.map(|l| l.observed.number),
+                    linked.map(|l| l.observed.number),
+                    linked.map(|l| l.observed.state.as_str()),
+                    linked.map(|l| l.observed.number.to_string()),
+                    linked.map(|l| l.head.as_str()),
+                    now_ms(),
+                ],
             )?;
+            and_cache();
             Ok(())
         })
     }
 
-    pub fn set_archive_on_merge_pending(
+    pub fn pending_archive(&self, id: &str) -> Result<Option<PendingMergeArchive>> {
+        self.with(|conn| stored_pending(conn, id))
+    }
+
+    pub fn replace_pending_archive(
         &self,
         id: &str,
-        pending: Option<&PendingMergeArchive>,
-    ) -> Result<()> {
-        let raw = pending
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| crate::error::CoreError::OutputParse {
-                program: "archive_on_merge_pending".into(),
-                detail: e.to_string(),
-            })?;
+        expected: &PendingMergeArchive,
+        next: Option<&PendingMergeArchive>,
+    ) -> Result<bool> {
+        let raw = pending_json(next)?;
         self.with(|conn| {
-            conn.execute(
+            let tx = conn.unchecked_transaction()?;
+            if stored_pending(&tx, id)?.as_ref() != Some(expected) {
+                return Ok(false);
+            }
+            tx.execute(
                 "UPDATE workstreams SET archive_on_merge_pending = ?2 WHERE id = ?1",
                 params![id, raw],
             )?;
-            Ok(())
+            tx.commit()?;
+            Ok(true)
         })
     }
 
@@ -593,8 +641,8 @@ impl Db {
         &self,
         id: &str,
         seen: &PrObservation,
-        still_current: impl FnOnce() -> bool,
-    ) -> Result<Option<bool>> {
+        still_current: impl FnOnce(&Workstream) -> bool,
+    ) -> Result<Option<PrRecorded>> {
         let PrObservation {
             pr_ref,
             observed,
@@ -603,54 +651,33 @@ impl Db {
             pending_archive,
         } = seen;
         let observed = *observed;
-        let pending_raw = pending_archive
-            .as_ref()
-            .filter(|_| observed.is_some_and(|o| o.state == PrState::Merged))
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| crate::error::CoreError::OutputParse {
-                program: "archive_on_merge_pending".into(),
-                detail: e.to_string(),
-            })?;
+        let pending_raw = pending_json(pending_archive.as_ref())?;
         self.with(|conn| {
-            if !still_current() {
+            let tx = conn.unchecked_transaction()?;
+            let (row, had_pending) = tx.query_row(
+                &format!(
+                    "SELECT {COLS}, archive_on_merge_pending IS NOT NULL AS had_pending
+                     FROM workstreams WHERE id = ?1"
+                ),
+                [id],
+                |row| Ok((row_to_item(row)?, row.get::<_, bool>("had_pending")?)),
+            )?;
+            if !still_current(&row) {
                 return Ok(None);
             }
-            let tx = conn.unchecked_transaction()?;
-            let (number, state, seen, same_marks, had_pending): (
-                Option<u32>,
-                Option<String>,
-                Option<String>,
-                bool,
-                bool,
-            ) = tx.query_row(
-                "SELECT observed_pr_number, observed_pr_state, observed_ref,
-                    observed_pr_head IS ?2 AND observed_pr_tip IS ?3,
-                    archive_on_merge_pending IS NOT NULL
-                 FROM workstreams WHERE id = ?1",
-                params![id, head, tip],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                    ))
-                },
-            )?;
-            let moved = seen.as_deref().is_some_and(|s| s != pr_ref);
-            let changed = moved || observed_pr(number, state) != observed;
+            let same_ref = row.observed_ref.as_deref() == Some(pr_ref);
+            let moved = row.observed_ref.is_some() && !same_ref;
+            let changed = moved || row.observed_pr != observed;
+            let merged = observed.is_some_and(|now| now.state == PrState::Merged);
+            // WHY: a PR already merged at the first answer for its ref may have merged long ago.
+            let queues = pending_raw.filter(|_| merged && same_ref && changed);
+            let queued_archive = queues.is_some();
             let clear_pending = moved || observed.is_some_and(|now| now.state == PrState::Open);
-            if !changed
-                && seen.is_some()
-                && same_marks
-                && pending_raw.is_none()
-                && !(clear_pending && had_pending)
-            {
-                return Ok(Some(false));
+            let same_marks = row.observed_pr_head == *head && row.observed_pr_tip == *tip;
+            if !changed && same_ref && same_marks && !(clear_pending && had_pending) {
+                return Ok(Some(PrRecorded::default()));
             }
-            if moved && observed.is_none_or(|now| now.state != PrState::Merged) {
+            if moved && !merged {
                 tx.execute(
                     "UPDATE workstreams SET stage = ?2, updated_at = ?3 WHERE id = ?1",
                     params![id, Stage::General.as_str(), now_ms()],
@@ -672,12 +699,15 @@ impl Db {
                     pr_ref,
                     head,
                     tip,
-                    pending_raw,
+                    queues,
                     i32::from(clear_pending),
                 ],
             )?;
             tx.commit()?;
-            Ok(Some(changed))
+            Ok(Some(PrRecorded {
+                changed,
+                queued_archive,
+            }))
         })
     }
 
@@ -746,6 +776,13 @@ impl Db {
                  FROM workstream_archives a
                  WHERE workstreams.id = ?1 AND a.workstream_id = ?1 AND a.pr_number IS NOT NULL
                     AND a.pr_state IN ('open', 'merged', 'closed')",
+                params![id],
+            )?;
+            // WHY: a PR that merged while nobody followed it must not archive what was just restored.
+            tx.execute(
+                "UPDATE workstreams SET observed_ref = NULL
+                 WHERE id = ?1 AND observed_pr_state IS NOT 'merged'
+                    AND observed_pr_state IS NOT 'closed'",
                 params![id],
             )?;
             tx.execute(

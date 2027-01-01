@@ -30,7 +30,10 @@
         "Deliver a message between Leads once, even when the server crashes right after it's read",
         "Keep the double quotes in a terminal agent's arguments on Windows, such as --settings JSON, when the agent is an .exe",
         "Say the Hyprlayer CLI is missing when you add a project without it",
-        "Use the fonts you chose in Settings everywhere, and mark the chosen row the same way in every list"
+        "Use the fonts you chose in Settings everywhere, and mark the chosen row the same way in every list",
+        "Keep a workstream's pull request when you rename its branch and rebase right after",
+        "Keep a workstream active when you link or unlink a pull request that had already merged, with Archive on merge on",
+        "Open the new Lead's chat in its panel after Clear, also when the Lead is already working"
       ],
       "notes": [
         "Start a chat as one of your Workshop agents by typing @ or choosing Add agent… in the + menu, with its prompt, model, permissions, tools and helpers",
@@ -54,7 +57,10 @@
         "Deliver a message between Leads once, even when the server crashes right after it's read",
         "Keep the double quotes in a terminal agent's arguments on Windows, such as --settings JSON, when the agent is an .exe",
         "Say the Hyprlayer CLI is missing when you add a project without it",
-        "Use the fonts you chose in Settings everywhere, and mark the chosen row the same way in every list"
+        "Use the fonts you chose in Settings everywhere, and mark the chosen row the same way in every list",
+        "Keep a workstream's pull request when you rename its branch and rebase right after",
+        "Keep a workstream active when you link or unlink a pull request that had already merged, with Archive on merge on",
+        "Open the new Lead's chat in its panel after Clear, also when the Lead is already working"
       ]
     },
     {

@@ -111,6 +111,14 @@ code = [
     "crates/hyprlayer-server/src/streams.rs",
 ]
 
+[pr-follow]
+code = [
+    "crates/hyprlayer-core/src/runtime/archive_on_merge.rs",
+    "crates/hyprlayer-core/src/runtime/pr_watcher.rs",
+    "crates/hyprlayer-core/src/runtime/workstreams.rs",
+    "crates/hyprlayer-core/src/store/workstreams.rs",
+]
+
 [pty-hook-fold]
 code = [
     "crates/hyprlayer-core/src/runtime/agent_control/claude_tasks.rs",

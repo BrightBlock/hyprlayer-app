@@ -13,7 +13,7 @@ use crate::gitops;
 use crate::index::watcher::WatchHandle;
 use crate::pr::{self, PrLookup, PrLookupFailure, PrState, PrStatus, Quota};
 use crate::process::binaries::{BinaryKind, BinaryResolver};
-use crate::store::{Db, ObservedPr, PrObservation, Workstream, now_ms};
+use crate::store::{Db, LinkedPr, ObservedPr, PrObservation, PrRecorded, Workstream, now_ms};
 use hyprlayer_models::RuntimeEvent;
 
 use super::HyprlayerRuntime;
@@ -88,14 +88,58 @@ pub(crate) fn record_while_cached(
     id: &str,
     shown: Option<&PrStatus>,
     seen: &PrObservation,
-) -> Result<Option<bool>, CoreError> {
-    db.record_pr_observation(id, seen, || {
-        let cache = cache.read().unwrap_or_else(PoisonError::into_inner);
-        cache.get(id).is_none_or(|e| {
-            e.pr_ref == seen.pr_ref
-                && e.lookup.known().map(PrStatus::observed) == shown.map(PrStatus::observed)
-        })
+) -> Result<Option<PrRecorded>, CoreError> {
+    db.record_pr_observation(id, seen, |row| {
+        let cached = cache
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .is_none_or(|e| {
+                e.pr_ref == seen.pr_ref
+                    && e.lookup.known().map(PrStatus::observed) == shown.map(PrStatus::observed)
+            });
+        cached && current_pr_ref(row).as_deref() == Some(&seen.pr_ref)
     })
+}
+
+pub(crate) fn follow_pr(
+    db: &Db,
+    cache: &PrCache,
+    id: &str,
+    pr: Option<&PrStatus>,
+) -> Result<(), CoreError> {
+    let linked = pr.map(|pr| LinkedPr {
+        observed: pr.observed(),
+        head: pr.head_ref_oid.clone(),
+    });
+    db.follow_pr(id, linked.as_ref(), || match pr {
+        Some(pr) => insert_lookup(
+            cache,
+            id,
+            pr.number.to_string(),
+            PrLookup::Found { pr: pr.clone() },
+        ),
+        None => forget_lookup(cache, id),
+    })
+}
+
+// WHY: with no entry at all, a lookup already on its way would be stored again.
+pub(crate) fn forget_lookup(cache: &PrCache, id: &str) {
+    insert_lookup(cache, id, String::new(), PrLookup::Unknown);
+}
+
+fn insert_lookup(cache: &PrCache, id: &str, pr_ref: String, lookup: PrLookup) {
+    cache
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(
+            id.to_string(),
+            PrEntry {
+                pr_ref,
+                lookup,
+                asked: Instant::now(),
+            },
+        );
 }
 
 pub(crate) fn store_lookup(
@@ -481,7 +525,7 @@ fn unsettle_if_the_cache_disagrees(t: &mut Tracked, cached: Option<PrLookup>, no
     let Some(s) = &t.settled else { return };
     let disagrees = match cached {
         Some(PrLookup::Failed { .. }) => true,
-        Some(PrLookup::Found { pr }) => pr.number != s.number,
+        Some(PrLookup::Found { pr }) => pr.number != s.number || pr.state != s.state,
         _ => false,
     };
     if disagrees {
@@ -713,22 +757,10 @@ async fn tick(
             .as_ref()
             .filter(|s| s.state == PrState::Merged)
             .cloned();
-        let was_merged = merged_status.as_ref().is_some_and(|s| {
-            item.observed_pr
-                == Some(ObservedPr {
-                    number: s.number,
-                    state: PrState::Merged,
-                })
-                && item.observed_ref.as_deref() == Some(pr_ref.as_str())
-        });
         let observed_live = archiver.saw_not_merged(&id);
         let pending_archive = match &merged_status {
             Some(s) => match ctx.runtime.upgrade() {
-                Some(rt) => {
-                    archiver
-                        .pending_for_poll(&rt, &item, &pr_ref, s, was_merged)
-                        .await
-                }
+                Some(rt) => archiver.pending_for_poll(&rt, &item, &pr_ref, s).await,
                 None => None,
             },
             None => {
@@ -736,7 +768,6 @@ async fn tick(
                 None
             }
         };
-        let queues_archive = pending_archive.is_some();
         let recorded = record_observed(
             ctx,
             &id,
@@ -750,7 +781,11 @@ async fn tick(
             },
         )
         .await;
-        let Some(recorded) = recorded else {
+        let Some(PrRecorded {
+            changed: recorded,
+            queued_archive,
+        }) = recorded
+        else {
             if observed_live {
                 archiver.note_not_merged(&id);
             }
@@ -780,7 +815,7 @@ async fn tick(
             )
             .await;
         }
-        if queues_archive {
+        if queued_archive {
             archiver.note_wake();
         }
         let due = polled_at + cadence(&status, active.contains(&id));
@@ -872,7 +907,7 @@ async fn record_observed(
     id: &str,
     shown: Option<PrStatus>,
     seen: PrObservation,
-) -> Option<bool> {
+) -> Option<PrRecorded> {
     let (db, cache, wid) = (ctx.db.clone(), ctx.pr_cache.clone(), id.to_string());
     let written = tokio::task::spawn_blocking(move || {
         record_while_cached(&db, &cache, &wid, shown.as_ref(), &seen)
@@ -882,11 +917,11 @@ async fn record_observed(
         Ok(Ok(recorded)) => recorded,
         Ok(Err(e)) => {
             tracing::warn!("pr watch: recording {id}'s PR failed: {e}");
-            Some(false)
+            Some(PrRecorded::default())
         }
         Err(e) => {
             tracing::warn!("pr watch: record task join error: {e}");
-            Some(false)
+            Some(PrRecorded::default())
         }
     }
 }

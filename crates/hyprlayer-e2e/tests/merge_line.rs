@@ -3442,6 +3442,8 @@ while [ ! -f "$HOME/release-terminal" ]; do sleep 0.1; done"#,
         gh.push(&sandbox, branch, "main", &[(branch, "work\n")]);
         open_pr(&gh.state, branch, ready(number));
         let id = workstream(&mut j, &c, &project, branch).await;
+        let open = json!({ "number": number, "state": "open" });
+        assert_eq!(kicked_until(&c, &project, &id, &open).await, open);
         let (terminal, _, stream) = c
             .terminal_open_stream(id.clone(), 80, 24)
             .await
@@ -3674,6 +3676,253 @@ while [ ! -f "$HOME/release-terminal" ]; do sleep 0.1; done"#,
             "newoffArchivedAfterRestart": newoff_archived_after_restart,
             "oldoffKept": oldoff_kept,
         }),
+    );
+    server.shutdown(&c).await;
+    j.finish();
+}
+
+const LINK_RACES: u32 = 12;
+
+async fn archived(c: &RpcClient, id: &str) -> bool {
+    c.list_archived_workstreams()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .any(|a| a.item.id == id)
+}
+
+async fn recorded(c: &RpcClient, project: &str, id: &str) -> Value {
+    c.list_workstreams(project.to_string(), false)
+        .await
+        .unwrap_or_default()
+        .iter()
+        .find(|w| w.item.id == id)
+        .map_or(Value::Null, |w| json!(w.item.observed_pr))
+}
+
+async fn kicked_until(c: &RpcClient, project: &str, id: &str, want: &Value) -> Value {
+    let deadline = tokio::time::Instant::now() + IO;
+    loop {
+        let seen = recorded(c, project, id).await;
+        if seen == *want || archived(c, id).await || tokio::time::Instant::now() >= deadline {
+            return seen;
+        }
+        let _ = c.fetch_workstream_remote(id.to_string()).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+async fn stays(c: &RpcClient, id: &str) -> bool {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !archived(c, id).await {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .is_err()
+}
+
+async fn leaves(c: &RpcClient, id: &str) -> bool {
+    tokio::time::timeout(IO, async {
+        while !archived(c, id).await {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
+fn merged_later(number: u32) -> FakePr {
+    FakePr {
+        state: "MERGED",
+        merged_at: Some("2099-01-01T00:00:00Z"),
+        ..ready(number)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn merge_line_links_never_archive() {
+    let mut sandbox = Sandbox::new();
+    let hold = if cfg!(windows) {
+        r#"[scripts]
+archive = 'if (Test-Path -LiteralPath "$env:HOME/hold-archive") { New-Item -ItemType File -Force -Path "$env:HOME/archive-entered" | Out-Null; while (-not (Test-Path -LiteralPath "$env:HOME/release-archive")) { Start-Sleep -Milliseconds 100 } }'
+"#
+    } else {
+        r#"[scripts]
+archive = 'if [ -f "$HOME/hold-archive" ]; then : > "$HOME/archive-entered"; while [ ! -f "$HOME/release-archive" ]; do sleep 0.1; done; fi'
+"#
+    };
+    let gh = stage(
+        &mut sandbox,
+        &[
+            ("README.md", "# demo\n"),
+            (".hyprlayer/settings.toml", hold),
+        ],
+    );
+    let mut j = Journey::new("merge_line_links_never_archive", &sandbox);
+    for branch in ["raced", "unlinked", "relinked", "restored", "followed"] {
+        gh.push(&sandbox, branch, "main", &[(branch, "work\n")]);
+    }
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let project = onboard_and_import(&mut j, &c, &sandbox, &gh.repo).await;
+    let mut settings = c.get_app_settings().await.expect("get_app_settings");
+    settings.git.archive_on_merge = true;
+    c.set_app_settings(settings)
+        .await
+        .expect("enable archive_on_merge");
+
+    j.step("linking merged pull requests while the watcher ticks without a pause");
+    let raced = workstream(&mut j, &c, &project, "raced").await;
+    let ticking = server.client();
+    let ticks = tokio::spawn(async move {
+        while ticking.set_foreground(true).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    });
+    let mut linked = 0;
+    for number in 100..100 + LINK_RACES {
+        fake_gh::set_pr(
+            &gh.state,
+            &number.to_string(),
+            &FakePr {
+                head: Some("raced"),
+                ..merged_later(number)
+            },
+        );
+        if c.attach_workstream_pr(raced.clone(), number).await.is_err() {
+            break;
+        }
+        linked += 1;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    ticks.abort();
+    let kept = stays(&c, &raced).await;
+    j.guard(
+        "a workstream stays active however often a merged pull request is linked",
+        linked == LINK_RACES && kept,
+        json!({ "linkedAll": linked == LINK_RACES, "kept": kept }),
+    );
+
+    j.step("unlinking goes back to the branch, whose pull request merged before");
+    let unlinked = workstream(&mut j, &c, &project, "unlinked").await;
+    let by_branch = FakePr {
+        head: Some("unlinked"),
+        ..merged_later(41)
+    };
+    fake_gh::set_pr(&gh.state, "41", &by_branch);
+    c.attach_workstream_pr(unlinked.clone(), 41)
+        .await
+        .expect("link the merged PR");
+    let kept_linked = stays(&c, &unlinked).await;
+    fake_gh::set_pr(&gh.state, "unlinked", &by_branch);
+    c.detach_workstream_pr(unlinked.clone())
+        .await
+        .expect("unlink the merged PR");
+    let found = kicked_until(
+        &c,
+        &project,
+        &unlinked,
+        &json!({ "number": 41, "state": "merged" }),
+    )
+    .await;
+    let kept = stays(&c, &unlinked).await;
+    j.guard(
+        "the branch's merged pull request shows again, and the workstream stays active",
+        kept_linked && kept && found == json!({ "number": 41, "state": "merged" }),
+        json!({ "keptLinked": kept_linked, "found": found, "kept": kept }),
+    );
+
+    j.step("another pull request is linked while the archive script of the merged one runs");
+    open_pr(&gh.state, "relinked", ready(42));
+    let relinked = workstream(&mut j, &c, &project, "relinked").await;
+    let open = json!({ "number": 42, "state": "open" });
+    let was_open = kicked_until(&c, &project, &relinked, &open).await == open;
+    std::fs::write(sandbox.home.join("hold-archive"), "").expect("hold the archive script");
+    open_pr(&gh.state, "relinked", merged_later(42));
+    c.fetch_workstream_remote(relinked.clone())
+        .await
+        .expect("see the merge");
+    let entered = eventually(IO, || sandbox.home.join("archive-entered").exists()).await;
+    fake_gh::set_pr(&gh.state, "43", &ready(43));
+    c.attach_workstream_pr(relinked.clone(), 43)
+        .await
+        .expect("link another PR");
+    std::fs::remove_file(sandbox.home.join("hold-archive")).expect("let later scripts pass");
+    std::fs::write(sandbox.home.join("release-archive"), "").expect("end the archive script");
+    let kept = stays(&c, &relinked).await;
+    let follows = recorded(&c, &project, &relinked).await;
+    j.guard(
+        "the archive stops, and the workstream follows the open pull request",
+        was_open && entered && kept && follows == json!({ "number": 43, "state": "open" }),
+        json!({ "wasOpen": was_open, "entered": entered, "kept": kept, "follows": follows }),
+    );
+    fake_gh::set_pr(&gh.state, "43", &merged_later(43));
+    c.fetch_workstream_remote(relinked.clone())
+        .await
+        .expect("see the second merge");
+    let archives = leaves(&c, &relinked).await;
+    j.guard(
+        "once the pull request it follows merges, the workstream is archived",
+        archives,
+        json!({ "archived": archives }),
+    );
+
+    j.step("a workstream archived by hand is restored after its pull request merged");
+    open_pr(&gh.state, "restored", ready(44));
+    let restored = workstream(&mut j, &c, &project, "restored").await;
+    let open = json!({ "number": 44, "state": "open" });
+    let was_open = kicked_until(&c, &project, &restored, &open).await == open;
+    c.archive_workstream(restored.clone(), true)
+        .await
+        .expect("archive by hand");
+    open_pr(&gh.state, "restored", merged_later(44));
+    c.restore_workstream(restored.clone(), None)
+        .await
+        .expect("restore");
+    let found = kicked_until(
+        &c,
+        &project,
+        &restored,
+        &json!({ "number": 44, "state": "merged" }),
+    )
+    .await;
+    let kept = stays(&c, &restored).await;
+    j.guard(
+        "the restored workstream shows the merge and stays active",
+        was_open && kept && found == json!({ "number": 44, "state": "merged" }),
+        json!({ "wasOpen": was_open, "found": found, "kept": kept }),
+    );
+
+    j.step("a linked pull request merges while the app follows it");
+    let followed = workstream(&mut j, &c, &project, "followed").await;
+    fake_gh::set_pr(
+        &gh.state,
+        "45",
+        &FakePr {
+            head: Some("followed"),
+            ..ready(45)
+        },
+    );
+    c.attach_workstream_pr(followed.clone(), 45)
+        .await
+        .expect("link the open PR");
+    fake_gh::set_pr(
+        &gh.state,
+        "45",
+        &FakePr {
+            head: Some("followed"),
+            ..merged_later(45)
+        },
+    );
+    c.fetch_workstream_remote(followed.clone())
+        .await
+        .expect("see the merge");
+    let archives = leaves(&c, &followed).await;
+    j.guard(
+        "the workstream is archived",
+        archives,
+        json!({ "archived": archives }),
     );
     server.shutdown(&c).await;
     j.finish();
