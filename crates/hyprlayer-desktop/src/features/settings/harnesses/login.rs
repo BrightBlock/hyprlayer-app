@@ -1,5 +1,3 @@
-//! The CLI sign-in dialog: `claude auth login` or `codex login` in a `SetupTerminal`.
-
 use std::rc::Rc;
 
 use gpui::{
