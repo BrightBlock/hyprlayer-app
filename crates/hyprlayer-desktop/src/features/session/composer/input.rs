@@ -272,7 +272,7 @@ impl Composer {
             }
             let lead = restored.len() - restored.trim_start().len();
             if !prefix.is_empty() {
-                prefix.push('\n');
+                prefix.push_str("\n\n");
             }
             let base = prefix.len();
             prefix.push_str(trimmed);
@@ -284,19 +284,32 @@ impl Composer {
                 }
             }
         }
+        let current_trimmed = current.trim();
         let (text, tokens) = if prefix.is_empty() {
-            (current, current_tokens)
-        } else if current.trim().is_empty() {
+            let lead = current.len() - current.trim_start().len();
+            let shifted = current_tokens
+                .into_iter()
+                .filter_map(|mut tok| {
+                    tok.start = tok.start.checked_sub(lead)?;
+                    tok.end = tok.end.checked_sub(lead)?;
+                    tok.matches_text(current_trimmed).then_some(tok)
+                })
+                .collect();
+            (current_trimmed.to_string(), shifted)
+        } else if current_trimmed.is_empty() {
             (prefix, prefix_tokens)
         } else {
-            let shift = prefix.len() + 1;
-            let joined = format!("{prefix}\n{current}");
+            let lead = current.len() - current.trim_start().len();
+            let shift = prefix.len() + 2;
+            let joined = format!("{prefix}\n\n{current_trimmed}");
             let mut combined = prefix_tokens;
             for mut tok in current_tokens {
-                tok.start += shift;
-                tok.end += shift;
-                if tok.matches_text(&joined) {
-                    combined.push(tok);
+                if tok.start >= lead && tok.end <= lead + current_trimmed.len() {
+                    tok.start = tok.start - lead + shift;
+                    tok.end = tok.end - lead + shift;
+                    if tok.matches_text(&joined) {
+                        combined.push(tok);
+                    }
                 }
             }
             (joined, combined)

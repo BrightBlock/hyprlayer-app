@@ -1810,6 +1810,20 @@ impl SessionControls {
         let launch: LaunchFor = Rc::new(move |stage, cx: &App| {
             let tab = weak.upgrade()?;
             let controls = controls.upgrade()?;
+            let (unpicked, has_agent) = {
+                let t = tab.read(cx);
+                (t.picks().is_empty(), t.active_agent().is_some())
+            };
+            let starts_lead = match stage {
+                Stage::General => controls
+                    .read(cx)
+                    .lead_started_in(tab.read(cx), cx)
+                    .is_some(),
+                _ => false,
+            };
+            if unpicked && !starts_lead && !has_agent {
+                return None;
+            }
             let launch = controls.read(cx).with_facts(&tab, stage, cx, |p, f, s| {
                 let resolved = controls::resolve(p, f, s);
                 ComposerLaunch {
