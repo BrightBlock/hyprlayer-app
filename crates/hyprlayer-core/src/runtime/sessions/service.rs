@@ -1007,9 +1007,13 @@ impl SessionService<'_> {
         let (model, effort, updated_snapshot) = match snapshot {
             Some(mut snap) => {
                 let effective_mode = row
-                    .requested_permission_mode
+                    .as_ref()
+                    .and_then(|r| r.requested_permission_mode)
                     .or_else(|| snap.permission_mode_for(harness))
-                    .unwrap_or_else(|| pipeline::policy_for(row.stage).permission_mode);
+                    .unwrap_or_else(|| {
+                        let stage = row.as_ref().map_or(Stage::General, |r| r.stage);
+                        pipeline::policy_for(stage).permission_mode
+                    });
                 check_provider_protections_for_mode(
                     &snap.name,
                     &snap.protection_policy(),

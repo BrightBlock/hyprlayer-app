@@ -563,9 +563,6 @@ fn evaluate_shell_call(
     let command = extract_shell_command(tool_input);
     let windows_shell = cfg!(windows) || tool_name == "PowerShell";
     let analysis = command.map(|cmd| shell::analyze_shell_command(cmd, windows_shell));
-    let has_shell_deny = parsed.iter().any(|(action, _, target)| {
-        *action == AgentRuleAction::Deny && target_applies_to_shell(target, tool_name)
-    });
     let has_shell_deny_or_ask = parsed.iter().any(|(action, _, target)| {
         matches!(action, AgentRuleAction::Deny | AgentRuleAction::Ask)
             && target_applies_to_shell(target, tool_name)
