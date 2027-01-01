@@ -1563,6 +1563,19 @@ async fn watch() {
     let skew_line = format!(
         r#"{{"kind":"snapshot","format":1,"serverId":"skew-srv-1","serverVersion":"0.10.7","serverNow":{skew_now_ms},"startedAt":{skew_ask_ms},"attended":false,"notify":true,"totalProjects":1,"projects":[{{"path":"/srv/clockwork","name":"clockwork","lastActiveAt":{skew_ask_ms},"headline":{{"kind":"need","needKind":"question","title":"Skew ask","since":{skew_ask_ms}}},"needs":[{{"id":"q:skew:1","kind":"question","title":"Skew ask","since":{skew_ask_ms},"workstreamId":"ws-skew","target":{{"kind":"session","sessionId":"s-skew"}}}}],"running":[],"queue":{{"planned":0,"merging":0,"stopped":false,"front":null}}}}]}}"#
     );
+    let remote_home = remote_sandbox.root.join("watch-home");
+    let remote_version_dir = remote_home.join(".hyprlayer/server/0.10.7");
+    std::fs::create_dir_all(&remote_version_dir).expect("create remote server dir");
+    remote_sandbox.write_script(
+        &remote_version_dir.join("hyprlayer-server"),
+        &format!(
+            "#!/bin/sh\nexec env -u HYPRLAYER_AGENT_TOKEN HYPRLAYER_APP_CONFIG_DIR='{}' HYPRLAYER_APP_DATA_DIR='{}' HYPRLAYER_APP_LOG_DIR='{}' '{}' \"$@\"\n",
+            sh_path(&remote_sandbox.app_config),
+            sh_path(&remote_sandbox.app_data),
+            sh_path(&remote_sandbox.logs),
+            sh_path(server_binary()),
+        ),
+    );
     let ssh_script = format!(
         r#"#!/bin/sh
 dest=""
@@ -1602,6 +1615,9 @@ if [ "$(uname -s 2>/dev/null || echo win)" != MINGW* ] && [ "$(uname -s 2>/dev/n
 fi
 case "$dest" in
   host-live)
+    case "$(uname -s 2>/dev/null)" in
+      Linux|Darwin) export HOME='{remote_home}'; exec /bin/sh -c "$a" ;;
+    esac
     exec env -u HYPRLAYER_AGENT_TOKEN HYPRLAYER_APP_CONFIG_DIR='{remote_cfg}' HYPRLAYER_APP_DATA_DIR='{remote_data}' HYPRLAYER_APP_LOG_DIR='{remote_logs}' '{srv_bin}' watch --json
     ;;
   host-same)
@@ -1640,6 +1656,7 @@ case "$dest" in
 esac
 "#,
         bad_args = sh_path(&bad_args_path),
+        remote_home = sh_path(&remote_home),
         remote_cfg = sh_path(&remote_sandbox.app_config),
         remote_data = sh_path(&remote_sandbox.app_data),
         remote_logs = sh_path(&remote_sandbox.logs),

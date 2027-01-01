@@ -44,6 +44,7 @@ use crate::process::{Identity, orphan};
 use crate::review::sidecar;
 use crate::runtime::HyprlayerRuntime;
 use crate::runtime::agent_control::lead_post::ClearedLetter;
+use crate::runtime::agent_control::lead_sandbox::SANDBOX_CARGO_ENV;
 use crate::runtime::agent_control::leads::SeatClaim;
 use crate::runtime::agent_control::spawn::{lower, session_label};
 use crate::runtime::agent_control::{AgentIdentity, TokenGuard, inject, notices};
@@ -3874,7 +3875,11 @@ impl SessionService<'_> {
                     None
                 };
                 if chat_policy.network_off {
-                    env.push(("RUSTC_WRAPPER".into(), String::new()));
+                    env.extend(
+                        SANDBOX_CARGO_ENV
+                            .into_iter()
+                            .map(|(k, v)| (k.to_string(), v.to_string())),
+                    );
                 }
                 let codex_mcp_servers = if lead.is_none() && chat_policy.is_empty() {
                     chat_agent.and_then(ChatAgentSnapshot::codex_mcp_servers)
@@ -4195,7 +4200,11 @@ impl SessionService<'_> {
                 env.extend(self.runtime.environment.overlay_env());
                 env.extend(identity_env);
                 if chat_policy.network_off {
-                    env.push(("RUSTC_WRAPPER".into(), String::new()));
+                    env.extend(
+                        SANDBOX_CARGO_ENV
+                            .into_iter()
+                            .map(|(k, v)| (k.to_string(), v.to_string())),
+                    );
                 }
                 if session.lead {
                     let scratch = self
