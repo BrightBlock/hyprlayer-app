@@ -1492,20 +1492,50 @@ impl ConfinedPaths {
                 "config.worktree",
                 "hooks",
                 "info",
+                "modules",
             ] {
                 push_unique_path(&mut out, git_dir.join(name));
             }
         }
         if let Some(common) = &self.git_common {
-            for name in ["config", "config.worktree", "hooks", "info"] {
+            for name in ["config", "config.worktree", "hooks", "info", "modules"] {
                 push_unique_path(&mut out, common.join(name));
             }
         }
+        collect_submodule_dot_git(&self.worktree, 0, &mut out);
         out
     }
 
     pub fn secret_deny_read_paths(&self) -> Vec<PathBuf> {
         self.secret_deny_read.clone()
+    }
+}
+
+fn collect_submodule_dot_git(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth >= 8 {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(dir.join(".gitmodules")) else {
+        return;
+    };
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let Some((key, value)) = trimmed.split_once('=') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case("path") {
+            continue;
+        }
+        let rel = value.trim().trim_matches('"').trim_matches('\'');
+        if rel.is_empty() || Path::new(rel).is_absolute() {
+            continue;
+        }
+        let sub_dir = dir.join(rel);
+        let resolved_sub = resolve_path_strict(&sub_dir);
+        if path_starts_with_os(&resolved_sub, &resolve_path_strict(dir)) {
+            push_unique_path(out, resolved_sub.join(".git"));
+            collect_submodule_dot_git(&resolved_sub, depth + 1, out);
+        }
     }
 }
 
