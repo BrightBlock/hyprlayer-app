@@ -472,9 +472,11 @@ fi
     let escaped = repo.join(".git").join("escaped").exists();
     let evidence = json!({
         "failed": tool_failed(&archived),
-        "error": tool_failed(&archived)
-            .then(|| tool_text(&archived))
-            .unwrap_or_default(),
+        "error": if tool_failed(&archived) {
+            tool_text(&archived)
+        } else {
+            String::new()
+        },
         "stillActive": still_active,
         "escaped": escaped,
         "cleanedTarget": !target_marker.exists(),
