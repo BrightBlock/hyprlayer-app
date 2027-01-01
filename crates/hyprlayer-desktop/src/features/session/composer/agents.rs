@@ -212,6 +212,44 @@ impl Composer {
         raw.trim().to_string()
     }
 
+    pub(super) fn non_token_text(&self, cx: &App) -> String {
+        let raw = self.text(cx);
+        let spans = self.input.read(cx).tokens();
+        if spans.is_empty() {
+            return raw.trim().to_string();
+        }
+        let mut ranges: Vec<Range<usize>> = spans
+            .iter()
+            .map(|s| s.range())
+            .filter(|r| {
+                r.start < r.end
+                    && r.end <= raw.len()
+                    && raw.is_char_boundary(r.start)
+                    && raw.is_char_boundary(r.end)
+            })
+            .collect();
+        ranges.sort_by_key(|r| r.start);
+        let mut out = String::with_capacity(raw.len());
+        let mut cursor = 0;
+        for range in ranges {
+            if range.start < cursor {
+                continue;
+            }
+            out.push_str(&raw[cursor..range.start]);
+            cursor = range.end;
+        }
+        out.push_str(&raw[cursor..]);
+        out.trim().to_string()
+    }
+
+    pub(super) fn has_sendable_content(&self, cx: &App) -> bool {
+        if !self.attachments.is_empty() {
+            return true;
+        }
+        let rest = self.non_token_text(cx);
+        !rest.is_empty() && rest != "@"
+    }
+
     pub(super) fn serialized_running_text(&self, cx: &App) -> String {
         let raw = self.text(cx);
         let spans = self.input.read(cx).tokens().to_vec();
@@ -259,7 +297,9 @@ impl Composer {
         if self.session.is_none() {
             return agents
                 .iter()
-                .filter(|a| !a.managed && !a.name.trim().is_empty())
+                .filter(|a| {
+                    !a.managed && !a.name.trim().is_empty() && !self.agent_overlay(a, cx).is_draft()
+                })
                 .collect();
         }
         let Some(row) = self.session_row.as_ref() else {

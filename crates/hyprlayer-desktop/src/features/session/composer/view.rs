@@ -52,7 +52,7 @@ impl Render for Composer {
         );
         let pending_arg = complete::match_prompt(&effective_text, &self.offered(cx))
             .and_then(|(p, typed)| complete::pending_arg(p, &typed, self.project()));
-        let can_submit = !effective_text.trim().is_empty() || !self.attachments.is_empty();
+        let can_submit = self.has_sendable_content(cx);
         let asking = self.question.is_some();
         let menu = self.menu(cx);
         let trigger_key = menu.as_ref().map(|(trigger, _)| trigger.key());

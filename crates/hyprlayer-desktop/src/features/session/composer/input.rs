@@ -329,24 +329,24 @@ impl Composer {
         if self.session.is_none() && self.agent_block(cx).is_some() {
             return;
         }
+        let sendable = self.has_sendable_content(cx);
         let text = if self.session.is_none() {
             self.effective_message_text(cx)
         } else {
             self.serialized_running_text(cx)
         };
         if self.clearing {
-            let sends = !text.is_empty() || !self.attachments.is_empty();
-            self.after_clear = sends.then_some(timing);
+            self.after_clear = sendable.then_some(timing);
             self.error = None;
             self.sync_activity(cx);
             cx.notify();
             return;
         }
-        if timing == Timing::Now && text.is_empty() && self.attachments.is_empty() {
+        if timing == Timing::Now && self.text(cx).trim().is_empty() && self.attachments.is_empty() {
             self.update_session(cx, |m, cx| m.send_waiting_now(cx));
             return;
         }
-        if text.is_empty() && self.attachments.is_empty() {
+        if !sendable || (text.is_empty() && self.attachments.is_empty()) {
             return;
         }
         if self.question.is_some() || (guarded && self.sync_blocks(cx)) {
@@ -718,7 +718,11 @@ impl Composer {
         if self.clearing || (self.panel.is_some() && self.session.is_none()) {
             return;
         }
-        let text = self.text(cx).trim().to_string();
+        let text = if self.session.is_none() {
+            self.effective_message_text(cx)
+        } else {
+            self.serialized_running_text(cx)
+        };
         let target = match &self.session {
             Some(model) => GoalTarget::Session {
                 id: model.read(cx).id().to_string(),
