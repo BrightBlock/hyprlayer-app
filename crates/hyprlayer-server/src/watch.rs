@@ -181,7 +181,11 @@ pub async fn stream_local(
                 next = stream.recv() => match next {
                     Some(snapshot) => {
                         last_down = None;
-                        if out.send(WatchLine::Snapshot(snapshot)).await.is_err() {
+                        if out
+                            .send(WatchLine::Snapshot(Box::new(snapshot)))
+                            .await
+                            .is_err()
+                        {
                             let _ = client.cancel_stream(stream_id).await;
                             return;
                         }

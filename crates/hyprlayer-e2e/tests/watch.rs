@@ -191,7 +191,7 @@ impl Watcher {
         })
         .await
         .and_then(|line| match line {
-            WatchLine::Snapshot(snap) => Some(snap),
+            WatchLine::Snapshot(snap) => Some(*snap),
             _ => None,
         })
     }
@@ -1452,7 +1452,7 @@ async fn watch() {
         onboard_and_import(&mut j, &remote_client, &remote_sandbox, &remote_repo_demo).await;
     let remote_demo_ws =
         create_workstream(&mut j, &remote_client, &remote_demo, "Remote demo work").await;
-    j.alias(&text(&remote_demo_ws, "/item/id"), "$WS_REMOTE_DEMO");
+    j.alias(text(&remote_demo_ws, "/item/id"), "$WS_REMOTE_DEMO");
     let remote_shoe =
         onboard_and_import(&mut j, &remote_client, &remote_sandbox, &remote_repo_shoe).await;
     let remote_ws_view =
@@ -1576,7 +1576,7 @@ esac
         nosrv_cfg = sh_path(&no_server_sandbox.app_config),
         nosrv_data = sh_path(&no_server_sandbox.app_data),
         nosrv_logs = sh_path(&no_server_sandbox.logs),
-        srv_bin = sh_path(&server_binary()),
+        srv_bin = sh_path(server_binary()),
         signin_count = sh_path(&signin_count_path),
         skew_line = skew_line,
     );
@@ -1638,7 +1638,7 @@ esac
                 return None;
             }
             match tokio::time::timeout(rem, rx.recv()).await {
-                Ok(Some(WatchLine::Snapshot(snap))) if pred(&snap) => return Some(snap),
+                Ok(Some(WatchLine::Snapshot(snap))) if pred(&snap) => return Some(*snap),
                 Ok(Some(_)) => continue,
                 _ => return None,
             }

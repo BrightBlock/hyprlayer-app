@@ -41,7 +41,7 @@ enum StdinEvent {
 enum SourceEvent {
     Snapshot {
         id: String,
-        snapshot: WatchSnapshot,
+        snapshot: Box<WatchSnapshot>,
         received_at_ms: f64,
     },
     State {
@@ -98,7 +98,7 @@ struct RemoteWorker {
 #[derive(Clone, PartialEq)]
 enum Emitted {
     Down(WatchDown),
-    Snapshot(WatchSnapshot),
+    Snapshot(Box<WatchSnapshot>),
 }
 
 fn now_ms() -> f64 {
@@ -767,14 +767,11 @@ async fn emit_merged(
         Some(Emitted::Snapshot(prev)) if prev.same_state(&snapshot)
     );
     if !unchanged {
-        if out
-            .send(WatchLine::Snapshot(snapshot.clone()))
-            .await
-            .is_err()
-        {
+        let boxed = Box::new(snapshot);
+        if out.send(WatchLine::Snapshot(boxed.clone())).await.is_err() {
             return false;
         }
-        *last_emitted = Some(Emitted::Snapshot(snapshot));
+        *last_emitted = Some(Emitted::Snapshot(boxed));
     }
     true
 }
@@ -915,12 +912,12 @@ pub async fn stream_all_with_ssh(
                 Some(SourceEvent::Snapshot { id, snapshot, received_at_ms }) => {
                     let updated = if id == LOCAL_PROFILE {
                         local.state = WatchServerState::Connected;
-                        local.snapshot = Some(snapshot);
+                        local.snapshot = Some(*snapshot);
                         local.received_at_ms = Some(received_at_ms);
                         true
                     } else if let Some(worker) = remotes.iter_mut().find(|w| w.slot.id == id) {
                         worker.slot.state = WatchServerState::Connected;
-                        worker.slot.snapshot = Some(snapshot);
+                        worker.slot.snapshot = Some(*snapshot);
                         worker.slot.received_at_ms = Some(received_at_ms);
                         true
                     } else {
