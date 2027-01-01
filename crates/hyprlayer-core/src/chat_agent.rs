@@ -299,16 +299,15 @@ impl ChatAgentSnapshot {
             sandbox.insert("failIfUnavailable".into(), Value::Bool(true));
             sandbox.insert("allowUnsandboxedCommands".into(), Value::Bool(false));
             sandbox.insert("autoAllowBashIfSandboxed".into(), Value::Bool(false));
+            let mut network = Map::new();
+            network.insert("allowAllUnixSockets".into(), Value::Bool(false));
+            network.insert("allowUnixSockets".into(), json!([]));
             if policy.network_off {
-                sandbox.insert(
-                    "network".into(),
-                    json!({
-                        "strictAllowlist": true,
-                        "allowedDomains": [],
-                        "deniedDomains": ["*"],
-                    }),
-                );
+                network.insert("strictAllowlist".into(), Value::Bool(true));
+                network.insert("allowedDomains".into(), json!([]));
+                network.insert("deniedDomains".into(), json!(["*"]));
             }
+            sandbox.insert("network".into(), Value::Object(network));
             let mut deny_write: Vec<String> =
                 claude_protected_settings_paths(claude_config_dir, worktree)
                     .into_iter()

@@ -338,6 +338,9 @@ pub fn check_provider_protections(
                 "{} on Windows can't keep this agent in the worktree",
                 harness.display_name()
             )),
+            Harness::Codex if !policy.network_off => {
+                Some("Codex can't keep this agent in the worktree while network access is on".into())
+            }
             Harness::Claude | Harness::Codex => None,
         };
         if let Some(detail) = detail {
@@ -1342,15 +1345,22 @@ fn check_sandbox_network(value: &Value, policy: &ProtectionPolicy, label: &str) 
                     });
                 }
             }
-            "allowLocalBinding" | "allowAllUnixSockets" => {
+            "allowLocalBinding" => {
                 if policy.network_off && val.as_bool() == Some(true) {
                     return Err(CoreError::ChatAgentClaudeSettingsConflict {
                         detail: format!("{label} let commands use the network."),
                     });
                 }
             }
+            "allowAllUnixSockets" => {
+                if policy.has_sandbox() && val.as_bool() == Some(true) {
+                    return Err(CoreError::ChatAgentClaudeSettingsConflict {
+                        detail: format!("{label} let commands reach local sockets."),
+                    });
+                }
+            }
             "allowUnixSockets" => {
-                if policy.network_off && !is_empty_array(val) {
+                if policy.has_sandbox() && !is_empty_array(val) {
                     return Err(CoreError::ChatAgentClaudeSettingsConflict {
                         detail: format!("{label} let commands reach local sockets."),
                     });
