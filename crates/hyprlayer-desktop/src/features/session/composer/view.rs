@@ -428,7 +428,7 @@ impl Render for Composer {
                 let is_hovered = hovered_token.as_ref() == Some(&ctx.range());
                 let label = ctx.token().label().clone();
                 let tip_name = colliding_tips
-                    .get(ctx.token().id())
+                    .get(ctx.token().id().as_str())
                     .cloned()
                     .unwrap_or_else(|| label.to_string());
                 let glyph = if is_hovered { Key::Close } else { Key::Agents };

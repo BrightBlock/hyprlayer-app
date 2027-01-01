@@ -374,13 +374,16 @@ impl Transcript {
         }
         let leading_agent = self
             .agent_name
-            .as_deref()
-            .filter(|_| self.built.first_agent_message_id.as_deref() == Some(id));
+            .as_ref()
+            .filter(|_| self.built.first_agent_message_id.as_deref() == Some(id))
+            .cloned();
         if !user.text.is_empty() {
             let plain_body = user.incoming.is_none() && user.prompt.is_none();
             if plain_body && (leading_agent.is_some() || complete::has_helper_mentions(&user.text))
             {
-                let leading = leading_agent.map(|name| ("transcript:agent-chip", name));
+                let leading = leading_agent
+                    .as_deref()
+                    .map(|name| ("transcript:agent-chip", name));
                 let body = self.inline_chips_body(id, leading, &user.text, cx);
                 bubble = bubble.child(div().w_full().child(body));
             } else {
@@ -394,7 +397,7 @@ impl Transcript {
                     self.plain(id, Type::Body, cx)
                 };
                 if let Some(name) = leading_agent {
-                    let chip = agent_chip_el("transcript:agent-chip".into(), name.to_string(), cx);
+                    let chip = agent_chip_el("transcript:agent-chip".into(), name, cx);
                     bubble = bubble
                         .child(div().mb(zpx(4.)).child(chip))
                         .child(div().w_full().child(body));
@@ -403,7 +406,7 @@ impl Transcript {
                 }
             }
         } else if let Some(name) = leading_agent {
-            let chip = agent_chip_el("transcript:agent-chip".into(), name.to_string(), cx);
+            let chip = agent_chip_el("transcript:agent-chip".into(), name, cx);
             bubble = bubble.child(chip);
         }
         let (images, files): (Vec<&Attachment>, Vec<&Attachment>) = user

@@ -2,12 +2,16 @@ use std::path::Path;
 use std::time::Duration;
 
 use hyprlayer_client::session::transcript::{ItemKind, TranscriptItem};
-use hyprlayer_core::WorktreeMode;
 use hyprlayer_core::agents::{AgentOverlay, AgentStatus, overlay_key};
+use hyprlayer_core::claude::ClaudeModel;
 use hyprlayer_core::models::session::ClientRef;
 use hyprlayer_core::settings::AppSettings;
+use hyprlayer_core::{Stage, WorktreeMode};
+use hyprlayer_desktop::catalog::claude_models;
+use hyprlayer_desktop::features::session::composer::ResolvedChatAgent;
 use hyprlayer_desktop::features::session::rows as transcript_rows;
 use hyprlayer_desktop::features::session::tools::Naming;
+use hyprlayer_desktop::features::statusbar::controls::{self, Facts, Picks, Sources};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{Shell, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -77,6 +81,15 @@ permissionMode: bypassPermissions
 Bypass prompt.
 ";
 
+const USER_REVIEWER_MD: &str = "\
+---
+name: plan-reviewer
+description: User-scoped plan reviewer.
+model: haiku
+---
+User review prompt.
+";
+
 fn composer(dump: &Value) -> Value {
     if let Some(c) = dump["session"]["composer"].as_object() {
         return Value::Object(c.clone());
@@ -136,6 +149,141 @@ fn menu_rows(dump: &Value) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn menu_details(dump: &Value) -> Vec<String> {
+    composer(dump)["menu"]["details"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|r| r.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn verify_claude_default_model_override() {
+    let fallback = claude_models(None);
+    let live_probe = [
+        ClaudeModel {
+            flag: None,
+            resolved_model: Some("claude-opus-5".into()),
+            display_name: "Default (recommended)".into(),
+            description: Some("Opus 5".into()),
+            supported_effort_levels: vec!["low".into(), "medium".into(), "high".into()],
+            supports_fast_mode: false,
+            disabled: false,
+        },
+        ClaudeModel {
+            flag: Some("sonnet".into()),
+            resolved_model: Some("claude-sonnet-4-6".into()),
+            display_name: "Sonnet".into(),
+            description: Some("Sonnet 4.6".into()),
+            supported_effort_levels: vec!["low".into(), "medium".into(), "high".into()],
+            supports_fast_mode: false,
+            disabled: false,
+        },
+    ];
+    let live = claude_models(Some(&live_probe));
+    let agent = ResolvedChatAgent {
+        key: "project:.claude/agents/plan-reviewer.md".into(),
+        name: "plan-reviewer".into(),
+        harness: None,
+        claude_model: Some("sonnet".into()),
+        harness_models: Default::default(),
+        effort: Some("low".into()),
+        permission_mode: None,
+    };
+    let facts_with_agent = Facts {
+        lead_harness: None,
+        starts_lead: false,
+        started: false,
+        row: None,
+        entry: None,
+        stage: Stage::General,
+        agent: Some(&agent),
+    };
+    let facts_plain = Facts {
+        agent: None,
+        ..facts_with_agent
+    };
+    let fallback_sources = Sources {
+        settings: None,
+        claude: &fallback,
+        claude_answered: false,
+        codex: &[],
+        antigravity: &[],
+        opencode: &[],
+        binaries: &[],
+        antigravity_supported: false,
+    };
+    let live_sources = Sources {
+        claude: &live,
+        claude_answered: true,
+        ..fallback_sources
+    };
+
+    let unpicked = controls::resolve(&Picks::default(), facts_with_agent, live_sources);
+    assert_eq!(
+        unpicked.agent_overrides.model, None,
+        "unpicked model stays None so the server uses the agent's model"
+    );
+    assert_eq!(unpicked.launch.model.as_deref(), Some("sonnet"));
+
+    let picked_live_default = controls::resolve(
+        &Picks {
+            model: Some("opus".into()),
+            ..Picks::default()
+        },
+        facts_with_agent,
+        live_sources,
+    );
+    assert_eq!(
+        picked_live_default.agent_overrides.model.as_deref(),
+        Some("default"),
+        "picking live flagless Default sends \"default\" override"
+    );
+
+    let picked_fallback_default = controls::resolve(
+        &Picks {
+            model: Some("opus".into()),
+            ..Picks::default()
+        },
+        facts_with_agent,
+        fallback_sources,
+    );
+    assert_eq!(
+        picked_fallback_default.agent_overrides.model.as_deref(),
+        Some("default"),
+        "picking fallback flagless Default sends \"default\" override"
+    );
+
+    let picked_explicit = controls::resolve(
+        &Picks {
+            model: Some("sonnet".into()),
+            ..Picks::default()
+        },
+        facts_with_agent,
+        live_sources,
+    );
+    assert_eq!(
+        picked_explicit.agent_overrides.model.as_deref(),
+        Some("sonnet"),
+        "picking explicit Claude model sends its flag"
+    );
+
+    let plain_default = controls::resolve(
+        &Picks {
+            model: Some("opus".into()),
+            ..Picks::default()
+        },
+        facts_plain,
+        live_sources,
+    );
+    assert_eq!(
+        plain_default.launch.model, None,
+        "non-agent chat keeps launch.model None for Default"
+    );
 }
 
 fn verify_first_agent_message_rules() {
@@ -285,6 +433,7 @@ fn verify_first_agent_message_rules() {
 
 #[test]
 fn gpui_chat_agent() {
+    verify_claude_default_model_override();
     verify_first_agent_message_rules();
     let io = Io::start();
     let sandbox = Sandbox::new();
@@ -1024,6 +1173,182 @@ fn gpui_chat_agent() {
         "Clear leaves fresh chat with no stale agent chip or bar badge"
     );
 
+    std::fs::write(user_agents_dir.join("plan-reviewer.md"), USER_REVIEWER_MD)
+        .expect("write colliding user plan-reviewer");
+    assert!(shell.click("composer:input"));
+    shell.clear_field();
+    shell.type_text("@");
+    let (collision_open, d_col) = shell.wait(SETTLE, |d| {
+        menu_rows(d)
+            .iter()
+            .filter(|r| r.as_str() == "@plan-reviewer")
+            .count()
+            == 2
+    });
+    assert!(
+        collision_open,
+        "colliding plan-reviewer listed twice in @ menu: {:?}",
+        menu_rows(&d_col)
+    );
+    let col_rows = menu_rows(&d_col);
+    let col_details = menu_details(&d_col);
+    let plan_details: Vec<&str> = col_rows
+        .iter()
+        .zip(col_details.iter())
+        .filter(|(r, _)| r.as_str() == "@plan-reviewer")
+        .map(|(_, detail)| detail.as_str())
+        .collect();
+    let utf8_detail = col_rows
+        .iter()
+        .zip(col_details.iter())
+        .find(|(r, _)| r.as_str() == "@café-рецензент")
+        .map(|(_, detail)| detail.as_str())
+        .unwrap_or_default();
+    let collision_disambiguated = plan_details.iter().any(|d| d.starts_with("project · "))
+        && plan_details.iter().any(|d| d.starts_with("user · "))
+        && !utf8_detail.starts_with("project · ")
+        && !utf8_detail.starts_with("user · ")
+        && utf8_detail.contains("Checks internationalized strings.");
+    assert!(
+        collision_disambiguated,
+        "only colliding agents show origin in grey detail: plan={plan_details:?}, unique={utf8_detail:?}"
+    );
+    let first_plan_idx = col_rows
+        .iter()
+        .position(|r| r == "@plan-reviewer")
+        .expect("first plan-reviewer row");
+    let first_plan_is_project = col_details
+        .get(first_plan_idx)
+        .is_some_and(|d| d.starts_with("project · "));
+    let expected_origin = if first_plan_is_project {
+        "project"
+    } else {
+        "user"
+    };
+    assert!(shell.click(&format!("composer:suggestion:{first_plan_idx}")));
+    let (col_picked, d_col_pick) = shell.wait(SETTLE, |d| {
+        chip_names(d) == vec!["plan-reviewer".to_string()]
+    });
+    assert!(col_picked, "picked colliding plan-reviewer");
+    let col_chip_id = composer(&d_col_pick)["agentChips"][0]["key"]
+        .as_str()
+        .map(|k| format!("composer:agent-chip:{k}"))
+        .expect("colliding chip key");
+    let col_tip = shell.hover_tips(&col_chip_id);
+    let col_tip_ok = col_tip
+        .iter()
+        .any(|t| t == &format!("plan-reviewer · {expected_origin}"));
+    assert!(
+        col_tip_ok,
+        "colliding chip tooltip includes origin: {col_tip:?}"
+    );
+    shell.type_text("@caf");
+    let (uniq_menu, _) = shell.wait(SETTLE, |d| {
+        menu_rows(d)
+            .first()
+            .is_some_and(|r| r.contains("café-рецензент"))
+    });
+    assert!(uniq_menu, "unique agent listed while collision exists");
+    shell.key("enter");
+    let (uniq_picked, d_uniq_pick) = shell.wait(SETTLE, |d| {
+        chip_names(d) == vec!["café-рецензент".to_string()]
+    });
+    assert!(uniq_picked, "picked unique agent");
+    let uniq_chip_id = composer(&d_uniq_pick)["agentChips"][0]["key"]
+        .as_str()
+        .map(|k| format!("composer:agent-chip:{k}"))
+        .expect("unique chip key");
+    let uniq_tip = shell.hover_tips(&uniq_chip_id);
+    let uniq_tip_ok = uniq_tip.iter().any(|t| t == "café-рецензент")
+        && uniq_tip.iter().all(|t| !t.contains(" · "));
+    assert!(
+        uniq_tip_ok,
+        "unique chip tooltip stays plain name: {uniq_tip:?}"
+    );
+    let _ = std::fs::remove_file(user_agents_dir.join("plan-reviewer.md"));
+    assert!(shell.click(&uniq_chip_id));
+    let (uniq_cleared, _) = shell.wait(SETTLE, |d| chip_names(d).is_empty());
+    assert!(
+        uniq_cleared,
+        "cleared chip before default-model override check"
+    );
+
+    shell.clear_field();
+    shell.type_text("@plan-rev");
+    let (def_menu, _) = shell.wait(SETTLE, |d| {
+        menu_rows(d).len() == 1 && menu_rows(d)[0] == "@plan-reviewer"
+    });
+    assert!(
+        def_menu,
+        "single plan-reviewer listed after removing duplicate"
+    );
+    shell.key("enter");
+    let (def_picked, _) = shell.wait(SETTLE, |d| {
+        chip_names(d) == vec!["plan-reviewer".to_string()]
+            && d["shell"]["controls"]["model"]["active"]
+                .as_str()
+                .is_some_and(|m| m.contains("sonnet"))
+    });
+    assert!(def_picked, "agent sonnet shown before picking Default");
+    assert!(shell.click("status:model"));
+    let (model_menu_open, d_mm) = shell.wait(SETTLE, |d| {
+        painted(d, "status:model:claude:default") || painted(d, "status:model:claude:opus")
+    });
+    assert!(model_menu_open, "model menu opened");
+    let default_model_btn = if painted(&d_mm, "status:model:claude:default") {
+        "status:model:claude:default"
+    } else {
+        "status:model:claude:opus"
+    };
+    assert!(shell.click(default_model_btn));
+    let (default_model_chosen, _) = shell.wait(SETTLE, |d| {
+        d["shell"]["controls"]["model"]["active"]
+            .as_str()
+            .is_some_and(|m| m == "claude:default" || m == "claude:opus")
+    });
+    assert!(
+        default_model_chosen,
+        "picked flagless Default model by hand"
+    );
+    assert!(shell.click("composer:input"));
+    shell.type_text("Run with default model");
+    assert!(shell.click("composer:send"));
+    let (def_started, d_def_run) = shell.wait(SETTLE, |d| {
+        !d["session"].is_null()
+            && d["session"]["rows"]
+                .as_array()
+                .is_some_and(|r| !r.is_empty())
+    });
+    assert!(def_started, "default-model override chat started");
+    let def_session_id = d_def_run["session"]["id"]
+        .as_str()
+        .expect("default-model session id")
+        .to_string();
+    let (def_turn_seen, _) = shell.wait(SETTLE, |_| {
+        goal_stub::stdin(&sandbox, &def_session_id)
+            .iter()
+            .any(|v| v.to_string().contains("Run with default model"))
+    });
+    assert!(def_turn_seen, "default-model turn reached stub");
+    let def_argv = goal_stub::launches(&sandbox, &def_session_id);
+    let default_model_overrode_agent =
+        !def_argv.is_empty() && def_argv.iter().all(|l| !l.contains("--model sonnet"));
+    assert!(
+        default_model_overrode_agent,
+        "picking Default overrides agent's sonnet model: {def_argv:?}"
+    );
+    assert!(shell.click("composer:clear"));
+    let (clear_dlg2, _) = shell.wait(SETTLE, |d| painted(d, "clear-context-confirm"));
+    assert!(
+        clear_dlg2,
+        "clear context dialog opened after default-model check"
+    );
+    assert!(shell.click("clear-context-confirm"));
+    let (cleared_after_def, _) = shell.wait(SETTLE, |d| {
+        d["session"].is_null() && painted(d, "composer:input")
+    });
+    assert!(cleared_after_def, "cleared tab after default-model check");
+
     let default_key = io.handle().block_on(async {
         let current = j
             .call(&client, Request::GetAppSettings {})
@@ -1171,6 +1496,10 @@ fn gpui_chat_agent() {
             && rewound_first
             && plain_after_rewind
             && cleared_clean
+            && collision_disambiguated
+            && col_tip_ok
+            && uniq_tip_ok
+            && default_model_overrode_agent
             && default_filled
             && default_stayed_dismissed
             && workshop_open
@@ -1209,6 +1538,9 @@ fn gpui_chat_agent() {
             "rewound_first": rewound_first,
             "plain_after_rewind": plain_after_rewind,
             "cleared_clean": cleared_clean,
+            "collision_disambiguated": collision_disambiguated,
+            "collision_tip_ok": col_tip_ok && uniq_tip_ok,
+            "default_model_overrode_agent": default_model_overrode_agent,
             "default_filled": default_filled,
             "default_stayed_dismissed": default_stayed_dismissed,
             "workshop_open": workshop_open,
