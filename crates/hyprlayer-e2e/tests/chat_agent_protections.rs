@@ -3162,6 +3162,11 @@ async fn windows_command_rules_table() {
         action: AgentRuleAction::Deny,
         pattern: "Bash(npm publish:*)".into(),
     }];
+    let deny_npm_publish_exact = vec![AgentRule {
+        id: "deny-npm-publish-exact".into(),
+        action: AgentRuleAction::Deny,
+        pattern: "Bash(npm publish)".into(),
+    }];
 
     j.step("provider shell dialects map each Windows tool to its real shell");
     let dialects_ok = shell_dialect_for_tool(Some(Harness::Claude), "Bash", true)
@@ -3225,6 +3230,22 @@ async fn windows_command_rules_table() {
         r#""C:\Program Files\nodejs\npm.cmd" test"#,
         "Set-Content notes.txt @'\nhello | world\n'@",
         "Invoke-WebRequest https://example.com",
+        "Get-ChildItem -Recurse | Where-Object { $_.Length -gt 1kb }",
+        "Get-ChildItem | ? { $_.Length -gt 1kb }",
+        "Get-ChildItem | ForEach-Object { $_.Name }",
+        "Get-ChildItem | ForEach-Object { $_.Name.EndsWith('.rs') }",
+        "Get-ChildItem | ForEach-Object -Process { $_.Name }",
+        "(Get-Content a.json | ConvertFrom-Json).version",
+        "(Get-Content a.json | ConvertFrom-Json).items[0].name",
+        "if (Test-Path x) { npm test }",
+        "if (-not (Test-Path x)) { npm test } else { cargo test }",
+        "if ($?) { npm test }",
+        "foreach ($f in @('a', 'b')) { npm test }",
+        "while ($i -lt 3) { npm test }",
+        "try { npm test } catch { echo failed } finally { echo done }",
+        "[System.IO.Path]::GetFileName('a')",
+        "@(npm test; cargo check)",
+        "& { npm test }",
     ];
     let posix_everyday: &[&str] = &[
         "source venv/bin/activate",
@@ -3309,6 +3330,31 @@ async fn windows_command_rules_table() {
         ("git,push", Want::Deny),
         ("git -c,x,push", Want::Deny),
         (r#"echo "$(git push)""#, Want::Deny),
+        ("Get-ChildItem | Where-Object { git push }", Want::Deny),
+        ("Get-ChildItem | ? { git push }", Want::Deny),
+        ("Get-ChildItem | ForEach-Object { git push }", Want::Deny),
+        ("(Get-Content a.json | git push).version", Want::Deny),
+        ("(git push).ToString()", Want::Deny),
+        ("if (Test-Path x) { git push }", Want::Deny),
+        ("if (git push) { npm test }", Want::Deny),
+        (
+            "if (Test-Path x) { npm test } else { git push }",
+            Want::Deny,
+        ),
+        ("foreach ($f in @('a')) { git push }", Want::Deny),
+        ("foreach ($f in (git push)) { echo $f }", Want::Deny),
+        ("while ($false) { git push }", Want::Deny),
+        ("do { git push } until ($true)", Want::Deny),
+        ("try { npm test } catch { git push }", Want::Deny),
+        ("try { npm test } finally { git push }", Want::Deny),
+        ("@(npm test; git push)", Want::Deny),
+        ("& { git push }", Want::Deny),
+        ("powershell -Command { git push }", Want::Deny),
+        (
+            "echo ([System.IO.Path]::GetFileName($(git push)))",
+            Want::Deny,
+        ),
+        ("git --% push", Want::Deny),
         ("g`it push", Want::Unknown),
         (r#"iex "git push""#, Want::Unknown),
         (r#"Invoke-Expression "git push""#, Want::Unknown),
@@ -3343,6 +3389,21 @@ async fn windows_command_rules_table() {
             r#"[System.Diagnostics.Process]::Start("git", "push")"#,
             Want::Unknown,
         ),
+        ("[Diagnostics.Process]::Start('git', 'push')", Want::Unknown),
+        ("[scriptblock]::Create('git push')", Want::Unknown),
+        ("[powershell]::Create()", Want::Unknown),
+        ("$x.Invoke()", Want::Unknown),
+        (
+            "$ExecutionContext.InvokeCommand.InvokeScript('git push')",
+            Want::Unknown,
+        ),
+        ("$t::Start('git', 'push')", Want::Unknown),
+        (r#""git push" | ForEach-Object Invoke"#, Want::Unknown),
+        ("\u{201c}git\u{201d} push", Want::Unknown),
+        ("git \u{2014}c x push", Want::Unknown),
+        ("g?t push", Want::Unknown),
+        (r#"alias:iex "git push""#, Want::Unknown),
+        (r#"& ("gi" + "t") push"#, Want::Unknown),
     ];
     let posix_bypasses: &[(&str, Want)] = &[
         ("git push", Want::Deny),
@@ -3413,12 +3474,58 @@ async fn windows_command_rules_table() {
     ] {
         let npm_dyn = evaluate_shell_rules_in_dialect(&deny_npm_publish, "npm $sub", None, dialect);
         let npm_ok = evaluate_shell_rules_in_dialect(&deny_npm_publish, "npm test", None, dialect);
-        if !matches!(&npm_dyn, Some(RuleVerdict::Ask(why)) if why.contains('(')) || npm_ok.is_some()
+        let npm_prefix_quoted = evaluate_shell_rules_in_dialect(
+            &deny_npm_publish,
+            r#"npm "$TASK" --watch"#,
+            None,
+            dialect,
+        );
+        let npm_prefix_unquoted =
+            evaluate_shell_rules_in_dialect(&deny_npm_publish, "npm $TASK --watch", None, dialect);
+        let npm_exact_quoted_extra = evaluate_shell_rules_in_dialect(
+            &deny_npm_publish_exact,
+            r#"npm "$TASK" --watch"#,
+            None,
+            dialect,
+        );
+        let npm_exact_unquoted_extra = evaluate_shell_rules_in_dialect(
+            &deny_npm_publish_exact,
+            "npm $TASK --watch",
+            None,
+            dialect,
+        );
+        let npm_exact_quoted_one = evaluate_shell_rules_in_dialect(
+            &deny_npm_publish_exact,
+            r#"npm "$TASK""#,
+            None,
+            dialect,
+        );
+        let npm_exact_unquoted_one =
+            evaluate_shell_rules_in_dialect(&deny_npm_publish_exact, "npm $TASK", None, dialect);
+        if !matches!(&npm_dyn, Some(RuleVerdict::Ask(why)) if why.contains('('))
+            || npm_ok.is_some()
+            || !matches!(&npm_prefix_quoted, Some(RuleVerdict::Ask(why)) if why.contains('('))
+            || !matches!(&npm_prefix_unquoted, Some(RuleVerdict::Ask(why)) if why.contains('('))
+            || npm_exact_quoted_extra.is_some()
+            || npm_exact_unquoted_extra.is_some()
+            || !matches!(&npm_exact_quoted_one, Some(RuleVerdict::Ask(why)) if why.contains('('))
+            || !matches!(&npm_exact_unquoted_one, Some(RuleVerdict::Ask(why)) if why.contains('('))
         {
             bypass_failures.push(format!(
-                "{dialect_name}: npm publish check -> dyn={npm_dyn:?} ok={npm_ok:?}"
+                "{dialect_name}: npm publish check -> dyn={npm_dyn:?} ok={npm_ok:?} pfx_q={npm_prefix_quoted:?} pfx_u={npm_prefix_unquoted:?} ex_q_extra={npm_exact_quoted_extra:?} ex_u_extra={npm_exact_unquoted_extra:?} ex_q1={npm_exact_quoted_one:?} ex_u1={npm_exact_unquoted_one:?}"
             ));
         }
+    }
+    let posix_exact_droppable = evaluate_shell_rules_in_dialect(
+        &deny_npm_publish_exact,
+        "npm $TASK publish",
+        None,
+        ShellDialect::Posix,
+    );
+    if !matches!(&posix_exact_droppable, Some(RuleVerdict::Ask(why)) if why.contains('(')) {
+        bypass_failures.push(format!(
+            "posix: npm $TASK publish -> {posix_exact_droppable:?}"
+        ));
     }
 
     j.guard(
@@ -3490,9 +3597,31 @@ async fn windows_command_rules_table() {
         None,
         Path::new("."),
     );
+    let codex_ask_policy = hyprlayer_core::agent_helpers::HelperGuardPolicy {
+        rules: vec![AgentRule {
+            id: "ask-pub".into(),
+            action: AgentRuleAction::Ask,
+            pattern: "Bash(cargo publish:*)".into(),
+        }],
+        ..codex_policy.clone()
+    };
+    let codex_ask_verdict = hyprlayer_core::agent_helpers::evaluate_helper_guard_with_context(
+        &codex_ask_policy,
+        "Bash",
+        Some(&json!({"command": "cargo publish --dry-run"})),
+        None,
+        Path::new("."),
+    );
     let policies_agree = matches!(
         codex_unknown,
-        hyprlayer_core::agent_helpers::HelperGuardVerdict::Deny(ref why) if why.contains("iex")
+        hyprlayer_core::agent_helpers::HelperGuardVerdict::Deny(ref why)
+            if why.contains("Codex can't ask") && why.contains("iex") && !why.contains("Approval required")
+    ) && matches!(
+        codex_ask_verdict,
+        hyprlayer_core::agent_helpers::HelperGuardVerdict::Deny(ref why)
+            if why.contains("Codex can't ask")
+                && why.contains("Bash(cargo publish:*)")
+                && !why.contains("Approval required")
     ) && matches!(
         claude_ps_unknown,
         hyprlayer_core::agent_helpers::HelperGuardVerdict::Ask(ref why) if why.contains("iex")

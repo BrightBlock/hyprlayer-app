@@ -709,6 +709,8 @@ pub struct RuleCommand {
     pub quoted_program: bool,
     pub has_comma_split: bool,
     pub has_splat: bool,
+    pub has_block_arg: bool,
+    pub has_non_block_arg: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -742,9 +744,26 @@ enum RuleTok {
         literal: bool,
         subs: Vec<RuleScript>,
     },
-    Var(String),
+    Var {
+        name: String,
+        subs: Vec<RuleScript>,
+    },
+    Value {
+        subs: Vec<RuleScript>,
+    },
     Splat(String),
-    Sub(RuleScript),
+    Sub {
+        script: RuleScript,
+        subs: Vec<RuleScript>,
+    },
+    Group {
+        script: RuleScript,
+        subs: Vec<RuleScript>,
+    },
+    ForeachHeader {
+        script: RuleScript,
+    },
+    Block(RuleScript),
     CallOp,
     Eq,
     Comma,
@@ -752,6 +771,126 @@ enum RuleTok {
     End,
     Merge,
 }
+
+const SAFE_STATIC_TYPES: [&str; 26] = [
+    "io.path",
+    "io.file",
+    "io.directory",
+    "string",
+    "char",
+    "math",
+    "convert",
+    "guid",
+    "datetime",
+    "datetimeoffset",
+    "timespan",
+    "version",
+    "uri",
+    "bitconverter",
+    "array",
+    "enum",
+    "int",
+    "int32",
+    "int64",
+    "double",
+    "decimal",
+    "boolean",
+    "bool",
+    "text.encoding",
+    "text.regularexpressions.regex",
+    "regex",
+];
+
+const SAFE_ENV_METHODS: [&str; 12] = [
+    "getenvironmentvariable",
+    "getenvironmentvariables",
+    "getfolderpath",
+    "expandenvironmentvariables",
+    "currentdirectory",
+    "newline",
+    "machinename",
+    "username",
+    "osversion",
+    "processorcount",
+    "commandline",
+    "tickcount",
+];
+
+const SAFE_INSTANCE_METHODS: [&str; 22] = [
+    "trim",
+    "trimstart",
+    "trimend",
+    "tolower",
+    "tolowerinvariant",
+    "toupper",
+    "toupperinvariant",
+    "startswith",
+    "endswith",
+    "contains",
+    "replace",
+    "split",
+    "substring",
+    "indexof",
+    "lastindexof",
+    "tostring",
+    "length",
+    "count",
+    "equals",
+    "padleft",
+    "padright",
+    "join",
+];
+
+const PS_EXPR_OPERATORS: [&str; 48] = [
+    "-eq",
+    "-ne",
+    "-gt",
+    "-ge",
+    "-lt",
+    "-le",
+    "-like",
+    "-notlike",
+    "-match",
+    "-notmatch",
+    "-contains",
+    "-notcontains",
+    "-in",
+    "-notin",
+    "-not",
+    "-and",
+    "-or",
+    "-xor",
+    "-is",
+    "-isnot",
+    "-as",
+    "-band",
+    "-bor",
+    "-bxor",
+    "-bnot",
+    "-ieq",
+    "-ine",
+    "-igt",
+    "-ige",
+    "-ilt",
+    "-ile",
+    "-ilike",
+    "-inotlike",
+    "-imatch",
+    "-inotmatch",
+    "-ceq",
+    "-cne",
+    "-cgt",
+    "-cge",
+    "-clt",
+    "-cle",
+    "-clike",
+    "-cnotlike",
+    "-cmatch",
+    "-cnotmatch",
+    "-replace",
+    "-split",
+    "-join",
+];
 
 struct LexedRules {
     toks: Vec<RuleTok>,
@@ -1014,16 +1153,30 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
                     let (sub, end) = rules_subexpr(text, i, depth)?;
                     skip_ranges.push((i, end));
                     i = end;
-                    toks.push(RuleTok::Sub(sub));
+                    toks.push(RuleTok::Sub {
+                        script: sub,
+                        subs: Vec::new(),
+                    });
                 } else {
-                    let (_, end) = rules_var(text, i)?;
-                    i = end;
+                    let (_, end) = rules_var_name(text, i)?;
+                    let (chain_subs, chain_end) =
+                        rules_member_chain(text, end, depth, &mut skip_ranges)?;
+                    i = chain_end;
+                    for sub in chain_subs {
+                        toks.push(RuleTok::Sub {
+                            script: sub,
+                            subs: Vec::new(),
+                        });
+                    }
                 }
             } else {
                 let (word, end) = rules_word(text, i, depth, &mut skip_ranges)?;
                 i = end;
                 for sub in word.subs {
-                    toks.push(RuleTok::Sub(sub));
+                    toks.push(RuleTok::Sub {
+                        script: sub,
+                        subs: Vec::new(),
+                    });
                 }
             }
             continue;
@@ -1031,16 +1184,78 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
         if b[i] == b'`' {
             return Err("a backtick escape".into());
         }
-        if b[i] == b'(' || b[i] == b')' {
-            return Err("parentheses or grouping".into());
+        if b[i] == b')' || b[i] == b'}' || b[i] == b']' {
+            return Err(format!("an unmatched `{}`", b[i] as char));
         }
-        if b[i] == b'{' || b[i] == b'}' {
-            return Err("a script block".into());
+        if b[i] == b'(' {
+            let after_foreach = matches!(
+                toks.last(),
+                Some(RuleTok::Word(w))
+                    if w.quote_kind == QuoteKind::Unquoted
+                        && w.text.eq_ignore_ascii_case("foreach")
+            );
+            let close = rules_balanced(text, i + 1, b'(', b')', depth)?;
+            let inner = &text[i + 1..close];
+            let end = close + 1;
+            skip_ranges.push((i, end));
+            if after_foreach {
+                let iter_script = parse_foreach_header(inner, depth + 1)?;
+                i = end;
+                toks.push(RuleTok::ForeachHeader {
+                    script: iter_script,
+                });
+            } else {
+                let script = read_for_rules_depth(inner, depth + 1)?;
+                let (chain_subs, chain_end) =
+                    rules_member_chain(text, end, depth, &mut skip_ranges)?;
+                i = chain_end;
+                toks.push(RuleTok::Group {
+                    script,
+                    subs: chain_subs,
+                });
+            }
+            continue;
         }
-        if b[i] == b'[' || b[i] == b']' {
-            return Err("a type literal or bracket expression".into());
+        if b[i] == b'{' {
+            let close = rules_balanced(text, i + 1, b'{', b'}', depth)?;
+            let inner = &text[i + 1..close];
+            let end = close + 1;
+            skip_ranges.push((i, end));
+            let script = read_for_rules_depth(inner, depth + 1)?;
+            let (chain_subs, chain_end) = rules_member_chain(text, end, depth, &mut skip_ranges)?;
+            i = chain_end;
+            if chain_subs.is_empty() && chain_end == end {
+                toks.push(RuleTok::Block(script));
+            } else {
+                toks.push(RuleTok::Group {
+                    script,
+                    subs: chain_subs,
+                });
+            }
+            continue;
+        }
+        if b[i] == b'[' {
+            let (subs, end) = rules_type_expr(text, i, depth, &mut skip_ranges)?;
+            i = end;
+            toks.push(RuleTok::Value { subs });
+            continue;
         }
         if b[i] == b'@' {
+            if b.get(i + 1) == Some(&b'(') {
+                let close = rules_balanced(text, i + 2, b'(', b')', depth)?;
+                let inner = &text[i + 2..close];
+                let end = close + 1;
+                skip_ranges.push((i, end));
+                let script = read_for_rules_depth(inner, depth + 1)?;
+                let (chain_subs, chain_end) =
+                    rules_member_chain(text, end, depth, &mut skip_ranges)?;
+                i = chain_end;
+                toks.push(RuleTok::Group {
+                    script,
+                    subs: chain_subs,
+                });
+                continue;
+            }
             if matches!(b.get(i + 1), Some(b'\'' | b'"')) {
                 let (tok, end) = rules_herestring(text, i, depth)?;
                 skip_ranges.push((i, end));
@@ -1062,23 +1277,43 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
                     continue;
                 }
             }
-            return Err("`@` (a splat, array, hashtable, or malformed here-string)".into());
+            return Err("`@` (a hashtable or malformed splat/here-string)".into());
         }
         if b[i] == b'$' {
             if b.get(i + 1) == Some(&b'(') {
                 let (sub, end) = rules_subexpr(text, i, depth)?;
                 skip_ranges.push((i, end));
-                i = end;
-                toks.push(RuleTok::Sub(sub));
+                let (chain_subs, chain_end) =
+                    rules_member_chain(text, end, depth, &mut skip_ranges)?;
+                i = chain_end;
+                toks.push(RuleTok::Sub {
+                    script: sub,
+                    subs: chain_subs,
+                });
                 continue;
             }
-            let (var, end) = rules_var(text, i)?;
-            i = end;
-            toks.push(RuleTok::Var(var));
-            if b.get(i) == Some(&b'=') {
+            let (var, end) = rules_var_name(text, i)?;
+            let (chain_subs, chain_end) = rules_member_chain(text, end, depth, &mut skip_ranges)?;
+            let has_chain = chain_end > end;
+            i = chain_end;
+            toks.push(RuleTok::Var {
+                name: var,
+                subs: chain_subs,
+            });
+            if !has_chain && b.get(i) == Some(&b'=') {
                 i += 1;
                 toks.push(RuleTok::Eq);
             }
+            continue;
+        }
+        if b[i] == b'!' && b.get(i + 1).is_some_and(|&c| matches!(c, b'(' | b'$')) {
+            i += 1;
+            toks.push(RuleTok::Word(RuleWord {
+                text: "!".into(),
+                quote_kind: QuoteKind::Unquoted,
+                literal: true,
+                subs: Vec::new(),
+            }));
             continue;
         }
         if b[i] == b'=' && b.get(i + 1).is_none_or(|&c| is_ps_delim(c)) {
@@ -1111,9 +1346,18 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
     })
 }
 
-fn rules_var(text: &str, start: usize) -> Result<(String, usize), String> {
+fn rules_var_name(text: &str, start: usize) -> Result<(String, usize), String> {
     let b = text.as_bytes();
     let mut end = start + 1;
+    if b.get(end) == Some(&b'?') {
+        end += 1;
+        if b.get(end)
+            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+        {
+            return Err("a dynamic variable expression".into());
+        }
+        return Ok(("?".into(), end));
+    }
     if text[end..]
         .get(..4)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("env:"))
@@ -1134,18 +1378,40 @@ fn rules_var(text: &str, start: usize) -> Result<(String, usize), String> {
             return Err("a dynamic variable expression".into());
         }
     }
-    if b.get(end)
-        .is_some_and(|c| matches!(c, b':' | b'{' | b'[' | b'(' | b'.'))
-    {
+    if b.get(end).is_some_and(|c| matches!(c, b'{' | b'(')) {
         return Err("a dynamic variable expression".into());
+    }
+    if b.get(end) == Some(&b':') && b.get(end + 1) != Some(&b':') {
+        return Err("a scoped or drive-qualified variable expression".into());
     }
     Ok((text[start + 1..end].to_string(), end))
 }
 
-fn rules_subexpr(text: &str, start: usize, depth: usize) -> Result<(RuleScript, usize), String> {
+fn rules_var(text: &str, start: usize) -> Result<(String, usize), String> {
+    let (name, end) = rules_var_name(text, start)?;
+    if text
+        .as_bytes()
+        .get(end)
+        .is_some_and(|c| matches!(c, b':' | b'{' | b'[' | b'(' | b'.'))
+    {
+        return Err("a dynamic variable expression".into());
+    }
+    Ok((name, end))
+}
+
+fn rules_balanced(
+    text: &str,
+    start: usize,
+    open: u8,
+    close: u8,
+    depth: usize,
+) -> Result<usize, String> {
+    if depth > RULE_SUB_DEPTH {
+        return Err("shell nesting depth exceeded".into());
+    }
     let b = text.as_bytes();
-    let mut i = start + 2;
-    let mut paren_depth = 1usize;
+    let mut i = start;
+    let mut nest = 1usize;
     let mut in_single = false;
     let mut in_double = false;
     while i < b.len() {
@@ -1162,11 +1428,11 @@ fn rules_subexpr(text: &str, start: usize, depth: usize) -> Result<(RuleScript, 
         }
         if in_double {
             match b[i] {
-                b'`' => return Err("a backtick escape inside a subexpression".into()),
+                b'`' => return Err("a backtick escape inside a group".into()),
                 b'"' => in_double = false,
                 b'$' if b.get(i + 1) == Some(&b'(') => {
-                    let (_, end) = rules_subexpr(text, i, depth + 1)?;
-                    i = end;
+                    let close_sub = rules_balanced(text, i + 2, b'(', b')', depth + 1)?;
+                    i = close_sub + 1;
                     continue;
                 }
                 _ => {}
@@ -1174,24 +1440,275 @@ fn rules_subexpr(text: &str, start: usize, depth: usize) -> Result<(RuleScript, 
             i += 1;
             continue;
         }
+        if b[i] == b'#' {
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b[i] == b'<' && b.get(i + 1) == Some(&b'#') {
+            let end_comment = text[i + 2..]
+                .find("#>")
+                .ok_or_else(|| "an unclosed PowerShell block comment".to_string())?;
+            i = i + 2 + end_comment + 2;
+            continue;
+        }
+        if b[i] == b'@' && matches!(b.get(i + 1), Some(b'\'' | b'"')) {
+            let (_, hs_end) = rules_herestring(text, i, depth + 1)?;
+            i = hs_end;
+            continue;
+        }
         match b[i] {
             b'\'' => in_single = true,
             b'"' => in_double = true,
-            b'`' => return Err("a backtick escape inside a subexpression".into()),
-            b'(' => paren_depth += 1,
-            b')' => {
-                paren_depth -= 1;
-                if paren_depth == 0 {
-                    let inner = &text[start + 2..i];
-                    let script = read_for_rules_depth(inner, depth + 1)?;
-                    return Ok((script, i + 1));
+            b'`' => return Err("a backtick escape inside a group".into()),
+            c if c == open => nest += 1,
+            c if c == close => {
+                nest -= 1;
+                if nest == 0 {
+                    return Ok(i);
                 }
             }
             _ => {}
         }
         i += 1;
     }
-    Err("an unclosed `$(...)` subexpression".into())
+    Err(format!("an unclosed `{}`", open as char))
+}
+
+fn parse_foreach_header(inner: &str, depth: usize) -> Result<RuleScript, String> {
+    let trimmed = inner.trim();
+    if !trimmed.starts_with('$') {
+        return Err("a malformed `foreach` header".into());
+    }
+    let (_, after_var) = rules_var_name(trimmed, 0)?;
+    let rest = trimmed[after_var..].trim_start();
+    let after_in = rest
+        .get(..2)
+        .filter(|kw| kw.eq_ignore_ascii_case("in"))
+        .and_then(|_| rest.as_bytes().get(2).copied())
+        .filter(|c| matches!(c, b' ' | b'\t' | b'\r' | b'\n' | b'(' | b'@' | b'$'))
+        .map(|_| rest[2..].trim_start())
+        .ok_or_else(|| "a malformed `foreach` header".to_string())?;
+    if after_in.is_empty() {
+        return Err("a `foreach` header without a collection".into());
+    }
+    read_for_rules_depth(after_in, depth)
+}
+
+fn split_top_level_commas(text: &str) -> Vec<&str> {
+    let b = text.as_bytes();
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    let mut paren = 0usize;
+    let mut brace = 0usize;
+    let mut bracket = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    while i < b.len() {
+        if in_single {
+            if b[i] == b'\'' {
+                if b.get(i + 1) == Some(&b'\'') {
+                    i += 2;
+                    continue;
+                }
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            if b[i] == b'"' {
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b[i] {
+            b'\'' => in_single = true,
+            b'"' => in_double = true,
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'{' => brace += 1,
+            b'}' => brace = brace.saturating_sub(1),
+            b'[' => bracket += 1,
+            b']' => bracket = bracket.saturating_sub(1),
+            b',' if paren == 0 && brace == 0 && bracket == 0 => {
+                parts.push(text[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let tail = text[start..].trim();
+    if !tail.is_empty() || !parts.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+fn parse_value_arg(arg: &str, depth: usize) -> Result<Vec<RuleScript>, String> {
+    let trimmed = arg.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    if let Some(inner) = trimmed
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        && !inner.contains('"')
+        && !inner.replace("''", "").contains('\'')
+    {
+        return Ok(Vec::new());
+    }
+    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+        && !inner.contains('"')
+    {
+        let (_, subs) = scan_double_quoted_body(inner, depth)?;
+        return Ok(subs);
+    }
+    Ok(vec![read_for_rules_depth(trimmed, depth)?])
+}
+
+fn parse_method_args(inner: &str, depth: usize) -> Result<Vec<RuleScript>, String> {
+    let mut out = Vec::new();
+    for arg in split_top_level_commas(inner) {
+        out.extend(parse_value_arg(arg, depth)?);
+    }
+    Ok(out)
+}
+
+fn rules_member_chain(
+    text: &str,
+    start: usize,
+    depth: usize,
+    skip_ranges: &mut Vec<(usize, usize)>,
+) -> Result<(Vec<RuleScript>, usize), String> {
+    let b = text.as_bytes();
+    let mut i = start;
+    let mut subs = Vec::new();
+    loop {
+        if b.get(i) == Some(&b':') && b.get(i + 1) == Some(&b':') {
+            return Err("a dynamic static-method call (`::`)".into());
+        }
+        if b.get(i) == Some(&b'+') && b.get(i + 1) == Some(&b'+')
+            || b.get(i) == Some(&b'-') && b.get(i + 1) == Some(&b'-')
+        {
+            i += 2;
+            continue;
+        }
+        if b.get(i) == Some(&b'.') {
+            let name_start = i + 1;
+            let mut name_end = name_start;
+            while name_end < b.len() && (b[name_end].is_ascii_alphanumeric() || b[name_end] == b'_')
+            {
+                name_end += 1;
+            }
+            if name_end == name_start {
+                return Err("a dynamic member access".into());
+            }
+            let member = &text[name_start..name_end];
+            if b.get(name_end) == Some(&b'(') {
+                let close = rules_balanced(text, name_end + 1, b'(', b')', depth)?;
+                let arg_inner = &text[name_end + 1..close];
+                skip_ranges.push((name_end, close + 1));
+                let arg_subs = parse_method_args(arg_inner, depth + 1)?;
+                subs.extend(arg_subs);
+                if !SAFE_INSTANCE_METHODS.contains(&member.to_ascii_lowercase().as_str()) {
+                    return Err(format!(
+                        "a method call (`.{member}(...)`) that could run commands"
+                    ));
+                }
+                i = close + 1;
+                continue;
+            }
+            i = name_end;
+            continue;
+        }
+        if b.get(i) == Some(&b'[') {
+            let close = rules_balanced(text, i + 1, b'[', b']', depth)?;
+            let idx_inner = text[i + 1..close].trim();
+            skip_ranges.push((i, close + 1));
+            if !idx_inner.is_empty() {
+                subs.extend(parse_value_arg(idx_inner, depth + 1)?);
+            }
+            i = close + 1;
+            continue;
+        }
+        break;
+    }
+    Ok((subs, i))
+}
+
+fn is_safe_static_call(raw_type: &str, method: &str) -> bool {
+    let lower_type = raw_type.trim().to_ascii_lowercase();
+    let norm = lower_type.strip_prefix("system.").unwrap_or(&lower_type);
+    if SAFE_STATIC_TYPES.contains(&norm) {
+        return true;
+    }
+    if norm == "environment" {
+        return SAFE_ENV_METHODS.contains(&method.to_ascii_lowercase().as_str());
+    }
+    false
+}
+
+fn rules_type_expr(
+    text: &str,
+    start: usize,
+    depth: usize,
+    skip_ranges: &mut Vec<(usize, usize)>,
+) -> Result<(Vec<RuleScript>, usize), String> {
+    let close = rules_balanced(text, start + 1, b'[', b']', depth)?;
+    let type_name = text[start + 1..close].trim();
+    if type_name.is_empty()
+        || !type_name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'[' | b']' | b','))
+    {
+        return Err("a malformed type expression".into());
+    }
+    let b = text.as_bytes();
+    let mut i = close + 1;
+    let mut subs = Vec::new();
+    if b.get(i) == Some(&b':') && b.get(i + 1) == Some(&b':') {
+        let member_start = i + 2;
+        let mut member_end = member_start;
+        while member_end < b.len()
+            && (b[member_end].is_ascii_alphanumeric() || b[member_end] == b'_')
+        {
+            member_end += 1;
+        }
+        if member_end == member_start {
+            return Err("a dynamic static-member access".into());
+        }
+        let member = &text[member_start..member_end];
+        if b.get(member_end) == Some(&b'(') {
+            let arg_close = rules_balanced(text, member_end + 1, b'(', b')', depth)?;
+            let arg_inner = &text[member_end + 1..arg_close];
+            skip_ranges.push((member_end, arg_close + 1));
+            let arg_subs = parse_method_args(arg_inner, depth + 1)?;
+            subs.extend(arg_subs);
+            if !is_safe_static_call(type_name, member) {
+                return Err(format!(
+                    "a static method call (`[{type_name}]::{member}(...)`) that could run commands"
+                ));
+            }
+            i = arg_close + 1;
+        } else {
+            i = member_end;
+        }
+    }
+    let (chain_subs, chain_end) = rules_member_chain(text, i, depth, skip_ranges)?;
+    subs.extend(chain_subs);
+    Ok((subs, chain_end))
+}
+
+fn rules_subexpr(text: &str, start: usize, depth: usize) -> Result<(RuleScript, usize), String> {
+    let close = rules_balanced(text, start + 2, b'(', b')', depth)?;
+    let inner = &text[start + 2..close];
+    let script = read_for_rules_depth(inner, depth + 1)?;
+    Ok((script, close + 1))
 }
 
 fn rules_herestring(text: &str, start: usize, depth: usize) -> Result<(RuleTok, usize), String> {
@@ -1434,33 +1951,269 @@ fn merge_sub_script(sub: RuleScript, out: &mut RuleScript) {
     out.depth_exceeded |= sub.depth_exceeded;
 }
 
+fn is_plain_numeric_literal(text: &str) -> bool {
+    let s = text
+        .strip_prefix('+')
+        .or_else(|| text.strip_prefix('-'))
+        .unwrap_or(text);
+    if s.is_empty() || !s.as_bytes()[0].is_ascii_digit() {
+        return false;
+    }
+    let lower = s.to_ascii_lowercase();
+    let base = ["kb", "mb", "gb", "tb", "pb"]
+        .iter()
+        .find_map(|suf| lower.strip_suffix(suf))
+        .unwrap_or(&lower);
+    if let Some(hex) = base.strip_prefix("0x") {
+        return !hex.is_empty() && hex.bytes().all(|c| c.is_ascii_hexdigit());
+    }
+    base.bytes()
+        .all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'_'))
+}
+
+fn is_ps_expr_operator(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    PS_EXPR_OPERATORS.contains(&lower.as_str())
+        || matches!(
+            text,
+            "!" | "+" | "-" | "*" | "/" | "%" | ".." | "++" | "--" | "-f"
+        )
+}
+
+fn is_plain_value_tok(tok: &RuleTok) -> bool {
+    match tok {
+        RuleTok::Var { .. }
+        | RuleTok::Value { .. }
+        | RuleTok::Group { .. }
+        | RuleTok::Sub { .. }
+        | RuleTok::HereString { .. }
+        | RuleTok::Comma => true,
+        RuleTok::Word(w) => {
+            w.quote_kind == QuoteKind::FullQuoted
+                || (w.quote_kind == QuoteKind::Unquoted
+                    && (is_plain_numeric_literal(&w.text) || is_ps_expr_operator(&w.text)))
+        }
+        _ => false,
+    }
+}
+
+fn is_plain_value_expr(toks: &[RuleTok]) -> bool {
+    if toks.is_empty() || !toks.iter().all(is_plain_value_tok) {
+        return false;
+    }
+    if let [RuleTok::Word(w)] = toks
+        && w.quote_kind == QuoteKind::FullQuoted
+    {
+        return false;
+    }
+    toks.iter().any(|t| {
+        matches!(
+            t,
+            RuleTok::Var { .. }
+                | RuleTok::Value { .. }
+                | RuleTok::Group { .. }
+                | RuleTok::Sub { .. }
+                | RuleTok::HereString { .. }
+                | RuleTok::Comma
+        ) || matches!(
+            t,
+            RuleTok::Word(w)
+                if w.quote_kind == QuoteKind::Unquoted
+                    && (is_plain_numeric_literal(&w.text) || is_ps_expr_operator(&w.text))
+        )
+    })
+}
+
+fn collect_plain_value_expr(toks: &[RuleTok], out: &mut RuleScript) {
+    for tok in toks {
+        match tok {
+            RuleTok::Word(w) => {
+                for sub in &w.subs {
+                    merge_sub_script(sub.clone(), out);
+                }
+            }
+            RuleTok::HereString { subs, .. }
+            | RuleTok::Var { subs, .. }
+            | RuleTok::Value { subs } => {
+                for sub in subs {
+                    merge_sub_script(sub.clone(), out);
+                }
+            }
+            RuleTok::Group { script, subs } | RuleTok::Sub { script, subs } => {
+                merge_sub_script(script.clone(), out);
+                for sub in subs {
+                    merge_sub_script(sub.clone(), out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn is_unquoted_kw(tok: &RuleTok, kw: &str) -> bool {
+    matches!(
+        tok,
+        RuleTok::Word(w) if w.quote_kind == QuoteKind::Unquoted && w.text.eq_ignore_ascii_case(kw)
+    )
+}
+
+fn try_rules_control_flow(stmt: &[RuleTok], out: &mut RuleScript) -> Result<bool, String> {
+    let Some(first) = stmt.first() else {
+        return Ok(false);
+    };
+    if is_unquoted_kw(first, "if") {
+        let mut i = 0;
+        let mut saw_else = false;
+        while i < stmt.len() {
+            if is_unquoted_kw(&stmt[i], "if") && i == 0
+                || is_unquoted_kw(&stmt[i], "elseif") && i > 0 && !saw_else
+            {
+                let Some(RuleTok::Group { script: cond, subs }) = stmt.get(i + 1) else {
+                    return Err("an `if`/`elseif` without a condition in parentheses".into());
+                };
+                let Some(RuleTok::Block(body)) = stmt.get(i + 2) else {
+                    return Err("an `if`/`elseif` without a `{ ... }` body".into());
+                };
+                merge_sub_script(cond.clone(), out);
+                for sub in subs {
+                    merge_sub_script(sub.clone(), out);
+                }
+                merge_sub_script(body.clone(), out);
+                i += 3;
+            } else if is_unquoted_kw(&stmt[i], "else") && i > 0 && !saw_else {
+                let Some(RuleTok::Block(body)) = stmt.get(i + 1) else {
+                    return Err("an `else` without a `{ ... }` body".into());
+                };
+                merge_sub_script(body.clone(), out);
+                saw_else = true;
+                i += 2;
+            } else {
+                return Err("unexpected tokens after an `if` block".into());
+            }
+        }
+        out.has_assignments = true;
+        return Ok(true);
+    }
+    if is_unquoted_kw(first, "foreach")
+        && let Some(RuleTok::ForeachHeader { script: iter }) = stmt.get(1)
+    {
+        let Some(RuleTok::Block(body)) = stmt.get(2) else {
+            return Err("a `foreach` loop without a `{ ... }` body".into());
+        };
+        if stmt.len() != 3 {
+            return Err("unexpected tokens after a `foreach` loop".into());
+        }
+        merge_sub_script(iter.clone(), out);
+        merge_sub_script(body.clone(), out);
+        out.has_assignments = true;
+        return Ok(true);
+    }
+    if is_unquoted_kw(first, "while") || is_unquoted_kw(first, "for") {
+        let Some(RuleTok::Group { script: cond, subs }) = stmt.get(1) else {
+            return Err("a loop without a `( ... )` header".into());
+        };
+        let Some(RuleTok::Block(body)) = stmt.get(2) else {
+            return Err("a loop without a `{ ... }` body".into());
+        };
+        if stmt.len() != 3 {
+            return Err("unexpected tokens after a loop".into());
+        }
+        merge_sub_script(cond.clone(), out);
+        for sub in subs {
+            merge_sub_script(sub.clone(), out);
+        }
+        merge_sub_script(body.clone(), out);
+        out.has_assignments = true;
+        return Ok(true);
+    }
+    if is_unquoted_kw(first, "do") {
+        let Some(RuleTok::Block(body)) = stmt.get(1) else {
+            return Err("a `do` loop without a `{ ... }` body".into());
+        };
+        let cond_kw = stmt
+            .get(2)
+            .is_some_and(|t| is_unquoted_kw(t, "while") || is_unquoted_kw(t, "until"));
+        let Some(RuleTok::Group { script: cond, subs }) = stmt.get(3) else {
+            return Err("a `do` loop without `while`/`until (...)`".into());
+        };
+        if !cond_kw || stmt.len() != 4 {
+            return Err("a malformed `do` loop".into());
+        }
+        merge_sub_script(body.clone(), out);
+        merge_sub_script(cond.clone(), out);
+        for sub in subs {
+            merge_sub_script(sub.clone(), out);
+        }
+        out.has_assignments = true;
+        return Ok(true);
+    }
+    if is_unquoted_kw(first, "try") {
+        let Some(RuleTok::Block(body)) = stmt.get(1) else {
+            return Err("a `try` without a `{ ... }` body".into());
+        };
+        merge_sub_script(body.clone(), out);
+        let mut i = 2;
+        while i < stmt.len() {
+            if is_unquoted_kw(&stmt[i], "catch") {
+                i += 1;
+                while i < stmt.len() && matches!(stmt[i], RuleTok::Value { .. } | RuleTok::Comma) {
+                    if let RuleTok::Value { subs } = &stmt[i] {
+                        for sub in subs {
+                            merge_sub_script(sub.clone(), out);
+                        }
+                    }
+                    i += 1;
+                }
+                let Some(RuleTok::Block(catch_body)) = stmt.get(i) else {
+                    return Err("a `catch` without a `{ ... }` body".into());
+                };
+                merge_sub_script(catch_body.clone(), out);
+                i += 1;
+            } else if is_unquoted_kw(&stmt[i], "finally") {
+                let Some(RuleTok::Block(fin_body)) = stmt.get(i + 1) else {
+                    return Err("a `finally` without a `{ ... }` body".into());
+                };
+                merge_sub_script(fin_body.clone(), out);
+                i += 2;
+                if i != stmt.len() {
+                    return Err("unexpected tokens after `finally`".into());
+                }
+            } else {
+                return Err("unexpected tokens in `try` block".into());
+            }
+        }
+        out.has_assignments = true;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 fn rules_statement(stmt: &[RuleTok], out: &mut RuleScript) -> Result<(), String> {
-    if let [RuleTok::Var(_), RuleTok::Eq, rhs @ ..] = stmt {
+    if let [RuleTok::Var { subs, .. }, RuleTok::Eq, rhs @ ..] = stmt {
         if rhs.is_empty() {
             return Err("a variable assignment without a value".into());
+        }
+        for sub in subs {
+            merge_sub_script(sub.clone(), out);
         }
         out.has_assignments = true;
         if let [RuleTok::Word(w)] = rhs
             && (w.quote_kind == QuoteKind::FullQuoted
-                || (w.quote_kind == QuoteKind::Unquoted
-                    && !w.text.is_empty()
-                    && w.text.bytes().all(|c| c.is_ascii_digit())))
+                || (w.quote_kind == QuoteKind::Unquoted && is_plain_numeric_literal(&w.text)))
         {
             for sub in &w.subs {
                 merge_sub_script(sub.clone(), out);
             }
             return Ok(());
         }
-        if let [RuleTok::Var(_)] = rhs {
-            return Ok(());
-        }
-        if let [RuleTok::HereString { subs, .. }] = rhs {
-            for sub in subs {
-                merge_sub_script(sub.clone(), out);
-            }
+        if is_plain_value_expr(rhs) {
+            collect_plain_value_expr(rhs, out);
             return Ok(());
         }
         return rules_pipeline(rhs, out);
+    }
+    if try_rules_control_flow(stmt, out)? {
+        return Ok(());
     }
     rules_pipeline(stmt, out)
 }
@@ -1495,18 +2248,47 @@ fn rules_command(toks: &[RuleTok], out: &mut RuleScript) -> Result<(), String> {
         (false, first)
     };
 
+    if !via_call_op && is_plain_value_expr(toks) {
+        collect_plain_value_expr(toks, out);
+        out.has_assignments = true;
+        return Ok(());
+    }
+    if let RuleTok::Block(inner) = head {
+        if !rest.is_empty() {
+            return Err("a script block with unexpected arguments".into());
+        }
+        merge_sub_script(inner.clone(), out);
+        out.has_assignments = true;
+        return Ok(());
+    }
+
     let (program, quoted_program) = match head {
-        RuleTok::HereString { subs, .. } if !via_call_op && rest.is_empty() => {
+        RuleTok::HereString { .. } => return Err("a here-string as the command".into()),
+        RuleTok::Var { subs, .. } => {
             for sub in subs {
                 merge_sub_script(sub.clone(), out);
             }
-            return Ok(());
+            return Err("a variable as the command".into());
         }
-        RuleTok::HereString { .. } => return Err("a here-string as the command".into()),
-        RuleTok::Var(_) => return Err("a variable as the command".into()),
-        RuleTok::Sub(sub) => {
-            merge_sub_script(sub.clone(), out);
+        RuleTok::Value { subs } => {
+            for sub in subs {
+                merge_sub_script(sub.clone(), out);
+            }
+            return Err("a type expression as the command".into());
+        }
+        RuleTok::Sub { script, subs } => {
+            merge_sub_script(script.clone(), out);
+            for sub in subs {
+                merge_sub_script(sub.clone(), out);
+            }
             return Err("a subexpression as the command".into());
+        }
+        RuleTok::Group { script, subs } => {
+            merge_sub_script(script.clone(), out);
+            for sub in subs {
+                merge_sub_script(sub.clone(), out);
+            }
+            return Err("a grouping expression as the command".into());
         }
         RuleTok::Splat(_) => return Err("a splatted variable as the command".into()),
         RuleTok::Word(w) => {
@@ -1525,7 +2307,7 @@ fn rules_command(toks: &[RuleTok], out: &mut RuleScript) -> Result<(), String> {
                     if w.text.contains(':') && !is_plain_drive_path(&w.text) {
                         return Err("a provider-qualified command name".into());
                     }
-                    if w.text.contains(['*', '?']) {
+                    if w.text != "?" && w.text.contains(['*', '?']) {
                         return Err("a wildcard in a command name".into());
                     }
                     (w.text.clone(), false)
@@ -1544,6 +2326,8 @@ fn rules_command(toks: &[RuleTok], out: &mut RuleScript) -> Result<(), String> {
     let mut args = Vec::new();
     let mut has_comma_split = false;
     let mut has_splat = false;
+    let mut has_block_arg = false;
+    let mut has_non_block_arg = false;
     for tok in rest {
         match tok {
             RuleTok::Merge => {}
@@ -1551,6 +2335,9 @@ fn rules_command(toks: &[RuleTok], out: &mut RuleScript) -> Result<(), String> {
             RuleTok::Word(w) => {
                 for sub in &w.subs {
                     merge_sub_script(sub.clone(), out);
+                }
+                if !w.text.starts_with('-') {
+                    has_non_block_arg = true;
                 }
                 args.push(RuleArg {
                     text: w.text.clone(),
@@ -1565,34 +2352,63 @@ fn rules_command(toks: &[RuleTok], out: &mut RuleScript) -> Result<(), String> {
                 for sub in subs {
                     merge_sub_script(sub.clone(), out);
                 }
+                has_non_block_arg = true;
                 args.push(RuleArg {
                     text: text.clone(),
                     literal: *literal,
                 });
             }
-            RuleTok::Var(v) => args.push(RuleArg {
-                text: format!("${v}"),
-                literal: false,
-            }),
-            RuleTok::Splat(s) => {
-                has_splat = true;
+            RuleTok::Var { name, subs, .. } => {
+                for sub in subs {
+                    merge_sub_script(sub.clone(), out);
+                }
+                has_non_block_arg = true;
                 args.push(RuleArg {
-                    text: format!("@{s}"),
+                    text: format!("${name}"),
                     literal: false,
                 });
             }
-            RuleTok::Sub(sub) => {
-                merge_sub_script(sub.clone(), out);
+            RuleTok::Value { subs } => {
+                for sub in subs {
+                    merge_sub_script(sub.clone(), out);
+                }
+                has_non_block_arg = true;
                 args.push(RuleArg {
                     text: String::new(),
                     literal: false,
                 });
             }
-            RuleTok::Eq => args.push(RuleArg {
-                text: "=".into(),
-                literal: true,
-            }),
-            RuleTok::CallOp | RuleTok::Pipe | RuleTok::End => {
+            RuleTok::Splat(s) => {
+                has_splat = true;
+                has_non_block_arg = true;
+                args.push(RuleArg {
+                    text: format!("@{s}"),
+                    literal: false,
+                });
+            }
+            RuleTok::Sub { script, subs } | RuleTok::Group { script, subs } => {
+                merge_sub_script(script.clone(), out);
+                for sub in subs {
+                    merge_sub_script(sub.clone(), out);
+                }
+                has_non_block_arg = true;
+                args.push(RuleArg {
+                    text: String::new(),
+                    literal: false,
+                });
+            }
+            RuleTok::Block(inner) => {
+                has_block_arg = true;
+                merge_sub_script(inner.clone(), out);
+            }
+            RuleTok::Eq => {
+                has_non_block_arg = true;
+                args.push(RuleArg {
+                    text: "=".into(),
+                    literal: true,
+                });
+            }
+            RuleTok::ForeachHeader { .. } | RuleTok::CallOp | RuleTok::Pipe | RuleTok::End => {
                 return Err("an unexpected operator in arguments".into());
             }
         }
@@ -1605,6 +2421,8 @@ fn rules_command(toks: &[RuleTok], out: &mut RuleScript) -> Result<(), String> {
         quoted_program,
         has_comma_split,
         has_splat,
+        has_block_arg,
+        has_non_block_arg,
     });
     Ok(())
 }

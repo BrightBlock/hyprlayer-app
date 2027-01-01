@@ -649,6 +649,7 @@ pub struct AnalyzedCommand {
     pub args: Vec<String>,
     pub plain_for_allow: bool,
     pub plain_args_literal: Vec<bool>,
+    pub plain_args_splittable: Vec<bool>,
     pub has_splat: bool,
 }
 
@@ -724,15 +725,15 @@ fn windows_dynamic_runner_reason(base: &str) -> Option<&'static str> {
         "invoke-history" | "ihy" | "r" => Some("history re-execution (`Invoke-History`)"),
         "invoke-cimmethod" | "invoke-wmimethod" | "iwmi" => Some("a WMI/CIM method invocation"),
         "set-alias" | "sal" | "new-alias" | "nal" => Some("defining a shell alias"),
-        "foreach-object" | "foreach" | "%" => Some("a dynamic iterator (`ForEach-Object`)"),
         "add-type" | "new-object" => Some("dynamic .NET execution"),
         "call" => Some("cmd `call` indirection"),
         "wscript" | "cscript" | "mshta" | "rundll32" | "regsvr32" | "forfiles" | "pcalua" => {
             Some("an indirect Windows launcher")
         }
         "eval" | "exec" => Some("dynamic shell execution"),
-        "for" | "while" | "do" | "until" | "if" | "switch" | "function" | "filter" | "workflow"
-        | "class" | "trap" | "try" => Some("a PowerShell control-flow block"),
+        "switch" | "function" | "filter" | "workflow" | "class" | "trap" => {
+            Some("a PowerShell declaration or switch block")
+        }
         _ => None,
     }
 }
@@ -827,8 +828,15 @@ fn analyze_windows_command(
     }
     let rest: Vec<String> = cmd.args.iter().map(|a| a.text.clone()).collect();
     let plain_args_literal: Vec<bool> = cmd.args.iter().map(|a| a.literal).collect();
+    let plain_args_splittable = vec![false; rest.len()];
     let base = rule_base_name(&cmd.program);
-    let dynamic_reason = windows_dynamic_runner_reason(&base);
+    let foreach_member_call = matches!(base.as_str(), "foreach-object" | "foreach" | "%")
+        && (!cmd.has_block_arg
+            || cmd.has_non_block_arg
+            || rest.iter().any(|a| a.eq_ignore_ascii_case("-membername")));
+    let dynamic_reason = windows_dynamic_runner_reason(&base).or_else(|| {
+        foreach_member_call.then_some("`ForEach-Object` member invocation without a script block")
+    });
     let is_meta_runner = dynamic_reason.is_some()
         || matches!(
             base.as_str(),
@@ -845,12 +853,14 @@ fn analyze_windows_command(
         && !cmd.quoted_program
         && !cmd.has_comma_split
         && !cmd.has_splat
+        && !cmd.has_block_arg
         && !is_meta_runner;
     out.commands.push(AnalyzedCommand {
         program: cmd.program,
         args: rest.clone(),
         plain_for_allow,
         plain_args_literal: plain_args_literal.clone(),
+        plain_args_splittable,
         has_splat: cmd.has_splat,
     });
     if base == "git"
@@ -1092,6 +1102,21 @@ fn analyze_words(
         Some(slice) => slice.iter().map(|w| w.literal().is_some()).collect(),
         None => vec![true; rest.len()],
     };
+    let plain_args_splittable: Vec<bool> = match raw_words.and_then(|rw| rw.get(start + 1..)) {
+        Some(slice) => slice
+            .iter()
+            .map(|w| {
+                w.literal().is_none()
+                    && !w.text.starts_with('"')
+                    && !w.text.ends_with('"')
+                    && !w
+                        .parts
+                        .iter()
+                        .any(|p| matches!(p, Part::Lit { quoted: true, .. }))
+            })
+            .collect(),
+        None => vec![false; rest.len()],
+    };
     let base = rule_base_name(program);
     let is_meta_runner = matches!(
         base.as_str(),
@@ -1107,6 +1132,7 @@ fn analyze_words(
         args: rest.to_vec(),
         plain_for_allow,
         plain_args_literal: plain_args_literal.clone(),
+        plain_args_splittable,
         has_splat: false,
     });
     if base == "git"

@@ -1459,12 +1459,7 @@ pub fn evaluate_helper_guard_with_context(
     ) {
         match verdict {
             RuleVerdict::Deny(reason) => return HelperGuardVerdict::Deny(reason),
-            RuleVerdict::Ask(reason) => {
-                if policy.harness == Some(Harness::Codex) {
-                    return HelperGuardVerdict::Deny(reason);
-                }
-                return HelperGuardVerdict::Ask(reason);
-            }
+            RuleVerdict::Ask(reason) => return HelperGuardVerdict::Ask(reason),
             RuleVerdict::Allow => {}
         }
     }

@@ -537,9 +537,12 @@ pub fn evaluate_rules_for_harness(
                 .map(|target| (r.action, r.pattern.trim().to_string(), target))
         })
         .collect();
+    let codex = harness == Some(Harness::Codex);
     if is_shell_tool(tool_name) {
         let dialect = shell_dialect_for_tool(harness, tool_name, cfg!(windows));
-        return evaluate_shell_call(&parsed, tool_name, tool_input, cwd, live_mode, dialect);
+        return evaluate_shell_call(
+            &parsed, tool_name, tool_input, cwd, live_mode, dialect, codex,
+        );
     }
     for want in [
         AgentRuleAction::Deny,
@@ -561,6 +564,9 @@ pub fn evaluate_rules_for_harness(
                             "Blocked by agent ask rule \"{raw}\" in Don't ask mode."
                         ))
                     }
+                    AgentRuleAction::Ask if codex => RuleVerdict::Deny(format!(
+                        "Blocked because Codex can't ask before agent ask rule \"{raw}\"."
+                    )),
                     AgentRuleAction::Ask => {
                         RuleVerdict::Ask(format!("Approval required by agent ask rule \"{raw}\"."))
                     }
@@ -589,6 +595,7 @@ fn evaluate_shell_call(
     cwd: &Path,
     live_mode: Option<PermissionMode>,
     dialect: shell::ShellDialect,
+    codex: bool,
 ) -> Option<RuleVerdict> {
     let command = extract_shell_command(tool_input);
     let analysis = command.map(|cmd| shell::analyze_shell_command_with_dialect(cmd, dialect));
@@ -641,6 +648,10 @@ fn evaluate_shell_call(
             RuleVerdict::Deny(format!(
                 "Blocked because this shell command cannot be verified against agent rules in Don't ask mode ({why})."
             ))
+        } else if codex {
+            RuleVerdict::Deny(format!(
+                "Blocked because Codex can't ask and Hyprlayer can't tell what this command runs ({why}). Write it plainly."
+            ))
         } else {
             RuleVerdict::Ask(format!(
                 "Approval required because this shell command cannot be verified against agent rules ({why})."
@@ -663,6 +674,10 @@ fn evaluate_shell_call(
             return Some(if live_mode == Some(PermissionMode::DontAsk) {
                 RuleVerdict::Deny(format!(
                     "Blocked by agent ask rule \"{raw}\" in Don't ask mode."
+                ))
+            } else if codex {
+                RuleVerdict::Deny(format!(
+                    "Blocked because Codex can't ask before agent ask rule \"{raw}\"."
                 ))
             } else {
                 RuleVerdict::Ask(format!("Approval required by agent ask rule \"{raw}\"."))
@@ -697,6 +712,79 @@ fn evaluate_shell_call(
     all_allowed.then_some(RuleVerdict::Allow)
 }
 
+fn arg_matches_pattern(want: &str, actual: &str, case_insensitive: bool) -> bool {
+    if case_insensitive {
+        glob_match(&want.to_ascii_lowercase(), &actual.to_ascii_lowercase())
+    } else {
+        glob_match(want, actual)
+    }
+}
+
+fn non_literal_can_match(
+    actual: &[&str],
+    lits: &[bool],
+    splittable: &[bool],
+    wanted: &[String],
+    exact: bool,
+    case_insensitive: bool,
+    git_cmd: bool,
+) -> bool {
+    let any_non_literal = lits.iter().any(|&lit| !lit);
+    if !any_non_literal {
+        return false;
+    }
+    let any_splittable = splittable.iter().any(|&s| s);
+    if !any_splittable {
+        if exact && actual.len() != wanted.len() {
+            return false;
+        }
+        if actual.len() < wanted.len() {
+            return false;
+        }
+        for (i, want) in wanted.iter().enumerate() {
+            if lits.get(i).copied() == Some(false) {
+                continue;
+            }
+            let Some(&act) = actual.get(i) else {
+                return false;
+            };
+            if !arg_matches_pattern(want, act, case_insensitive || (git_cmd && i == 0)) {
+                return false;
+            }
+        }
+        return lits.iter().take(wanted.len()).any(|&lit| !lit);
+    }
+    let m = actual.len();
+    let n = wanted.len();
+    let mut dp = vec![vec![false; n + 1]; m + 1];
+    dp[0][0] = true;
+    for i in 0..m {
+        for j in 0..=n {
+            if !dp[i][j] {
+                continue;
+            }
+            let is_lit = lits.get(i).copied().unwrap_or(true);
+            let is_split = splittable.get(i).copied().unwrap_or(false);
+            if is_split {
+                dp[i + 1][j..=n].fill(true);
+            } else if j == n {
+                if !exact {
+                    dp[i + 1][n] = true;
+                }
+            } else if !is_lit
+                || arg_matches_pattern(
+                    &wanted[j],
+                    actual[i],
+                    case_insensitive || (git_cmd && j == 0),
+                )
+            {
+                dp[i + 1][j + 1] = true;
+            }
+        }
+    }
+    dp[m][n]
+}
+
 fn ambiguous_rule_arg_reason(
     parsed: &[(AgentRuleAction, String, RuleTarget)],
     tool_name: &str,
@@ -710,11 +798,11 @@ fn ambiguous_rule_arg_reason(
         {
             continue;
         }
-        let prefix = match target {
-            RuleTarget::Bash { prefix, .. } | RuleTarget::PowerShell { prefix, .. } => {
-                prefix.as_deref()
+        let (prefix, exact) = match target {
+            RuleTarget::Bash { prefix, exact } | RuleTarget::PowerShell { prefix, exact } => {
+                (prefix.as_deref(), *exact)
             }
-            RuleTarget::Tool { .. } => None,
+            RuleTarget::Tool { .. } => (None, false),
         };
         let Some(prefix) = prefix else {
             continue;
@@ -735,32 +823,36 @@ fn ambiguous_rule_arg_reason(
                 return Some(format!("splatted arguments to `{}`", cmd.program));
             }
             let arg_slice: Vec<&str> = cmd.args.iter().map(String::as_str).collect();
-            let (check_args, check_lits): (&[&str], &[bool]) = if want_base == "git" {
-                let Some(sub) = git_subcommand(&arg_slice) else {
-                    continue;
-                };
-                let Some(pos) = arg_slice.iter().position(|&a| a == sub) else {
-                    continue;
-                };
-                (&arg_slice[pos..], &cmd.plain_args_literal[pos..])
-            } else {
-                (&arg_slice, &cmd.plain_args_literal)
-            };
-            for (i, want) in want_args.iter().enumerate() {
-                if check_lits.get(i).copied() == Some(false) {
-                    return Some(format!("a non-literal argument to `{}`", cmd.program));
-                }
-                let Some(&actual) = check_args.get(i) else {
-                    break;
-                };
-                let matched = if case_insensitive || (want_base == "git" && i == 0) {
-                    glob_match(&want.to_ascii_lowercase(), &actual.to_ascii_lowercase())
+            let (check_args, check_lits, check_split): (&[&str], &[bool], &[bool]) =
+                if want_base == "git" {
+                    let Some(sub) = git_subcommand(&arg_slice) else {
+                        continue;
+                    };
+                    let Some(pos) = arg_slice.iter().position(|&a| a == sub) else {
+                        continue;
+                    };
+                    (
+                        &arg_slice[pos..],
+                        &cmd.plain_args_literal[pos..],
+                        &cmd.plain_args_splittable[pos..],
+                    )
                 } else {
-                    glob_match(want, actual)
+                    (
+                        &arg_slice,
+                        &cmd.plain_args_literal,
+                        &cmd.plain_args_splittable,
+                    )
                 };
-                if !matched {
-                    break;
-                }
+            if non_literal_can_match(
+                check_args,
+                check_lits,
+                check_split,
+                want_args,
+                exact,
+                case_insensitive,
+                want_base == "git",
+            ) {
+                return Some(format!("a non-literal argument to `{}`", cmd.program));
             }
         }
     }
@@ -954,6 +1046,7 @@ pub fn evaluate_shell_rules_in_dialect(
         Path::new("."),
         live_mode,
         dialect,
+        false,
     )
 }
 
