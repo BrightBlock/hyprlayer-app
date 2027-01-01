@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::Path;
 
 use hyprlayer_models::MergeLine;
 
@@ -24,6 +25,21 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
     }
 }
 
+fn load_or_create_server_id(app_data_dir: &Path) -> Option<String> {
+    let path = app_data_dir.join("server-id");
+    if let Ok(saved) = std::fs::read_to_string(&path)
+        && let Ok(id) = uuid::Uuid::parse_str(saved.trim())
+    {
+        return Some(id.to_string());
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let tmp = app_data_dir.join(format!("server-id.{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, &id).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Some(id)
+}
+
 impl WatchService<'_> {
     pub async fn snapshot(
         &self,
@@ -36,7 +52,13 @@ impl WatchService<'_> {
         }
         let live_ids = self.runtime.session_registry.live_ids().await;
         let db = self.runtime.db.clone();
-        let store = blocking(move || db.watch_store_data(&live_ids)).await?;
+        let data_dir = self.runtime.paths.app_data_dir.clone();
+        let (store, server_id) = blocking(move || {
+            let store = db.watch_store_data(&live_ids)?;
+            let server_id = load_or_create_server_id(&data_dir);
+            Ok((store, server_id))
+        })
+        .await?;
 
         let mut merge_lines: HashMap<String, Vec<MergeLine>> =
             HashMap::with_capacity(store.merge_line_projects.len());
@@ -56,6 +78,7 @@ impl WatchService<'_> {
                 WatchSessionInput {
                     session,
                     workstream_title: meta.title,
+                    workstream_lead: meta.lead,
                     project_path: meta.project_path,
                     turn_started_at,
                     open_ask,
@@ -83,6 +106,7 @@ impl WatchService<'_> {
             .collect();
 
         Ok(build_snapshot(WatchInput {
+            server_id,
             server_version,
             server_now: now_ms(),
             started_at,
@@ -92,6 +116,7 @@ impl WatchService<'_> {
             workstreams: store.workstreams,
             sessions,
             pty_agents,
+            recent_workstreams: store.recent_workstreams,
         }))
     }
 }

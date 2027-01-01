@@ -1,8 +1,9 @@
 use std::io::{self, Write as _};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use hyprlayer_models::{WatchDown, WatchLine};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::time::MissedTickBehavior;
 
 use crate::client::{ConnectError, RpcClient};
@@ -61,51 +62,43 @@ fn write_line(stdout: &mut io::Stdout, line: &WatchLine) -> io::Result<()> {
     stdout.flush()
 }
 
-fn emit_down(
-    stdout: &mut io::Stdout,
+async fn emit_down(
+    out: &mpsc::Sender<WatchLine>,
     last_down: &mut Option<WatchDown>,
     reason: WatchDown,
-) -> io::Result<()> {
+) -> bool {
     if *last_down != Some(reason) {
         *last_down = Some(reason);
-        write_line(stdout, &WatchLine::Down { reason })?;
-    }
-    Ok(())
-}
-
-async fn wait_eof(stdin: &mut watch::Receiver<StdinState>) {
-    loop {
-        if *stdin.borrow_and_update() == StdinState::Eof {
-            return;
-        }
-        if stdin.changed().await.is_err() {
-            return;
+        if out.send(WatchLine::Down { reason }).await.is_err() {
+            return false;
         }
     }
+    true
 }
 
-async fn sleep_or_eof(delay: Duration, stdin: &mut watch::Receiver<StdinState>) -> bool {
+async fn sleep_or_closed(delay: Duration, out: &mpsc::Sender<WatchLine>) -> bool {
     tokio::select! {
         () = tokio::time::sleep(delay) => false,
-        () = wait_eof(stdin) => true,
+        () = out.closed() => true,
     }
 }
 
-pub(crate) async fn run() -> i32 {
-    let (_, data_dir) = app_dirs();
-    let mut stdin = spawn_stdin_reader();
-    let mut stdout = io::stdout();
+pub async fn stream_local(
+    data_dir: PathBuf,
+    mut open_rx: watch::Receiver<bool>,
+    out: mpsc::Sender<WatchLine>,
+) {
     let mut last_down: Option<WatchDown> = None;
     let mut attempt: usize = 0;
 
     loop {
-        if *stdin.borrow() == StdinState::Eof {
-            return 0;
+        if out.is_closed() {
+            return;
         }
         let path = socket::socket_path(&data_dir);
         let connected = tokio::select! {
             res = RpcClient::connect_socket(&path) => res,
-            () = wait_eof(&mut stdin) => return 0,
+            () = out.closed() => return,
         };
         let client = match connected {
             Ok(client) => {
@@ -113,59 +106,59 @@ pub(crate) async fn run() -> i32 {
                 client
             }
             Err(ConnectError::Refused(_)) => {
-                if emit_down(&mut stdout, &mut last_down, WatchDown::Refused).is_err() {
-                    return 0;
+                if !emit_down(&out, &mut last_down, WatchDown::Refused).await {
+                    return;
                 }
                 let delay = BACKOFF[attempt.min(BACKOFF.len() - 1)];
                 attempt = attempt.saturating_add(1);
-                if sleep_or_eof(delay, &mut stdin).await {
-                    return 0;
+                if sleep_or_closed(delay, &out).await {
+                    return;
                 }
                 continue;
             }
             Err(ConnectError::Io(_) | ConnectError::Protocol(_)) => {
-                if emit_down(&mut stdout, &mut last_down, WatchDown::NotRunning).is_err() {
-                    return 0;
+                if !emit_down(&out, &mut last_down, WatchDown::NotRunning).await {
+                    return;
                 }
                 let delay = BACKOFF[attempt.min(BACKOFF.len() - 1)];
                 attempt = attempt.saturating_add(1);
-                if sleep_or_eof(delay, &mut stdin).await {
-                    return 0;
+                if sleep_or_closed(delay, &out).await {
+                    return;
                 }
                 continue;
             }
         };
 
-        let mut panel_open = *stdin.borrow_and_update() == StdinState::Open;
+        let mut panel_open = *open_rx.borrow_and_update();
         let opened = tokio::select! {
             res = client.watch_stream(panel_open) => res,
-            () = wait_eof(&mut stdin) => return 0,
+            () = out.closed() => return,
         };
         let (stream_id, mut stream) = match opened {
             Ok(pair) => pair,
             Err(error) if error.code == "unsupported_command" => {
-                if emit_down(&mut stdout, &mut last_down, WatchDown::TooOld).is_err() {
-                    return 0;
+                if !emit_down(&out, &mut last_down, WatchDown::TooOld).await {
+                    return;
                 }
                 // WHY: hold the connection until the old server exits so we do not retry-storm it.
                 if let Some(mut events) = client.take_events() {
                     loop {
                         tokio::select! {
                             ev = events.recv() => if ev.is_none() { break; },
-                            () = wait_eof(&mut stdin) => return 0,
+                            () = out.closed() => return,
                         }
                     }
-                } else if sleep_or_eof(BACKOFF[BACKOFF.len() - 1], &mut stdin).await {
-                    return 0;
+                } else if sleep_or_closed(BACKOFF[BACKOFF.len() - 1], &out).await {
+                    return;
                 }
                 continue;
             }
             Err(_) => {
-                if emit_down(&mut stdout, &mut last_down, WatchDown::NotRunning).is_err() {
-                    return 0;
+                if !emit_down(&out, &mut last_down, WatchDown::NotRunning).await {
+                    return;
                 }
-                if sleep_or_eof(BACKOFF[0], &mut stdin).await {
-                    return 0;
+                if sleep_or_closed(BACKOFF[0], &out).await {
+                    return;
                 }
                 continue;
             }
@@ -175,10 +168,10 @@ pub(crate) async fn run() -> i32 {
         stats_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         if panel_open {
             if let Ok(stats) = client.host_stats().await
-                && write_line(&mut stdout, &WatchLine::Stats(stats)).is_err()
+                && out.send(WatchLine::Stats(stats)).await.is_err()
             {
                 let _ = client.cancel_stream(stream_id).await;
-                return 0;
+                return;
             }
             stats_tick.reset();
         }
@@ -188,55 +181,99 @@ pub(crate) async fn run() -> i32 {
                 next = stream.recv() => match next {
                     Some(snapshot) => {
                         last_down = None;
-                        if write_line(&mut stdout, &WatchLine::Snapshot(snapshot)).is_err() {
+                        if out
+                            .send(WatchLine::Snapshot(Box::new(snapshot)))
+                            .await
+                            .is_err()
+                        {
                             let _ = client.cancel_stream(stream_id).await;
-                            return 0;
+                            return;
                         }
                     }
                     None => {
-                        if emit_down(&mut stdout, &mut last_down, WatchDown::NotRunning).is_err() {
-                            return 0;
+                        if !emit_down(&out, &mut last_down, WatchDown::NotRunning).await {
+                            return;
                         }
                         break;
                     }
                 },
-                changed = stdin.changed() => {
+                changed = open_rx.changed() => {
                     if changed.is_err() {
                         let _ = client.cancel_stream(stream_id).await;
-                        return 0;
+                        return;
                     }
-                    match *stdin.borrow_and_update() {
-                        StdinState::Eof => {
+                    let next_open = *open_rx.borrow_and_update();
+                    if next_open && !panel_open {
+                        panel_open = true;
+                        let _ = client.set_watch_open(stream_id, true).await;
+                        if let Ok(stats) = client.host_stats().await
+                            && out.send(WatchLine::Stats(stats)).await.is_err()
+                        {
                             let _ = client.cancel_stream(stream_id).await;
-                            return 0;
+                            return;
                         }
-                        StdinState::Open if !panel_open => {
-                            panel_open = true;
-                            let _ = client.set_watch_open(stream_id, true).await;
-                            if let Ok(stats) = client.host_stats().await
-                                && write_line(&mut stdout, &WatchLine::Stats(stats)).is_err()
-                            {
-                                let _ = client.cancel_stream(stream_id).await;
-                                return 0;
-                            }
-                            stats_tick.reset();
-                        }
-                        StdinState::Closed if panel_open => {
-                            panel_open = false;
-                            let _ = client.set_watch_open(stream_id, false).await;
-                        }
-                        _ => {}
+                        stats_tick.reset();
+                    } else if !next_open && panel_open {
+                        panel_open = false;
+                        let _ = client.set_watch_open(stream_id, false).await;
                     }
                 },
                 _ = stats_tick.tick(), if panel_open => {
                     if let Ok(stats) = client.host_stats().await
-                        && write_line(&mut stdout, &WatchLine::Stats(stats)).is_err()
+                        && out.send(WatchLine::Stats(stats)).await.is_err()
                     {
                         let _ = client.cancel_stream(stream_id).await;
-                        return 0;
+                        return;
                     }
                 },
+                () = out.closed() => {
+                    let _ = client.cancel_stream(stream_id).await;
+                    return;
+                }
             }
         }
     }
+}
+
+pub(crate) async fn run() -> i32 {
+    let (_, data_dir) = app_dirs();
+    let mut stdin = spawn_stdin_reader();
+    let (open_tx, open_rx) = watch::channel(*stdin.borrow() == StdinState::Open);
+    let (line_tx, mut line_rx) = mpsc::channel::<WatchLine>(32);
+    let worker = tokio::spawn(stream_local(data_dir, open_rx, line_tx));
+    let mut stdout = io::stdout();
+
+    loop {
+        if *stdin.borrow() == StdinState::Eof {
+            break;
+        }
+        tokio::select! {
+            line = line_rx.recv() => match line {
+                Some(line) => {
+                    if write_line(&mut stdout, &line).is_err() {
+                        break;
+                    }
+                }
+                None => break,
+            },
+            changed = stdin.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                match *stdin.borrow_and_update() {
+                    StdinState::Eof => break,
+                    StdinState::Open => {
+                        let _ = open_tx.send(true);
+                    }
+                    StdinState::Closed => {
+                        let _ = open_tx.send(false);
+                    }
+                }
+            }
+        }
+    }
+    drop(line_rx);
+    drop(open_tx);
+    let _ = tokio::time::timeout(Duration::from_millis(200), worker).await;
+    0
 }

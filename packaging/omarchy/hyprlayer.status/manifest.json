@@ -17,16 +17,16 @@
     "allowMultiple": false,
     "defaultSection": "right",
     "defaults": {
-      "binary": "hyprlayer-server",
+      "binary": "hyprlayer-desktop",
       "appCommand": "hyprlayer-desktop"
     },
     "schema": [
       {
         "key": "binary",
         "type": "path",
-        "label": "Server binary",
-        "defaultValue": "hyprlayer-server",
-        "description": "Path to the hyprlayer-server binary that streams watch --json."
+        "label": "Hyprlayer binary",
+        "defaultValue": "hyprlayer-desktop",
+        "description": "Path to the Hyprlayer binary that streams watch --json."
       },
       {
         "key": "appCommand",

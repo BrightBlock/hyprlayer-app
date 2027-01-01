@@ -127,6 +127,44 @@
       "guards": [
         {
           "evidence": {
+            "intCrashHidden": true,
+            "intCrashState": "crashed",
+            "intCutBy": "User",
+            "intHidden": true,
+            "intState": "running",
+            "intTurnStatus": "interrupted",
+            "killCutByNone": true,
+            "killHidden": true,
+            "killState": "killed",
+            "sawCrashExit": true,
+            "sawIntCrashRunning": true,
+            "sawIntRunning": true,
+            "sawKillExit": true,
+            "sawKillRunning": true
+          },
+          "guard": "interrupt, interrupt+crash, and kill never appear in needs or ready",
+          "ok": true
+        }
+      ],
+      "step": "interrupted and killed chats stay out of needs and ready, even on error exit"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "oneChatOk": true,
+            "twoChatsOk": true
+          },
+          "guard": "live workstream rows use workstream title and disambiguate duplicate chats in-section",
+          "ok": true
+        }
+      ],
+      "step": "rows use workstream title first and append chat title only when duplicated in a section"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "burstCoalesced": true,
             "sawAll11": true,
             "statsOk": true,
@@ -148,6 +186,7 @@
             "clearedMerge": true,
             "idleStop": true,
             "sameMergeNeedId": true,
+            "sameServerId": true,
             "sawNotRunning": true,
             "serverExited": true
           },
@@ -171,6 +210,31 @@
         }
       ],
       "step": "shared ordering, headline, total_projects, and stopped merge queue"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "allReady": true,
+            "badArgsEmpty": true,
+            "damagedUntouched": true,
+            "gotLocalStats": true,
+            "gotRemoteStats": true,
+            "mergeChecksOk": true,
+            "noServerStarted": true,
+            "readyAndTargetsOk": true,
+            "remoteCleared": true,
+            "remoteDropped": true,
+            "removedSkew": true,
+            "signinTries": 1,
+            "tenHostsOk": true,
+            "titlesAndDisambiguationOk": true
+          },
+          "guard": "multi-server merge covers states, dedup, clock skew, stats, live edits, and 10-host rollup",
+          "ok": true
+        }
+      ],
+      "step": "multi-server merge over ssh handles states, dedup, clock skew, stats, and hosts.json"
     },
     {
       "guards": [

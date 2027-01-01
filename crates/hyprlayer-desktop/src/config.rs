@@ -60,11 +60,12 @@ pub struct Launch {
     pub attach: Option<PathBuf>,
 }
 
-pub const USAGE: &str = "usage: hyprlayer-native [--identifier <id>] [--profile-dir <dir>] [--attach <server-data-dir>]
+pub const USAGE: &str = "usage: hyprlayer-native [--identifier <id>] [--profile-dir <dir>] [--attach <server-data-dir>] | watch --json [--identifier <id>] [--profile-dir <dir>]
   --identifier   profile identifier (default ai.brightblock.hyprlayer when packaged, else ai.brightblock.hyprlayer.dev
                  or the identifier the build baked in)
   --profile-dir  keep config, data and logs under <dir>/{config,data,logs} instead of the identifier's dirs
-  --attach       attach to the server already running on that data dir; never spawn or replace one";
+  --attach       attach to the server already running on that data dir; never spawn or replace one
+  watch --json   stream merged live status for this machine and configured remote hosts as newline JSON";
 
 impl Launch {
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
@@ -80,6 +81,50 @@ impl Launch {
             }
         }
         Ok(launch)
+    }
+
+    pub fn parse_watch(args: impl IntoIterator<Item = String>) -> Option<Result<Self, String>> {
+        let collected: Vec<String> = args.into_iter().collect();
+        let mut launch = Self::default();
+        let mut saw_watch = false;
+        let mut saw_json = false;
+        let mut unexpected: Option<String> = None;
+        let mut iter = collected.into_iter();
+        while let Some(arg) = iter.next() {
+            match arg.as_str() {
+                "watch" if !saw_watch => saw_watch = true,
+                "--json" if !saw_json => saw_json = true,
+                "--identifier" => match iter.next() {
+                    Some(v) => launch.identifier = Some(v),
+                    None => {
+                        unexpected.get_or_insert_with(|| "--identifier needs a value".into());
+                    }
+                },
+                "--profile-dir" => match iter.next() {
+                    Some(v) => launch.profile_dir = Some(v.into()),
+                    None => {
+                        unexpected.get_or_insert_with(|| "--profile-dir needs a value".into());
+                    }
+                },
+                "--attach" => {
+                    let _ = iter.next();
+                    unexpected.get_or_insert_with(|| "unknown argument --attach".into());
+                }
+                other => {
+                    unexpected.get_or_insert_with(|| format!("unknown argument {other}"));
+                }
+            }
+        }
+        if !saw_watch {
+            return None;
+        }
+        if let Some(err) = unexpected {
+            return Some(Err(err));
+        }
+        if !saw_json {
+            return Some(Err("watch needs --json".to_string()));
+        }
+        Some(Ok(launch))
     }
 
     /// The profile flags a relaunch keeps. Not `--attach`, which would override the switch.
