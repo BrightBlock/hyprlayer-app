@@ -4807,6 +4807,9 @@ fn sync_codex_safe_config(source: &Path, home: &Path) -> std::io::Result<()> {
     lead_dirs::ensure_dir_writable(home)?;
     let wanted = safe_config_text(source)?.unwrap_or_default();
     let config = home.join("config.toml");
+    if std::fs::read_to_string(&config).unwrap_or_default() == wanted {
+        return Ok(());
+    }
     let next = home.join(format!(".config-{}.toml", uuid::Uuid::new_v4()));
     let replaced = std::fs::write(&next, wanted).and_then(|()| std::fs::rename(&next, &config));
     if replaced.is_err() {
