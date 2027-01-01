@@ -3,13 +3,10 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use hyprlayer_core::agent_protections::{
-    ProtectionPolicy, RuleVerdict, check_provider_protections, evaluate_rules,
-    evaluate_shell_rules, resolve_confined_paths, resolve_path_strict, weaker_protection_reason,
+    ProtectionPolicy, RuleVerdict, check_provider_protections, evaluate_rules, evaluate_shell_rules,
 };
 use hyprlayer_core::agents::{AgentOverlay, AgentRule, AgentRuleAction};
-use hyprlayer_core::models::{
-    AgentControlLevel, AgentProtectionKind, PermissionMode, SpawnSessionRequest,
-};
+use hyprlayer_core::models::{AgentControlLevel, AgentProtectionKind, PermissionMode};
 use hyprlayer_core::{Harness, Session, SessionEvent, Stage};
 use hyprlayer_e2e::agent_stub::{set_level, update_settings};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -932,6 +929,104 @@ async fn chat_agent_protections() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chat_agent_protections_unix() {
+    use hyprlayer_core::agent_protections::{
+        resolve_confined_paths, resolve_path_strict, weaker_protection_reason,
+    };
+    use hyprlayer_core::models::SpawnSessionRequest;
+
+    async fn start_launch_expect_err(c: &RpcClient, ws: &str, opts: StreamStartOpts) -> String {
+        match c
+            .start_stage_session_stream(ws.to_string(), Stage::General, "try".into(), vec![], opts)
+            .await
+        {
+            Err(e) => e.code,
+            Ok((session, _, _, _)) => {
+                c.launch_and_converse(session.id)
+                    .await
+                    .err()
+                    .expect("launch_and_converse must fail")
+                    .code
+            }
+        }
+    }
+
+    fn extract_guard_policy_path(cmd: &str) -> PathBuf {
+        let marker = "helper-guard ";
+        let idx = cmd.find(marker).expect("helper-guard in command");
+        let rest = cmd[idx + marker.len()..].trim();
+        let trimmed = rest.trim_matches('\'').trim_matches('"');
+        PathBuf::from(trimmed)
+    }
+
+    fn extract_codex_guard_policy(argv: &str) -> PathBuf {
+        let idx = argv
+            .find("helper-guard ")
+            .expect("helper-guard in codex argv");
+        let rest = &argv[idx + "helper-guard ".len()..];
+        let rest = rest.trim_start_matches('\'');
+        let end = rest
+            .find('\'')
+            .or_else(|| rest.find(" --codex"))
+            .unwrap_or(rest.len());
+        PathBuf::from(&rest[..end])
+    }
+
+    fn run_helper_guard_cmd(
+        policy: &Path,
+        codex: bool,
+        tool_name: &str,
+        tool_input: Value,
+        live_mode: Option<&str>,
+        cwd: &Path,
+    ) -> String {
+        let server_bin = hyprlayer_e2e::server_binary();
+        let mut cmd = Command::new(server_bin);
+        cmd.arg("helper-guard").arg(policy);
+        if codex {
+            cmd.arg("--codex");
+        }
+        let mut payload = json!({
+            "tool_name": tool_name,
+            "tool_input": tool_input,
+            "cwd": cwd,
+        });
+        if let Some(mode) = live_mode {
+            payload["permission_mode"] = json!(mode);
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn helper-guard");
+        {
+            use std::io::Write;
+            let stdin = child.stdin.as_mut().expect("stdin");
+            let _ = stdin.write_all(payload.to_string().as_bytes());
+        }
+        let out = child.wait_with_output().expect("wait helper-guard");
+        assert!(out.status.success(), "helper-guard exited non-zero");
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if stdout.is_empty() || stdout == "{}" {
+            return "allow".into();
+        }
+        let parsed: Value = serde_json::from_str(&stdout).expect("parse helper-guard json");
+        parsed
+            .pointer("/hookSpecificOutput/permissionDecision")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_string()
+    }
+
+    fn codex_launch_argvs(sandbox: &Sandbox, session_id: &str) -> String {
+        let path = sandbox
+            .root
+            .join("agent-control")
+            .join(session_id)
+            .join("launches.jsonl");
+        std::fs::read_to_string(path).unwrap_or_default()
+    }
+
     let mut sandbox = Sandbox::new();
     sandbox.set_env("USERPROFILE", sandbox.home.clone());
     sandbox.set_env("XDG_CONFIG_HOME", sandbox.home.join(".config"));
@@ -1859,7 +1954,6 @@ async fn chat_agent_protections_unix() {
             && bare_sibling.git_dir.is_some();
 
         let sym_proj = setups_root.join("symlink-project");
-        #[cfg(unix)]
         std::os::unix::fs::symlink(&inplace, &sym_proj).expect("symlink project");
         let sym_inplace = resolve(&sym_proj, &sym_proj).expect("symlink project inplace");
         let sym_ext = resolve(&ext_wt, &sym_proj).expect("symlink project external wt");
@@ -1946,22 +2040,6 @@ async fn start_and_launch(
     (session, prompt, stream_id, ev)
 }
 
-async fn start_launch_expect_err(c: &RpcClient, ws: &str, opts: StreamStartOpts) -> String {
-    match c
-        .start_stage_session_stream(ws.to_string(), Stage::General, "try".into(), vec![], opts)
-        .await
-    {
-        Err(e) => e.code,
-        Ok((session, _, _, _)) => {
-            c.launch_and_converse(session.id)
-                .await
-                .err()
-                .expect("launch_and_converse must fail")
-                .code
-        }
-    }
-}
-
 async fn wait_turn_done(ev: &mut EventStream<SessionEvent>) {
     let ok = tokio::time::timeout(IO, async {
         while let Some(event) = ev.recv().await {
@@ -2042,74 +2120,6 @@ fn flag_value(argv: &str, flag: &str) -> String {
         .to_string()
 }
 
-fn extract_guard_policy_path(cmd: &str) -> PathBuf {
-    let marker = "helper-guard ";
-    let idx = cmd.find(marker).expect("helper-guard in command");
-    let rest = cmd[idx + marker.len()..].trim();
-    let trimmed = rest.trim_matches('\'').trim_matches('"');
-    PathBuf::from(trimmed)
-}
-
-fn extract_codex_guard_policy(argv: &str) -> PathBuf {
-    let idx = argv
-        .find("helper-guard ")
-        .expect("helper-guard in codex argv");
-    let rest = &argv[idx + "helper-guard ".len()..];
-    let rest = rest.trim_start_matches('\'');
-    let end = rest
-        .find('\'')
-        .or_else(|| rest.find(" --codex"))
-        .unwrap_or(rest.len());
-    PathBuf::from(&rest[..end])
-}
-
-fn run_helper_guard_cmd(
-    policy: &Path,
-    codex: bool,
-    tool_name: &str,
-    tool_input: Value,
-    live_mode: Option<&str>,
-    cwd: &Path,
-) -> String {
-    let server_bin = hyprlayer_e2e::server_binary();
-    let mut cmd = Command::new(server_bin);
-    cmd.arg("helper-guard").arg(policy);
-    if codex {
-        cmd.arg("--codex");
-    }
-    let mut payload = json!({
-        "tool_name": tool_name,
-        "tool_input": tool_input,
-        "cwd": cwd,
-    });
-    if let Some(mode) = live_mode {
-        payload["permission_mode"] = json!(mode);
-    }
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn helper-guard");
-    {
-        use std::io::Write;
-        let stdin = child.stdin.as_mut().expect("stdin");
-        let _ = stdin.write_all(payload.to_string().as_bytes());
-    }
-    let out = child.wait_with_output().expect("wait helper-guard");
-    assert!(out.status.success(), "helper-guard exited non-zero");
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if stdout.is_empty() || stdout == "{}" {
-        return "allow".into();
-    }
-    let parsed: Value = serde_json::from_str(&stdout).expect("parse helper-guard json");
-    parsed
-        .pointer("/hookSpecificOutput/permissionDecision")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown")
-        .to_string()
-}
-
 fn run_stage_guard_cmd(policy: &Path, command: &str) -> String {
     let server_bin = hyprlayer_e2e::server_binary();
     let mut child = Command::new(server_bin)
@@ -2138,15 +2148,6 @@ fn run_stage_guard_cmd(policy: &Path, command: &str) -> String {
     assert!(out.status.success(), "stage-guard exited non-zero");
     let parsed: Value = serde_json::from_slice(&out.stdout).expect("parse stage-guard json");
     parsed["decision"].as_str().unwrap_or("unknown").to_string()
-}
-
-fn codex_launch_argvs(sandbox: &Sandbox, session_id: &str) -> String {
-    let path = sandbox
-        .root
-        .join("agent-control")
-        .join(session_id)
-        .join("launches.jsonl");
-    std::fs::read_to_string(path).unwrap_or_default()
 }
 
 async fn provider_session_id(c: &RpcClient, ws: &str, session_id: &str) -> String {
