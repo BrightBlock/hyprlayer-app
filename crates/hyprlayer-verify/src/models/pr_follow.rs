@@ -398,7 +398,7 @@ impl PrFollow {
         self.row.link = Some(seen.pr);
         self.row.queued = None;
         self.row.observed_ref = design.link_is_one_write.then_some(by);
-        self.row.observed = Some(seen).filter(|_| design.link_is_one_write);
+        self.row.observed = design.link_is_one_write.then_some(seen);
         self.starts_to_follow(Some(seen));
         self.seen_open = !seen.merged;
         self.branch_moved = false;
