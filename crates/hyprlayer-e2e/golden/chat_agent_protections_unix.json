@@ -89,6 +89,8 @@
             "guardsGitAndSecrets": true,
             "hasNetOff": true,
             "hasProfile": true,
+            "offlineBypassOk": true,
+            "planStaysReadOnly": true,
             "unverifiedCode": "chat_agent_sandbox_unavailable"
           },
           "guard": "Codex applies hyprlayer-agent profile + git/secret guards + Bash hook and refuses startup if profile is ignored",

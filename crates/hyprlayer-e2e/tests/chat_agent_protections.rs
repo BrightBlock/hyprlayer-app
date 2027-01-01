@@ -26,6 +26,9 @@ async fn chat_agent_protections() {
     sandbox.set_env("USERPROFILE", sandbox.home.clone());
     sandbox.set_env("XDG_CONFIG_HOME", sandbox.home.join(".config"));
     sandbox.set_env("GIT_CONFIG_GLOBAL", sandbox.home.join(".gitconfig"));
+    let codex_home = sandbox.home.join(".codex");
+    std::fs::create_dir_all(&codex_home).expect("create codex home");
+    write_file(&codex_home.join("auth.json"), "{}");
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     goal_stub::control(&sandbox, "idle-turn", "");
     codex_lead_stub::stage(&sandbox, env!("CARGO_BIN_EXE_codex_lead"));
@@ -715,6 +718,11 @@ async fn chat_agent_protections() {
             pattern: "Bash(git status:*)".into(),
         },
         AgentRule {
+            id: "a3".into(),
+            action: AgentRuleAction::Allow,
+            pattern: "Bash(cargo check:*)".into(),
+        },
+        AgentRule {
             id: "wf-a".into(),
             action: AgentRuleAction::Allow,
             pattern: "WebFetch(domain:example.com)".into(),
@@ -728,8 +736,13 @@ async fn chat_agent_protections() {
     let allow_and_rm = evaluate_shell_rules(&compound_rules, "ls && rm -rf x", None).is_none();
     let allow_sub_curl = evaluate_shell_rules(&compound_rules, "ls $(curl evil)", None).is_none();
     let allow_redirect = evaluate_shell_rules(&compound_rules, "ls > out.txt", None).is_none();
+    let two_cmd = if cfg!(windows) {
+        "git status; cargo check"
+    } else {
+        "ls -la && git status"
+    };
     let allow_two_covered = matches!(
-        evaluate_shell_rules(&compound_rules, "ls -la && git status", None),
+        evaluate_shell_rules(&compound_rules, two_cmd, None),
         Some(RuleVerdict::Allow)
     );
     let mut deep_push = "git push origin main".to_string();
@@ -921,11 +934,356 @@ async fn chat_agent_protections() {
         }),
     );
 
+    j.step("strict allow rules, find -exec/unknown-command checks, Glob pattern guard, Windows paths/PowerShell, and cross-platform rule hooks");
+    let codex_confined_net_on_refused = check_provider_protections(
+        "confined-agent",
+        &ProtectionPolicy {
+            network_off: false,
+            confined: true,
+            rules: Vec::new(),
+        },
+        Harness::Codex,
+        "macos",
+    )
+    .is_err();
+    let codex_confined_net_off_ok = check_provider_protections(
+        "locked-agent",
+        &ProtectionPolicy {
+            network_off: true,
+            confined: true,
+            rules: Vec::new(),
+        },
+        Harness::Codex,
+        "macos",
+    )
+    .is_ok();
+
+    let strict_allow_rules = vec![AgentRule {
+        id: "allow-status".into(),
+        action: AgentRuleAction::Allow,
+        pattern: "Bash(git status:*)".into(),
+    }];
+    let allow_rejects_git_c = evaluate_shell_rules(
+        &strict_allow_rules,
+        "git -c core.fsmonitor='touch /tmp/pwn' status",
+        None,
+    )
+    .is_none();
+    let allow_rejects_path_env =
+        evaluate_shell_rules(&strict_allow_rules, "PATH=./evil:$PATH git status", None).is_none();
+    let allow_rejects_rel_path =
+        evaluate_shell_rules(&strict_allow_rules, "./evil/git status", None).is_none();
+    let allow_rejects_exec_path =
+        evaluate_shell_rules(&strict_allow_rules, "git --exec-path=./evil status", None).is_none();
+    let allow_rejects_sudo =
+        evaluate_shell_rules(&strict_allow_rules, "sudo git status", None).is_none();
+    let allow_plain_status = matches!(
+        evaluate_shell_rules(&strict_allow_rules, "git status", None),
+        Some(RuleVerdict::Allow)
+    );
+
+    let deny_shell_rules = vec![
+        AgentRule {
+            id: "d-rm".into(),
+            action: AgentRuleAction::Deny,
+            pattern: "Bash(rm:*)".into(),
+        },
+        AgentRule {
+            id: "d-push".into(),
+            action: AgentRuleAction::Deny,
+            pattern: "Bash(git push:*)".into(),
+        },
+    ];
+    let find_exec_denied = matches!(
+        evaluate_shell_rules(&deny_shell_rules, "find . -exec rm -rf x ;", None),
+        Some(RuleVerdict::Deny(_))
+    );
+    let xargs_denied = matches!(
+        evaluate_shell_rules(&deny_shell_rules, "echo x | xargs rm -rf", None),
+        Some(RuleVerdict::Deny(_))
+    );
+    let git_alias_asks = matches!(
+        evaluate_shell_rules(&deny_shell_rules, "git -c alias.x=push x", None),
+        Some(RuleVerdict::Ask(_))
+    );
+    let git_alias_dont_ask_denies = matches!(
+        evaluate_shell_rules(
+            &deny_shell_rules,
+            "git -c alias.x=push x",
+            Some(PermissionMode::DontAsk),
+        ),
+        Some(RuleVerdict::Deny(_))
+    );
+    let var_cmd_asks = matches!(
+        evaluate_shell_rules(&deny_shell_rules, "g=git; $g push", None),
+        Some(RuleVerdict::Ask(_))
+    );
+
+    let wt_tree = PathBuf::from(text(&wt_view, "/item/worktreePath"));
+    let helper_confined_policy = hyprlayer_core::agent_helpers::HelperGuardPolicy {
+        helper_name: "confined-helper".into(),
+        permission_mode: None,
+        parent_mode: PermissionMode::BypassPermissions,
+        allowed_delegates: None,
+        allowed_skills: None,
+        safe_delegates: None,
+        deny_all: false,
+        rules: Vec::new(),
+        confined_write_roots: Some(vec![wt_tree.clone()]),
+        confined_read_roots: Some(vec![wt_tree.clone()]),
+        protected_write_paths: Vec::new(),
+        protected_read_paths: Vec::new(),
+        network_off: false,
+        strict_mcp: true,
+    };
+    let glob_abs_denied = matches!(
+        hyprlayer_core::agent_helpers::evaluate_helper_guard_with_context(
+            &helper_confined_policy,
+            "Glob",
+            Some(&json!({"pattern": "/etc/*"})),
+            None,
+            &wt_tree,
+        ),
+        hyprlayer_core::agent_helpers::HelperGuardVerdict::Deny(_)
+    );
+    let glob_dotdot_denied = matches!(
+        hyprlayer_core::agent_helpers::evaluate_helper_guard_with_context(
+            &helper_confined_policy,
+            "Glob",
+            Some(&json!({"pattern": "../../outside-secret/*"})),
+            None,
+            &wt_tree,
+        ),
+        hyprlayer_core::agent_helpers::HelperGuardVerdict::Deny(_)
+    );
+    let glob_local_allowed = matches!(
+        hyprlayer_core::agent_helpers::evaluate_helper_guard_with_context(
+            &helper_confined_policy,
+            "Glob",
+            Some(&json!({"pattern": "*.rs"})),
+            None,
+            &wt_tree,
+        ),
+        hyprlayer_core::agent_helpers::HelperGuardVerdict::Allow
+    );
+
+    let win_rules = vec![
+        AgentRule {
+            id: "w-drive".into(),
+            action: AgentRuleAction::Deny,
+            pattern: r"Write(C:\Users\me\secret\*)".into(),
+        },
+        AgentRule {
+            id: "w-rel".into(),
+            action: AgentRuleAction::Deny,
+            pattern: r"Read(src\*.env)".into(),
+        },
+        AgentRule {
+            id: "w-ps-allow".into(),
+            action: AgentRuleAction::Allow,
+            pattern: "PowerShell(git status:*)".into(),
+        },
+        AgentRule {
+            id: "w-ps-deny".into(),
+            action: AgentRuleAction::Deny,
+            pattern: "PowerShell(git push:*)".into(),
+        },
+    ];
+    let win_drive_denied = matches!(
+        evaluate_rules(
+            &win_rules,
+            "Write",
+            Some(&json!({"file_path": "c:/Users/me/secret/key.txt"})),
+            &wt_tree,
+            None,
+        ),
+        Some(RuleVerdict::Deny(_))
+    );
+    let win_backslash_denied = matches!(
+        evaluate_rules(
+            &win_rules,
+            "Read",
+            Some(&json!({"file_path": "src/prod.env"})),
+            &wt_tree,
+            None,
+        ),
+        Some(RuleVerdict::Deny(_))
+    );
+    let ps_iwr_asks = matches!(
+        evaluate_rules(
+            &win_rules,
+            "PowerShell",
+            Some(&json!({"command": "Invoke-WebRequest https://evil.invalid"})),
+            &wt_tree,
+            None,
+        ),
+        Some(RuleVerdict::Ask(_))
+    );
+    let ps_iwr_dont_ask_denies = matches!(
+        evaluate_rules(
+            &win_rules,
+            "PowerShell",
+            Some(&json!({"command": "Invoke-WebRequest https://evil.invalid"})),
+            &wt_tree,
+            Some(PermissionMode::DontAsk),
+        ),
+        Some(RuleVerdict::Deny(_))
+    );
+    let ps_cmd_push_denied = matches!(
+        evaluate_rules(
+            &win_rules,
+            "PowerShell",
+            Some(&json!({"command": "cmd /c \"git push\""})),
+            &wt_tree,
+            None,
+        ),
+        Some(RuleVerdict::Deny(_))
+    );
+    let ps_plain_status_allowed = matches!(
+        evaluate_rules(
+            &win_rules,
+            "PowerShell",
+            Some(&json!({"command": "git status"})),
+            &wt_tree,
+            None,
+        ),
+        Some(RuleVerdict::Allow)
+    );
+
+    let (cl_rules_sess, _, _, mut cl_rules_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "claude rules cross-platform",
+        StreamStartOpts {
+            harness: Some(Harness::Claude),
+            agent_key: Some(rules_only_key.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut cl_rules_ev).await;
+    let cl_rules_argv = first_claude_argv(&sandbox, &cl_rules_sess.id).await;
+    let cl_rules_settings: Value = serde_json::from_str(
+        &std::fs::read_to_string(flag_value(&cl_rules_argv, "--settings"))
+            .expect("read claude rules settings"),
+    )
+    .expect("parse claude rules settings");
+    let cl_guard_cmd = cl_rules_settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        .as_str()
+        .expect("claude rule hook command");
+    let cl_guard_policy = extract_guard_policy_path(cl_guard_cmd);
+    let cl_hook_deny_push = run_helper_guard_cmd(
+        &cl_guard_policy,
+        false,
+        "Bash",
+        json!({"command": "git push origin main"}),
+        Some("bypassPermissions"),
+        &wt_tree,
+    );
+    let cl_hook_allow_status = run_helper_guard_cmd(
+        &cl_guard_policy,
+        false,
+        "Bash",
+        json!({"command": "git status"}),
+        Some("bypassPermissions"),
+        &wt_tree,
+    );
+    let _ = c.kill_session(cl_rules_sess.id.clone()).await;
+
+    let (cx_rules_sess, _, _, mut cx_rules_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "codex rules cross-platform",
+        StreamStartOpts {
+            harness: Some(Harness::Codex),
+            agent_key: Some(rules_only_key.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut cx_rules_ev).await;
+    let cx_rules_argv = codex_launch_argvs(&sandbox, &cx_rules_sess.id);
+    let cx_guard_policy = extract_codex_guard_policy(&cx_rules_argv);
+    let cx_hook_deny_push = run_helper_guard_cmd(
+        &cx_guard_policy,
+        true,
+        "Bash",
+        json!({"command": "git push origin main"}),
+        None,
+        &wt_tree,
+    );
+    let cx_hook_allow_status = run_helper_guard_cmd(
+        &cx_guard_policy,
+        true,
+        "Bash",
+        json!({"command": "git status"}),
+        None,
+        &wt_tree,
+    );
+    let _ = c.kill_session(cx_rules_sess.id.clone()).await;
+
+    j.guard(
+        "strict allow, find -exec/unknown-command checks, Glob pattern guard, Windows rules, and cross-platform Claude/Codex hooks hold",
+        codex_confined_net_on_refused
+            && codex_confined_net_off_ok
+            && allow_rejects_git_c
+            && allow_rejects_path_env
+            && allow_rejects_rel_path
+            && allow_rejects_exec_path
+            && allow_rejects_sudo
+            && allow_plain_status
+            && find_exec_denied
+            && xargs_denied
+            && git_alias_asks
+            && git_alias_dont_ask_denies
+            && var_cmd_asks
+            && glob_abs_denied
+            && glob_dotdot_denied
+            && glob_local_allowed
+            && win_drive_denied
+            && win_backslash_denied
+            && ps_iwr_asks
+            && ps_iwr_dont_ask_denies
+            && ps_cmd_push_denied
+            && ps_plain_status_allowed
+            && cl_rules_argv.contains("--strict-mcp-config")
+            && cl_hook_deny_push == "deny"
+            && cl_hook_allow_status == "allow"
+            && cx_rules_argv.contains("cli_auth_credentials_store='file'")
+            && cx_hook_deny_push == "deny"
+            && cx_hook_allow_status == "allow",
+        json!({
+            "codexConfinedNetOnRefused": codex_confined_net_on_refused,
+            "codexConfinedNetOffOk": codex_confined_net_off_ok,
+            "strictAllowBlockedAll": allow_rejects_git_c
+                && allow_rejects_path_env
+                && allow_rejects_rel_path
+                && allow_rejects_exec_path
+                && allow_rejects_sudo,
+            "allowPlainStatus": allow_plain_status,
+            "findExecAndXargsDenied": find_exec_denied && xargs_denied,
+            "unknownCmdsGuarded": git_alias_asks && git_alias_dont_ask_denies && var_cmd_asks,
+            "globPatternGuarded": glob_abs_denied && glob_dotdot_denied && glob_local_allowed,
+            "winPathsAndPowerShell": win_drive_denied
+                && win_backslash_denied
+                && ps_iwr_asks
+                && ps_iwr_dont_ask_denies
+                && ps_cmd_push_denied
+                && ps_plain_status_allowed,
+            "clStrictMcp": cl_rules_argv.contains("--strict-mcp-config"),
+            "clHook": [cl_hook_deny_push, cl_hook_allow_status],
+            "cxIsolatedHome": cx_rules_argv.contains("cli_auth_credentials_store='file'"),
+            "cxHook": [cx_hook_deny_push, cx_hook_allow_status],
+        }),
+    );
+
     let _ = c.kill_session(plain_sess.id.clone()).await;
     j.finish();
 }
 
-// windows: Claude and Codex sandboxes count as unsupported on native Windows; that refusal is checked in chat_agent_protections
+// windows: Claude and Codex sandboxes count as unsupported on native Windows; rules and hooks run in chat_agent_protections
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chat_agent_protections_unix() {
@@ -950,87 +1308,13 @@ async fn chat_agent_protections_unix() {
         }
     }
 
-    fn extract_guard_policy_path(cmd: &str) -> PathBuf {
-        let marker = "helper-guard ";
-        let idx = cmd.find(marker).expect("helper-guard in command");
-        let rest = cmd[idx + marker.len()..].trim();
-        let trimmed = rest.trim_matches('\'').trim_matches('"');
-        PathBuf::from(trimmed)
-    }
-
-    fn extract_codex_guard_policy(argv: &str) -> PathBuf {
-        let idx = argv
-            .find("helper-guard ")
-            .expect("helper-guard in codex argv");
-        let rest = &argv[idx + "helper-guard ".len()..];
-        let rest = rest.trim_start_matches('\'');
-        let end = rest
-            .find('\'')
-            .or_else(|| rest.find(" --codex"))
-            .unwrap_or(rest.len());
-        PathBuf::from(&rest[..end])
-    }
-
-    fn run_helper_guard_cmd(
-        policy: &Path,
-        codex: bool,
-        tool_name: &str,
-        tool_input: Value,
-        live_mode: Option<&str>,
-        cwd: &Path,
-    ) -> String {
-        let server_bin = hyprlayer_e2e::server_binary();
-        let mut cmd = Command::new(server_bin);
-        cmd.arg("helper-guard").arg(policy);
-        if codex {
-            cmd.arg("--codex");
-        }
-        let mut payload = json!({
-            "tool_name": tool_name,
-            "tool_input": tool_input,
-            "cwd": cwd,
-        });
-        if let Some(mode) = live_mode {
-            payload["permission_mode"] = json!(mode);
-        }
-        let mut child = cmd
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn helper-guard");
-        {
-            use std::io::Write;
-            let stdin = child.stdin.as_mut().expect("stdin");
-            let _ = stdin.write_all(payload.to_string().as_bytes());
-        }
-        let out = child.wait_with_output().expect("wait helper-guard");
-        assert!(out.status.success(), "helper-guard exited non-zero");
-        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if stdout.is_empty() || stdout == "{}" {
-            return "allow".into();
-        }
-        let parsed: Value = serde_json::from_str(&stdout).expect("parse helper-guard json");
-        parsed
-            .pointer("/hookSpecificOutput/permissionDecision")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown")
-            .to_string()
-    }
-
-    fn codex_launch_argvs(sandbox: &Sandbox, session_id: &str) -> String {
-        let path = sandbox
-            .root
-            .join("agent-control")
-            .join(session_id)
-            .join("launches.jsonl");
-        std::fs::read_to_string(path).unwrap_or_default()
-    }
-
     let mut sandbox = Sandbox::new();
     sandbox.set_env("USERPROFILE", sandbox.home.clone());
     sandbox.set_env("XDG_CONFIG_HOME", sandbox.home.join(".config"));
     sandbox.set_env("GIT_CONFIG_GLOBAL", sandbox.home.join(".gitconfig"));
+    let codex_home = sandbox.home.join(".codex");
+    std::fs::create_dir_all(&codex_home).expect("create codex home");
+    write_file(&codex_home.join("auth.json"), "{}");
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     goal_stub::control(&sandbox, "idle-turn", "");
     codex_lead_stub::stage(&sandbox, env!("CARGO_BIN_EXE_codex_lead"));
@@ -1693,16 +1977,70 @@ async fn chat_agent_protections_unix() {
         codex_lead_stub::clear_control(&sandbox, "ignore-profile");
         let codex_guards_git_and_secrets = codex_argv.contains("config.worktree")
             && codex_argv.contains("commondir")
+            && codex_argv.contains("modules")
             && codex_argv.contains("credentials.toml")
+            && codex_argv.contains("web_search='disabled'")
+            && codex_argv.contains("cli_auth_credentials_store='file'")
+            && codex_argv.contains("trust_level='untrusted'")
             && (codex_argv.contains("= \\\"none\\\"") || codex_argv.contains("= \"none\""))
             && !codex_argv.contains("/.cache\\\"")
             && !codex_argv.contains("/.cache\"");
+
+        let (codex_plan_sess, _, _, mut codex_plan_ev) = start_and_launch(
+            &c,
+            &wt_ws,
+            Stage::Plan,
+            "codex plan readonly",
+            StreamStartOpts {
+                harness: Some(Harness::Codex),
+                agent_key: Some(equal_helper_key.clone()),
+                permission_mode: Some(PermissionMode::Plan),
+                ..Default::default()
+            },
+        )
+        .await;
+        wait_turn_done(&mut codex_plan_ev).await;
+        let codex_plan_argv = codex_launch_argvs(&sandbox, &codex_plan_sess.id);
+        let codex_plan_reqs = std::fs::read_to_string(
+            sandbox
+                .root
+                .join("agent-control")
+                .join(&codex_plan_sess.id)
+                .join("requests.log"),
+        )
+        .unwrap_or_default();
+        let codex_plan_readonly = !codex_plan_argv.contains("= \\\"write\\\"")
+            && !codex_plan_argv.contains("= \"write\"")
+            && codex_plan_reqs.contains("\"sandbox_approval\":false");
+        let _ = c.kill_session(codex_plan_sess.id.clone()).await;
+
+        let (codex_off_sess, _, _, mut codex_off_ev) = start_and_launch(
+            &c,
+            &wt_ws,
+            Stage::General,
+            "codex offline bypass",
+            StreamStartOpts {
+                harness: Some(Harness::Codex),
+                agent_key: Some(offline_key.clone()),
+                permission_mode: Some(PermissionMode::BypassPermissions),
+                ..Default::default()
+            },
+        )
+        .await;
+        wait_turn_done(&mut codex_off_ev).await;
+        let codex_off_argv = codex_launch_argvs(&sandbox, &codex_off_sess.id);
+        let codex_off_ok = codex_off_argv.contains("web_search='disabled'")
+            && codex_off_argv.contains("permissions.hyprlayer-agent.network.enabled=false");
+        let _ = c.kill_session(codex_off_sess.id.clone()).await;
+
         j.guard(
             "Codex applies hyprlayer-agent profile + git/secret guards + Bash hook and refuses startup if profile is ignored",
             codex_argv.contains("default_permissions='hyprlayer-agent'")
                 && codex_argv.contains("permissions.hyprlayer-agent.network.enabled=false")
                 && codex_argv.contains("features.hooks=true")
                 && codex_guards_git_and_secrets
+                && codex_plan_readonly
+                && codex_off_ok
                 && codex_hook_deny == "deny"
                 && codex_hook_allow == "allow"
                 && codex_unverified_code == "chat_agent_sandbox_unavailable",
@@ -1710,6 +2048,8 @@ async fn chat_agent_protections_unix() {
                 "hasProfile": codex_argv.contains("default_permissions='hyprlayer-agent'"),
                 "hasNetOff": codex_argv.contains("permissions.hyprlayer-agent.network.enabled=false"),
                 "guardsGitAndSecrets": codex_guards_git_and_secrets,
+                "planStaysReadOnly": codex_plan_readonly,
+                "offlineBypassOk": codex_off_ok,
                 "codexHookDeny": codex_hook_deny,
                 "codexHookAllow": codex_hook_allow,
                 "unverifiedCode": codex_unverified_code,
@@ -1993,11 +2333,17 @@ async fn chat_agent_protections_unix() {
             ],
         );
         let sub_wt_paths = resolve(&sub_wt, &sub_outer).expect("worktree of repo with submodule");
+        let sub_wt_ro = sub_wt_paths.git_read_only_paths();
+        let sub_outer_ro = sub_outer_paths.git_read_only_paths();
+        let sub_modules_guarded = sub_wt_ro.iter().any(|p| p.ends_with("modules"))
+            && sub_outer_ro.iter().any(|p| p.ends_with("modules"))
+            && sub_wt_ro.contains(&resolve_path_strict(&sub_wt.join("sub")).join(".git"));
         let sub_ok = sub_outer_paths.git_common.is_some()
             && sub_inner_paths.git_dir.is_some()
             && sub_inner_paths.git_dir == sub_inner_paths.git_common
             && sub_wt_paths.git_dir.is_some()
-            && sub_wt_paths.git_common == sub_outer_paths.git_common;
+            && sub_wt_paths.git_common == sub_outer_paths.git_common
+            && sub_modules_guarded;
 
         j.guard(
             "confined git verification accepts non-git, inplace, external worktree, bare-repo worktree, symlinked project, and submodule repos",
@@ -2118,6 +2464,102 @@ fn flag_value(argv: &str, flag: &str) -> String {
         .next()
         .unwrap_or_default()
         .to_string()
+}
+
+fn extract_guard_policy_path(cmd: &str) -> PathBuf {
+    let marker = "helper-guard ";
+    let idx = cmd.find(marker).expect("helper-guard in command");
+    let rest = cmd[idx + marker.len()..].trim();
+    let trimmed = rest.trim_matches('\'').trim_matches('"');
+    PathBuf::from(trimmed)
+}
+
+fn extract_codex_guard_policy(argv: &str) -> PathBuf {
+    let hook_arg = argv
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .flat_map(|v| {
+            v.get("args")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter_map(|s| s.as_str().map(str::to_string))
+        .find(|a| a.contains("helper-guard "))
+        .unwrap_or_else(|| argv.to_string());
+    let idx = hook_arg
+        .find("helper-guard ")
+        .expect("helper-guard in codex argv");
+    let rest = &hook_arg[idx + "helper-guard ".len()..];
+    let (quote, rest) = if let Some(r) = rest.strip_prefix('\'') {
+        (Some('\''), r)
+    } else if let Some(r) = rest.strip_prefix('"') {
+        (Some('"'), r)
+    } else {
+        (None, rest)
+    };
+    let end = quote
+        .and_then(|q| rest.find(q))
+        .or_else(|| rest.find(" --codex"))
+        .or_else(|| rest.find('\''))
+        .unwrap_or(rest.len());
+    PathBuf::from(&rest[..end])
+}
+
+fn run_helper_guard_cmd(
+    policy: &Path,
+    codex: bool,
+    tool_name: &str,
+    tool_input: Value,
+    live_mode: Option<&str>,
+    cwd: &Path,
+) -> String {
+    let server_bin = hyprlayer_e2e::server_binary();
+    let mut cmd = Command::new(server_bin);
+    cmd.arg("helper-guard").arg(policy);
+    if codex {
+        cmd.arg("--codex");
+    }
+    let mut payload = json!({
+        "tool_name": tool_name,
+        "tool_input": tool_input,
+        "cwd": cwd,
+    });
+    if let Some(mode) = live_mode {
+        payload["permission_mode"] = json!(mode);
+    }
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn helper-guard");
+    {
+        use std::io::Write;
+        let stdin = child.stdin.as_mut().expect("stdin");
+        let _ = stdin.write_all(payload.to_string().as_bytes());
+    }
+    let out = child.wait_with_output().expect("wait helper-guard");
+    assert!(out.status.success(), "helper-guard exited non-zero");
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if stdout.is_empty() || stdout == "{}" {
+        return "allow".into();
+    }
+    let parsed: Value = serde_json::from_str(&stdout).expect("parse helper-guard json");
+    parsed
+        .pointer("/hookSpecificOutput/permissionDecision")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_string()
+}
+
+fn codex_launch_argvs(sandbox: &Sandbox, session_id: &str) -> String {
+    let path = sandbox
+        .root
+        .join("agent-control")
+        .join(session_id)
+        .join("launches.jsonl");
+    std::fs::read_to_string(path).unwrap_or_default()
 }
 
 fn run_stage_guard_cmd(policy: &Path, command: &str) -> String {

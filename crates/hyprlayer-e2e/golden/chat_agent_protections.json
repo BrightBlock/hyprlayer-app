@@ -117,6 +117,35 @@
         }
       ],
       "step": "compound allow rules, URL domain matching, deep nesting, and OpenCode Plan/DontAsk modes stay strict"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "allowPlainStatus": true,
+            "clHook": [
+              "deny",
+              "allow"
+            ],
+            "clStrictMcp": true,
+            "codexConfinedNetOffOk": true,
+            "codexConfinedNetOnRefused": true,
+            "cxHook": [
+              "deny",
+              "allow"
+            ],
+            "cxIsolatedHome": true,
+            "findExecAndXargsDenied": true,
+            "globPatternGuarded": true,
+            "strictAllowBlockedAll": true,
+            "unknownCmdsGuarded": true,
+            "winPathsAndPowerShell": true
+          },
+          "guard": "strict allow, find -exec/unknown-command checks, Glob pattern guard, Windows rules, and cross-platform Claude/Codex hooks hold",
+          "ok": true
+        }
+      ],
+      "step": "strict allow rules, find -exec/unknown-command checks, Glob pattern guard, Windows paths/PowerShell, and cross-platform rule hooks"
     }
   ]
 }
