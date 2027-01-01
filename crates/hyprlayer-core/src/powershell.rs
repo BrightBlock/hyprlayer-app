@@ -800,22 +800,40 @@ const SAFE_STATIC_TYPES: [&str; 24] = [
     "regex",
 ];
 
-const SAFE_IO_FILE_METHODS: [&str; 6] = [
+const SAFE_IO_FILE_READ_METHODS: [&str; 13] = [
     "exists",
     "readalltext",
     "readalllines",
     "readallbytes",
+    "getattributes",
     "getcreationtime",
+    "getcreationtimeutc",
+    "getlastaccesstime",
+    "getlastaccesstimeutc",
     "getlastwritetime",
+    "getlastwritetimeutc",
+    "openread",
+    "opentext",
 ];
 
-const SAFE_IO_DIR_METHODS: [&str; 6] = [
+const SAFE_IO_DIR_READ_METHODS: [&str; 17] = [
     "exists",
     "getfiles",
     "getdirectories",
     "getfilesystementries",
+    "enumeratefiles",
+    "enumeratedirectories",
+    "enumeratefilesystementries",
     "getcurrentdirectory",
+    "getdirectoryroot",
+    "getlogicaldrives",
     "getparent",
+    "getcreationtime",
+    "getcreationtimeutc",
+    "getlastaccesstime",
+    "getlastaccesstimeutc",
+    "getlastwritetime",
+    "getlastwritetimeutc",
 ];
 
 const SAFE_ENV_METHODS: [&str; 12] = [
@@ -1252,7 +1270,8 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
             continue;
         }
         if b[i] == b'[' {
-            let (subs, end) = rules_type_expr(text, i, depth, &mut skip_ranges)?;
+            let (subs, writes, end) = rules_type_expr(text, i, depth, &mut skip_ranges)?;
+            has_writes |= writes;
             i = end;
             toks.push(RuleTok::Value { subs });
             continue;
@@ -1661,18 +1680,38 @@ fn rules_member_chain(
     Ok((subs, i))
 }
 
-fn is_safe_static_call(raw_type: &str, method: &str) -> bool {
+enum StaticCallSafety {
+    SafeRead,
+    SafeWrite,
+    Unsafe,
+}
+
+fn static_call_safety(raw_type: &str, method: &str) -> StaticCallSafety {
     let lower_type = raw_type.trim().to_ascii_lowercase();
     let norm = lower_type.strip_prefix("system.").unwrap_or(&lower_type);
     if SAFE_STATIC_TYPES.contains(&norm) {
-        return true;
+        return StaticCallSafety::SafeRead;
     }
     let lower_method = method.to_ascii_lowercase();
     match norm {
-        "environment" => SAFE_ENV_METHODS.contains(&lower_method.as_str()),
-        "io.file" => SAFE_IO_FILE_METHODS.contains(&lower_method.as_str()),
-        "io.directory" => SAFE_IO_DIR_METHODS.contains(&lower_method.as_str()),
-        _ => false,
+        "environment" if SAFE_ENV_METHODS.contains(&lower_method.as_str()) => {
+            StaticCallSafety::SafeRead
+        }
+        "io.file" => {
+            if SAFE_IO_FILE_READ_METHODS.contains(&lower_method.as_str()) {
+                StaticCallSafety::SafeRead
+            } else {
+                StaticCallSafety::SafeWrite
+            }
+        }
+        "io.directory" => {
+            if SAFE_IO_DIR_READ_METHODS.contains(&lower_method.as_str()) {
+                StaticCallSafety::SafeRead
+            } else {
+                StaticCallSafety::SafeWrite
+            }
+        }
+        _ => StaticCallSafety::Unsafe,
     }
 }
 
@@ -1681,7 +1720,7 @@ fn rules_type_expr(
     start: usize,
     depth: usize,
     skip_ranges: &mut Vec<(usize, usize)>,
-) -> Result<(Vec<RuleScript>, usize), String> {
+) -> Result<(Vec<RuleScript>, bool, usize), String> {
     let close = rules_balanced(text, start + 1, b'[', b']', depth)?;
     let type_name = text[start + 1..close].trim();
     if type_name.is_empty()
@@ -1694,6 +1733,7 @@ fn rules_type_expr(
     let b = text.as_bytes();
     let mut i = close + 1;
     let mut subs = Vec::new();
+    let mut writes = false;
     if b.get(i) == Some(&b':') && b.get(i + 1) == Some(&b':') {
         let member_start = i + 2;
         let mut member_end = member_start;
@@ -1712,10 +1752,14 @@ fn rules_type_expr(
             skip_ranges.push((member_end, arg_close + 1));
             let arg_subs = parse_method_args(arg_inner, depth + 1)?;
             subs.extend(arg_subs);
-            if !is_safe_static_call(type_name, member) {
-                return Err(format!(
-                    "a static method call (`[{type_name}]::{member}(...)`) that could run commands"
-                ));
+            match static_call_safety(type_name, member) {
+                StaticCallSafety::SafeRead => {}
+                StaticCallSafety::SafeWrite => writes = true,
+                StaticCallSafety::Unsafe => {
+                    return Err(format!(
+                        "a static method call (`[{type_name}]::{member}(...)`) that could run commands"
+                    ));
+                }
             }
             i = arg_close + 1;
         } else {
@@ -1724,7 +1768,7 @@ fn rules_type_expr(
     }
     let (chain_subs, chain_end) = rules_member_chain(text, i, depth, skip_ranges)?;
     subs.extend(chain_subs);
-    Ok((subs, chain_end))
+    Ok((subs, writes, chain_end))
 }
 
 fn rules_subexpr(text: &str, start: usize, depth: usize) -> Result<(RuleScript, usize), String> {

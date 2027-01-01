@@ -3245,6 +3245,8 @@ async fn windows_command_rules_table() {
         "try { npm test } catch { echo failed } finally { echo done }",
         "[System.IO.Path]::GetFileName('a')",
         "[System.IO.File]::Exists('Cargo.toml')",
+        "[System.IO.File]::WriteAllText('notes.txt', 'hello')",
+        "[System.IO.Directory]::Delete('tmp', $true)",
         "@(npm test; cargo check)",
         "& { npm test }",
         "$x = & npm test",
@@ -3424,10 +3426,6 @@ async fn windows_command_rules_table() {
         ("wt git push", Want::Unknown),
         ("conhost --headless git push", Want::Unknown),
         (r#"wmic process call create "git push""#, Want::Unknown),
-        (
-            r#"[System.IO.File]::WriteAllText('a.ps1', 'git push')"#,
-            Want::Unknown,
-        ),
         (r#"& ("gi" + "t") push"#, Want::Unknown),
     ];
     let posix_bypasses: &[(&str, Want)] = &[
@@ -3600,7 +3598,22 @@ async fn windows_command_rules_table() {
         && hyprlayer_core::powershell::read("npm test && git status").is_err()
         && hyprlayer_core::powershell::read(r#"& "C:\Program Files\nodejs\npm.cmd" test"#).is_err()
         && hyprlayer_core::powershell::read("git status").is_ok()
-        && hyprlayer_core::powershell::read("Get-ChildItem src | Select-String foo").is_ok();
+        && hyprlayer_core::powershell::read("Get-ChildItem src | Select-String foo").is_ok()
+        && hyprlayer_core::shell::analyze_shell_command_with_dialect(
+            "[System.IO.File]::WriteAllText('notes.txt', 'hello')",
+            ShellDialect::PowerShell,
+        )
+        .has_writes
+        && hyprlayer_core::shell::analyze_shell_command_with_dialect(
+            "[System.IO.Directory]::Delete('tmp', $true)",
+            ShellDialect::PowerShell,
+        )
+        .has_writes
+        && !hyprlayer_core::shell::analyze_shell_command_with_dialect(
+            "[System.IO.File]::Exists('Cargo.toml')",
+            ShellDialect::PowerShell,
+        )
+        .has_writes;
 
     let codex_policy = hyprlayer_core::agent_helpers::HelperGuardPolicy {
         helper_name: "codex-agent".into(),
