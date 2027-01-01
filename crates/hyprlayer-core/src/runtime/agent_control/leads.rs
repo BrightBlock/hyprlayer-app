@@ -517,6 +517,7 @@ impl AgentControlService<'_> {
                     prompt_name: prompt.map(str::to_string),
                     client_message_id: nonce.map(str::to_string),
                     parent_session_id: None,
+                    agent_key: None,
                 },
                 SessionLineage::lead(from.clone()),
             )

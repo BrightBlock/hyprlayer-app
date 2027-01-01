@@ -351,6 +351,7 @@ async fn validate(
                 prompt_name: None,
                 client_message_id: Some(nonce.clone()),
                 parent_session_id: None,
+                agent_key: None,
             },
             SessionLineage::goal(),
         )

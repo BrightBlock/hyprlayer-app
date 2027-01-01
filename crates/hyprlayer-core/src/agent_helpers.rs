@@ -851,7 +851,7 @@ fn append_context_file(
     *total_bytes += text.len();
 }
 
-fn read_agent_file_safe(path: &Path) -> Option<String> {
+pub(crate) fn read_agent_file_safe(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() > MAX_AGENT_BYTES {
         return None;
@@ -859,7 +859,7 @@ fn read_agent_file_safe(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-fn delegate_matches(
+pub(crate) fn delegate_matches(
     peer: &AgentFile,
     peer_name: &str,
     delegates: &[String],
@@ -889,7 +889,7 @@ fn delegate_matches(
     })
 }
 
-fn push_unique(list: &mut Vec<String>, item: String) {
+pub(crate) fn push_unique(list: &mut Vec<String>, item: String) {
     if !list.iter().any(|existing| existing == &item) {
         list.push(item);
     }

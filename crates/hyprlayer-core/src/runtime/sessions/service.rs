@@ -6,7 +6,8 @@ use std::time::{Duration, SystemTime};
 use hyprlayer_models::goal::GoalEndReason;
 use hyprlayer_models::session::{CommandCause, QuestionAnswers};
 use hyprlayer_models::{
-    AgentCaller, ContextBreakdown, RelaunchReason, SessionContext, SessionGlance, SessionOrigin,
+    AgentCaller, ContextBreakdown, PermissionModeOrigin, RelaunchReason, SessionContext,
+    SessionGlance, SessionOrigin,
 };
 use tokio::sync::{broadcast, mpsc};
 
@@ -17,6 +18,10 @@ use crate::antigravity::{
     stop_note::debt_after,
 };
 use crate::capability::{LaunchPolicy, launch_policy};
+use crate::chat_agent::{
+    ChatAgentResolveInput, ChatAgentSnapshot, agent_exists_in_list, is_linked_git_worktree,
+    needed_git_vars_for_chat_agent, normalize_effort, resolve_chat_agent,
+};
 use crate::claude::driver::{self as claude_driver, Leftover};
 use crate::claude::history::{self, Aside, Start};
 use crate::claude::{
@@ -28,7 +33,7 @@ use crate::codex::{
 };
 use crate::error::{CoreError, Result};
 use crate::lead;
-use crate::opencode::runtime::OpenCodeDriver;
+use crate::opencode::runtime::{OpenCodeDriver, OpenCodeSessionOpts};
 use crate::opencode::support::opencode_model_is_supported;
 use crate::pipeline::{self, Stage};
 use crate::process::binaries::{BinaryKind, parse_semver};
@@ -96,6 +101,7 @@ pub struct StartStageSessionRequest {
     pub client_message_id: Option<String>,
     /// A person's link to the session this one follows from, such as a validation's implement session.
     pub parent_session_id: Option<String>,
+    pub agent_key: Option<String>,
 }
 
 /// Who started a session, as its row records it.
@@ -906,8 +912,34 @@ impl SessionService<'_> {
     /// The OpenCode check folded in from the shell (ADR-0009): a running
     /// server's own registry decides which models exist.
     pub async fn set_model(&self, session_id: &str, model: Option<String>) -> Result<()> {
+        let row = {
+            let (db, id) = (self.runtime.db.clone(), session_id.to_string());
+            blocking(move || db.get_session(&id)).await?
+        };
+        let (model, snapshot_json) = match row.as_ref() {
+            Some(session) if session.agent_key.is_some() => {
+                let mut snap = self.require_chat_agent_snapshot(session).await?;
+                let explicit_default = is_explicit_default_model(model.as_deref());
+                let next_model = if explicit_default { None } else { model };
+                let use_default = explicit_default || next_model.is_none();
+                let updated = match snap.as_mut() {
+                    Some(s) if s.use_default_model != use_default => {
+                        s.use_default_model = use_default;
+                        Some(
+                            serde_json::to_string(s)
+                                .map_err(|e| CoreError::Io(std::io::Error::other(e)))?,
+                        )
+                    }
+                    _ => None,
+                };
+                (next_model, updated)
+            }
+            _ => (model, None),
+        };
         if let Some(model_id) = model.as_deref() {
-            let session = self.require_row(session_id).await?;
+            let session = row.ok_or_else(|| CoreError::SessionNotFound {
+                session_id: session_id.to_string(),
+            })?;
             self.check_model(session.harness, model_id).await?;
         }
         // opencode and codex report a model only at spawn, so a relaunch reads the switch from the row.
@@ -916,7 +948,14 @@ impl SessionService<'_> {
             session_id.to_string(),
             model.clone(),
         );
-        blocking(move || db.set_session_model(&id, stored.as_deref())).await?;
+        blocking(move || {
+            db.set_session_model(&id, stored.as_deref())?;
+            if let Some(raw) = snapshot_json.as_deref() {
+                db.set_session_agent_snapshot(&id, raw)?;
+            }
+            Ok(())
+        })
+        .await?;
         if let Some(driver) = self.live_driver(session_id).await {
             driver.set_model(model);
         }
@@ -951,18 +990,71 @@ impl SessionService<'_> {
         let op = self.op_lock(session_id).await;
         let _held = op.lock().await;
         let (db, id) = (self.runtime.db.clone(), session_id.to_string());
-        let log = blocking(move || db.session_log(&id)).await?;
+        let (log, row) = blocking(move || Ok((db.session_log(&id)?, db.get_session(&id)?))).await?;
+        let snapshot = match row.as_ref() {
+            Some(session) => self.require_chat_agent_snapshot(session).await?,
+            None => None,
+        };
         if self.is_live(session_id).await || !owes_first_turn(&log) {
             return Err(CoreError::SessionLaunched {
                 session_id: session_id.to_string(),
             });
         }
+        let (model, effort, updated_snapshot) = match snapshot {
+            Some(mut snap) => {
+                let settings = self.runtime.settings.get().await;
+                let explicit_default = is_explicit_default_model(model.as_deref());
+                let resolved_model = if explicit_default {
+                    None
+                } else {
+                    model
+                        .filter(|m| !m.trim().is_empty())
+                        .or_else(|| snap.model_for(harness))
+                        .or_else(|| provider_default_model(&settings.providers, harness))
+                };
+                let resolved_effort = effort
+                    .filter(|e| !e.trim().is_empty())
+                    .or_else(|| snap.effort_for(harness, resolved_model.as_deref()))
+                    .or_else(|| {
+                        provider_default_effort(
+                            &settings.providers,
+                            harness,
+                            resolved_model.as_deref(),
+                        )
+                    });
+                let updated = if snap.use_default_model != explicit_default {
+                    snap.use_default_model = explicit_default;
+                    Some(
+                        serde_json::to_string(&snap)
+                            .map_err(|e| CoreError::Io(std::io::Error::other(e)))?,
+                    )
+                } else {
+                    None
+                };
+                (resolved_model, resolved_effort, updated)
+            }
+            None => (model, effort, None),
+        };
         if let Some(model_id) = model.as_deref() {
             self.check_model(harness, model_id).await?;
         }
+        let clear_agent_auto = harness == Harness::Opencode
+            && row.as_ref().is_some_and(|s| {
+                s.requested_permission_mode == Some(PermissionMode::Auto)
+                    && s.permission_mode_origin == Some(PermissionModeOrigin::Agent)
+            });
         let (db, id) = (self.runtime.db.clone(), session_id.to_string());
-        blocking(move || db.set_session_harness(&id, harness, model.as_deref(), effort.as_deref()))
-            .await
+        blocking(move || {
+            db.set_session_harness(&id, harness, model.as_deref(), effort.as_deref())?;
+            if let Some(raw) = updated_snapshot.as_deref() {
+                db.set_session_agent_snapshot(&id, raw)?;
+            }
+            if clear_agent_auto {
+                db.set_session_requested_permission_mode(&id, None, None)?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     pub async fn set_effort(&self, session_id: &str, effort: Option<String>) -> Result<()> {
@@ -986,10 +1078,16 @@ impl SessionService<'_> {
         let driver = self.require_live(session_id).await?;
         let row = self.require_row(session_id).await?;
         let prev_requested = row.requested_permission_mode;
+        let prev_origin = row.permission_mode_origin;
+        let next_origin = row
+            .agent_key
+            .is_some()
+            .then_some(PermissionModeOrigin::Person);
         let _changing = self.changing_clearance(row.lead).await;
         // Ahead of the switch, so the harness's report of it is read against what was asked.
         let (db, id, requested) = (self.runtime.db.clone(), session_id.to_string(), mode);
-        blocking(move || db.set_session_requested_permission_mode(&id, requested)).await?;
+        blocking(move || db.set_session_requested_permission_mode(&id, requested, next_origin))
+            .await?;
         let mode = mode.unwrap_or_else(|| pipeline::policy_for(row.stage).permission_mode);
         let prev_mode = self
             .runtime
@@ -1000,15 +1098,16 @@ impl SessionService<'_> {
             .session_registry
             .set_permission_mode(session_id, mode)
             .await;
-        if let Err(err) = driver.set_permission_mode(mode) {
+        if let Err(err) = driver.set_permission_mode(mode).await {
             self.runtime
                 .session_registry
                 .restore_permission_mode(session_id, prev_mode)
                 .await;
             let (db, id) = (self.runtime.db.clone(), session_id.to_string());
-            if let Err(rollback_err) =
-                blocking(move || db.set_session_requested_permission_mode(&id, prev_requested))
-                    .await
+            if let Err(rollback_err) = blocking(move || {
+                db.set_session_requested_permission_mode(&id, prev_requested, prev_origin)
+            })
+            .await
             {
                 tracing::warn!(
                     "session {session_id}: restoring requested permission mode failed: {rollback_err}"
@@ -1064,7 +1163,100 @@ impl SessionService<'_> {
     pub async fn get(&self, session_id: &str) -> Result<Option<Session>> {
         let id = session_id.to_string();
         let db = self.runtime.db.clone();
-        blocking(move || db.get_session(&id)).await
+        let mut session = blocking(move || db.get_session(&id)).await?;
+        if let Some(s) = session.as_mut()
+            && s.agent_key.is_some()
+        {
+            self.fill_agent_exists(std::slice::from_mut(s), None).await;
+        }
+        Ok(session)
+    }
+
+    async fn fill_agent_exists(&self, sessions: &mut [Session], project_path: Option<&str>) {
+        if !sessions.iter().any(|s| s.agent_key.is_some()) {
+            return;
+        }
+        let home = self.runtime.environment.home_dir.clone();
+        let store_root = self.agent_store_root();
+        let mut by_ws: std::collections::HashMap<String, Vec<usize>> =
+            std::collections::HashMap::new();
+        for (idx, session) in sessions.iter().enumerate() {
+            if session.agent_key.is_some() {
+                by_ws
+                    .entry(session.workstream_id.clone())
+                    .or_default()
+                    .push(idx);
+            }
+        }
+        for (ws_id, indices) in by_ws {
+            let proj = match project_path {
+                Some(p) => Some(PathBuf::from(p)),
+                None => self
+                    .runtime
+                    .workstreams()
+                    .find(&ws_id)
+                    .await
+                    .ok()
+                    .map(|w| PathBuf::from(w.project_path)),
+            };
+            let cwd = PathBuf::from(&sessions[indices[0]].cwd);
+            let h = home.clone();
+            let store = store_root.clone();
+            let agents = blocking(move || {
+                Ok(crate::agents::list_claude_agents(
+                    Some(&cwd),
+                    Some(&h),
+                    store.as_deref(),
+                ))
+            })
+            .await
+            .unwrap_or_default();
+            for idx in indices {
+                if let Some(key) = sessions[idx].agent_key.as_deref() {
+                    sessions[idx].agent_exists =
+                        Some(agent_exists_in_list(&agents, key, proj.as_deref()));
+                }
+            }
+        }
+    }
+
+    fn agent_store_root(&self) -> Option<PathBuf> {
+        self.runtime
+            .paths
+            .hyprlayer_config_file
+            .parent()
+            .map(|dir| dir.join("agents"))
+    }
+
+    async fn require_chat_agent_snapshot(
+        &self,
+        session: &Session,
+    ) -> Result<Option<ChatAgentSnapshot>> {
+        if session.agent_key.is_none() {
+            return Ok(None);
+        }
+        let db = self.runtime.db.clone();
+        let sid = session.id.clone();
+        let name = session.agent_name.clone().unwrap_or_else(|| "agent".into());
+        blocking(move || db.require_session_agent_snapshot(&sid, &name))
+            .await
+            .map(Some)
+    }
+
+    async fn require_agent_bypass_worktree(&self, agent_name: &str, cwd: &Path) -> Result<()> {
+        let Ok(git) = self.runtime.binaries.require(BinaryKind::Git).await else {
+            return Err(CoreError::ChatAgentBypassOutsideWorktree {
+                name: agent_name.to_string(),
+            });
+        };
+        let search = self.runtime.binaries.augmented_path().await;
+        if is_linked_git_worktree(&git, &search, cwd).await {
+            Ok(())
+        } else {
+            Err(CoreError::ChatAgentBypassOutsideWorktree {
+                name: agent_name.to_string(),
+            })
+        }
     }
 
     /// A blank title clears the row rather than storing whitespace; a missing
@@ -1252,7 +1444,8 @@ impl SessionService<'_> {
     pub async fn list(&self, workstream_id: &str) -> Result<Vec<Session>> {
         let id = workstream_id.to_string();
         let db = self.runtime.db.clone();
-        let sessions = blocking(move || db.list_sessions(&id)).await?;
+        let mut sessions = blocking(move || db.list_sessions(&id)).await?;
+        self.fill_agent_exists(&mut sessions, None).await;
         // A preview means there is user text to title from.
         for session in sessions.iter().rev() {
             if session.title.is_none() && session.preview.is_some() && session.archived_at.is_none()
@@ -1349,6 +1542,13 @@ impl SessionService<'_> {
         }
         for a in active.iter_mut().filter(|a| !a.session.working) {
             a.background_pending = self.background_pending(&a.session.id).await?;
+        }
+        if active.iter().any(|a| a.session.agent_key.is_some()) {
+            let mut rows: Vec<Session> = active.iter().map(|a| a.session.clone()).collect();
+            self.fill_agent_exists(&mut rows, None).await;
+            for (entry, row) in active.iter_mut().zip(rows) {
+                entry.session.agent_exists = row.agent_exists;
+            }
         }
         Ok(active)
     }
@@ -2074,10 +2274,176 @@ impl SessionService<'_> {
             prompt_name,
             client_message_id,
             parent_session_id: _,
+            agent_key,
         } = request;
 
         plain_docs(&attached_docs)?;
-        let harness = harness.unwrap_or_default();
+        let agent_key = agent_key
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty())
+            .filter(|_| !lineage.lead && lineage.origin != SessionOrigin::Goal);
+
+        struct ResolvedStart {
+            harness: Harness,
+            model: Option<String>,
+            effort: Option<String>,
+            permission_mode: Option<PermissionMode>,
+            permission_mode_origin: Option<PermissionModeOrigin>,
+            agent_key: Option<String>,
+            agent_name: Option<String>,
+            agent_snapshot: Option<String>,
+        }
+
+        let resolved = match agent_key {
+            Some(key) => {
+                let settings = self.runtime.settings.get().await;
+                let worktree_path = PathBuf::from(&workstream.worktree_path);
+                let project_root = PathBuf::from(&workstream.project_path);
+                let home_dir = self.runtime.environment.home_dir.clone();
+                let store_root = self.agent_store_root();
+                let need_git = {
+                    let k = key.clone();
+                    let wt = worktree_path.clone();
+                    let pr = project_root.clone();
+                    let home = home_dir.clone();
+                    let store = store_root.clone();
+                    blocking(move || {
+                        Ok(needed_git_vars_for_chat_agent(
+                            &k,
+                            &wt,
+                            &pr,
+                            &home,
+                            store.as_deref(),
+                        ))
+                    })
+                    .await
+                    .unwrap_or_default()
+                };
+                let git_vars = if need_git.any() {
+                    let wt = worktree_path.clone();
+                    tokio::task::spawn_blocking(move || {
+                        crate::gitops::prompt_git_vars(
+                            &wt,
+                            need_git.changed_files,
+                            need_git.diff,
+                            need_git.last_commit,
+                        )
+                    })
+                    .await
+                    .unwrap_or_default()
+                } else {
+                    Default::default()
+                };
+                let prompt_vars = pipeline::PromptVars {
+                    branch: workstream.branch.clone(),
+                    base_branch: workstream.base_branch.trim_prefix("origin/").to_string(),
+                    changed_files: git_vars.changed_files,
+                    diff: git_vars.diff,
+                    last_commit: git_vars.last_commit,
+                };
+                let skill_home = self.runtime.skills().skill_home();
+                let library = settings.agents.clone();
+                let mut snapshot = {
+                    let k = key.clone();
+                    let wt = worktree_path;
+                    let pr = project_root;
+                    let home = home_dir;
+                    let store = store_root;
+                    blocking(move || {
+                        resolve_chat_agent(&ChatAgentResolveInput {
+                            agent_key: &k,
+                            worktree: &wt,
+                            project_root: &pr,
+                            home: &home,
+                            skill_home: &skill_home,
+                            store_root: store.as_deref(),
+                            library: &library,
+                            prompt_vars: &prompt_vars,
+                        })
+                    })
+                    .await?
+                };
+
+                let resolved_harness = harness
+                    .or(snapshot.harness)
+                    .or_else(|| {
+                        settings
+                            .providers
+                            .default_harness
+                            .as_deref()
+                            .map(Harness::parse)
+                    })
+                    .unwrap_or_default();
+                let explicit_default = is_explicit_default_model(model.as_deref());
+                snapshot.use_default_model = explicit_default;
+                let resolved_model = if explicit_default {
+                    None
+                } else {
+                    model
+                        .filter(|m| !m.trim().is_empty())
+                        .or_else(|| snapshot.model_for(resolved_harness))
+                        .or_else(|| provider_default_model(&settings.providers, resolved_harness))
+                };
+                let resolved_effort = effort
+                    .filter(|e| !e.trim().is_empty())
+                    .or_else(|| snapshot.effort_for(resolved_harness, resolved_model.as_deref()))
+                    .or_else(|| {
+                        provider_default_effort(
+                            &settings.providers,
+                            resolved_harness,
+                            resolved_model.as_deref(),
+                        )
+                    });
+                let (resolved_mode, mode_origin) = match permission_mode {
+                    Some(person_mode) => (Some(person_mode), Some(PermissionModeOrigin::Person)),
+                    None => match snapshot.permission_mode_for(resolved_harness) {
+                        Some(agent_mode) => {
+                            if agent_mode == PermissionMode::BypassPermissions {
+                                self.require_agent_bypass_worktree(
+                                    &snapshot.name,
+                                    Path::new(&workstream.worktree_path),
+                                )
+                                .await?;
+                            }
+                            (Some(agent_mode), Some(PermissionModeOrigin::Agent))
+                        }
+                        None => (None, None),
+                    },
+                };
+                let snapshot_json = serde_json::to_string(&snapshot)
+                    .map_err(|e| CoreError::Io(std::io::Error::other(e)))?;
+                ResolvedStart {
+                    harness: resolved_harness,
+                    model: resolved_model,
+                    effort: resolved_effort,
+                    permission_mode: resolved_mode,
+                    permission_mode_origin: mode_origin,
+                    agent_key: Some(snapshot.key),
+                    agent_name: Some(snapshot.name),
+                    agent_snapshot: Some(snapshot_json),
+                }
+            }
+            None => ResolvedStart {
+                harness: harness.unwrap_or_default(),
+                model,
+                effort,
+                permission_mode,
+                permission_mode_origin: None,
+                agent_key: None,
+                agent_name: None,
+                agent_snapshot: None,
+            },
+        };
+        let ResolvedStart {
+            harness,
+            model,
+            effort,
+            permission_mode,
+            permission_mode_origin,
+            agent_key: resolved_agent_key,
+            agent_name: resolved_agent_name,
+            agent_snapshot: agent_snapshot_json,
+        } = resolved;
         let first_input = Some(input.trim().to_string()).filter(|t| !t.is_empty());
         let bodies = self.action_prompt_bodies(stage, &workstream).await;
         let prompt = pipeline::stage_prompt(
@@ -2121,6 +2487,10 @@ impl SessionService<'_> {
                         model: requested.0.as_deref(),
                         effort: requested.1.as_deref(),
                         permission_mode,
+                        permission_mode_origin,
+                        agent_key: resolved_agent_key.as_deref(),
+                        agent_name: resolved_agent_name.as_deref(),
+                        agent_snapshot: agent_snapshot_json.as_deref(),
                         first_turn: &first_turn,
                         origin: lineage.origin,
                         parent_session_id: lineage.parent_session_id.as_deref(),
@@ -2420,7 +2790,7 @@ impl SessionService<'_> {
 
     /// A client's relaunch; only it records the mode asked for, so a server-started one never rewrites it.
     pub async fn launch(&self, params: LaunchSessionParams) -> Result<Arc<dyn AgentDriver>> {
-        let params = self.on_current_row(params).await?;
+        let mut params = self.on_current_row(params).await?;
         let unsent = if params.resume && params.session.provider_session_id.is_none() {
             self.unsent_first_turn(&params.session).await
         } else {
@@ -2428,7 +2798,61 @@ impl SessionService<'_> {
         };
         let session = params.session.clone();
         let session_id = session.id.clone();
-        let requested = params.permission_mode;
+        let (requested, requested_origin) = if session.agent_key.is_none() {
+            (params.permission_mode, None)
+        } else if params.permission_mode != session.requested_permission_mode {
+            (params.permission_mode, Some(PermissionModeOrigin::Person))
+        } else {
+            (
+                session.requested_permission_mode,
+                session.permission_mode_origin,
+            )
+        };
+        if requested_origin == Some(PermissionModeOrigin::Agent)
+            && requested == Some(PermissionMode::BypassPermissions)
+        {
+            self.require_agent_bypass_worktree(
+                session.agent_name.as_deref().unwrap_or("agent"),
+                Path::new(&session.cwd),
+            )
+            .await?;
+        }
+        let mut snapshot = self.require_chat_agent_snapshot(&session).await?;
+        let mut updated_snapshot = None;
+        let mut clear_stored_model = false;
+        if let Some(snap) = snapshot.as_mut() {
+            if is_explicit_default_model(params.model.as_deref()) {
+                params.model = None;
+                clear_stored_model = true;
+                if !snap.use_default_model {
+                    snap.use_default_model = true;
+                    updated_snapshot = Some(
+                        serde_json::to_string(snap)
+                            .map_err(|e| CoreError::Io(std::io::Error::other(e)))?,
+                    );
+                }
+            } else if params.model.is_some() && snap.use_default_model {
+                snap.use_default_model = false;
+                updated_snapshot = Some(
+                    serde_json::to_string(snap)
+                        .map_err(|e| CoreError::Io(std::io::Error::other(e)))?,
+                );
+            }
+        }
+        if updated_snapshot.is_some() || clear_stored_model {
+            let (db, sid) = (self.runtime.db.clone(), session_id.clone());
+            blocking(move || {
+                if let Some(raw) = updated_snapshot.as_deref() {
+                    db.set_session_agent_snapshot(&sid, raw)?;
+                }
+                if clear_stored_model {
+                    db.set_session_model(&sid, None)?;
+                }
+                Ok(())
+            })
+            .await?;
+        }
+        params.permission_mode = requested;
         let launched = match self.end_leftover(&session).await {
             Ok(()) => {
                 let had_read = unsent.is_some() && self.leftover(&session).await == Leftover::Read;
@@ -2448,8 +2872,10 @@ impl SessionService<'_> {
             }
         };
         let (db, sid) = (self.runtime.db.clone(), session_id.clone());
-        if let Err(e) =
-            blocking(move || db.set_session_requested_permission_mode(&sid, requested)).await
+        if let Err(e) = blocking(move || {
+            db.set_session_requested_permission_mode(&sid, requested, requested_origin)
+        })
+        .await
         {
             tracing::warn!("session {session_id}: could not record its mode: {e}");
         }
@@ -2645,6 +3071,17 @@ impl SessionService<'_> {
             return Ok(None);
         }
         let params = self.on_current_row(params).await?;
+        if params.session.agent_key.is_some()
+            && params.permission_mode == Some(PermissionMode::BypassPermissions)
+            && params.session.permission_mode_origin == Some(PermissionModeOrigin::Agent)
+        {
+            self.require_agent_bypass_worktree(
+                params.session.agent_name.as_deref().unwrap_or("agent"),
+                Path::new(&params.session.cwd),
+            )
+            .await?;
+        }
+        let _ = self.require_chat_agent_snapshot(&params.session).await?;
         self.launch_driver(params).await.map(Some)
     }
 
@@ -2683,9 +3120,12 @@ impl SessionService<'_> {
             .skills()
             .repair_links(Path::new(&workstream.worktree_path))
             .await;
+        let chat_agent = self.require_chat_agent_snapshot(&params.session).await?;
         // A relaunch that names no model keeps the session's model and effort, not the harness defaults.
         if params.resume && params.model.is_none() {
-            params.model = params.session.model.clone();
+            if !chat_agent.as_ref().is_some_and(|s| s.use_default_model) {
+                params.model = params.session.model.clone();
+            }
             if params.effort.is_none() {
                 let (db, id) = (self.runtime.db.clone(), params.session.id.clone());
                 params.effort = blocking(move || db.session_effort(&id)).await?;
@@ -2746,6 +3186,7 @@ impl SessionService<'_> {
                 policy,
                 identity_env.unwrap_or_default(),
                 lead_prompt.as_deref(),
+                chat_agent.as_ref(),
             )
             .await;
         let (driver, rx, launched_mode, own_codex_sign_in) = match spawned {
@@ -2960,6 +3401,7 @@ impl SessionService<'_> {
         policy: LaunchPolicy,
         identity_env: Vec<(String, String)>,
         lead_prompt: Option<&str>,
+        chat_agent: Option<&ChatAgentSnapshot>,
     ) -> Result<(
         Arc<dyn AgentDriver>,
         broadcast::Receiver<SessionEvent>,
@@ -3002,6 +3444,9 @@ impl SessionService<'_> {
             .filter(|_| !identity_env.is_empty());
         match session.harness {
             Harness::Opencode => {
+                let LaunchPolicy::Opencode { permission_mode } = policy else {
+                    unreachable!("opencode harness yields an opencode launch policy")
+                };
                 if model
                     .as_deref()
                     .is_some_and(|model| !opencode_model_is_supported(model))
@@ -3022,12 +3467,57 @@ impl SessionService<'_> {
                         session.id
                     );
                 }
+                let session_opts = match chat_agent {
+                    Some(snap) => {
+                        let config_home = self
+                            .runtime
+                            .environment
+                            .var("XDG_CONFIG_HOME")
+                            .map(PathBuf::from)
+                            .unwrap_or_else(|| self.runtime.environment.home_dir.join(".config"));
+                        let custom = self
+                            .runtime
+                            .environment
+                            .var("OPENCODE_CONFIG")
+                            .map(PathBuf::from);
+                        let files = crate::opencode::permissions::config_files(
+                            &config_home,
+                            custom,
+                            Path::new(&session.cwd),
+                        );
+                        let stage = session.stage;
+                        let snap_for_mode = snap.clone();
+                        let build_permissions = Arc::new(move |mode: PermissionMode| {
+                            let mut permissions =
+                                snap_for_mode.opencode_permissions(Some(mode), &files);
+                            if stage == Stage::Validate {
+                                permissions.push(serde_json::json!({
+                                    "action": "edit",
+                                    "resource": "*",
+                                    "effect": "deny",
+                                }));
+                            }
+                            permissions
+                        });
+                        OpenCodeSessionOpts {
+                            effort: effort.as_deref().and_then(|e| {
+                                normalize_effort(e, Harness::Opencode, model.as_deref())
+                            }),
+                            permissions: build_permissions(permission_mode),
+                            update_permissions: true,
+                            permissions_for_mode: Some(build_permissions),
+                            system_prompt: snap.system_prompt_appendix(false),
+                        }
+                    }
+                    None => OpenCodeSessionOpts::default(),
+                };
                 let (driver, rx) = OpenCodeDriver::spawn(
                     server,
                     &session.cwd,
                     model,
                     resumed_id.as_deref(),
                     owed_cut.as_ref(),
+                    session_opts,
                 )
                 .await
                 .map_err(|detail| CoreError::Opencode { detail })?;
@@ -3077,6 +3567,18 @@ impl SessionService<'_> {
                     env.extend(lead.env.clone());
                     extra_args.extend(lead.args.clone());
                 }
+                let codex_mcp_servers = if lead.is_none() {
+                    chat_agent.and_then(ChatAgentSnapshot::codex_mcp_servers)
+                } else {
+                    None
+                };
+                if lead.is_none()
+                    && let Some(snap) = chat_agent
+                    && snap.codex_disable_agents()
+                {
+                    extra_args.push("-c".into());
+                    extra_args.push("agents.enabled=false".into());
+                }
                 let mut skill_roots = skills::skill_roots(
                     Some(Path::new(&session.cwd)),
                     &self.runtime.skills().skill_home(),
@@ -3087,7 +3589,12 @@ impl SessionService<'_> {
 
                 let developer_instructions = match lead_prompt {
                     Some(prompt) => Some(self.codex_lead_instructions(prompt, project_path).await),
-                    None => self.codex_developer_instructions(session).await,
+                    None => {
+                        let base = self.codex_developer_instructions(session).await;
+                        let agent_prompt =
+                            chat_agent.and_then(|snap| snap.system_prompt_appendix(false));
+                        combine_prompt_sections(base, agent_prompt)
+                    }
                 };
 
                 let resume_thread = resumed_id;
@@ -3123,6 +3630,7 @@ impl SessionService<'_> {
                     env,
                     developer_instructions,
                     lead: lead.map(|lead| lead.sandbox),
+                    mcp_servers: codex_mcp_servers,
                     extra_args,
                 })
                 .await?;
@@ -3271,10 +3779,39 @@ impl SessionService<'_> {
                 }
                 allowed_tools.extend(extra_allowed_tools.iter().cloned());
                 disallowed_tools.extend(extra_disallowed_tools.iter().cloned());
-                let mcp_config = endpoint.map(|endpoint| {
+                let mut mcp_config = endpoint.map(|endpoint| {
                     allowed_tools.extend(inject::mcp_allow_rules());
                     inject::claude_mcp_config(&endpoint.ctl, &identity_env).to_string()
                 });
+                #[derive(Default)]
+                struct ClaudeChatConfig {
+                    tools: Option<Vec<String>>,
+                    hooks: Option<serde_json::Value>,
+                    guard_policy: Option<crate::agent_helpers::HelperGuardPolicy>,
+                    prompt: Option<String>,
+                }
+                let chat_cfg = match chat_agent {
+                    Some(snap) => {
+                        allowed_tools.extend(snap.claude_mcp_allowed_tools());
+                        disallowed_tools.extend(snap.claude_extra_disallowed_tools());
+                        if let Some(merged) = snap.claude_merged_mcp_config(mcp_config.as_deref()) {
+                            mcp_config = Some(merged);
+                        }
+                        ClaudeChatConfig {
+                            tools: snap.claude_tools_flag(),
+                            hooks: snap.hooks.clone(),
+                            guard_policy: snap.claude_guard_policy(permission_mode),
+                            prompt: snap.system_prompt_appendix(true),
+                        }
+                    }
+                    None => ClaudeChatConfig::default(),
+                };
+                let ClaudeChatConfig {
+                    tools: chat_tools,
+                    hooks: chat_hooks,
+                    guard_policy: chat_guard_policy,
+                    prompt: chat_prompt,
+                } = chat_cfg;
 
                 let path = self.runtime.binaries.augmented_path().await;
                 let mut env = vec![("PATH".to_string(), path.to_string_lossy().into_owned())];
@@ -3326,6 +3863,8 @@ impl SessionService<'_> {
                     Start::Fresh => (false, None, true),
                 };
 
+                let base_prompt = review_notes
+                    .then(|| pipeline::review_notes_instruction(&session.workstream_id));
                 let config = SpawnConfig {
                     claude_bin: claude,
                     cwd: PathBuf::from(&session.cwd),
@@ -3333,6 +3872,9 @@ impl SessionService<'_> {
                     permission_mode,
                     allowed_tools,
                     disallowed_tools,
+                    tools: chat_tools,
+                    chat_hooks,
+                    chat_guard_policy,
                     add_dirs,
                     resume: (resume && known).then(|| session.id.clone()),
                     resume_at,
@@ -3346,8 +3888,7 @@ impl SessionService<'_> {
                     agent,
                     helper_agents: resolved_helpers.entries,
                     helper_ctl,
-                    append_system_prompt: review_notes
-                        .then(|| pipeline::review_notes_instruction(&session.workstream_id)),
+                    append_system_prompt: combine_prompt_sections(base_prompt, chat_prompt),
                     fresh_system_prompt: session.lead,
                     env,
                     claude_config_dir: Some(self.runtime.paths.claude_config_dir.clone()),
@@ -3404,24 +3945,36 @@ impl SessionService<'_> {
                     unreachable!("antigravity harness yields an antigravity launch policy")
                 };
 
+                let (agy_allowed_tools, agy_disallowed_tools) = chat_agent
+                    .map(ChatAgentSnapshot::agy_tool_restrictions)
+                    .unwrap_or((None, Vec::new()));
                 let mut guard_policy = AgyGuardPolicy {
                     stage_guard: posture.stage_guard,
                     dont_ask: posture.dont_ask,
                     report_only: *report_only,
                     thoughts_roots,
                     protected_roots: Vec::new(),
+                    allowed_tools: agy_allowed_tools,
+                    disallowed_tools: agy_disallowed_tools,
                 };
                 let plugin_dir = endpoint.and_then(|e| e.plugin_dir.as_deref());
+                let posture = posture.with_tool_guard(guard_policy.has_tool_restrictions());
                 let launch_dir = if posture.needs_hook() {
+                    let guard_detail = if posture.stage_guard
+                        != crate::antigravity::AgyStageGuard::None
+                        || posture.dont_ask
+                    {
+                        "Antigravity stage guard requires the hyprlayer-server binary"
+                    } else {
+                        "Antigravity agent tool guard requires the hyprlayer-server binary"
+                    };
                     let ctl_endpoint =
                         self.runtime
                             .agent_control_endpoint
                             .as_ref()
                             .ok_or_else(|| CoreError::OutputParse {
                                 program: "antigravity".into(),
-                                detail:
-                                    "Antigravity stage guard requires the hyprlayer-server binary"
-                                        .into(),
+                                detail: guard_detail.into(),
                             })?;
                     let dir = self.runtime.pty_agents.chat_launch_dir();
                     guard_policy.protected_roots.push(dir.clone());
@@ -3522,6 +4075,9 @@ impl SessionService<'_> {
                     })
                 };
 
+                let base_prompt = review_notes
+                    .then(|| pipeline::review_notes_instruction(&session.workstream_id));
+                let agent_prompt = chat_agent.and_then(|snap| snap.system_prompt_appendix(false));
                 let (driver, rx) = AgyDriver::spawn(AgySpawnConfig {
                     agy_bin: bin,
                     cwd: PathBuf::from(&session.cwd),
@@ -3539,8 +4095,7 @@ impl SessionService<'_> {
                     owed_cut,
                     model,
                     effort,
-                    append_system_prompt: review_notes
-                        .then(|| pipeline::review_notes_instruction(&session.workstream_id)),
+                    append_system_prompt: combine_prompt_sections(base_prompt, agent_prompt),
                     env,
                     launch_dir,
                     on_title: Some(on_title),
@@ -4142,6 +4697,53 @@ fn plain_docs(docs: &[String]) -> Result<()> {
         Some(doc) => Err(CoreError::InvalidPath { path: doc.clone() }),
         None => Ok(()),
     }
+}
+
+fn combine_prompt_sections(first: Option<String>, second: Option<String>) -> Option<String> {
+    match (first, second) {
+        (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+fn is_explicit_default_model(model: Option<&str>) -> bool {
+    model.is_some_and(|m| m.trim().eq_ignore_ascii_case("default"))
+}
+
+fn provider_default_model(
+    providers: &crate::settings::ProviderSettings,
+    harness: Harness,
+) -> Option<String> {
+    let model = match harness {
+        Harness::Claude => providers.claude.default_model.as_deref(),
+        Harness::Codex => providers.codex.default_model.as_deref(),
+        Harness::Opencode => providers
+            .opencode
+            .default_model
+            .as_deref()
+            .or(providers.ollama.default_model.as_deref()),
+        Harness::Antigravity => providers.antigravity.default_model.as_deref(),
+    };
+    model
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_string)
+}
+
+fn provider_default_effort(
+    providers: &crate::settings::ProviderSettings,
+    harness: Harness,
+    model: Option<&str>,
+) -> Option<String> {
+    let effort = match harness {
+        Harness::Claude => providers.claude.default_effort.as_deref(),
+        Harness::Codex => providers.codex.default_effort.as_deref(),
+        Harness::Opencode => None,
+        Harness::Antigravity => providers.antigravity.default_effort.as_deref(),
+    }?;
+    normalize_effort(effort, harness, model)
 }
 
 fn owes_first_turn(log: &[SessionLogEntry]) -> bool {

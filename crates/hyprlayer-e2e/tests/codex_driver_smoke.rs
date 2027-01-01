@@ -39,6 +39,7 @@ async fn spawn_config(bin: std::path::PathBuf, permission_mode: PermissionMode) 
         env: std::env::vars().collect(),
         developer_instructions: None,
         lead: None,
+        mcp_servers: None,
         extra_args: Vec::new(),
     }
 }

@@ -505,6 +505,23 @@ pub enum CoreError {
     #[error("Agent file {} is read-only and cannot be modified.", .path.display())]
     AgentFileReadOnly { path: PathBuf },
 
+    #[error("The agent \"{name}\" could not be found, so the chat did not start.")]
+    ChatAgentMissing { name: String },
+
+    #[error("The agent \"{name}\" has a broken file, so the chat did not start: {detail}")]
+    ChatAgentMalformed { name: String, detail: String },
+
+    #[error("The agent \"{name}\" is a draft and cannot start a chat.")]
+    ChatAgentDraft { name: String },
+
+    #[error("The agent \"{name}\" sets rules or protections that chats cannot enforce yet.")]
+    ChatAgentProtectionsUnsupported { name: String },
+
+    #[error(
+        "The agent \"{name}\" uses bypass permissions, which is only allowed inside a git worktree."
+    )]
+    ChatAgentBypassOutsideWorktree { name: String },
+
     #[error("{detail}")]
     AgentBundleUpdateFailed { detail: String },
 
@@ -1176,6 +1193,21 @@ impl CoreError {
             CoreError::AgentFileConflict { .. } => {
                 Some("Reopen the agent to load the file's latest contents.".into())
             }
+            CoreError::ChatAgentMissing { .. } => {
+                Some("Pick another agent, or remove it from your message.".into())
+            }
+            CoreError::ChatAgentMalformed { .. } => {
+                Some("Fix the agent file in Workshop, or start without it.".into())
+            }
+            CoreError::ChatAgentDraft { .. } => {
+                Some("Publish the agent in Workshop first, or start without it.".into())
+            }
+            CoreError::ChatAgentProtectionsUnsupported { .. } => {
+                Some("Clear its rules, network and worktree limits in Workshop.".into())
+            }
+            CoreError::ChatAgentBypassOutsideWorktree { .. } => Some(
+                "Start this chat in a git worktree, or pick a permission mode for this chat.".into(),
+            ),
             CoreError::AgentBundleUpdateFailed { .. } => Some(
                 "Check your network connection and try again. The CLI's own error is under \"Technical details\".".into(),
             ),
@@ -1405,6 +1437,15 @@ impl CoreError {
             CoreError::AgentFileMalformed { .. } => "agent_file_malformed",
             CoreError::AgentFileConflict { .. } => "agent_file_conflict",
             CoreError::AgentFileReadOnly { .. } => "agent_file_read_only",
+            CoreError::ChatAgentMissing { .. } => "chat_agent_missing",
+            CoreError::ChatAgentMalformed { .. } => "chat_agent_malformed",
+            CoreError::ChatAgentDraft { .. } => "chat_agent_draft",
+            CoreError::ChatAgentProtectionsUnsupported { .. } => {
+                "chat_agent_protections_unsupported"
+            }
+            CoreError::ChatAgentBypassOutsideWorktree { .. } => {
+                "chat_agent_bypass_outside_worktree"
+            }
             CoreError::AgentBundleUpdateFailed { .. } => "agent_bundle_update_failed",
             CoreError::AgentBundleNotManageable => "agent_bundle_not_manageable",
             CoreError::AgentFilesEdited { .. } => "agent_files_edited",

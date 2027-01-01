@@ -301,6 +301,8 @@ impl Stub {
                 let session = json!({
                     "model": model.map(|m| json!({ "id": m, "providerID": provider })),
                     "directory": request.body.pointer("/location/directory"),
+                    "createBody": request.body,
+                    "agentPrompts": [],
                     "prompts": [], "messages": [], "inbox": [], "seq": 0,
                 });
                 replace(&self.file(&id), &session);
@@ -433,11 +435,22 @@ impl Stub {
             }
             ("POST", ["session", id, "synthetic"]) if request.body["resume"] == false => {
                 let note = request.body["id"].as_str().map(str::to_string);
-                self.park(
-                    id,
-                    note.unwrap_or_else(|| format!("msg_stub{}", self.next())),
-                    request.body["text"].as_str().unwrap_or_default(),
-                );
+                let item_id = note.unwrap_or_else(|| format!("msg_stub{}", self.next()));
+                let text = request.body["text"].as_str().unwrap_or_default();
+                if request.body["description"].as_str() == Some("agent") {
+                    let _ = self.edit(id, |session| {
+                        list(session, "messages").push(json!({
+                            "id": item_id,
+                            "type": "synthetic",
+                            "description": "agent",
+                            "text": text,
+                            "time": { "created": now() },
+                        }));
+                        list(session, "agentPrompts").push(json!(text));
+                    });
+                } else {
+                    self.park(id, item_id, text);
+                }
                 respond(stream, 200, &json!({ "data": {} }))
             }
             ("POST", ["session", id, "compact"]) => {
@@ -497,6 +510,26 @@ impl Stub {
                 }
                 if to == "steer" {
                     self.wake(id);
+                }
+                respond_empty(stream);
+            }
+            ("PATCH", ["session", id]) => {
+                if self.control().refuses_permission_patch {
+                    return respond(
+                        stream,
+                        500,
+                        &json!({ "message": "permission patch refused" }),
+                    );
+                }
+                if let Some(perms) = request.body.get("permissions").cloned() {
+                    let _ = self.commit(id, |session, _| {
+                        session["permissions"] = perms.clone();
+                        if !session["patchedPermissions"].is_array() {
+                            session["patchedPermissions"] = json!([]);
+                        }
+                        list(session, "patchedPermissions").push(perms);
+                        Some((Value::Null, ()))
+                    });
                 }
                 respond_empty(stream);
             }
@@ -1483,6 +1516,7 @@ impl Stub {
             late_cancels: ms("lateCancels"),
             slow_cancels: ms("slowCancels"),
             refuses_cancels: on("refusesCancels"),
+            refuses_permission_patch: on("refusesPermissionPatch"),
             cut_command: on("cutCommand"),
             command_answer: ms("commandAnswer"),
             agent: control["agent"].as_str().unwrap_or("build").to_string(),
@@ -1569,6 +1603,7 @@ struct Control {
     late_cancels: Duration,
     slow_cancels: Duration,
     refuses_cancels: bool,
+    refuses_permission_patch: bool,
     cut_command: bool,
     command_answer: Duration,
     agent: String,

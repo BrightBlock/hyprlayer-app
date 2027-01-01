@@ -10,6 +10,7 @@ mod agent_spawn_in_cli;
 mod antigravity_acp;
 mod archive_ends_sessions;
 mod attachment_wire;
+mod chat_agent_settings;
 mod claude_driver_smoke;
 mod codex_driver_smoke;
 mod connection_backpressure;
