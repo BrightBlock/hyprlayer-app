@@ -248,6 +248,20 @@ async fn observed_unpoked(client: &RpcClient, id: &str, want: &Value, within: Du
     }
 }
 
+// WHY: a poll can record a rename before the file watcher reports it, and that report asks gh once more.
+async fn settled_calls(dir: &Path, branch: &str) -> usize {
+    let deadline = tokio::time::Instant::now() + WATCHER;
+    let mut calls = fake_gh::calls(dir, branch);
+    loop {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let now = fake_gh::calls(dir, branch);
+        if now == calls || tokio::time::Instant::now() >= deadline {
+            return now;
+        }
+        calls = now;
+    }
+}
+
 async fn archived_pr(client: &RpcClient, id: &str) -> Value {
     let listed = client
         .call(Request::ListArchivedWorkstreams {})
@@ -1341,7 +1355,7 @@ async fn closed_local_and_rebase(d: &mut Drift) {
         Duration::from_secs(10),
     )
     .await;
-    let polled = fake_gh::calls(&d.gh_state, "feature/quick-1");
+    let polled = settled_calls(&d.gh_state, "feature/quick-1").await;
     std::fs::write(PathBuf::from(&quick_tree).join("edit.txt"), "edit\n").expect("write a file");
     git(&quick_tree, &["add", "edit.txt"]);
     tokio::time::sleep(Duration::from_secs(3)).await;
