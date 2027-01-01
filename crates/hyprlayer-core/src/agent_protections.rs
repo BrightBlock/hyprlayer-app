@@ -526,6 +526,26 @@ pub fn evaluate_rules_for_harness(
     live_mode: Option<PermissionMode>,
     harness: Option<Harness>,
 ) -> Option<RuleVerdict> {
+    evaluate_rules_for_harness_on_platform(
+        rules,
+        tool_name,
+        tool_input,
+        cwd,
+        live_mode,
+        harness,
+        cfg!(windows),
+    )
+}
+
+pub fn evaluate_rules_for_harness_on_platform(
+    rules: &[AgentRule],
+    tool_name: &str,
+    tool_input: Option<&Value>,
+    cwd: &Path,
+    live_mode: Option<PermissionMode>,
+    harness: Option<Harness>,
+    windows: bool,
+) -> Option<RuleVerdict> {
     if rules.is_empty() {
         return None;
     }
@@ -539,7 +559,7 @@ pub fn evaluate_rules_for_harness(
         .collect();
     let codex = harness == Some(Harness::Codex);
     if is_shell_tool(tool_name) {
-        let dialect = shell_dialect_for_tool(harness, tool_name, cfg!(windows));
+        let dialect = shell_dialect_for_tool(harness, tool_name, windows);
         return evaluate_shell_call(
             &parsed, tool_name, tool_input, cwd, live_mode, dialect, codex,
         );
@@ -628,23 +648,8 @@ fn evaluate_shell_call(
                 .into(),
         ));
     }
-    let unknown_reason = if has_shell_deny_or_ask {
-        analysis.as_ref().and_then(|a| {
-            if a.unknown_command {
-                Some(
-                    a.unknown_reason
-                        .clone()
-                        .unwrap_or_else(|| "the command structure could not be verified".into()),
-                )
-            } else {
-                ambiguous_rule_arg_reason(parsed, tool_name, a, dialect)
-            }
-        })
-    } else {
-        None
-    };
-    if let Some(why) = unknown_reason {
-        return Some(if live_mode == Some(PermissionMode::DontAsk) {
+    let unknown_verdict = |why: String| {
+        if live_mode == Some(PermissionMode::DontAsk) {
             RuleVerdict::Deny(format!(
                 "Blocked because this shell command cannot be verified against agent rules in Don't ask mode ({why})."
             ))
@@ -656,7 +661,33 @@ fn evaluate_shell_call(
             RuleVerdict::Ask(format!(
                 "Approval required because this shell command cannot be verified against agent rules ({why})."
             ))
-        });
+        }
+    };
+    let unknown_reason = if has_shell_deny_or_ask {
+        analysis.as_ref().and_then(|a| {
+            if a.unknown_command {
+                Some(
+                    a.unknown_reason
+                        .clone()
+                        .unwrap_or_else(|| "the command structure could not be verified".into()),
+                )
+            } else {
+                ambiguous_rule_arg_reason(parsed, tool_name, a, dialect).or_else(|| {
+                    (dialect == shell::ShellDialect::PowerShell && !a.simple_windows_shape)
+                        .then(|| {
+                            command.and_then(|cmd| {
+                                windows_floor_reason(parsed, tool_name, cmd, AgentRuleAction::Deny)
+                            })
+                        })
+                        .flatten()
+                })
+            }
+        })
+    } else {
+        None
+    };
+    if let Some(why) = unknown_reason {
+        return Some(unknown_verdict(why));
     }
     for (action, raw, target) in parsed {
         if *action != AgentRuleAction::Ask {
@@ -683,6 +714,13 @@ fn evaluate_shell_call(
                 RuleVerdict::Ask(format!("Approval required by agent ask rule \"{raw}\"."))
             });
         }
+    }
+    if dialect == shell::ShellDialect::PowerShell
+        && analysis.as_ref().is_some_and(|a| !a.simple_windows_shape)
+        && let Some(cmd) = command
+        && let Some(why) = windows_floor_reason(parsed, tool_name, cmd, AgentRuleAction::Ask)
+    {
+        return Some(unknown_verdict(why));
     }
 
     let allow_targets: Vec<&RuleTarget> = parsed
@@ -785,6 +823,150 @@ fn non_literal_can_match(
     dp[m][n]
 }
 
+fn strip_windows_exec_suffix(word: &str) -> &str {
+    [".exe", ".cmd", ".bat", ".ps1", ".com"]
+        .iter()
+        .find_map(|ext| word.strip_suffix(ext))
+        .unwrap_or(word)
+}
+
+fn extract_floor_words(raw: &str, split_quotes: bool) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let flush = |cur: &mut String, words: &mut Vec<String>| {
+        if !cur.is_empty() {
+            let trimmed = strip_windows_exec_suffix(cur).to_string();
+            if !trimmed.is_empty() {
+                words.push(trimmed);
+            }
+            cur.clear();
+        }
+    };
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '`' | '^' => {}
+            '<' if chars.peek() == Some(&'#') => {
+                chars.next();
+                flush(&mut cur, &mut words);
+            }
+            '#' if chars.peek() == Some(&'>') => {
+                chars.next();
+                flush(&mut cur, &mut words);
+            }
+            '#' => flush(&mut cur, &mut words),
+            '"' | '\'' | '\u{2018}'..='\u{201f}' | '\u{2032}'..='\u{2037}' => {
+                if split_quotes {
+                    flush(&mut cur, &mut words);
+                }
+            }
+            '\u{2013}'..='\u{2015}' | '\u{2212}' => cur.push('-'),
+            c if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') => {
+                cur.push(c.to_ascii_lowercase());
+            }
+            _ => flush(&mut cur, &mut words),
+        }
+    }
+    flush(&mut cur, &mut words);
+    words
+}
+
+fn floor_words_match(words: &[String], want_base: &str, want_args: &[String]) -> bool {
+    let Some(prog_pos) = words.iter().position(|w| w == want_base) else {
+        return false;
+    };
+    let mut idx = prog_pos + 1;
+    for want in want_args {
+        let lower_want = want.to_ascii_lowercase();
+        let Some(rel) = words[idx..].iter().position(|w| glob_match(&lower_want, w)) else {
+            return false;
+        };
+        idx += rel + 1;
+    }
+    true
+}
+
+fn windows_floor_reason(
+    parsed: &[(AgentRuleAction, String, RuleTarget)],
+    tool_name: &str,
+    command: &str,
+    want_action: AgentRuleAction,
+) -> Option<String> {
+    let joined_words = extract_floor_words(command, false);
+    let split_words = extract_floor_words(command, true);
+    for (action, raw, target) in parsed {
+        if *action != want_action || !target_applies_to_shell(target, tool_name) {
+            continue;
+        }
+        let prefix = match target {
+            RuleTarget::Bash { prefix, .. } | RuleTarget::PowerShell { prefix, .. } => {
+                prefix.as_deref()
+            }
+            RuleTarget::Tool { .. } => None,
+        };
+        let Some(prefix) = prefix else {
+            continue;
+        };
+        let want_words = parse_rule_prefix_words(prefix);
+        let Some((want_prog, want_args)) = want_words.split_first() else {
+            continue;
+        };
+        let want_base = strip_windows_exec_suffix(&command_base_name(want_prog)).to_string();
+        if floor_words_match(&joined_words, &want_base, want_args)
+            || floor_words_match(&split_words, &want_base, want_args)
+        {
+            return Some(format!(
+                "raw command text contains terms matching rule \"{raw}\" in a non-plain command"
+            ));
+        }
+    }
+    None
+}
+
+pub fn evaluate_windows_floor(rules: &[AgentRule], command: &str) -> Option<String> {
+    let parsed: Vec<(AgentRuleAction, String, RuleTarget)> = rules
+        .iter()
+        .filter_map(|r| {
+            parse_rule_pattern(&r.pattern)
+                .ok()
+                .map(|target| (r.action, r.pattern.trim().to_string(), target))
+        })
+        .collect();
+    windows_floor_reason(&parsed, "PowerShell", command, AgentRuleAction::Deny)
+        .or_else(|| windows_floor_reason(&parsed, "PowerShell", command, AgentRuleAction::Ask))
+}
+
+fn ambiguous_for_slice(
+    arg_slice: &[&str],
+    lits: &[bool],
+    split: &[bool],
+    want_base: &str,
+    want_args: &[String],
+    exact: bool,
+    case_insensitive: bool,
+) -> bool {
+    let (check_args, check_lits, check_split): (&[&str], &[bool], &[bool]) = if want_base == "git" {
+        let Some(sub) = git_subcommand(arg_slice) else {
+            return false;
+        };
+        let Some(pos) = arg_slice.iter().position(|&a| a == sub) else {
+            return false;
+        };
+        (&arg_slice[pos..], &lits[pos..], &split[pos..])
+    } else {
+        (arg_slice, lits, split)
+    };
+    non_literal_can_match(
+        check_args,
+        check_lits,
+        check_split,
+        want_args,
+        exact,
+        case_insensitive,
+        want_base == "git",
+    )
+}
+
 fn ambiguous_rule_arg_reason(
     parsed: &[(AgentRuleAction, String, RuleTarget)],
     tool_name: &str,
@@ -823,46 +1005,35 @@ fn ambiguous_rule_arg_reason(
                 return Some(format!("splatted arguments to `{}`", cmd.program));
             }
             let arg_slice: Vec<&str> = cmd.args.iter().map(String::as_str).collect();
-            let (check_args, check_lits, check_split): (&[&str], &[bool], &[bool]) =
-                if want_base == "git" {
-                    let Some(sub) = git_subcommand(&arg_slice) else {
-                        continue;
-                    };
-                    let Some(pos) = arg_slice.iter().position(|&a| a == sub) else {
-                        continue;
-                    };
-                    (
-                        &arg_slice[pos..],
-                        &cmd.plain_args_literal[pos..],
-                        &cmd.plain_args_splittable[pos..],
-                    )
-                } else {
-                    (
-                        &arg_slice,
-                        &cmd.plain_args_literal,
-                        &cmd.plain_args_splittable,
-                    )
-                };
-            let matched = non_literal_can_match(
-                check_args,
-                check_lits,
-                check_split,
+            let mut matched = ambiguous_for_slice(
+                &arg_slice,
+                &cmd.plain_args_literal,
+                &cmd.plain_args_splittable,
+                &want_base,
                 want_args,
                 exact,
                 case_insensitive,
-                want_base == "git",
-            ) || (case_insensitive
-                && want_base != "git"
-                && check_args.first() == Some(&"--")
-                && non_literal_can_match(
-                    &check_args[1..],
-                    &check_lits[1..],
-                    &check_split[1..],
+            );
+            if !matched
+                && case_insensitive
+                && let Some(pos) = arg_slice.iter().position(|&a| a == "--")
+            {
+                let mut s_args = arg_slice.clone();
+                let mut s_lits = cmd.plain_args_literal.clone();
+                let mut s_split = cmd.plain_args_splittable.clone();
+                s_args.remove(pos);
+                s_lits.remove(pos);
+                s_split.remove(pos);
+                matched = ambiguous_for_slice(
+                    &s_args,
+                    &s_lits,
+                    &s_split,
+                    &want_base,
                     want_args,
                     exact,
                     case_insensitive,
-                    false,
-                ));
+                );
+            }
             if matched {
                 return Some(format!("a non-literal argument to `{}`", cmd.program));
             }
@@ -1088,7 +1259,7 @@ fn single_command_matches(
     single_command_refs_matches(program, &refs, prefix, exact, case_insensitive)
 }
 
-fn single_command_refs_matches(
+fn single_command_refs_matches_once(
     program: &str,
     args: &[&str],
     prefix: &str,
@@ -1120,14 +1291,30 @@ fn single_command_refs_matches(
         let tail = &args[pos + 1..];
         return tail_matches(tail, &want_args[1..], exact, case_insensitive);
     }
-    if tail_matches(args, want_args, exact, case_insensitive) {
+    tail_matches(args, want_args, exact, case_insensitive)
+}
+
+fn single_command_refs_matches(
+    program: &str,
+    args: &[&str],
+    prefix: &str,
+    exact: bool,
+    case_insensitive: bool,
+) -> bool {
+    if single_command_refs_matches_once(program, args, prefix, exact, case_insensitive) {
         return true;
     }
     if case_insensitive && let Some(pos) = args.iter().position(|&a| a == "--") {
         let mut stripped = Vec::with_capacity(args.len() - 1);
         stripped.extend_from_slice(&args[..pos]);
         stripped.extend_from_slice(&args[pos + 1..]);
-        return tail_matches(&stripped, want_args, exact, case_insensitive);
+        return single_command_refs_matches_once(
+            program,
+            &stripped,
+            prefix,
+            exact,
+            case_insensitive,
+        );
     }
     false
 }

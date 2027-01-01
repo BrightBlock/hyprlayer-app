@@ -661,6 +661,7 @@ pub struct CommandAnalysis {
     pub unknown_command: bool,
     pub unknown_reason: Option<String>,
     pub depth_exceeded: bool,
+    pub simple_windows_shape: bool,
 }
 
 impl CommandAnalysis {
@@ -762,6 +763,38 @@ fn is_ps_command_flag(arg: &str) -> bool {
     !lower.is_empty() && "command".starts_with(&lower)
 }
 
+fn quote_cmd_arg(arg: &str) -> String {
+    if arg.is_empty()
+        || (arg.bytes().any(|b| matches!(b, b' ' | b'\t'))
+            && !(arg.starts_with('"') && arg.ends_with('"')))
+    {
+        format!("\"{arg}\"")
+    } else {
+        arg.to_string()
+    }
+}
+
+fn has_cmd_var_expansion(payload: &str) -> bool {
+    for line in payload.split('\n') {
+        let mut pct = 0usize;
+        let mut bang = 0usize;
+        for b in line.bytes() {
+            if b == b'%' {
+                pct += 1;
+                if pct >= 2 {
+                    return true;
+                }
+            } else if b == b'!' {
+                bang += 1;
+                if bang >= 2 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 fn extract_cmd_payload(rest: &[String]) -> Option<(usize, String)> {
     for (idx, arg) in rest.iter().enumerate() {
         let Some(flag) = arg.strip_prefix('/') else {
@@ -772,17 +805,29 @@ fn extract_cmd_payload(rest: &[String]) -> Option<(usize, String)> {
             || flag.eq_ignore_ascii_case("r")
         {
             let tail = &rest[idx + 1..];
+            if tail.len() == 1 {
+                return Some((idx, tail[0].clone()));
+            }
             if !tail.is_empty() {
-                return Some((idx, tail.join(" ")));
+                let joined = tail
+                    .iter()
+                    .map(|a| quote_cmd_arg(a))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                return Some((idx, joined));
             }
             return None;
         }
         if flag.len() > 1 && matches!(flag.as_bytes()[0], b'c' | b'C' | b'k' | b'K' | b'r' | b'R') {
             let first = &flag[1..];
-            let mut joined = first.to_string();
-            for extra in &rest[idx + 1..] {
+            let tail = &rest[idx + 1..];
+            if tail.is_empty() {
+                return Some((idx, first.to_string()));
+            }
+            let mut joined = quote_cmd_arg(first);
+            for extra in tail {
                 joined.push(' ');
-                joined.push_str(extra);
+                joined.push_str(&quote_cmd_arg(extra));
             }
             return Some((idx, joined));
         }
@@ -794,6 +839,7 @@ fn analyze_windows_shell_depth(command: &str, depth: usize, out: &mut CommandAna
     if depth > WALK_SHELL_DEPTH {
         out.depth_exceeded = true;
         out.ununderstood = true;
+        out.simple_windows_shape = false;
         return;
     }
     match crate::powershell::read_for_rules(command) {
@@ -801,7 +847,13 @@ fn analyze_windows_shell_depth(command: &str, depth: usize, out: &mut CommandAna
             if script.depth_exceeded {
                 out.depth_exceeded = true;
                 out.ununderstood = true;
+                out.simple_windows_shape = false;
                 return;
+            }
+            if depth == 0 {
+                out.simple_windows_shape = script.simple_shape;
+            } else {
+                out.simple_windows_shape = false;
             }
             out.has_writes |= script.has_writes;
             for cmd in script.commands {
@@ -810,6 +862,7 @@ fn analyze_windows_shell_depth(command: &str, depth: usize, out: &mut CommandAna
         }
         Err(why) => {
             out.ununderstood = true;
+            out.simple_windows_shape = false;
             out.mark_unknown(why);
             let before = out.commands.len();
             analyze_raw_shell(command, depth, out);
@@ -818,6 +871,32 @@ fn analyze_windows_shell_depth(command: &str, depth: usize, out: &mut CommandAna
             }
         }
     }
+}
+
+fn is_readonly_provider_cmdlet(base: &str) -> bool {
+    matches!(
+        base,
+        "get-item"
+            | "gi"
+            | "get-childitem"
+            | "gci"
+            | "dir"
+            | "ls"
+            | "get-content"
+            | "gc"
+            | "cat"
+            | "type"
+            | "test-path"
+            | "get-alias"
+            | "gal"
+            | "get-command"
+            | "gcm"
+            | "select-string"
+            | "sls"
+            | "echo"
+            | "write-output"
+            | "write-host"
+    )
 }
 
 fn analyze_windows_command(
@@ -829,6 +908,7 @@ fn analyze_windows_command(
     if depth > WALK_SHELL_DEPTH {
         out.depth_exceeded = true;
         out.ununderstood = true;
+        out.simple_windows_shape = false;
         out.mark_unknown("shell nesting depth exceeded");
         return;
     }
@@ -840,31 +920,18 @@ fn analyze_windows_command(
         && (!cmd.has_block_arg
             || cmd.has_non_block_arg
             || rest.iter().any(|a| a.eq_ignore_ascii_case("-membername")));
-    let provider_def_call = matches!(
-        base.as_str(),
-        "set-item"
-            | "si"
-            | "new-item"
-            | "ni"
-            | "copy-item"
-            | "cpi"
-            | "cp"
-            | "copy"
-            | "move-item"
-            | "mi"
-            | "mv"
-            | "move"
-    ) && rest.iter().any(|a| {
-        let lower = a.to_ascii_lowercase();
-        lower.starts_with("alias:") || lower.starts_with("function:")
-    });
+    let has_exec_provider_arg = rest
+        .iter()
+        .any(|a| crate::powershell::references_exec_provider(a));
+    let provider_def_call = has_exec_provider_arg && !is_readonly_provider_cmdlet(&base);
     let dynamic_reason = windows_dynamic_runner_reason(&base)
         .or_else(|| {
             foreach_member_call
                 .then_some("`ForEach-Object` member invocation without a script block")
         })
         .or_else(|| {
-            provider_def_call.then_some("modifying the `alias:` or `function:` provider drive")
+            provider_def_call
+                .then_some("modifying or entering the `alias:` or `function:` provider drive")
         });
     let is_meta_runner = dynamic_reason.is_some()
         || matches!(
@@ -876,6 +943,9 @@ fn analyze_windows_command(
             && rest
                 .iter()
                 .any(|a| matches!(a.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir")));
+    if is_meta_runner || has_exec_provider_arg {
+        out.simple_windows_shape = false;
+    }
     let plain_for_allow = depth == 0
         && !has_assignments
         && !cmd.via_call_op
@@ -892,10 +962,20 @@ fn analyze_windows_command(
         plain_args_splittable,
         has_splat: cmd.has_splat,
     });
-    if base == "git"
-        && let Some(why) = git_unknown_subcommand_reason(&rest, &plain_args_literal)
-    {
-        out.mark_unknown(why);
+    if base == "git" && !cmd.has_splat {
+        let mut git_why = git_unknown_subcommand_reason(&rest, &plain_args_literal);
+        if git_why.is_none()
+            && let Some(pos) = rest.iter().position(|a| a == "--")
+        {
+            let mut stripped_args = rest.clone();
+            let mut stripped_lits = plain_args_literal.clone();
+            stripped_args.remove(pos);
+            stripped_lits.remove(pos);
+            git_why = git_unknown_subcommand_reason(&stripped_args, &stripped_lits);
+        }
+        if let Some(why) = git_why {
+            out.mark_unknown(why);
+        }
     }
     if let Some(why) = dynamic_reason {
         out.ununderstood = true;
@@ -983,9 +1063,64 @@ fn is_literal_stdin_feeder(item: &Item) -> bool {
     };
     let words: Vec<String> = simple.words.iter().map(walk_word_text).collect();
     let start = program_start(&words);
-    words
-        .get(start)
-        .is_some_and(|prog| matches!(rule_base_name(prog).as_str(), "echo" | "printf"))
+    let Some(prog) = words.get(start) else {
+        return false;
+    };
+    rule_base_name(prog) == "echo" && !words[start + 1..].iter().any(|w| w.starts_with('-'))
+}
+
+fn word_has_unquoted_expansion(text: &str) -> bool {
+    let b = text.as_bytes();
+    let mut i = 0;
+    let mut in_single = false;
+    let mut in_double = false;
+    while i < b.len() {
+        if in_single {
+            if b[i] == b'\'' {
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            match b[i] {
+                b'\\' => i += 2,
+                b'"' => {
+                    in_double = false;
+                    i += 1;
+                }
+                b'$' if b.get(i + 1) == Some(&b'(') => {
+                    i += 2;
+                    let mut nest = 1usize;
+                    while i < b.len() && nest > 0 {
+                        match b[i] {
+                            b'(' => nest += 1,
+                            b')' => nest -= 1,
+                            b'\\' => i += 1,
+                            _ => {}
+                        }
+                        i += 1;
+                    }
+                }
+                _ => i += 1,
+            }
+            continue;
+        }
+        match b[i] {
+            b'\\' => i += 2,
+            b'\'' => {
+                in_single = true;
+                i += 1;
+            }
+            b'"' => {
+                in_double = true;
+                i += 1;
+            }
+            b'$' | b'`' => return true,
+            _ => i += 1,
+        }
+    }
+    false
 }
 
 fn has_file_stdin_redirect(simple: &Simple) -> bool {
@@ -1134,15 +1269,7 @@ fn analyze_words(
     let plain_args_splittable: Vec<bool> = match raw_words.and_then(|rw| rw.get(start + 1..)) {
         Some(slice) => slice
             .iter()
-            .map(|w| {
-                w.literal().is_none()
-                    && !w.text.starts_with('"')
-                    && !w.text.ends_with('"')
-                    && !w
-                        .parts
-                        .iter()
-                        .any(|p| matches!(p, Part::Lit { quoted: true, .. }))
-            })
+            .map(|w| w.literal().is_none() && word_has_unquoted_expansion(&w.text))
             .collect(),
         None => vec![false; rest.len()],
     };
@@ -1170,7 +1297,7 @@ fn analyze_words(
         out.mark_unknown(why);
     }
     let rest_has_non_literal = plain_args_literal.iter().any(|&lit| !lit);
-    if fed && matches!(base.as_str(), "echo" | "printf") {
+    if fed && base == "echo" && !rest.iter().any(|a| a.starts_with('-')) {
         if rest_has_non_literal {
             out.ununderstood = true;
             out.mark_unknown("a non-literal script piped to a shell");
@@ -1261,6 +1388,10 @@ fn analyze_nested_runner(
                 if rest_has_non_literal {
                     out.ununderstood = true;
                     out.mark_unknown("a nested shell (`cmd`) with dynamic arguments");
+                }
+                if has_cmd_var_expansion(&payload) {
+                    out.ununderstood = true;
+                    out.mark_unknown("a dynamic `%VAR%` or `!VAR!` expansion in `cmd`");
                 }
                 analyze_windows_shell_depth(&payload, depth + 1, out);
             }

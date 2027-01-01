@@ -720,6 +720,7 @@ pub struct RuleScript {
     pub has_writes: bool,
     pub has_assignments: bool,
     pub depth_exceeded: bool,
+    pub simple_shape: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -929,13 +930,25 @@ const PS_EXPR_OPERATORS: [&str; 48] = [
 
 struct LexedRules {
     toks: Vec<RuleTok>,
-    ops: Vec<usize>,
-    skip_ranges: Vec<(usize, usize)>,
+    op_mask: Vec<bool>,
     has_writes: bool,
+    has_non_plain_syntax: bool,
 }
 
 pub fn read_for_rules(text: &str) -> Result<RuleScript, String> {
     read_for_rules_depth(text, 0)
+}
+
+pub(crate) fn references_exec_provider(arg: &str) -> bool {
+    let lower = arg.to_ascii_lowercase();
+    lower.starts_with("alias:")
+        || lower.starts_with("function:")
+        || lower.contains(":alias:")
+        || lower.contains(":function:")
+        || lower.contains("\\alias::")
+        || lower.contains("\\function::")
+        || lower.contains("/alias::")
+        || lower.contains("/function::")
 }
 
 fn read_for_rules_depth(text: &str, depth: usize) -> Result<RuleScript, String> {
@@ -947,7 +960,7 @@ fn read_for_rules_depth(text: &str, depth: usize) -> Result<RuleScript, String> 
     }
     rules_plain(text)?;
     let lexed = rules_lex(text, depth)?;
-    rules_cmd_agrees(text, &lexed.ops, &lexed.skip_ranges)?;
+    let cmd_discrepancy = has_cmd_discrepancy(text, &lexed.op_mask);
     let mut out = RuleScript {
         has_writes: lexed.has_writes,
         ..Default::default()
@@ -958,6 +971,18 @@ fn read_for_rules_depth(text: &str, depth: usize) -> Result<RuleScript, String> 
         }
         rules_statement(stmt, &mut out)?;
     }
+    out.simple_shape = !out.has_writes
+        && !out.has_assignments
+        && !lexed.has_non_plain_syntax
+        && !cmd_discrepancy
+        && out.commands.iter().all(|c| {
+            !c.via_call_op
+                && !c.quoted_program
+                && !c.has_comma_split
+                && !c.has_splat
+                && !c.has_block_arg
+                && c.args.iter().all(|a| a.literal && a.text != "--")
+        });
     Ok(out)
 }
 
@@ -998,45 +1023,47 @@ fn rules_plain(text: &str) -> Result<(), String> {
 }
 
 // WHY: Codex's `exec_command` may run the same text under cmd.exe, where `"` is the only quote
-// and `%VAR%`, `!VAR!`, `^`, and unquoted operators are interpreted before PowerShell sees them.
-fn rules_cmd_agrees(
-    text: &str,
-    ops: &[usize],
-    skip_ranges: &[(usize, usize)],
-) -> Result<(), String> {
-    let mut quoted = false;
+// and `%VAR%`, `!VAR!`, `^`, and unquoted operators are interpreted across any span.
+fn has_cmd_discrepancy(text: &str, op_mask: &[bool]) -> bool {
     let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if let Some(&(_, end)) = skip_ranges.iter().find(|&&(s, e)| i >= s && i < e) {
-            i = end;
-            continue;
+    let mut line_start = 0;
+    while line_start < bytes.len() {
+        let mut line_end = line_start;
+        while line_end < bytes.len() && bytes[line_end] != b'\n' {
+            line_end += 1;
         }
-        match bytes[i] {
-            b'"' => quoted = !quoted,
-            b'!' if pair(text, i, '!') => {
-                return Err("a `!VAR!` expansion that cmd.exe may evaluate".into());
+        let mut quoted = false;
+        let mut pct_count = 0usize;
+        let mut bang_count = 0usize;
+        for i in line_start..line_end {
+            match bytes[i] {
+                b'"' => quoted = !quoted,
+                b'^' if !quoted => return true,
+                b'%' => {
+                    if !quoted {
+                        return true;
+                    }
+                    pct_count += 1;
+                    if pct_count >= 2 {
+                        return true;
+                    }
+                }
+                b'!' => {
+                    bang_count += 1;
+                    if bang_count >= 2 {
+                        return true;
+                    }
+                }
+                b'|' | b'&' | b'<' | b'>' if !quoted && !op_mask[i] => return true,
+                _ => {}
             }
-            b'^' if !quoted => {
-                return Err("an unquoted `^` escape that cmd.exe evaluates".into());
-            }
-            b'%' if !quoted => {
-                return Err("an unquoted `%` that cmd.exe may expand".into());
-            }
-            b'%' if pair(text, i, '%') => {
-                return Err("a `%VAR%` expansion that cmd.exe evaluates".into());
-            }
-            b'|' | b'&' | b'<' | b'>' if !quoted && !ops.contains(&i) => {
-                return Err(format!(
-                    "a `{}` that cmd.exe reads as an operator",
-                    bytes[i] as char
-                ));
-            }
-            _ => {}
         }
-        i += 1;
+        if quoted {
+            return true;
+        }
+        line_start = (line_end + 1).min(bytes.len());
     }
-    Ok(())
+    false
 }
 
 fn is_ps_delim(b: u8) -> bool {
@@ -1098,9 +1125,9 @@ fn is_stream_merge(b: &[u8], i: usize) -> Option<(usize, Vec<usize>)> {
 fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
     let b = text.as_bytes();
     let mut toks = Vec::new();
-    let mut ops = Vec::new();
-    let mut skip_ranges = Vec::new();
+    let mut op_mask = vec![false; b.len()];
     let mut has_writes = false;
+    let mut has_non_plain_syntax = false;
     let mut i = 0;
 
     while i < b.len() {
@@ -1114,34 +1141,38 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
             continue;
         }
         if b[i] == b'#' {
+            has_non_plain_syntax = true;
             while i < b.len() && b[i] != b'\n' {
                 i += 1;
             }
             continue;
         }
         if b[i] == b'<' && b.get(i + 1) == Some(&b'#') {
-            ops.push(i);
+            has_non_plain_syntax = true;
+            op_mask[i] = true;
             let close = text[i + 2..]
                 .find("#>")
                 .ok_or_else(|| "an unclosed PowerShell block comment".to_string())?;
             let end_gt = i + 2 + close + 1;
-            ops.push(end_gt);
+            op_mask[end_gt] = true;
             i = end_gt + 1;
             continue;
         }
         if b[i] == b'&' && b.get(i + 1) == Some(&b'&') {
-            ops.extend([i, i + 1]);
+            op_mask[i] = true;
+            op_mask[i + 1] = true;
             i += 2;
             toks.push(RuleTok::End);
             continue;
         }
         if b[i] == b'&' {
-            ops.push(i);
+            op_mask[i] = true;
             i += 1;
             let at_stmt_start = toks
                 .last()
                 .is_none_or(|t| matches!(t, RuleTok::End | RuleTok::Pipe | RuleTok::Eq));
             if at_stmt_start {
+                has_non_plain_syntax = true;
                 toks.push(RuleTok::CallOp);
             } else {
                 toks.push(RuleTok::End);
@@ -1149,30 +1180,37 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
             continue;
         }
         if b[i] == b'|' && b.get(i + 1) == Some(&b'|') {
-            ops.extend([i, i + 1]);
+            op_mask[i] = true;
+            op_mask[i + 1] = true;
             i += 2;
             toks.push(RuleTok::End);
             continue;
         }
         if b[i] == b'|' {
-            ops.push(i);
+            op_mask[i] = true;
             i += 1;
             toks.push(RuleTok::Pipe);
             continue;
         }
         if b[i] == b',' {
+            has_non_plain_syntax = true;
             i += 1;
             toks.push(RuleTok::Comma);
             continue;
         }
         if let Some((len, merge_ops)) = is_stream_merge(b, i) {
-            ops.extend(merge_ops);
+            for pos in merge_ops {
+                op_mask[pos] = true;
+            }
             i += len;
             toks.push(RuleTok::Merge);
             continue;
         }
         if let Some((len, is_write, redir_ops)) = is_redirect_start(b, i) {
-            ops.extend(redir_ops);
+            has_non_plain_syntax = true;
+            for pos in redir_ops {
+                op_mask[pos] = true;
+            }
             if is_write {
                 has_writes = true;
             }
@@ -1186,7 +1224,6 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
             if b[i] == b'$' {
                 if b.get(i + 1) == Some(&b'(') {
                     let (sub, end) = rules_subexpr(text, i, depth)?;
-                    skip_ranges.push((i, end));
                     i = end;
                     toks.push(RuleTok::Sub {
                         script: sub,
@@ -1194,8 +1231,7 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
                     });
                 } else {
                     let (_, end) = rules_var_name(text, i)?;
-                    let (chain_subs, chain_end) =
-                        rules_member_chain(text, end, depth, &mut skip_ranges)?;
+                    let (chain_subs, chain_end) = rules_member_chain(text, end, depth)?;
                     i = chain_end;
                     for sub in chain_subs {
                         toks.push(RuleTok::Sub {
@@ -1205,7 +1241,12 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
                     }
                 }
             } else {
-                let (word, end) = rules_word(text, i, depth, &mut skip_ranges)?;
+                let (word, end, _) = rules_word(text, i, depth)?;
+                if references_exec_provider(&word.text) {
+                    return Err(
+                        "redirecting into the `alias:` or `function:` provider drive".into(),
+                    );
+                }
                 i = end;
                 for sub in word.subs {
                     toks.push(RuleTok::Sub {
@@ -1223,6 +1264,7 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
             return Err(format!("an unmatched `{}`", b[i] as char));
         }
         if b[i] == b'(' {
+            has_non_plain_syntax = true;
             let after_foreach = matches!(
                 toks.last(),
                 Some(RuleTok::Word(w))
@@ -1232,7 +1274,6 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
             let close = rules_balanced(text, i + 1, b'(', b')', depth)?;
             let inner = &text[i + 1..close];
             let end = close + 1;
-            skip_ranges.push((i, end));
             if after_foreach {
                 let iter_script = parse_foreach_header(inner, depth + 1)?;
                 i = end;
@@ -1241,8 +1282,7 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
                 });
             } else {
                 let script = read_for_rules_depth(inner, depth + 1)?;
-                let (chain_subs, chain_end) =
-                    rules_member_chain(text, end, depth, &mut skip_ranges)?;
+                let (chain_subs, chain_end) = rules_member_chain(text, end, depth)?;
                 i = chain_end;
                 toks.push(RuleTok::Group {
                     script,
@@ -1252,12 +1292,12 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
             continue;
         }
         if b[i] == b'{' {
+            has_non_plain_syntax = true;
             let close = rules_balanced(text, i + 1, b'{', b'}', depth)?;
             let inner = &text[i + 1..close];
             let end = close + 1;
-            skip_ranges.push((i, end));
             let script = read_for_rules_depth(inner, depth + 1)?;
-            let (chain_subs, chain_end) = rules_member_chain(text, end, depth, &mut skip_ranges)?;
+            let (chain_subs, chain_end) = rules_member_chain(text, end, depth)?;
             i = chain_end;
             if chain_subs.is_empty() && chain_end == end {
                 toks.push(RuleTok::Block(script));
@@ -1270,21 +1310,21 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
             continue;
         }
         if b[i] == b'[' {
-            let (subs, writes, end) = rules_type_expr(text, i, depth, &mut skip_ranges)?;
+            has_non_plain_syntax = true;
+            let (subs, writes, end) = rules_type_expr(text, i, depth)?;
             has_writes |= writes;
             i = end;
             toks.push(RuleTok::Value { subs });
             continue;
         }
         if b[i] == b'@' {
+            has_non_plain_syntax = true;
             if b.get(i + 1) == Some(&b'(') {
                 let close = rules_balanced(text, i + 2, b'(', b')', depth)?;
                 let inner = &text[i + 2..close];
                 let end = close + 1;
-                skip_ranges.push((i, end));
                 let script = read_for_rules_depth(inner, depth + 1)?;
-                let (chain_subs, chain_end) =
-                    rules_member_chain(text, end, depth, &mut skip_ranges)?;
+                let (chain_subs, chain_end) = rules_member_chain(text, end, depth)?;
                 i = chain_end;
                 toks.push(RuleTok::Group {
                     script,
@@ -1293,9 +1333,14 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
                 continue;
             }
             if matches!(b.get(i + 1), Some(b'\'' | b'"')) {
-                let (tok, end) = rules_herestring(text, i, depth)?;
-                skip_ranges.push((i, end));
-                i = end;
+                let (mut tok, end) = rules_herestring(text, i, depth)?;
+                let (chain_subs, chain_end) = rules_member_chain(text, end, depth)?;
+                if !chain_subs.is_empty()
+                    && let RuleTok::HereString { ref mut subs, .. } = tok
+                {
+                    subs.extend(chain_subs);
+                }
+                i = chain_end;
                 toks.push(tok);
                 continue;
             }
@@ -1316,11 +1361,10 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
             return Err("`@` (a hashtable or malformed splat/here-string)".into());
         }
         if b[i] == b'$' {
+            has_non_plain_syntax = true;
             if b.get(i + 1) == Some(&b'(') {
                 let (sub, end) = rules_subexpr(text, i, depth)?;
-                skip_ranges.push((i, end));
-                let (chain_subs, chain_end) =
-                    rules_member_chain(text, end, depth, &mut skip_ranges)?;
+                let (chain_subs, chain_end) = rules_member_chain(text, end, depth)?;
                 i = chain_end;
                 toks.push(RuleTok::Sub {
                     script: sub,
@@ -1329,7 +1373,7 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
                 continue;
             }
             let (var, end) = rules_var_name(text, i)?;
-            let (chain_subs, chain_end) = rules_member_chain(text, end, depth, &mut skip_ranges)?;
+            let (chain_subs, chain_end) = rules_member_chain(text, end, depth)?;
             let has_chain = chain_end > end;
             i = chain_end;
             toks.push(RuleTok::Var {
@@ -1343,6 +1387,7 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
             continue;
         }
         if b[i] == b'!' && b.get(i + 1).is_some_and(|&c| matches!(c, b'(' | b'$')) {
+            has_non_plain_syntax = true;
             i += 1;
             toks.push(RuleTok::Word(RuleWord {
                 text: "!".into(),
@@ -1353,6 +1398,7 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
             continue;
         }
         if b[i] == b'=' && b.get(i + 1).is_none_or(|&c| is_ps_delim(c)) {
+            has_non_plain_syntax = true;
             i += 1;
             toks.push(RuleTok::Eq);
             continue;
@@ -1362,14 +1408,20 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
             .is_none_or(|t| matches!(t, RuleTok::End | RuleTok::Pipe | RuleTok::Eq));
         if at_stmt_start
             && b[i] == b'.'
-            && b.get(i + 1)
+            && (b
+                .get(i + 1)
                 .is_some_and(|&c| matches!(c, b' ' | b'\t' | b'"' | b'\'' | b'{' | b'(' | b'$'))
+                || (b.get(i + 1) == Some(&b'<') && b.get(i + 2) == Some(&b'#')))
         {
+            has_non_plain_syntax = true;
             i += 1;
             toks.push(RuleTok::CallOp);
             continue;
         }
-        let (word, end) = rules_word(text, i, depth, &mut skip_ranges)?;
+        let (word, end, glued_after) = rules_word(text, i, depth)?;
+        if glued_after || word.quote_kind == QuoteKind::PartialQuoted || !word.subs.is_empty() {
+            has_non_plain_syntax = true;
+        }
         i = end;
         if word.quote_kind == QuoteKind::Unquoted && word.text == "--%" {
             return Err("the PowerShell `--%` stop-parsing token".into());
@@ -1379,9 +1431,9 @@ fn rules_lex(text: &str, depth: usize) -> Result<LexedRules, String> {
 
     Ok(LexedRules {
         toks,
-        ops,
-        skip_ranges,
+        op_mask,
         has_writes,
+        has_non_plain_syntax,
     })
 }
 
@@ -1493,7 +1545,7 @@ fn rules_balanced(
             continue;
         }
         if b[i] == b'@' && matches!(b.get(i + 1), Some(b'\'' | b'"')) {
-            let (_, hs_end) = rules_herestring(text, i, depth + 1)?;
+            let (_, _, hs_end, _) = find_herestring_bounds(text, i)?;
             i = hs_end;
             continue;
         }
@@ -1622,7 +1674,6 @@ fn rules_member_chain(
     text: &str,
     start: usize,
     depth: usize,
-    skip_ranges: &mut Vec<(usize, usize)>,
 ) -> Result<(Vec<RuleScript>, usize), String> {
     let b = text.as_bytes();
     let mut i = start;
@@ -1651,7 +1702,6 @@ fn rules_member_chain(
             if b.get(name_end) == Some(&b'(') {
                 let close = rules_balanced(text, name_end + 1, b'(', b')', depth)?;
                 let arg_inner = &text[name_end + 1..close];
-                skip_ranges.push((name_end, close + 1));
                 let arg_subs = parse_method_args(arg_inner, depth + 1)?;
                 subs.extend(arg_subs);
                 if !SAFE_INSTANCE_METHODS.contains(&member.to_ascii_lowercase().as_str()) {
@@ -1668,7 +1718,6 @@ fn rules_member_chain(
         if b.get(i) == Some(&b'[') {
             let close = rules_balanced(text, i + 1, b'[', b']', depth)?;
             let idx_inner = text[i + 1..close].trim();
-            skip_ranges.push((i, close + 1));
             if !idx_inner.is_empty() {
                 subs.extend(parse_value_arg(idx_inner, depth + 1)?);
             }
@@ -1719,7 +1768,6 @@ fn rules_type_expr(
     text: &str,
     start: usize,
     depth: usize,
-    skip_ranges: &mut Vec<(usize, usize)>,
 ) -> Result<(Vec<RuleScript>, bool, usize), String> {
     let close = rules_balanced(text, start + 1, b'[', b']', depth)?;
     let type_name = text[start + 1..close].trim();
@@ -1749,7 +1797,6 @@ fn rules_type_expr(
         if b.get(member_end) == Some(&b'(') {
             let arg_close = rules_balanced(text, member_end + 1, b'(', b')', depth)?;
             let arg_inner = &text[member_end + 1..arg_close];
-            skip_ranges.push((member_end, arg_close + 1));
             let arg_subs = parse_method_args(arg_inner, depth + 1)?;
             subs.extend(arg_subs);
             match static_call_safety(type_name, member) {
@@ -1766,7 +1813,7 @@ fn rules_type_expr(
             i = member_end;
         }
     }
-    let (chain_subs, chain_end) = rules_member_chain(text, i, depth, skip_ranges)?;
+    let (chain_subs, chain_end) = rules_member_chain(text, i, depth)?;
     subs.extend(chain_subs);
     Ok((subs, writes, chain_end))
 }
@@ -1778,7 +1825,7 @@ fn rules_subexpr(text: &str, start: usize, depth: usize) -> Result<(RuleScript, 
     Ok((script, close + 1))
 }
 
-fn rules_herestring(text: &str, start: usize, depth: usize) -> Result<(RuleTok, usize), String> {
+fn find_herestring_bounds(text: &str, start: usize) -> Result<(usize, usize, usize, u8), String> {
     let b = text.as_bytes();
     let quote = b[start + 1];
     let mut i = start + 2;
@@ -1793,8 +1840,6 @@ fn rules_herestring(text: &str, start: usize, depth: usize) -> Result<(RuleTok, 
         return Err("a malformed here-string".into());
     }
     let body_start = i;
-    let mut body_end = None;
-    let mut end = i;
     while i < b.len() {
         let line_start = i;
         while i < b.len() && b[i] != b'\n' {
@@ -1806,22 +1851,18 @@ fn rules_herestring(text: &str, start: usize, depth: usize) -> Result<(RuleTok, 
             i
         };
         let line = &b[line_start..line_end];
-        if line.len() >= 2
-            && line[0] == quote
-            && line[1] == b'@'
-            && (line.len() == 2 || is_ps_delim(line[2]))
-        {
-            body_end = Some(line_start);
-            end = line_start + 2;
-            break;
+        if line.len() >= 2 && line[0] == quote && line[1] == b'@' {
+            return Ok((body_start, line_start, line_start + 2, quote));
         }
         if i < b.len() {
             i += 1;
         }
     }
-    let Some(body_end) = body_end else {
-        return Err("an unclosed here-string".into());
-    };
+    Err("an unclosed here-string".into())
+}
+
+fn rules_herestring(text: &str, start: usize, depth: usize) -> Result<(RuleTok, usize), String> {
+    let (body_start, body_end, end, quote) = find_herestring_bounds(text, start)?;
     let body = &text[body_start..body_end];
     if quote == b'\'' {
         return Ok((
@@ -1873,19 +1914,16 @@ fn scan_double_quoted_body(body: &str, depth: usize) -> Result<(bool, Vec<RuleSc
     Ok((literal, subs))
 }
 
-fn rules_word(
-    text: &str,
-    start: usize,
-    depth: usize,
-    skip_ranges: &mut Vec<(usize, usize)>,
-) -> Result<(RuleWord, usize), String> {
+fn rules_word(text: &str, start: usize, depth: usize) -> Result<(RuleWord, usize, bool), String> {
     let b = text.as_bytes();
+    let started_quoted = matches!(b[start], b'\'' | b'"');
     let mut out = String::new();
     let mut literal = true;
     let mut subs = Vec::new();
     let mut segments = 0usize;
     let mut saw_quoted = false;
     let mut saw_unquoted = false;
+    let mut glued_after = false;
     let mut i = start;
 
     while i < b.len() {
@@ -1918,6 +1956,12 @@ fn rules_word(
                         }
                     }
                 }
+                if started_quoted {
+                    if b.get(i).is_some_and(|&c| !is_ps_delim(c)) {
+                        glued_after = true;
+                    }
+                    break;
+                }
             }
             b'"' => {
                 saw_quoted = true;
@@ -1931,23 +1975,29 @@ fn rules_word(
                             return Err("a doubled `\"\"` inside a string".into());
                         }
                         b'"' => {
-                            let inner = &text[inner_start..i];
-                            let (lit, inner_subs) = scan_double_quoted_body(inner, depth)?;
-                            if !lit {
-                                literal = false;
-                            }
-                            subs.extend(inner_subs);
-                            out.push_str(inner);
+                            out.push_str(&text[inner_start..i]);
                             i += 1;
                             closed = true;
                             break;
                         }
                         b'`' => return Err("a backtick escape inside a string".into()),
-                        b'$' if b.get(i + 1) == Some(&b'(') => {
-                            let (_, end) = rules_subexpr(text, i, depth)?;
-                            skip_ranges.push((i, end));
-                            i = end;
-                        }
+                        b'$' => match b.get(i + 1) {
+                            None | Some(b'"' | b' ' | b'\t' | b'\r' | b'\n') => i += 1,
+                            Some(b'(') => {
+                                literal = false;
+                                let (sub, end) = rules_subexpr(text, i, depth)?;
+                                subs.push(sub);
+                                i = end;
+                            }
+                            Some(b'{') => {
+                                return Err("a braced variable `${...}` inside a string".into());
+                            }
+                            _ => {
+                                literal = false;
+                                let (_, end) = rules_var(text, i)?;
+                                i = end;
+                            }
+                        },
                         _ => {
                             let Some(ch) = text[i..].chars().next() else {
                                 break;
@@ -1959,6 +2009,12 @@ fn rules_word(
                 if !closed {
                     return Err("an unclosed double quote".into());
                 }
+                if started_quoted {
+                    if b.get(i).is_some_and(|&c| !is_ps_delim(c)) {
+                        glued_after = true;
+                    }
+                    break;
+                }
             }
             b'`' => return Err("a backtick escape".into()),
             b'#' => return Err("a `#` inside an unquoted word".into()),
@@ -1969,7 +2025,6 @@ fn rules_word(
                 saw_unquoted = true;
                 literal = false;
                 let (sub, end) = rules_subexpr(text, i, depth)?;
-                skip_ranges.push((i, end));
                 subs.push(sub);
                 i = end;
             }
@@ -2008,6 +2063,7 @@ fn rules_word(
             subs,
         },
         i,
+        glued_after,
     ))
 }
 
@@ -2047,25 +2103,45 @@ fn is_ps_expr_operator(text: &str) -> bool {
         )
 }
 
-fn is_plain_value_tok(tok: &RuleTok) -> bool {
+fn is_value_atom(tok: &RuleTok) -> bool {
     match tok {
         RuleTok::Var { .. }
         | RuleTok::Value { .. }
         | RuleTok::Group { .. }
         | RuleTok::Sub { .. }
-        | RuleTok::HereString { .. }
-        | RuleTok::Comma => true,
+        | RuleTok::HereString { .. } => true,
         RuleTok::Word(w) => {
             w.quote_kind == QuoteKind::FullQuoted
-                || (w.quote_kind == QuoteKind::Unquoted
-                    && (is_plain_numeric_literal(&w.text) || is_ps_expr_operator(&w.text)))
+                || (w.quote_kind == QuoteKind::Unquoted && is_plain_numeric_literal(&w.text))
         }
         _ => false,
     }
 }
 
+fn is_expr_op(tok: &RuleTok) -> bool {
+    matches!(
+        tok,
+        RuleTok::Word(w) if w.quote_kind == QuoteKind::Unquoted && is_ps_expr_operator(&w.text)
+    )
+}
+
+fn is_unary_expr_op(tok: &RuleTok) -> bool {
+    matches!(
+        tok,
+        RuleTok::Word(w)
+            if w.quote_kind == QuoteKind::Unquoted
+                && (w.text.eq_ignore_ascii_case("-not")
+                    || w.text.eq_ignore_ascii_case("-bnot")
+                    || matches!(w.text.as_str(), "!" | "+" | "-"))
+    )
+}
+
 fn is_plain_value_expr(toks: &[RuleTok]) -> bool {
-    if toks.is_empty() || !toks.iter().all(is_plain_value_tok) {
+    if toks.is_empty()
+        || !toks
+            .iter()
+            .all(|t| is_value_atom(t) || is_expr_op(t) || matches!(t, RuleTok::Comma))
+    {
         return false;
     }
     if let [RuleTok::Word(w)] = toks
@@ -2073,22 +2149,20 @@ fn is_plain_value_expr(toks: &[RuleTok]) -> bool {
     {
         return false;
     }
-    toks.iter().any(|t| {
-        matches!(
-            t,
-            RuleTok::Var { .. }
-                | RuleTok::Value { .. }
-                | RuleTok::Group { .. }
-                | RuleTok::Sub { .. }
-                | RuleTok::HereString { .. }
-                | RuleTok::Comma
-        ) || matches!(
-            t,
-            RuleTok::Word(w)
-                if w.quote_kind == QuoteKind::Unquoted
-                    && (is_plain_numeric_literal(&w.text) || is_ps_expr_operator(&w.text))
-        )
-    })
+    if !toks.iter().any(is_value_atom) {
+        return false;
+    }
+    if matches!(toks.first(), Some(RuleTok::Comma))
+        || (is_expr_op(&toks[0]) && !is_unary_expr_op(&toks[0]))
+    {
+        return false;
+    }
+    if matches!(toks.last(), Some(RuleTok::Comma)) || is_expr_op(&toks[toks.len() - 1]) {
+        return false;
+    }
+    !toks
+        .windows(2)
+        .any(|w| is_value_atom(&w[0]) && is_value_atom(&w[1]))
 }
 
 fn collect_plain_value_expr(toks: &[RuleTok], out: &mut RuleScript) {
