@@ -912,6 +912,23 @@ fn toast_view(dump: &Value) -> &Value {
     &workshop(dump)["toast"]
 }
 
+fn wait_settings(
+    io: &Io,
+    client: &hyprlayer_server::client::RpcClient,
+    ready: impl Fn(&AppSettings) -> bool,
+) -> AppSettings {
+    io.handle().block_on(async {
+        let deadline = tokio::time::Instant::now() + SETTLE;
+        loop {
+            let s = client.get_app_settings().await.expect("get_app_settings");
+            if ready(&s) || tokio::time::Instant::now() >= deadline {
+                return s;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+}
+
 fn verify_truthful_agent_editor(
     io: &Io,
     j: &mut Journey,
@@ -1014,18 +1031,16 @@ fn verify_truthful_agent_editor(
     ro_perms.set_readonly(true);
     std::fs::set_permissions(&ro_path, ro_perms).expect("set readonly");
 
-    let plugin_v1 = sandbox
-        .home
-        .join(".claude/plugins/cache/demo-plugin/1.0.0/agents");
-    let plugin_v2 = sandbox
-        .home
-        .join(".claude/plugins/cache/demo-plugin/2.0.0/agents");
+    let plugins_dir = sandbox.home.join(".claude").join("plugins");
+    let plugin_cache = plugins_dir.join("cache").join("demo-plugin");
+    let plugin_v1 = plugin_cache.join("1.0.0").join("agents");
+    let plugin_v2 = plugin_cache.join("2.0.0").join("agents");
     std::fs::create_dir_all(&plugin_v1).expect("create plugin v1");
     std::fs::create_dir_all(&plugin_v2).expect("create plugin v2");
     let plugin_agent_text = "---\nname: pr1-plugin\ndescription: Plugin agent.\npermissionMode: bypassPermissions\n---\nPlugin prompt.\n";
     std::fs::write(plugin_v1.join("pr1-plugin.md"), plugin_agent_text).expect("write plugin v1");
     std::fs::write(plugin_v2.join("pr1-plugin.md"), plugin_agent_text).expect("write plugin v2");
-    let plugins_json = sandbox.home.join(".claude/plugins/installed_plugins.json");
+    let plugins_json = plugins_dir.join("installed_plugins.json");
     let write_plugins = |install_dir: &Path| {
         std::fs::write(
             &plugins_json,
@@ -1677,15 +1692,11 @@ fn verify_truthful_agent_editor(
     shell.wait(SETTLE, |d| painted(d, "agent-delete-confirm"));
     shell.click("agent-delete-confirm");
     shell.wait(SETTLE, |d| !painted(d, &tools_row));
-    let default_cleared_after_delete = io.handle().block_on(async {
-        let s: AppSettings = serde_json::from_value(
-            j.call(&client, Request::GetAppSettings {})
-                .await
-                .expect("get settings after delete"),
-        )
-        .expect("decode settings");
-        s.agents.default_agent.is_none()
-    });
+    let default_cleared_after_delete =
+        wait_settings(io, &client, |s| s.agents.default_agent.is_none())
+            .agents
+            .default_agent
+            .is_none();
 
     shell.click("workshop-section:system");
     let plugin_row = format!(
@@ -1710,22 +1721,23 @@ fn verify_truthful_agent_editor(
         !painted(d, "agent-move-submit")
             && toast_view(d)["shown"].as_u64().unwrap_or_default() > toast_before_move
     });
-    let sys_move_minimal = io.handle().block_on(async {
-        let s: AppSettings = serde_json::from_value(
-            j.call(&client, Request::GetAppSettings {})
-                .await
-                .expect("get settings after sys move"),
-        )
-        .expect("decode settings");
-        let ov = s.agents.overlays.get("plugin:demo-plugin/pr1-plugin");
-        ov.is_some_and(|o| {
+    let moved_settings = wait_settings(io, &client, |s| {
+        s.agents
+            .overlays
+            .get("plugin:demo-plugin/pr1-plugin")
+            .is_some_and(|o| o.folder.as_deref() == Some("Review"))
+    });
+    let sys_move_minimal = moved_settings
+        .agents
+        .overlays
+        .get("plugin:demo-plugin/pr1-plugin")
+        .is_some_and(|o| {
             o.folder.as_deref() == Some("Review")
                 && o.effort.is_none()
                 && o.harness.is_none()
                 && o.permission_mode.is_none()
                 && o.outside_worktree.is_none()
-        })
-    });
+        });
 
     let orig_size = shell.bounds().size;
     shell.resize(1280.0, 2000.0);

@@ -596,8 +596,19 @@ impl TerminalService<'_> {
             .await;
         let env = self.runtime.child_env().await;
         let command = self.runnable(req.command).await;
-        let LoginCommand { program, args } =
-            login_command(&agent_command_line(&command, &req.args));
+        let direct_exe = if needs_windows_direct_exe(&req.args) {
+            resolve_windows_direct_exe(&command, &env)
+        } else {
+            None
+        };
+        let (program, args) = match direct_exe {
+            Some(exe) => (exe, req.args),
+            None => {
+                let LoginCommand { program, args } =
+                    login_command(&agent_command_line(&command, &req.args));
+                (program, args)
+            }
+        };
         let session = PtySession::spawn(SpawnTerminal {
             shell: program,
             args,
@@ -777,7 +788,7 @@ impl TerminalService<'_> {
             }
         };
         argv.extend(engine_argv);
-        let direct_windows_exe = if engine.id == CLAUDE_ENGINE {
+        let direct_exe = if engine.id == CLAUDE_ENGINE {
             let direct_exe = resolve_windows_direct_exe(&engine.command, &env);
             let helper_parent_mode = if launched_bypass {
                 PermissionMode::BypassPermissions
@@ -787,7 +798,7 @@ impl TerminalService<'_> {
                     .and_then(PermissionMode::try_parse)
                     .unwrap_or(mode)
             };
-            let (helper_args, has_agents_arg) = self
+            let helper_args = self
                 .claude_terminal_helper_args(
                     &terminal_id,
                     &ws,
@@ -799,15 +810,19 @@ impl TerminalService<'_> {
                 )
                 .await;
             argv.extend(helper_args);
-            has_agents_arg.then_some(direct_exe).flatten()
+            direct_exe
         } else {
             if let Some(stage) = claude_stage {
                 argv.extend(Self::pty_tool_args(stage));
             }
-            None
+            if needs_windows_direct_exe(&argv) {
+                resolve_windows_direct_exe(&engine.command, &env)
+            } else {
+                None
+            }
         };
 
-        let (program, args) = match direct_windows_exe {
+        let (program, args) = match direct_exe.filter(|_| needs_windows_direct_exe(&argv)) {
             Some(exe) => (exe, argv),
             None => {
                 let LoginCommand { program, args } =
@@ -1076,7 +1091,7 @@ impl TerminalService<'_> {
         claude_stage: Option<Stage>,
         parent_mode: PermissionMode,
         can_carry_inline_json: bool,
-    ) -> (Vec<String>, bool) {
+    ) -> Vec<String> {
         use crate::agent_helpers::{
             HelperResolveInput, attach_guard_hook, deny_rules_for_dropped, helper_guard_hook_entry,
             inline_agents_limit, needed_git_vars, pack_inline_agents_with_context,
@@ -1225,7 +1240,6 @@ impl TerminalService<'_> {
 
         let log_ctx = format!("terminal {terminal_id}");
         let mut args = Vec::new();
-        let mut emitted_agents = false;
         let need_merge = !resolved.entries.is_empty() || !blocked_helper_names.is_empty();
         let user_agents_arg = if need_merge && has_agents_arg(argv) {
             take_user_agents_arg(argv, Path::new(&ws.worktree_path))
@@ -1253,7 +1267,7 @@ impl TerminalService<'_> {
                     args.push("--disallowedTools".to_string());
                     args.push(disallowed.join(","));
                 }
-                return (args, false);
+                return args;
             }
         };
         user_agents.retain(|name, _| !blocked_helper_names.contains(name));
@@ -1343,7 +1357,6 @@ impl TerminalService<'_> {
                 if !packed.is_empty() {
                     args.push("--agents".to_string());
                     args.push(serde_json::Value::Object(packed).to_string());
-                    emitted_agents = true;
                 }
             }
         }
@@ -1356,7 +1369,7 @@ impl TerminalService<'_> {
             args.push("--disallowedTools".to_string());
             args.push(disallowed.join(","));
         }
-        (args, emitted_agents)
+        args
     }
 
     /// Hooks plus the MCP server, ahead of the engine's own args; `None` leaves it on the regex detector.
@@ -1921,6 +1934,10 @@ fn has_agents_arg(argv: &[String]) -> bool {
         .any(|a| a == "--agents" || a.starts_with("--agents="))
 }
 
+fn needs_windows_direct_exe(argv: &[String]) -> bool {
+    has_agents_arg(argv) || argv.iter().any(|a| a.contains('"'))
+}
+
 fn take_user_agents_arg(argv: &mut Vec<String>, cwd: &Path) -> UserAgentsArg {
     let mut last_raw: Option<String> = None;
     let mut dangling = false;
@@ -1978,22 +1995,35 @@ fn take_user_agents_arg(argv: &mut Vec<String>, cwd: &Path) -> UserAgentsArg {
 }
 
 // WHY: Windows PowerShell 5.1 strips double quotes on native commands and cmd.exe mangles `%`/`^`/`&`,
-// so spawning a resolved `.exe` directly via ConPTY/CreateProcessW carries inline `--agents` JSON intact.
+// so spawning a resolved `.exe` directly via ConPTY/CreateProcessW carries `--agents` and double-quoted args intact.
 #[cfg(windows)]
 fn resolve_windows_direct_exe(command: &str, env: &[(String, String)]) -> Option<PathBuf> {
     let path = Path::new(command);
-    if let Some(ext) = path.extension() {
-        return (ext.eq_ignore_ascii_case("exe") && path.is_file()).then(|| path.to_path_buf());
-    }
     if path.components().count() > 1 {
-        let with_exe = path.with_extension("exe");
-        return with_exe.is_file().then_some(with_exe);
+        return if let Some(ext) = path.extension() {
+            (ext.eq_ignore_ascii_case("exe") && path.is_file()).then(|| path.to_path_buf())
+        } else {
+            let with_exe = path.with_extension("exe");
+            with_exe.is_file().then_some(with_exe)
+        };
     }
     let path_var = env
         .iter()
         .rev()
         .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-        .map(|(_, v)| v.as_str())?;
+        .map(|(_, v)| v.as_str());
+    if let Some(ext) = path.extension() {
+        if !ext.eq_ignore_ascii_case("exe") {
+            return None;
+        }
+        if path.is_file() {
+            return Some(path.to_path_buf());
+        }
+        return std::env::split_paths(path_var?)
+            .map(|dir| dir.join(command))
+            .find(|candidate| candidate.is_file());
+    }
+    let path_var = path_var?;
     let pathext = env
         .iter()
         .rev()
