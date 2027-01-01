@@ -133,9 +133,10 @@ Every capture here gets [the visual checklist](README.md#visual-checklist).
   - The row menu: `right_click agent-row:<path>`, then `agent-menu:open|duplicate|default|move|export|delete`.
   - The editor:
     - Tabs: `agent-editor-tab:setup|prompt|capabilities|permissions`.
-    - Fields: `agent-field:name|description|prompt|folder`, `agent-model:<k>`, `agent-tool:<k>`, `agent-rule-add`.
+    - Fields: `agent-field:name|description|prompt|folder`, `agent-model:<k>`, `agent-tool:<k>`.
+    - Permissions: `agent-permission:<none|mode>`, `agent-rule-add`, `agent-rule:<id>:pattern`, `agent-rule:<id>:allow|ask|deny`, `agent-rule:<id>:remove`, and the switches `agent-network` and `agent-outside` (off is the limit).
     - `agent-save` and `agent-cancel`.
-- **Pass.** `state.shell.workshop.view` is `{kind:"agents", tab, selected, editor:{tab, dirty, saving}}`. Read it back with `list_agent_files`.
+- **Pass.** `state.shell.workshop.view` is `{kind:"agents", tab, selected, editor:{tab, dirty, saving}}`. Read it back with `list_agent_files`; the limits read back from `get_app_settings`, and as `editor.network` and `editor.outsideWorktree`. While the agent's provider can't keep a limit, `editor.helperBlocked` is true and `agent-helper-blocked` says why. On OpenCode and Antigravity both switches are disabled and read "Not on" the provider.
 - **Visual.** The move and delete dialogs are size Md.
 - **Reach.** here. System agents need the bundle installed in the container.
 

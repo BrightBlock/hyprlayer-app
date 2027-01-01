@@ -2,7 +2,7 @@
 
 One file per area. Each `##` is a feature, with a drive path, a functional pass condition, a visual note and a reach. Launch, the drive bridge and `container.sh` are in [SKILL.md](../../SKILL.md#the-gpui-client-hyprlayer-native).
 
-Synced with main at #563 (49f66af26). The `@` agents, critters, Omarchy bar, `--open` and `watch --json` entries were written from source at #805 (87f49a381) and not driven yet.
+Synced with main at #563 (49f66af26). The `@` agents, critters, Omarchy bar, `--open`, `watch --json` and limited-agent entries were written from source at #808 (6a4d09c34) and not driven yet.
 
 | File | Features | Covers |
 |---|---|---|
@@ -10,14 +10,14 @@ Synced with main at #563 (49f66af26). The `@` agents, critters, Omarchy bar, `--
 | [projects.md](projects.md) | 17 | Home, first run, Discover, the graph, Add project, the rail and its tile faces, its tooltips and light-mode fill, control fills by ground, panel menus, remove project, project settings and the Icon page, the server menu and dialogs, Settings → Servers, Start servers at login, archived worktrees |
 | [terminal.md](terminal.md) | 11 | PTY agent tabs, the unhooked detector, Restart, restore after a client or server restart, opencode and codex tracking, the PTY tasks glance, terminal view, scripts dock, file editor, diff tab |
 | [board-lead.md](board-lead.md) | 18 | The board and its table, workstream create, rename, archive and attach PR, the Lead dock and panel, the Lead's agent drawer, Restart Lead, rule pickup, the Lead's own workstream, the Lead card, child notices |
-| [session.md](session.md) | 24 | Native chat: the transcript, folded tool runs, the asks, the queue and steer, the composer, `/` menu, mode, Shift-Tab and the mode tooltip, starting as a Workshop agent with `@`, attachments, images in the transcript with thumbnails and the keyboard, their failure chips and restarts, history, activity, handoff, the tasks panel, chips, badges, status bar controls, the model menu wheel |
+| [session.md](session.md) | 25 | Native chat: the transcript, folded tool runs, the asks, the queue and steer, the composer, `/` menu, mode, Shift-Tab and the mode tooltip, starting as a Workshop agent with `@`, a limited agent's blocked Send and Allow network, attachments, images in the transcript with thumbnails and the keyboard, their failure chips and restarts, history, activity, handoff, the tasks panel, chips, badges, status bar controls, the model menu wheel |
 | [changes-review.md](changes-review.md) | 14 | The Changes aside, stage and discard, commits, memory, fetch and update, the PR card and checks, commit, ship, the review workspace, comments, the ready card |
 | [library.md](library.md) | 18 | The Library, its scopes, boxes, search, new thought, doc edit, the rail, sync, the rail tile's sync badge and card, the doc tab, prompts |
 | [plan-goals.md](plan-goals.md) | 6 | The plan panel, the goal sheet, aside, chip, finished card and notice |
 | [settings.md](settings.md) | 17 | Every Settings page, the Workshop shell, the agents and skills libraries |
 | [host-restart.md](host-restart.md) | 1 (3 paths) | Server restart by the host OS's service manager: systemd here, launchd on the Mac, Windows on the test host |
 
-That makes 147 features. With the reach notes below, the sweep drives 147 here: every feature at least partly. The parts that can't be reached here are reported as not checked.
+That makes 148 features. With the reach notes below, the sweep drives 148 here: every feature at least partly. The parts that can't be reached here are reported as not checked.
 
 ## Visual checklist
 Every feature's pass condition includes this list, read from a capture at 1x and at 2x ([Captures](#captures-at-1x-and-2x)). A feature's **Visual** line names only what's specific to it; this list applies everywhere. A failure here is a product finding, like a functional one.
