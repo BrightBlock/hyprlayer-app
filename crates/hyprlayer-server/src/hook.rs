@@ -1161,6 +1161,10 @@ fn emit_helper_guard_verdict(
             return 0;
         }
         HelperGuardVerdict::Allow => return 0,
+        HelperGuardVerdict::Ask(_) if codex => (
+            "deny",
+            "This agent has rules, and Hyprlayer can't tell what this command runs. Write it plainly.",
+        ),
         HelperGuardVerdict::Ask(reason) => ("ask", reason.as_str()),
         HelperGuardVerdict::Deny(reason) => ("deny", reason.as_str()),
     };

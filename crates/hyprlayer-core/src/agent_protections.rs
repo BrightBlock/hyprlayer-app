@@ -258,6 +258,14 @@ pub fn validate_and_normalize_rules(
                 ),
             }
         })?;
+        if harness == Harness::Codex && rule.action == AgentRuleAction::Ask {
+            return Err(CoreError::ChatAgentRuleUntranslatable {
+                name: agent_name.to_string(),
+                harness,
+                pattern: rule.pattern.clone(),
+                detail: "Codex can't ask before the commands this agent's rules name. Use another provider, or change those rules to Deny.".into(),
+            });
+        }
         if !rule_supported_on(&target, harness) {
             if matches!(rule.action, AgentRuleAction::Deny | AgentRuleAction::Ask) {
                 let kind = match rule.action {
@@ -306,6 +314,16 @@ pub fn check_provider_protections(
     harness: Harness,
     server_os: &str,
 ) -> Result<Vec<NormalizedRule>> {
+    check_provider_protections_for_mode(agent_name, policy, harness, None, server_os)
+}
+
+pub fn check_provider_protections_for_mode(
+    agent_name: &str,
+    policy: &ProtectionPolicy,
+    harness: Harness,
+    permission_mode: Option<PermissionMode>,
+    server_os: &str,
+) -> Result<Vec<NormalizedRule>> {
     let is_windows = server_os.eq_ignore_ascii_case("windows");
     if policy.network_off {
         let detail = match harness {
@@ -352,7 +370,76 @@ pub fn check_provider_protections(
             });
         }
     }
+    if harness == Harness::Codex
+        && policy.has_sandbox()
+        && permission_mode == Some(PermissionMode::Default)
+    {
+        return Err(CoreError::ChatAgentProtectionUnsupported {
+            name: agent_name.to_string(),
+            protection: AgentProtectionKind::OutsideWorktree,
+            harness,
+            detail: "Codex can't ask first and keep this agent's limits. Choose Accept edits, or use another provider.".into(),
+        });
+    }
     validate_and_normalize_rules(&policy.rules, harness, agent_name)
+}
+
+pub fn protection_block_for_overlay(
+    agent_name: &str,
+    overlay: &AgentOverlay,
+    harness: Harness,
+    permission_mode: Option<PermissionMode>,
+    allow_network: bool,
+    server_os: &str,
+) -> Option<(String, bool)> {
+    let policy = ProtectionPolicy::from_overlay(overlay, allow_network);
+    let err = check_provider_protections_for_mode(
+        agent_name,
+        &policy,
+        harness,
+        permission_mode,
+        server_os,
+    )
+    .err()?;
+    Some(match err {
+        CoreError::ChatAgentProtectionUnsupported {
+            protection: AgentProtectionKind::Network,
+            detail,
+            ..
+        } => {
+            let without_net = ProtectionPolicy::from_overlay(overlay, true);
+            match check_provider_protections_for_mode(
+                agent_name,
+                &without_net,
+                harness,
+                permission_mode,
+                server_os,
+            ) {
+                Ok(_) => (detail, true),
+                Err(CoreError::ChatAgentProtectionUnsupported {
+                    protection: AgentProtectionKind::OutsideWorktree,
+                    ..
+                }) => {
+                    let provider = if server_os.eq_ignore_ascii_case("windows")
+                        && matches!(harness, Harness::Claude | Harness::Codex)
+                    {
+                        format!("{} on Windows", harness.display_name())
+                    } else {
+                        harness.display_name().to_string()
+                    };
+                    (
+                        format!("{provider} can't keep this agent offline or in the worktree"),
+                        false,
+                    )
+                }
+                Err(CoreError::ChatAgentRuleUntranslatable { detail, .. }) => (detail, false),
+                Err(other) => (other.to_string(), false),
+            }
+        }
+        CoreError::ChatAgentProtectionUnsupported { detail, .. }
+        | CoreError::ChatAgentRuleUntranslatable { detail, .. } => (detail, false),
+        other => (other.to_string(), false),
+    })
 }
 
 pub fn weaker_protection_reason(
@@ -507,19 +594,15 @@ fn evaluate_shell_call(
                 .into(),
         ));
     }
-    if has_shell_deny
-        && analysis
-            .as_ref()
-            .is_some_and(|a| a.unknown_command || a.ununderstood)
-    {
+    if has_shell_deny_or_ask && analysis.as_ref().is_some_and(|a| a.unknown_command) {
         return Some(if live_mode == Some(PermissionMode::DontAsk) {
             RuleVerdict::Deny(
-                "Blocked because this shell command cannot be verified against agent deny rules in Don't ask mode."
+                "Blocked because this shell command cannot be verified against agent rules in Don't ask mode."
                     .into(),
             )
         } else {
             RuleVerdict::Ask(
-                "Approval required because this shell command cannot be verified against agent deny rules."
+                "Approval required because this shell command cannot be verified against agent rules."
                     .into(),
             )
         });

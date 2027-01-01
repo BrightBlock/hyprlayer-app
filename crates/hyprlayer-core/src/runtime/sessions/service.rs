@@ -14,7 +14,7 @@ use tokio::sync::{broadcast, mpsc};
 use crate::AgentControlEndpoint;
 use crate::agent::{self, AgentDriver, Harness, LiveRewind, Message, OwedCut};
 use crate::agent_protections::{
-    check_claude_sandbox_settings, check_provider_protections, resolve_confined_paths,
+    check_claude_sandbox_settings, check_provider_protections_for_mode, resolve_confined_paths,
 };
 use crate::antigravity::{
     AgyDriver, AgyGuardPolicy, Debt, SpawnConfig as AgySpawnConfig, guard as agy_guard,
@@ -1006,10 +1006,15 @@ impl SessionService<'_> {
         }
         let (model, effort, updated_snapshot) = match snapshot {
             Some(mut snap) => {
-                check_provider_protections(
+                let effective_mode = row
+                    .requested_permission_mode
+                    .or_else(|| snap.permission_mode_for(harness))
+                    .unwrap_or_else(|| pipeline::policy_for(row.stage).permission_mode);
+                check_provider_protections_for_mode(
                     &snap.name,
                     &snap.protection_policy(),
                     harness,
+                    Some(effective_mode),
                     std::env::consts::OS,
                 )?;
                 let settings = self.runtime.settings.get().await;
@@ -1087,6 +1092,16 @@ impl SessionService<'_> {
     ) -> Result<()> {
         let driver = self.require_live(session_id).await?;
         let row = self.require_row(session_id).await?;
+        let effective_mode = mode.unwrap_or_else(|| pipeline::policy_for(row.stage).permission_mode);
+        if let Some(snap) = self.require_chat_agent_snapshot(&row).await? {
+            check_provider_protections_for_mode(
+                &snap.name,
+                &snap.protection_policy(),
+                row.harness,
+                Some(effective_mode),
+                std::env::consts::OS,
+            )?;
+        }
         let prev_requested = row.requested_permission_mode;
         let prev_origin = row.permission_mode_origin;
         let next_origin = row
@@ -2407,10 +2422,29 @@ impl SessionService<'_> {
                             .map(Harness::parse)
                     })
                     .unwrap_or_default();
-                check_provider_protections(
+                let (resolved_mode, mode_origin) = match permission_mode {
+                    Some(person_mode) => (Some(person_mode), Some(PermissionModeOrigin::Person)),
+                    None => match snapshot.permission_mode_for(resolved_harness) {
+                        Some(agent_mode) => {
+                            if agent_mode == PermissionMode::BypassPermissions {
+                                self.require_agent_bypass_worktree(
+                                    &snapshot.name,
+                                    Path::new(&workstream.worktree_path),
+                                )
+                                .await?;
+                            }
+                            (Some(agent_mode), Some(PermissionModeOrigin::Agent))
+                        }
+                        None => (None, None),
+                    },
+                };
+                let effective_mode =
+                    resolved_mode.unwrap_or_else(|| pipeline::policy_for(stage).permission_mode);
+                check_provider_protections_for_mode(
                     &snapshot.name,
                     &snapshot.protection_policy(),
                     resolved_harness,
+                    Some(effective_mode),
                     std::env::consts::OS,
                 )?;
                 let explicit_default = is_explicit_default_model(model.as_deref());
@@ -2433,22 +2467,6 @@ impl SessionService<'_> {
                             resolved_model.as_deref(),
                         )
                     });
-                let (resolved_mode, mode_origin) = match permission_mode {
-                    Some(person_mode) => (Some(person_mode), Some(PermissionModeOrigin::Person)),
-                    None => match snapshot.permission_mode_for(resolved_harness) {
-                        Some(agent_mode) => {
-                            if agent_mode == PermissionMode::BypassPermissions {
-                                self.require_agent_bypass_worktree(
-                                    &snapshot.name,
-                                    Path::new(&workstream.worktree_path),
-                                )
-                                .await?;
-                            }
-                            (Some(agent_mode), Some(PermissionModeOrigin::Agent))
-                        }
-                        None => (None, None),
-                    },
-                };
                 let snapshot_json = serde_json::to_string(&snapshot)
                     .map_err(|e| CoreError::Io(std::io::Error::other(e)))?;
                 ResolvedStart {
@@ -3162,10 +3180,17 @@ impl SessionService<'_> {
             .await;
         let chat_agent = self.require_chat_agent_snapshot(&params.session).await?;
         if let Some(snap) = chat_agent.as_ref() {
-            check_provider_protections(
+            let effective_mode = launch_policy(
+                params.session.harness,
+                params.session.stage,
+                params.permission_mode,
+            )
+            .permission_mode();
+            check_provider_protections_for_mode(
                 &snap.name,
                 &snap.protection_policy(),
                 params.session.harness,
+                Some(effective_mode),
                 std::env::consts::OS,
             )?;
         }

@@ -3,13 +3,12 @@ use std::ops::Range;
 use std::path::Path;
 
 use gpui::{App, Context, Window};
-use hyprlayer_core::CoreError;
-use hyprlayer_core::agent_protections::{ProtectionPolicy, check_provider_protections};
+use hyprlayer_core::agent_protections::{ProtectionPolicy, protection_block_for_overlay};
 use hyprlayer_core::agents::{
     AgentFile, AgentOverlay, canonical_claude_model, claude_agent_name, effective_effort,
     effective_permission_mode, overlay_key, overlay_lookup_keys, resolve_overlay,
 };
-use hyprlayer_models::{AgentProtectionKind, Harness, PermissionMode, Stage, WorktreeMode};
+use hyprlayer_models::{Harness, PermissionMode, Stage, WorktreeMode};
 use hyprlayer_ui::input::{InlineToken, InputContent};
 
 use super::super::complete;
@@ -305,46 +304,21 @@ impl Composer {
                 tint_chip: true,
             });
         }
-        let policy = ProtectionPolicy::from_overlay(&overlay, allow_network);
-        if let Err(err) = check_provider_protections(&agent.name, &policy, harness, server_os) {
-            let (message, can_allow_network) = match err {
-                CoreError::ChatAgentProtectionUnsupported {
-                    protection: AgentProtectionKind::Network,
-                    detail,
-                    ..
-                } => {
-                    let without_net = ProtectionPolicy::from_overlay(&overlay, true);
-                    match check_provider_protections(&agent.name, &without_net, harness, server_os)
-                    {
-                        Ok(_) => (detail, true),
-                        Err(CoreError::ChatAgentProtectionUnsupported {
-                            protection: AgentProtectionKind::OutsideWorktree,
-                            ..
-                        }) => {
-                            let provider = if server_os.eq_ignore_ascii_case("windows")
-                                && matches!(harness, Harness::Claude | Harness::Codex)
-                            {
-                                format!("{} on Windows", harness.display_name())
-                            } else {
-                                harness.display_name().to_string()
-                            };
-                            (
-                                format!(
-                                    "{provider} can't keep this agent offline or in the worktree"
-                                ),
-                                false,
-                            )
-                        }
-                        Err(CoreError::ChatAgentRuleUntranslatable { detail, .. }) => {
-                            (detail, false)
-                        }
-                        Err(other) => (other.to_string(), false),
-                    }
-                }
-                CoreError::ChatAgentProtectionUnsupported { detail, .. }
-                | CoreError::ChatAgentRuleUntranslatable { detail, .. } => (detail, false),
-                other => (other.to_string(), false),
-            };
+        let effective_mode = self
+            .launch
+            .as_ref()
+            .and_then(|f| f(self.stage, cx))
+            .and_then(|l| l.agent_overrides.permission)
+            .or_else(|| effective_permission_mode(agent, &overlay))
+            .unwrap_or_else(|| hyprlayer_core::pipeline::policy_for(self.stage).permission_mode);
+        if let Some((message, can_allow_network)) = protection_block_for_overlay(
+            &agent.name,
+            &overlay,
+            harness,
+            Some(effective_mode),
+            allow_network,
+            server_os,
+        ) {
             return Some(AgentBlock {
                 message,
                 removable: false,

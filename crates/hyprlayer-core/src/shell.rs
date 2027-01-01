@@ -672,16 +672,30 @@ pub fn analyze_shell_command(command: &str, windows_shell: bool) -> CommandAnaly
     out
 }
 
+fn has_cmd_env_var(command: &str) -> bool {
+    let bytes = command.as_bytes();
+    let mut i = 0;
+    while i + 2 < bytes.len() {
+        if bytes[i] == b'%' && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'_') {
+            let mut j = i + 2;
+            while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'%' {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 fn looks_like_windows_shell(command: &str) -> bool {
     let trimmed = command.trim_start();
     if trimmed.starts_with("& ") || trimmed.starts_with("&'") || trimmed.starts_with("&\"") {
         return true;
     }
-    let bytes = command.as_bytes();
-    let has_cmd_var = bytes
-        .windows(3)
-        .any(|w| w[0] == b'%' && (w[1].is_ascii_alphabetic() || w[1] == b'_'));
-    if has_cmd_var {
+    if has_cmd_env_var(command) {
         return true;
     }
     let lower = command.to_ascii_lowercase();
@@ -859,13 +873,11 @@ fn analyze_simple(simple: &Simple, fed: bool, depth: usize, out: &mut CommandAna
             match part {
                 Part::Opaque(sub) => {
                     out.ununderstood = true;
-                    out.unknown_command = true;
                     analyze_script(sub, depth + 1, out);
                 }
                 Part::Sub(sub) => {
                     if sub.0.is_empty() {
                         out.ununderstood = true;
-                        out.unknown_command = true;
                     }
                     analyze_script(sub, depth + 1, out);
                 }
@@ -877,6 +889,7 @@ fn analyze_simple(simple: &Simple, fed: bool, depth: usize, out: &mut CommandAna
         for body in &simple.stdin {
             if body.literal().is_none() {
                 out.ununderstood = true;
+                out.unknown_command = true;
             }
             analyze_raw_shell(&walk_word_text(body), depth + 1, out);
         }
@@ -1057,20 +1070,65 @@ fn analyze_words(
     }
 }
 
+fn is_safe_git_config_override(spec: &str) -> bool {
+    let Some((raw_key, raw_val)) = spec.split_once('=') else {
+        return false;
+    };
+    let key = raw_key.trim().to_ascii_lowercase();
+    let val = raw_val.trim();
+    if key.starts_with("pager.") {
+        return val.eq_ignore_ascii_case("false") || val == "0";
+    }
+    key.starts_with("color.")
+        || key.starts_with("advice.")
+        || key.starts_with("status.")
+        || key.starts_with("format.")
+        || key.starts_with("i18n.")
+        || key.starts_with("column.")
+        || matches!(
+            key.as_str(),
+            "user.name"
+                | "user.email"
+                | "core.quotepath"
+                | "core.abbrev"
+                | "diff.algorithm"
+                | "diff.renames"
+                | "diff.noprefix"
+                | "diff.colormoved"
+                | "log.date"
+                | "log.decorate"
+                | "branch.sort"
+                | "tag.sort"
+        )
+}
+
 fn git_has_unknown_subcommand(args: &[String], literal: &[bool]) -> bool {
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
-        if arg == "-c"
-            || arg == "--config-env"
-            || arg.starts_with("--config-env=")
-            || (arg.starts_with("-c") && arg.len() > 2)
-        {
+        if arg == "--config-env" || arg.starts_with("--config-env=") || arg == "--exec-path" || arg.starts_with("--exec-path=") {
             return true;
+        }
+        if arg == "-c" {
+            let Some(spec) = args.get(i + 1) else {
+                return true;
+            };
+            if literal.get(i + 1).copied() != Some(true) || !is_safe_git_config_override(spec) {
+                return true;
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(spec) = arg.strip_prefix("-c") {
+            if literal.get(i).copied() != Some(true) || !is_safe_git_config_override(spec) {
+                return true;
+            }
+            i += 1;
+            continue;
         }
         if matches!(
             arg,
-            "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--super-prefix" | "--exec-path"
+            "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--super-prefix"
         ) {
             i += 2;
             continue;

@@ -4,8 +4,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::LazyLock;
 
-use hyprlayer_core::CoreError;
-use hyprlayer_core::agent_protections::{ProtectionPolicy, check_provider_protections};
+use hyprlayer_core::agent_protections::{ProtectionPolicy, protection_block_for_overlay};
 use hyprlayer_core::agents::{
     AgentFile, AgentOverlay, AgentRule, AgentRuleAction, AgentStatus, canonical_claude_model,
     effective_effort, effective_permission_mode, overlay_key, overlay_lookup_keys,
@@ -14,7 +13,7 @@ use hyprlayer_core::agents::{
 use hyprlayer_core::claude::ClaudeModel;
 use hyprlayer_core::settings::AgentLibrarySettings;
 use hyprlayer_core::skills::AgentSkill;
-use hyprlayer_models::{AgentProtectionKind, Harness, PermissionMode};
+use hyprlayer_models::{Harness, PermissionMode};
 use regex::Regex;
 
 /// The selection that opens a blank agent rather than a file.
@@ -211,39 +210,15 @@ pub fn protection_issue(
         return Some("This server doesn't support agent protections yet.".into());
     }
     let harness = effective_harness(overlay);
-    match check_provider_protections(&agent.name, &policy, harness, server_os) {
-        Ok(_) => None,
-        Err(CoreError::ChatAgentProtectionUnsupported {
-            protection: AgentProtectionKind::Network,
-            detail,
-            ..
-        }) => {
-            let without_net = ProtectionPolicy::from_overlay(overlay, true);
-            match check_provider_protections(&agent.name, &without_net, harness, server_os) {
-                Err(CoreError::ChatAgentProtectionUnsupported {
-                    protection: AgentProtectionKind::OutsideWorktree,
-                    ..
-                }) => {
-                    let provider = if server_os.eq_ignore_ascii_case("windows")
-                        && matches!(harness, Harness::Claude | Harness::Codex)
-                    {
-                        format!("{} on Windows", harness.display_name())
-                    } else {
-                        harness.display_name().to_string()
-                    };
-                    Some(format!(
-                        "{provider} can't keep this agent offline or in the worktree"
-                    ))
-                }
-                _ => Some(detail),
-            }
-        }
-        Err(
-            CoreError::ChatAgentProtectionUnsupported { detail, .. }
-            | CoreError::ChatAgentRuleUntranslatable { detail, .. },
-        ) => Some(detail),
-        Err(other) => Some(other.to_string()),
-    }
+    protection_block_for_overlay(
+        &agent.name,
+        overlay,
+        harness,
+        effective_permission_mode(agent, overlay),
+        false,
+        server_os,
+    )
+    .map(|(detail, _)| detail)
 }
 
 use crate::format::plural;
