@@ -481,7 +481,12 @@ fn gpui_chat_agent_protections() {
             && editor_view(d)["tab"] == "permissions"
             && painted(d, "agent-helper-blocked")
     });
-    let opencode_blocked_ok = off_perm && editor_view(&d_off)["helperBlocked"] == true;
+    assert!(shell.click("agent-network"));
+    let (off_unblocked, _) = shell.wait(SETTLE, |d| {
+        editor_view(d)["name"] == "offline-agent" && !painted(d, "agent-helper-blocked")
+    });
+    let opencode_blocked_ok =
+        off_perm && editor_view(&d_off)["helperBlocked"] == true && off_unblocked;
 
     assert!(shell.click(&codex_bad_row));
     let (cx_sel, _) = shell.wait(SETTLE, |d| editor_view(d)["name"] == "codex-bad-rule");
