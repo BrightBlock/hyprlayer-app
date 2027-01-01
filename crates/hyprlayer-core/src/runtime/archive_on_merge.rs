@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,7 @@ const DEFERRED_RECHECK: Duration = Duration::from_secs(2);
 pub(crate) struct ArchiveRunners {
     live: Mutex<HashMap<String, RunningArchive>>,
     generations: AtomicU64,
+    stopping: AtomicBool,
 }
 
 struct RunningArchive {
@@ -68,19 +69,23 @@ impl ArchiveRunners {
         self.lock().contains_key(workstream_id)
     }
 
+    fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
+    }
+
     pub(crate) fn take_all(&self) -> Vec<TrackedTask> {
-        self.lock().drain().map(|(_, r)| r.task).collect()
+        let mut live = self.lock();
+        self.stopping.store(true, Ordering::Release);
+        live.drain().map(|(_, r)| r.task).collect()
     }
 
     fn spawn(
         self: &Arc<Self>,
         workstream_id: String,
-        f: impl FnOnce(Arc<Notify>) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
-        + Send
-        + 'static,
+        f: impl FnOnce(Arc<Notify>) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
     ) -> bool {
         let mut live = self.lock();
-        if live.contains_key(&workstream_id) {
+        if self.stopping.load(Ordering::Acquire) || live.contains_key(&workstream_id) {
             return false;
         }
         let generation = self.generations.fetch_add(1, Ordering::Relaxed) + 1;
@@ -89,9 +94,12 @@ impl ArchiveRunners {
             workstream_id: workstream_id.clone(),
             generation,
         };
-        let task = TrackedTask::spawn(async move |stop| {
-            let _registration = registration;
-            f(stop).await;
+        let task = TrackedTask::spawn(|stop| {
+            let fut = f(stop);
+            async move {
+                let _registration = registration;
+                fut.await;
+            }
         });
         live.insert(workstream_id, RunningArchive { generation, task });
         true
@@ -107,13 +115,75 @@ pub(crate) enum AutoArchiveOutcome {
 }
 
 pub(crate) struct ArchiveTaskDone {
+    run_id: u64,
+    setting_epoch: u64,
     workstream_id: String,
     pending: PendingMergeArchive,
     outcome: AutoArchiveOutcome,
 }
 
+struct DoneGuard {
+    done_tx: Option<mpsc::UnboundedSender<ArchiveTaskDone>>,
+    run_id: u64,
+    setting_epoch: u64,
+    workstream_id: String,
+    pending: PendingMergeArchive,
+}
+
+impl DoneGuard {
+    fn new(
+        done_tx: mpsc::UnboundedSender<ArchiveTaskDone>,
+        run_id: u64,
+        setting_epoch: u64,
+        workstream_id: String,
+        pending: PendingMergeArchive,
+    ) -> Self {
+        Self {
+            done_tx: Some(done_tx),
+            run_id,
+            setting_epoch,
+            workstream_id,
+            pending,
+        }
+    }
+
+    fn send(mut self, outcome: AutoArchiveOutcome) {
+        if let Some(tx) = self.done_tx.take() {
+            let _ = tx.send(ArchiveTaskDone {
+                run_id: self.run_id,
+                setting_epoch: self.setting_epoch,
+                workstream_id: self.workstream_id.clone(),
+                pending: self.pending.clone(),
+                outcome,
+            });
+        }
+    }
+}
+
+impl Drop for DoneGuard {
+    fn drop(&mut self) {
+        if let Some(tx) = self.done_tx.take() {
+            let outcome = if std::thread::panicking() {
+                AutoArchiveOutcome::Failed("archive task panicked".into())
+            } else {
+                AutoArchiveOutcome::Stopped
+            };
+            let _ = tx.send(ArchiveTaskDone {
+                run_id: self.run_id,
+                setting_epoch: self.setting_epoch,
+                workstream_id: self.workstream_id.clone(),
+                pending: self.pending.clone(),
+                outcome,
+            });
+        }
+    }
+}
+
 pub(crate) struct MergeArchiver {
     was_enabled: Option<bool>,
+    setting_epoch: u64,
+    next_run_id: u64,
+    in_flight: HashMap<String, u64>,
     saw_not_merged: HashSet<String>,
     backoff_until: HashMap<String, Instant>,
     has_pending: bool,
@@ -127,6 +197,9 @@ impl Default for MergeArchiver {
         let (done_tx, done_rx) = mpsc::unbounded_channel();
         Self {
             was_enabled: None,
+            setting_epoch: 0,
+            next_run_id: 0,
+            in_flight: HashMap::new(),
             saw_not_merged: HashSet::new(),
             backoff_until: HashMap::new(),
             has_pending: true,
@@ -179,6 +252,7 @@ impl MergeArchiver {
                 self.backoff_until.clear();
             }
             (None | Some(true), false) => {
+                self.setting_epoch = self.setting_epoch.wrapping_add(1);
                 self.saw_not_merged.clear();
                 self.backoff_until.clear();
                 self.has_pending = false;
@@ -213,25 +287,47 @@ impl MergeArchiver {
 
     pub(crate) async fn on_task_done(&mut self, rt: &HyprlayerRuntime, done: ArchiveTaskDone) {
         let ArchiveTaskDone {
+            run_id,
+            setting_epoch,
             workstream_id,
             mut pending,
             outcome,
         } = done;
+        if self.in_flight.get(&workstream_id) == Some(&run_id) {
+            self.in_flight.remove(&workstream_id);
+        }
+        let enabled = rt.settings.get().await.git.archive_on_merge;
+        if self.was_enabled != Some(true) || setting_epoch != self.setting_epoch || !enabled {
+            self.backoff_until.remove(&workstream_id);
+            if enabled {
+                self.has_pending = true;
+            }
+            return;
+        }
         match outcome {
             AutoArchiveOutcome::Archived => {
                 self.backoff_until.remove(&workstream_id);
             }
             AutoArchiveOutcome::Ineligible => {
                 self.backoff_until.remove(&workstream_id);
-                clear_pending(rt, &workstream_id).await;
+                if pending_still_matches(rt, &workstream_id, &pending).await {
+                    clear_pending(rt, &workstream_id).await;
+                }
             }
             AutoArchiveOutcome::Deferred => {
                 self.backoff_until.remove(&workstream_id);
                 self.has_pending = true;
                 self.busy_recheck_at = Some(Instant::now() + DEFERRED_RECHECK);
             }
-            AutoArchiveOutcome::Stopped => {}
+            AutoArchiveOutcome::Stopped => {
+                self.backoff_until.remove(&workstream_id);
+                self.has_pending = true;
+            }
             AutoArchiveOutcome::Failed(reason) => {
+                if !pending_still_matches(rt, &workstream_id, &pending).await {
+                    self.backoff_until.remove(&workstream_id);
+                    return;
+                }
                 pending.failures = pending.failures.saturating_add(1);
                 tracing::warn!(
                     "archive on merge: archiving {workstream_id} after PR #{} merged failed (attempt {}/{MAX_FAILURES}): {reason}",
@@ -256,6 +352,9 @@ impl MergeArchiver {
     }
 
     pub(crate) async fn schedule_pending(&mut self, rt: &Arc<HyprlayerRuntime>) {
+        if rt.archive_runners.is_stopping() {
+            return;
+        }
         if !rt.settings.get().await.git.archive_on_merge {
             self.has_pending = false;
             self.busy_recheck_at = None;
@@ -287,7 +386,7 @@ impl MergeArchiver {
                 clear_pending(rt, &item.id).await;
                 continue;
             }
-            if rt.archive_runners.is_running(&item.id) {
+            if self.in_flight.contains_key(&item.id) || rt.archive_runners.is_running(&item.id) {
                 still_pending = true;
                 continue;
             }
@@ -311,17 +410,23 @@ impl MergeArchiver {
             let rt_task = rt.clone();
             let done_tx = self.done_tx.clone();
             let workstream_id = item.id.clone();
-            rt.archive_runners
+            let tracked_id = workstream_id.clone();
+            let run_id = self.next_run_id.wrapping_add(1);
+            let setting_epoch = self.setting_epoch;
+            let spawned = rt
+                .archive_runners
                 .spawn(workstream_id.clone(), move |stop| {
+                    let guard =
+                        DoneGuard::new(done_tx, run_id, setting_epoch, workstream_id, pending);
                     Box::pin(async move {
-                        let outcome = run_archive_task(&rt_task, &item, &pending, stop).await;
-                        let _ = done_tx.send(ArchiveTaskDone {
-                            workstream_id,
-                            pending,
-                            outcome,
-                        });
+                        let outcome = run_archive_task(&rt_task, &item, &guard.pending, stop).await;
+                        guard.send(outcome);
                     })
                 });
+            if spawned {
+                self.next_run_id = run_id;
+                self.in_flight.insert(tracked_id, run_id);
+            }
         }
         self.has_pending = still_pending;
         self.busy_recheck_at = any_busy.then(|| now + PENDING_BUSY_RECHECK);
@@ -552,6 +657,30 @@ pub(crate) async fn check_checkout_local(
     })
     .await
     .unwrap_or(CheckoutSafety::Unsafe)
+}
+
+async fn pending_still_matches(
+    rt: &HyprlayerRuntime,
+    id: &str,
+    expected: &PendingMergeArchive,
+) -> bool {
+    let db = rt.db.clone();
+    let wid = id.to_string();
+    let pr_ref = expected.pr_ref.clone();
+    let number = expected.number;
+    let head_ref_oid = expected.head_ref_oid.clone();
+    tokio::task::spawn_blocking(move || db.list_archive_on_merge_pending())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .is_some_and(|rows| {
+            rows.into_iter().any(|(w, p)| {
+                w.id == wid
+                    && p.pr_ref == pr_ref
+                    && p.number == number
+                    && p.head_ref_oid == head_ref_oid
+            })
+        })
 }
 
 async fn set_pending(rt: &HyprlayerRuntime, id: &str, pending: &PendingMergeArchive) {
