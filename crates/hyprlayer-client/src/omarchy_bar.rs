@@ -21,8 +21,8 @@ const DEFAULT_PUT_TIMEOUT: Duration = Duration::from_secs(10);
 const RESCAN_RETRY_DELAY: Duration = Duration::from_millis(200);
 
 const NOTE_MISSING_BIN: &str = "The omarchy command was not found.";
-const NOTE_SHELL_NOT_RUNNING: &str = "The Omarchy shell is not running.";
-const NOTE_SHELL_TIMEOUT: &str = "The Omarchy shell did not respond.";
+const NOTE_SHELL_NOT_RUNNING: &str = "The Omarchy bar is not running.";
+const NOTE_SHELL_TIMEOUT: &str = "The Omarchy bar did not respond.";
 const NOTE_SHELL_JSON_INVALID: &str = "Omarchy's shell.json is invalid.";
 const NOTE_SHELL_JSON_UNREADABLE: &str = "Could not read Omarchy's shell.json.";
 const NOTE_FOREIGN_PLUGIN: &str = "Another plugin already uses hyprlayer.status.";

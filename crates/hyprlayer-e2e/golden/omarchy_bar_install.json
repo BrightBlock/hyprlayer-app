@@ -186,7 +186,7 @@
           "evidence": {
             "status": {
               "canToggle": false,
-              "note": "The Omarchy shell is not running.",
+              "note": "The Omarchy bar is not running.",
               "noteIsError": true,
               "on": false,
               "record": "off"
@@ -199,7 +199,7 @@
           "evidence": {
             "status": {
               "canToggle": false,
-              "note": "The Omarchy shell did not respond.",
+              "note": "The Omarchy bar did not respond.",
               "noteIsError": true,
               "on": false,
               "record": "off"
@@ -253,7 +253,7 @@
           "evidence": {
             "status": {
               "canToggle": false,
-              "note": "The Omarchy shell is not running.",
+              "note": "The Omarchy bar is not running.",
               "noteIsError": true,
               "on": false,
               "record": "off"
