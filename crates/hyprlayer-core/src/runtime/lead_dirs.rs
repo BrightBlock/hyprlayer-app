@@ -38,6 +38,8 @@ pub(crate) fn ensure_dir_writable(dir: &Path) -> std::io::Result<()> {
         if !meta.file_type().is_symlink() {
             let mut perms = meta.permissions();
             if perms.readonly() {
+                // WHY: Non-Unix platforms use `set_readonly(false)` to clear the read-only attribute.
+                #[allow(clippy::permissions_set_readonly_false)]
                 perms.set_readonly(false);
                 std::fs::set_permissions(dir, perms)?;
             }
@@ -68,6 +70,8 @@ fn make_subtree_writable(path: &Path) -> std::io::Result<()> {
     {
         let mut perms = meta.permissions();
         if perms.readonly() {
+            // WHY: Non-Unix platforms use `set_readonly(false)` to clear the read-only attribute.
+            #[allow(clippy::permissions_set_readonly_false)]
             perms.set_readonly(false);
             std::fs::set_permissions(path, perms)?;
         }
