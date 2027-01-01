@@ -124,6 +124,39 @@ Every capture here gets [the visual checklist](README.md#visual-checklist). `d` 
 - **Visual.** Capture each theme. Text stays on the type scale at every zoom level, and nothing clips at level 8.
 - **Reach.** here.
 
+## Open an exact place: `--open` (#805)
+- **Drive.** Run the launch command again with `--open '<target>'`, both with the app closed and with it running. A target is `{"serverId":"local","projectPath":"<path>","workstreamId":"<ws>","target":{"kind":"session","sessionId":"<sid>"}}`. Other kinds: `terminal` (`terminalId`), `workstream` (`workstreamId`), `queue` and `mergeQueue` (`projectPath`), `server`. With a remote active host, `serverId` is its `destination` in `hosts.json`.
+- **Pass.**
+  - Closed: the app starts at the target. Running: the second process exits 0, and the first goes there.
+  - Session: `state.shell.route` is the workstream, `state.session.id` the session and `state.session.following` is true, also from a closed tab or a scrolled-up chat. A queue target opens the board.
+  - A session that's gone opens its workstream, and a workstream that's gone the project's board, with no toast.
+  - Malformed JSON exits 2 and prints `invalid --open target`.
+- **Reach.** here. Another server needs two hosts in `hosts.json` (remote-host): the app switches to it and relaunches.
+
+## Live status feed: `watch --json` (#793, #803)
+- **Drive.** From an ssh-mode run, with the client signed in:
+  ```bash
+  (sleep 20) | env -u HYPRLAYER_AGENT_TOKEN TMPDIR=$R/tmp XDG_CACHE_HOME=$R/cache HYPRLAYER_SSH=$R/ssh/ssh target/debug/hyprlayer-native watch --json --profile-dir $R/client
+  ```
+  It runs until stdin closes. With the agent token set it refuses and exits 2. It takes no `--attach`, so a socket-mode run can't drive it. Always pass `--profile-dir`, or it reads the user's own servers.
+- **Pass.** Each line is one JSON object. The first `snapshot` has `servers` (`id`, `state`), `needs`, `running`, `ready` and `projects`. `ask` on a chat adds it to `needs`, and answering takes it out. A row's `clickTarget` works as an `--open` target. This machine, which has no server in the run dir, reads `notRunning` in `servers`, and the container's rows still update.
+- **Visual.** n/a.
+- **Reach.** here for one host. `cargo nextest run -p hyprlayer-e2e --test e2e -E 'test(/^watch::/)'` covers several, and the server's own `hyprlayer-server watch --json`.
+
+## Omarchy bar panel (#794, #803, #805)
+- **Drive.** A debug build never touches the bar: without the overrides the switch is off, disabled and has a note. To drive the install, use SKILL.md's Omarchy recipe and add these to the launch, all inside the run dir:
+  - `HYPRLAYER_OMARCHY_BAR=1`.
+  - `HYPRLAYER_OMARCHY_CONFIG_DIR=$R/omarchy`. Create it first. Without it the app writes to the user's `~/.config/omarchy`.
+  - `HYPRLAYER_OMARCHY_BIN=$R/bin/omarchy`, the stand-in script from `crates/hyprlayer-e2e/tests/omarchy_bar_install.rs`. Without it the app calls the real `omarchy`.
+
+  Then open Settings → Appearance and click `settings:omarchy-bar`.
+- **Pass.** `state.shell.settings.page.omarchyBar` is `{visible, on, busy, canToggle, record, note, noteIsError}`.
+  - First start: `on:true`, `record:"placed"`, and `$R/omarchy/plugins/hyprlayer.status/` holds the plugin.
+  - Off: `on:false`, `record:"off"`, the folder is gone, and both stay so after a relaunch.
+  - Edited: change `Panel.qml` there and relaunch. The edit stays, and `note` says so.
+- **Visual.** On a real bar, the panel lists Needs you, Running, Ready to review, Queue and Servers, and hides an empty section. The logo's top layer is red while an agent needs you. A row click opens what `--open` opens.
+- **Reach.** here for the switch and the install, on Linux only. The panel itself is QML in the user's own shell, which the bridge can't drive: report it as not checked unless the user offers a throwaway Omarchy session.
+
 ## Window and single instance
 - **Drive.** `{"op":"quit"}`, then relaunch with the same command. A second launch while the first runs exits.
 - **Pass.** `<run>/client/config/native-window.json` keeps the bounds, the second process exits 0, and the first logs `a later launch asked this window to come forward`.

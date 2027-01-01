@@ -91,6 +91,24 @@ Start a session from the UI (an Agent tab, then type and Enter), or with `$C rpc
 - **Visual.** The menu floats above the box, and its rows aren't clipped by the transcript. The clear dialog is size Md. The mode menu is 288 px wide with a purpose line under each mode; started, the other modes are greyed and the footer reads "A chat keeps its mode once it starts. Start a new chat to switch." The tooltip has a bold label, the purpose, then the rules muted.
 - **Reach.** here. Another harness's rules string needs codex or opencode (shared).
 
+## Chat as a Workshop agent (#804)
+- **Setup.** Put `<name>.md` agents in the repo's `.claude/agents/` before the client opens it. Use one good one with a `model`, `effort` and `permissionMode`, one with broken YAML, and one set to Draft in the Workshop.
+- **Drive.**
+  - Pick, before the start: type `@`, or `composer:attach` then `composer:attach:agent`. Type part of the name and `enter`, or click `composer:suggestion:<n>`. `composer:menu:edit-agents` opens the Workshop.
+  - Override: after the pick, `status:effort` then `status:effort:<key>`.
+  - Remove: click `composer:agent-chip:<key>`, or `backspace` right after the chip.
+  - Blocked: pick the broken agent.
+  - Start: type a message, then `composer:send`. `hover status:agent`, then click it.
+  - Helper, in a started Claude chat: type `Ask @<name>`, `enter`, the rest, then `composer:send`.
+- **Pass.**
+  - Menu: `composer.menu.rows` lists agents above files. The draft is absent, and the broken one is listed.
+  - Pick: `composer.agentChips` is `[{key, name, start, end}]`, and `state.shell.controls` takes the agent's `model`, `effort` and `permission`. An override stays. Nothing is sent, and Send with only a chip or a bare `@` starts nothing.
+  - Blocked: `composer:agent-warn` is painted, `composer.agentBlock.message` says why, and Send starts nothing.
+  - Started: `status:agent` and `transcript:agent-chip` are painted, `state.shell.controls.agent.name` is the agent, the tooltip names it, and the click opens it in the Workshop.
+  - Helper: `transcript:helper-chip:…` is painted, and `<gc>/<sid>/stdin.log` has the name as `@"<name> (agent)"`.
+- **Visual.** A chip is at most 180 px wide and cuts a long name with an ellipsis.
+- **Reach.** here, on the stub claude. Whether the model follows the agent's prompt needs a real login (shared). A server without the feature lists only files.
+
 ## Attachments and doc chips
 - **Drive.**
   - Files: `{"op":"pick","path":…}` first, then `composer:attach` and `composer:attach:files`.
