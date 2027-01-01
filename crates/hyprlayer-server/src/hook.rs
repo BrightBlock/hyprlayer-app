@@ -1187,6 +1187,16 @@ fn stage_guard_command(policy: &AgyGuardPolicy, command: &str) -> GuardVerdict {
         if let Some(reason) = denied_shell(policy, command) {
             return GuardVerdict::Deny(reason);
         }
+        if let Some(verdict) = hyprlayer_core::agent_protections::evaluate_shell_rules(
+            &policy.rules,
+            command,
+            policy
+                .dont_ask
+                .then_some(hyprlayer_models::PermissionMode::DontAsk),
+        ) && let hyprlayer_core::agent_protections::RuleVerdict::Deny(reason) = verdict
+        {
+            return GuardVerdict::Deny(reason);
+        }
         let reason = match policy.stage_guard {
             AgyStageGuard::Validate => {
                 "Validate requires confirmation before running shell commands"
@@ -1195,6 +1205,23 @@ fn stage_guard_command(policy: &AgyGuardPolicy, command: &str) -> GuardVerdict {
             AgyStageGuard::None => unreachable!(),
         };
         return GuardVerdict::ForceAsk(reason.into());
+    }
+    if let Some(verdict) = hyprlayer_core::agent_protections::evaluate_shell_rules(
+        &policy.rules,
+        command,
+        policy
+            .dont_ask
+            .then_some(hyprlayer_models::PermissionMode::DontAsk),
+    ) {
+        return match verdict {
+            hyprlayer_core::agent_protections::RuleVerdict::Deny(reason) => {
+                GuardVerdict::Deny(reason)
+            }
+            hyprlayer_core::agent_protections::RuleVerdict::Ask(reason) => {
+                GuardVerdict::ForceAsk(reason)
+            }
+            hyprlayer_core::agent_protections::RuleVerdict::Allow => GuardVerdict::Allow,
+        };
     }
     if policy.dont_ask {
         return GuardVerdict::ForceAsk(

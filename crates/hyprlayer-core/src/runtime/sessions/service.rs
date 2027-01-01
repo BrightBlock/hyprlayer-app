@@ -3534,6 +3534,8 @@ impl SessionService<'_> {
                             update_permissions: true,
                             permissions_for_mode: Some(build_permissions),
                             system_prompt: snap.system_prompt_appendix(false),
+                            agent_rules: snap.rules.clone(),
+                            permission_mode: Some(permission_mode),
                         }
                     }
                     None => OpenCodeSessionOpts::default(),
@@ -4115,6 +4117,9 @@ impl SessionService<'_> {
                 let (agy_allowed_tools, agy_disallowed_tools) = chat_agent
                     .map(ChatAgentSnapshot::agy_tool_restrictions)
                     .unwrap_or((None, Vec::new()));
+                let agy_rules = chat_agent
+                    .map(|snap| snap.rules.clone())
+                    .unwrap_or_default();
                 let mut guard_policy = AgyGuardPolicy {
                     stage_guard: posture.stage_guard,
                     dont_ask: posture.dont_ask,
@@ -4123,6 +4128,7 @@ impl SessionService<'_> {
                     protected_roots: Vec::new(),
                     allowed_tools: agy_allowed_tools,
                     disallowed_tools: agy_disallowed_tools,
+                    rules: agy_rules,
                 };
                 let plugin_dir = endpoint.and_then(|e| e.plugin_dir.as_deref());
                 let posture = posture.with_tool_guard(guard_policy.has_tool_restrictions());

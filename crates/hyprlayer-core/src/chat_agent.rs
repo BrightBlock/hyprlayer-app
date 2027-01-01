@@ -12,8 +12,8 @@ use crate::agent_helpers::{
     load_context_appendix, push_unique, read_agent_file_safe,
 };
 use crate::agent_protections::{
-    ConfinedPaths, ProtectionPolicy, claude_protected_settings_paths, validate_and_normalize_rules,
-    weaker_protection_reason,
+    ConfinedPaths, ProtectionPolicy, RuleTarget, claude_protected_settings_paths,
+    validate_and_normalize_rules, weaker_protection_reason,
 };
 use crate::agents::{
     self, AgentFile, AgentRule, AgentRuleAction, canonical_claude_model, claude_agent_name,
@@ -561,6 +561,51 @@ impl ChatAgentSnapshot {
         } else {
             for name in &denied_task_names {
                 push_rule(&mut rules, "task", name, "deny");
+            }
+        }
+        if let Ok(normalized) =
+            validate_and_normalize_rules(&self.rules, Harness::Opencode, &self.name)
+            && !normalized.is_empty()
+        {
+            let mut blanket_shell_deny = false;
+            let mut has_shell_rules = false;
+            // WHY: OpenCode evaluates permissions last-match-wins, so emit Allow, then Ask, then Deny.
+            for want in [
+                AgentRuleAction::Allow,
+                AgentRuleAction::Ask,
+                AgentRuleAction::Deny,
+            ] {
+                for rule in normalized.iter().filter(|r| r.action == want) {
+                    match &rule.target {
+                        RuleTarget::Bash { prefix, .. } | RuleTarget::PowerShell { prefix, .. } => {
+                            has_shell_rules = true;
+                            if want == AgentRuleAction::Deny && prefix.is_none() {
+                                blanket_shell_deny = true;
+                            }
+                        }
+                        RuleTarget::Tool { name, arg } => {
+                            if let Some(action) = map_tool_to_opencode_action(name) {
+                                let resource = arg.as_deref().unwrap_or("*");
+                                let effect = match want {
+                                    AgentRuleAction::Allow => "allow",
+                                    AgentRuleAction::Ask
+                                        if mode == Some(PermissionMode::DontAsk) =>
+                                    {
+                                        "deny"
+                                    }
+                                    AgentRuleAction::Ask => "ask",
+                                    AgentRuleAction::Deny => "deny",
+                                };
+                                push_rule(&mut rules, &action, resource, effect);
+                            }
+                        }
+                    }
+                }
+            }
+            if blanket_shell_deny {
+                push_rule(&mut rules, "shell", "*", "deny");
+            } else if has_shell_rules {
+                push_rule(&mut rules, "shell", "*", "ask");
             }
         }
         rules
