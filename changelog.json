@@ -9,9 +9,9 @@
       "improvements": [
         "Start a chat as one of your Workshop agents by typing @ or choosing Add agent… in the + menu, with its prompt, model, permissions, tools and helpers",
         "Ask an agent to help with one message by typing @ in a running Claude chat",
-        "Keep an agent offline or inside its worktree, as you set in Workshop, in Claude and Codex chats on macOS and Linux",
-        "Hold an agent to its allow, ask and deny rules in every provider's chats, and to all its limits when Claude runs it as a helper",
-        "Say why Send is off when a provider can't keep one of an agent's limits, and offer to allow network for that chat only",
+        "Keep an agent offline or inside its worktree in Claude and Codex chats on macOS and Linux, though Codex keeps it inside only when it's offline too",
+        "Hold an agent to its Deny rules in every provider's chats and its Ask rules in all but Codex, and to all its limits as a Claude helper",
+        "Block Send and say why when a provider can't keep an agent's limits, such as Ask rules on Codex, or asking first there with an offline or worktree-only agent",
         "Give helpers in Claude chats and terminals the effort, permission mode, context files, skills and agents you set in Workshop",
         "Show in Workshop what an agent's file says, and save only the fields you edit",
         "Show what needs you, what's running and what's queued on all your servers in a panel on the Omarchy bar, whose logo changes color when an agent needs you",
@@ -26,16 +26,16 @@
         "Tell an agent once, not twice or never, when an agent it started asks a question or finishes",
         "Show \"needs you\" on a terminal agent exactly while a prompt waits",
         "Deliver a message between Leads once, even when the server crashes right after it's read",
-        "Keep the quit prompt above every other dialog",
+        "Keep the double quotes in a terminal agent's arguments on Windows, such as --settings JSON, when the agent is an .exe",
         "Say the Hyprlayer CLI is missing when you add a project without it",
         "Use the fonts you chose in Settings everywhere, and mark the chosen row the same way in every list"
       ],
       "notes": [
         "Start a chat as one of your Workshop agents by typing @ or choosing Add agent… in the + menu, with its prompt, model, permissions, tools and helpers",
         "Ask an agent to help with one message by typing @ in a running Claude chat",
-        "Keep an agent offline or inside its worktree, as you set in Workshop, in Claude and Codex chats on macOS and Linux",
-        "Hold an agent to its allow, ask and deny rules in every provider's chats, and to all its limits when Claude runs it as a helper",
-        "Say why Send is off when a provider can't keep one of an agent's limits, and offer to allow network for that chat only",
+        "Keep an agent offline or inside its worktree in Claude and Codex chats on macOS and Linux, though Codex keeps it inside only when it's offline too",
+        "Hold an agent to its Deny rules in every provider's chats and its Ask rules in all but Codex, and to all its limits as a Claude helper",
+        "Block Send and say why when a provider can't keep an agent's limits, such as Ask rules on Codex, or asking first there with an offline or worktree-only agent",
         "Give helpers in Claude chats and terminals the effort, permission mode, context files, skills and agents you set in Workshop",
         "Show in Workshop what an agent's file says, and save only the fields you edit",
         "Show what needs you, what's running and what's queued on all your servers in a panel on the Omarchy bar, whose logo changes color when an agent needs you",
@@ -48,7 +48,7 @@
         "Tell an agent once, not twice or never, when an agent it started asks a question or finishes",
         "Show \"needs you\" on a terminal agent exactly while a prompt waits",
         "Deliver a message between Leads once, even when the server crashes right after it's read",
-        "Keep the quit prompt above every other dialog",
+        "Keep the double quotes in a terminal agent's arguments on Windows, such as --settings JSON, when the agent is an .exe",
         "Say the Hyprlayer CLI is missing when you add a project without it",
         "Use the fonts you chose in Settings everywhere, and mark the chosen row the same way in every list"
       ]
