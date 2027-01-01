@@ -1,0 +1,108 @@
+{
+  "scenario": "gpui_antigravity_lead",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "oldAgyHidden": true,
+            "oldDumpHarness": "antigravity",
+            "preservedHarness": "antigravity",
+            "projectHarness": "antigravity",
+            "remoteStayedOff": true,
+            "rulesFlipped": true
+          },
+          "guard": "Project settings selects Antigravity, keeps Remote Control disabled, and an older server preserves Antigravity across rules toggle",
+          "ok": true
+        }
+      ],
+      "step": "Project settings Lead Engineer selects Antigravity, disables Remote Control, and preserves choice on older server"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "context": {
+              "tokens": 1200
+            },
+            "dockRemoteHidden": true,
+            "effort": "Default",
+            "harness": "antigravity",
+            "model": "antigravity:gemini-4-neon",
+            "panelRemoteHidden": true
+          },
+          "guard": "Antigravity Lead replies cleanly in the dock panel with model, effort, and context meter, and no Remote Control buttons",
+          "ok": true
+        }
+      ],
+      "step": "Antigravity Lead starts from board dock, shows model/effort/ctx, and hides Remote Control even when previously on"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "inProcessModes": [
+              "plan",
+              "default",
+              "auto"
+            ],
+            "inProcessRelaunches": 0,
+            "relaunchModes": [
+              "acceptEdits",
+              "dontAsk",
+              "bypassPermissions"
+            ],
+            "totalRelaunches": 3
+          },
+          "guard": "Auto/Plan/Default cause zero relaunches while AcceptEdits, DontAsk, and Bypass each relaunch once and display their picked mode",
+          "ok": true
+        }
+      ],
+      "step": "AgyPosture::for_lead keeps Auto/Plan/Default in-process and relaunches with accurate bar modes for AcceptEdits/DontAsk/Bypass"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agyBackHarness": "antigravity",
+            "agyPending": true,
+            "claudeHarness": "claude",
+            "claudePending": true
+          },
+          "guard": "both Antigravity -> Claude and Claude -> Antigravity show the pending banner and hand off cleanly in the same panel",
+          "ok": true
+        }
+      ],
+      "step": "switching a running project Lead Antigravity <-> Claude shows pending banner and opens successor in the same panel"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "boundsOk": [
+              {
+                "id": "status:model",
+                "ok": true
+              },
+              {
+                "id": "status:permission",
+                "ok": true
+              },
+              {
+                "id": "composer:input",
+                "ok": true
+              },
+              {
+                "id": "lead-dock-panel-header",
+                "ok": true
+              }
+            ]
+          },
+          "guard": "all key Lead controls have non-empty bounds inside 1000x620",
+          "ok": true
+        }
+      ],
+      "step": "narrow 1000x620 window keeps Antigravity Lead controls painted inside the viewport"
+    }
+  ]
+}
