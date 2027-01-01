@@ -8,7 +8,7 @@ use hyprlayer_client::paths::AppPaths;
 use hyprlayer_client::ssh::SshSetup;
 use hyprlayer_client::watch::stream_all_with_ssh;
 use hyprlayer_core::models::merge_line::MergePlace;
-use hyprlayer_core::models::session::{QuestionAnswers, SessionState};
+use hyprlayer_core::models::session::{CutBy, ExitOutcome, QuestionAnswers, SessionState};
 use hyprlayer_core::models::workstream::{ObservedPr, PrState};
 use hyprlayer_core::models::{
     LeadQueueState, NoticeAbout, WatchDown, WatchHeadline, WatchLine, WatchNeed, WatchNeedKind,
@@ -16,8 +16,8 @@ use hyprlayer_core::models::{
 };
 use hyprlayer_core::repo_settings::ScriptSettings;
 use hyprlayer_core::watch::{
-    WatchInput, WatchProjectInput, WatchQueueItem, WatchRecentWorkstream, WatchSourceInput,
-    build_snapshot, merge_snapshots,
+    FAILED_WINDOW_MS, WatchInput, WatchProjectInput, WatchQueueItem, WatchRecentWorkstream,
+    WatchSourceInput, build_snapshot, merge_snapshots,
 };
 use hyprlayer_core::{Harness, SessionEvent, Stage, WorktreeMode};
 use hyprlayer_e2e::fake_gh::{self, FakePr, open_pr};
@@ -66,6 +66,32 @@ while IFS= read -r line; do
     *ASK_PERMISSION*)
       printf '{"type":"control_request","request_id":"req-same","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"echo SECRET_PERM_CMD"}}}\n'
       IFS= read -r _ || break
+      ;;
+    *WAIT_INTERRUPT_CRASH*)
+      while IFS= read -r ctrl; do
+        case "$ctrl" in
+          *'"subtype":"interrupt"'*)
+            printf '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","result":"Interrupted.","session_id":"%s","num_turns":%s,"total_cost_usd":0.01,"usage":{"input_tokens":5,"output_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"modelUsage":{"claude-e2e":{"contextWindow":200000}}}\n' "$sid" "$turn"
+            exit 1
+            ;;
+        esac
+      done
+      exit 1
+      ;;
+    *WAIT_INTERRUPT*)
+      while IFS= read -r ctrl; do
+        case "$ctrl" in
+          *'"subtype":"interrupt"'*)
+            printf '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","result":"Interrupted.","session_id":"%s","num_turns":%s,"total_cost_usd":0.01,"usage":{"input_tokens":5,"output_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"modelUsage":{"claude-e2e":{"contextWindow":200000}}}\n' "$sid" "$turn"
+            break
+            ;;
+        esac
+      done
+      continue
+      ;;
+    *WAIT_KILL*)
+      while IFS= read -r _; do :; done
+      exit 0
       ;;
   esac
   printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"SECRET_REPLY_TEXT_%s"}]},"session_id":"%s"}\n' "$turn" "$sid"
@@ -599,6 +625,281 @@ async fn watch() {
         stream_denied.as_deref() == Some("agent_control_denied")
             && open_denied.as_deref() == Some("agent_control_denied"),
         json!({ "stream": stream_denied, "open": open_denied }),
+    );
+
+    j.step("interrupted and killed chats stay out of needs and ready, even on error exit");
+    let ws_int_view = create_workstream(&mut j, &client, &project, "Interrupt live chat").await;
+    let ws_int = text(&ws_int_view, "/item/id");
+    let (sess_int, _, _, mut ev_int) = client
+        .start_stage_session_stream(
+            ws_int.clone(),
+            Stage::Implement,
+            "WAIT_INTERRUPT".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start interrupt session");
+    client
+        .launch_and_converse(sess_int.id.clone())
+        .await
+        .expect("launch interrupt session");
+    let saw_int_running = watcher1
+        .next_snapshot(IO, |s| {
+            s.running
+                .iter()
+                .any(|r| r.workstream_id.as_deref() == Some(ws_int.as_str()))
+        })
+        .await
+        .is_some();
+    client
+        .interrupt_session(sess_int.id.clone())
+        .await
+        .expect("interrupt_session");
+    while let Some(ev) = tokio::time::timeout(IO, ev_int.recv())
+        .await
+        .expect("interrupt turn event")
+    {
+        if matches!(ev, SessionEvent::TurnDone { .. }) {
+            break;
+        }
+    }
+    let after_int = watcher1
+        .next_snapshot(IO, |s| {
+            !s.running
+                .iter()
+                .any(|r| r.workstream_id.as_deref() == Some(ws_int.as_str()))
+        })
+        .await;
+    let int_state = client
+        .list_sessions(ws_int.clone())
+        .await
+        .expect("list_sessions int")
+        .into_iter()
+        .find(|s| s.id == sess_int.id)
+        .map(|s| s.state);
+    let int_cut_by = client
+        .get_session_log(sess_int.id.clone())
+        .await
+        .expect("get_session_log int")
+        .into_iter()
+        .rev()
+        .find_map(|entry| match entry.event {
+            SessionEvent::TurnDone {
+                cut_by,
+                turn_status,
+                ..
+            } => Some((cut_by, turn_status)),
+            _ => None,
+        });
+    let int_hidden = after_int.as_ref().is_some_and(|s| {
+        !s.needs
+            .iter()
+            .any(|n| n.workstream_id.as_deref() == Some(ws_int.as_str()))
+            && !s
+                .ready
+                .iter()
+                .any(|r| r.workstream_id.as_deref() == Some(ws_int.as_str()))
+    });
+    drop(ev_int);
+
+    let ws_int_crash_view =
+        create_workstream(&mut j, &client, &project, "Interrupt then error exit").await;
+    let ws_int_crash = text(&ws_int_crash_view, "/item/id");
+    let (sess_int_crash, _, _, mut ev_int_crash) = client
+        .start_stage_session_stream(
+            ws_int_crash.clone(),
+            Stage::Implement,
+            "WAIT_INTERRUPT_CRASH".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start interrupt-crash session");
+    client
+        .launch_and_converse(sess_int_crash.id.clone())
+        .await
+        .expect("launch interrupt-crash session");
+    let saw_int_crash_running = watcher1
+        .next_snapshot(IO, |s| {
+            s.running
+                .iter()
+                .any(|r| r.workstream_id.as_deref() == Some(ws_int_crash.as_str()))
+        })
+        .await
+        .is_some();
+    client
+        .interrupt_session(sess_int_crash.id.clone())
+        .await
+        .expect("interrupt_session crash");
+    let mut saw_crash_exit = false;
+    while let Some(ev) = tokio::time::timeout(IO, ev_int_crash.recv())
+        .await
+        .expect("interrupt-crash event")
+    {
+        if matches!(
+            ev,
+            SessionEvent::Exited {
+                outcome: ExitOutcome::Crashed,
+                ..
+            }
+        ) {
+            saw_crash_exit = true;
+            break;
+        }
+    }
+    let after_int_crash = watcher1
+        .next_snapshot(IO, |s| {
+            !s.running
+                .iter()
+                .any(|r| r.workstream_id.as_deref() == Some(ws_int_crash.as_str()))
+        })
+        .await;
+    let int_crash_state = client
+        .list_sessions(ws_int_crash.clone())
+        .await
+        .expect("list_sessions int_crash")
+        .into_iter()
+        .find(|s| s.id == sess_int_crash.id)
+        .map(|s| s.state);
+    let int_crash_hidden = after_int_crash.as_ref().is_some_and(|s| {
+        !s.needs
+            .iter()
+            .any(|n| n.workstream_id.as_deref() == Some(ws_int_crash.as_str()))
+            && !s
+                .ready
+                .iter()
+                .any(|r| r.workstream_id.as_deref() == Some(ws_int_crash.as_str()))
+    });
+    drop(ev_int_crash);
+
+    let ws_kill_view = create_workstream(&mut j, &client, &project, "Killed live chat").await;
+    let ws_kill = text(&ws_kill_view, "/item/id");
+    let (sess_kill, _, _, mut ev_kill) = client
+        .start_stage_session_stream(
+            ws_kill.clone(),
+            Stage::Implement,
+            "WAIT_KILL".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start kill session");
+    client
+        .launch_and_converse(sess_kill.id.clone())
+        .await
+        .expect("launch kill session");
+    let saw_kill_running = watcher1
+        .next_snapshot(IO, |s| {
+            s.running
+                .iter()
+                .any(|r| r.workstream_id.as_deref() == Some(ws_kill.as_str()))
+        })
+        .await
+        .is_some();
+    client
+        .kill_session(sess_kill.id.clone())
+        .await
+        .expect("kill_session");
+    let mut saw_kill_exit = false;
+    while let Some(ev) = tokio::time::timeout(IO, ev_kill.recv())
+        .await
+        .expect("kill event")
+    {
+        if matches!(
+            ev,
+            SessionEvent::Exited {
+                outcome: ExitOutcome::Killed,
+                ..
+            }
+        ) {
+            saw_kill_exit = true;
+            break;
+        }
+    }
+    let after_kill = watcher1
+        .next_snapshot(IO, |s| {
+            !s.running
+                .iter()
+                .any(|r| r.workstream_id.as_deref() == Some(ws_kill.as_str()))
+        })
+        .await;
+    let kill_state = client
+        .list_sessions(ws_kill.clone())
+        .await
+        .expect("list_sessions kill")
+        .into_iter()
+        .find(|s| s.id == sess_kill.id)
+        .map(|s| s.state);
+    let kill_cut_by = client
+        .get_session_log(sess_kill.id.clone())
+        .await
+        .expect("get_session_log kill")
+        .into_iter()
+        .rev()
+        .find_map(|entry| match entry.event {
+            SessionEvent::TurnDone { cut_by, .. } => cut_by,
+            _ => None,
+        });
+    let kill_hidden = after_kill.as_ref().is_some_and(|s| {
+        !s.needs
+            .iter()
+            .any(|n| n.workstream_id.as_deref() == Some(ws_kill.as_str()))
+            && !s
+                .ready
+                .iter()
+                .any(|r| r.workstream_id.as_deref() == Some(ws_kill.as_str()))
+    });
+    drop(ev_kill);
+
+    for ws_id in [ws_int, ws_int_crash, ws_kill] {
+        client
+            .archive_workstream(ws_id, true)
+            .await
+            .expect("archive helper workstream");
+    }
+    let _ = watcher1.count_quiet(Duration::from_millis(200)).await;
+
+    j.guard(
+        "interrupt, interrupt+crash, and kill never appear in needs or ready",
+        saw_int_running
+            && int_state == Some(SessionState::Running)
+            && int_cut_by == Some((Some(CutBy::User), Some("interrupted".to_string())))
+            && int_hidden
+            && saw_int_crash_running
+            && saw_crash_exit
+            && int_crash_state == Some(SessionState::Crashed)
+            && int_crash_hidden
+            && saw_kill_running
+            && saw_kill_exit
+            && kill_state == Some(SessionState::Killed)
+            && kill_cut_by.is_none()
+            && kill_hidden,
+        json!({
+            "sawIntRunning": saw_int_running,
+            "intState": int_state.map(|s| s.as_str()),
+            "intCutBy": int_cut_by.as_ref().and_then(|(c, _)| c.map(|v| format!("{v:?}"))),
+            "intTurnStatus": int_cut_by.as_ref().and_then(|(_, t)| t.clone()),
+            "intHidden": int_hidden,
+            "sawIntCrashRunning": saw_int_crash_running,
+            "sawCrashExit": saw_crash_exit,
+            "intCrashState": int_crash_state.map(|s| s.as_str()),
+            "intCrashHidden": int_crash_hidden,
+            "sawKillRunning": saw_kill_running,
+            "sawKillExit": saw_kill_exit,
+            "killState": kill_state.map(|s| s.as_str()),
+            "killCutByNone": kill_cut_by.is_none(),
+            "killHidden": kill_hidden,
+        }),
     );
 
     j.step("two readers stay independent, open emits stats, and a burst coalesces");
@@ -1487,6 +1788,7 @@ esac
                 person_stopped: false,
                 has_turn_done: false,
                 last_turn_stopped: false,
+                last_turn_failed: false,
             },
             WatchRecentWorkstream {
                 workstream_id: "ws-finished".into(),
@@ -1503,6 +1805,7 @@ esac
                 person_stopped: false,
                 has_turn_done: true,
                 last_turn_stopped: false,
+                last_turn_failed: false,
             },
             WatchRecentWorkstream {
                 workstream_id: "ws-person-stopped".into(),
@@ -1519,6 +1822,7 @@ esac
                 person_stopped: true,
                 has_turn_done: true,
                 last_turn_stopped: false,
+                last_turn_failed: false,
             },
             WatchRecentWorkstream {
                 workstream_id: "ws-cut-turn".into(),
@@ -1535,6 +1839,7 @@ esac
                 person_stopped: false,
                 has_turn_done: true,
                 last_turn_stopped: true,
+                last_turn_failed: false,
             },
             WatchRecentWorkstream {
                 workstream_id: "ws-interrupted".into(),
@@ -1551,6 +1856,7 @@ esac
                 person_stopped: false,
                 has_turn_done: true,
                 last_turn_stopped: false,
+                last_turn_failed: false,
             },
             WatchRecentWorkstream {
                 workstream_id: "ws-merged-pr".into(),
@@ -1570,6 +1876,7 @@ esac
                 person_stopped: false,
                 has_turn_done: true,
                 last_turn_stopped: false,
+                last_turn_failed: false,
             },
             WatchRecentWorkstream {
                 workstream_id: "ws-closed-pr".into(),
@@ -1589,6 +1896,115 @@ esac
                 person_stopped: false,
                 has_turn_done: true,
                 last_turn_stopped: false,
+                last_turn_failed: false,
+            },
+            WatchRecentWorkstream {
+                workstream_id: "ws-person-stopped-crashed".into(),
+                project_path: "/p/demo".into(),
+                title: "Person stopped then crashed".into(),
+                pr_number: None,
+                observed_pr: None,
+                updated_at: now - 20_000.0,
+                latest_session_id: Some("sess-stop-crash".into()),
+                latest_session_title: None,
+                latest_session_state: Some(SessionState::Crashed),
+                latest_session_ended_at: Some(now - 7_500.0),
+                latest_session_event_at: Some(now - 7_500.0),
+                person_stopped: true,
+                has_turn_done: false,
+                last_turn_stopped: false,
+                last_turn_failed: false,
+            },
+            WatchRecentWorkstream {
+                workstream_id: "ws-cut-turn-crashed".into(),
+                project_path: "/p/demo".into(),
+                title: "Interrupted turn then crashed".into(),
+                pr_number: None,
+                observed_pr: None,
+                updated_at: now - 20_000.0,
+                latest_session_id: Some("sess-cut-crash".into()),
+                latest_session_title: None,
+                latest_session_state: Some(SessionState::Crashed),
+                latest_session_ended_at: Some(now - 7_400.0),
+                latest_session_event_at: Some(now - 7_400.0),
+                person_stopped: false,
+                has_turn_done: true,
+                last_turn_stopped: true,
+                last_turn_failed: false,
+            },
+            WatchRecentWorkstream {
+                workstream_id: "ws-merged-pr-crashed".into(),
+                project_path: "/p/demo".into(),
+                title: "Merged PR with crashed chat".into(),
+                pr_number: Some(792),
+                observed_pr: Some(ObservedPr {
+                    number: 792,
+                    state: PrState::Merged,
+                }),
+                updated_at: now - 20_000.0,
+                latest_session_id: Some("sess-merged-crash".into()),
+                latest_session_title: None,
+                latest_session_state: Some(SessionState::Crashed),
+                latest_session_ended_at: Some(now - 7_300.0),
+                latest_session_event_at: Some(now - 7_300.0),
+                person_stopped: false,
+                has_turn_done: false,
+                last_turn_stopped: false,
+                last_turn_failed: false,
+            },
+            WatchRecentWorkstream {
+                workstream_id: "ws-closed-pr-spawn-failed".into(),
+                project_path: "/p/demo".into(),
+                title: "Closed PR with spawn failure".into(),
+                pr_number: Some(793),
+                observed_pr: Some(ObservedPr {
+                    number: 793,
+                    state: PrState::Closed,
+                }),
+                updated_at: now - 20_000.0,
+                latest_session_id: Some("sess-closed-spawn".into()),
+                latest_session_title: None,
+                latest_session_state: Some(SessionState::SpawnFailed),
+                latest_session_ended_at: Some(now - 7_200.0),
+                latest_session_event_at: Some(now - 7_200.0),
+                person_stopped: false,
+                has_turn_done: false,
+                last_turn_stopped: false,
+                last_turn_failed: false,
+            },
+            WatchRecentWorkstream {
+                workstream_id: "ws-failed-turn-idle".into(),
+                project_path: "/p/demo".into(),
+                title: "Failed turn still alive".into(),
+                pr_number: None,
+                observed_pr: None,
+                updated_at: now - 20_000.0,
+                latest_session_id: Some("sess-fail-turn".into()),
+                latest_session_title: None,
+                latest_session_state: Some(SessionState::Running),
+                latest_session_ended_at: None,
+                latest_session_event_at: Some(now - 7_100.0),
+                person_stopped: false,
+                has_turn_done: true,
+                last_turn_stopped: false,
+                last_turn_failed: true,
+            },
+            WatchRecentWorkstream {
+                workstream_id: "ws-crashed-expired".into(),
+                project_path: "/p/demo".into(),
+                title: "Old crashed session".into(),
+                pr_number: None,
+                observed_pr: None,
+                updated_at: now - FAILED_WINDOW_MS - 120_000.0,
+                latest_session_id: Some("sess-old-crash".into()),
+                latest_session_title: None,
+                latest_session_state: Some(SessionState::Crashed),
+                latest_session_ended_at: Some(now - FAILED_WINDOW_MS - 60_000.0),
+                latest_session_event_at: Some(now - FAILED_WINDOW_MS - 60_000.0),
+                person_stopped: false,
+                has_turn_done: false,
+                last_turn_stopped: false,
+                last_turn_failed: false,
             },
             WatchRecentWorkstream {
                 workstream_id: "ws-crashed".into(),
@@ -1605,6 +2021,24 @@ esac
                 person_stopped: false,
                 has_turn_done: false,
                 last_turn_stopped: false,
+                last_turn_failed: true,
+            },
+            WatchRecentWorkstream {
+                workstream_id: "ws-spawn-failed".into(),
+                project_path: "/p/demo".into(),
+                title: "Spawn failed session".into(),
+                pr_number: None,
+                observed_pr: None,
+                updated_at: now - 20_000.0,
+                latest_session_id: Some("sess-spawn".into()),
+                latest_session_title: None,
+                latest_session_state: Some(SessionState::SpawnFailed),
+                latest_session_ended_at: Some(now - 6_000.0),
+                latest_session_event_at: Some(now - 6_000.0),
+                person_stopped: false,
+                has_turn_done: false,
+                last_turn_stopped: false,
+                last_turn_failed: false,
             },
         ],
     })
@@ -1614,13 +2048,24 @@ esac
         .iter()
         .filter_map(|r| r.workstream_id.as_deref())
         .collect();
+    let need_ws_ids: Vec<&str> = layout_b_built
+        .needs
+        .iter()
+        .filter_map(|n| n.workstream_id.as_deref())
+        .collect();
     let ready_and_targets_ok = ready_ids == vec!["ws-open-pr", "ws-finished"]
-        && layout_b_built.needs.len() == 1
-        && layout_b_built.needs[0].kind == Some(WatchNeedKind::SessionFailed)
-        && layout_b_built.needs[0].detail == "Failed"
+        && need_ws_ids == vec!["ws-crashed", "ws-spawn-failed"]
+        && layout_b_built
+            .needs
+            .iter()
+            .all(|n| n.kind == Some(WatchNeedKind::SessionFailed) && n.detail == "Failed")
         && matches!(
             layout_b_built.needs[0].click_target.as_ref().map(|c| &c.target),
             Some(WatchTargetKind::Session { session_id }) if session_id == "sess-crash"
+        )
+        && matches!(
+            layout_b_built.needs[1].click_target.as_ref().map(|c| &c.target),
+            Some(WatchTargetKind::Session { session_id }) if session_id == "sess-spawn"
         )
         && matches!(
             layout_b_built.ready[0].click_target.as_ref().map(|c| &c.target),

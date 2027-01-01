@@ -317,7 +317,23 @@ impl Db {
                               ORDER BY e.seq DESC LIMIT 1) AS sess_last_at,
                             (SELECT e.payload FROM session_events e
                               WHERE e.session_id = s.id AND e.kind = 'turnDone'
-                              ORDER BY e.seq DESC LIMIT 1) AS last_turn_done
+                              ORDER BY e.seq DESC LIMIT 1) AS last_turn_done,
+                            (SELECT e.seq FROM session_events e
+                              WHERE e.session_id = s.id AND e.kind = 'turnDone'
+                              ORDER BY e.seq DESC LIMIT 1) AS last_turn_done_seq,
+                            (SELECT e.seq FROM session_events e
+                              WHERE e.session_id = s.id AND e.kind = 'userMessage'
+                              ORDER BY e.seq DESC LIMIT 1) AS last_user_msg_seq,
+                            EXISTS(
+                              SELECT 1 FROM session_stops st
+                               WHERE st.session_id = s.id
+                                 AND st.seq >= COALESCE(
+                                   (SELECT e.seq FROM session_events e
+                                     WHERE e.session_id = s.id AND e.kind = 'userMessage'
+                                     ORDER BY e.seq DESC LIMIT 1),
+                                   0
+                                 )
+                            ) AS has_stop_after_msg
                        FROM workstreams w
                        LEFT JOIN sessions s ON s.id = (
                             SELECT s2.id FROM sessions s2
@@ -340,24 +356,36 @@ impl Db {
                     let sess_state_raw: Option<String> = row.get(9)?;
                     let person_stopped_at: Option<f64> = row.get(11)?;
                     let last_turn_payload: Option<String> = row.get(13)?;
-                    let (has_turn_done, last_turn_stopped) = match last_turn_payload
-                        .as_deref()
-                        .and_then(|raw| decode_raw_event(raw).ok())
-                    {
-                        Some(SessionEvent::TurnDone {
-                            cut_by,
-                            turn_status,
-                            ..
-                        }) => {
-                            let stopped = cut_by.is_some_and(CutBy::is_stop)
-                                || matches!(
-                                    turn_status.as_deref(),
-                                    Some("interrupted" | "error" | "failed")
-                                );
-                            (true, stopped)
-                        }
-                        _ => (last_turn_payload.is_some(), false),
+                    let last_turn_seq: Option<i64> = row.get(14)?;
+                    let last_user_seq: Option<i64> = row.get(15)?;
+                    let has_stop_after_msg: bool = row.get(16)?;
+                    let last_turn_is_current = match (last_turn_seq, last_user_seq) {
+                        (Some(turn_seq), Some(user_seq)) => turn_seq >= user_seq,
+                        (Some(_), None) => true,
+                        (None, _) => false,
                     };
+                    let (has_turn_done, last_turn_stopped, last_turn_failed) =
+                        if last_turn_is_current {
+                            match last_turn_payload
+                                .as_deref()
+                                .and_then(|raw| decode_raw_event(raw).ok())
+                            {
+                                Some(SessionEvent::TurnDone {
+                                    cut_by,
+                                    turn_status,
+                                    ..
+                                }) => {
+                                    let stopped = cut_by.is_some_and(CutBy::is_stop)
+                                        || turn_status.as_deref() == Some("interrupted");
+                                    let failed =
+                                        matches!(turn_status.as_deref(), Some("error" | "failed"));
+                                    (true, stopped, failed)
+                                }
+                                _ => (last_turn_payload.is_some(), false, false),
+                            }
+                        } else {
+                            (false, false, false)
+                        };
                     Ok(WatchRecentWorkstream {
                         workstream_id: row.get(0)?,
                         project_path: row.get(1)?,
@@ -372,7 +400,8 @@ impl Db {
                         latest_session_event_at: row.get(12)?,
                         person_stopped: person_stopped_at.is_some(),
                         has_turn_done,
-                        last_turn_stopped,
+                        last_turn_stopped: last_turn_stopped || has_stop_after_msg,
+                        last_turn_failed,
                     })
                 })?;
                 rows.collect::<rusqlite::Result<_>>()?

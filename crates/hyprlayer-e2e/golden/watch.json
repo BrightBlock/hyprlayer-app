@@ -127,6 +127,31 @@
       "guards": [
         {
           "evidence": {
+            "intCrashHidden": true,
+            "intCrashState": "crashed",
+            "intCutBy": "User",
+            "intHidden": true,
+            "intState": "running",
+            "intTurnStatus": "interrupted",
+            "killCutByNone": true,
+            "killHidden": true,
+            "killState": "killed",
+            "sawCrashExit": true,
+            "sawIntCrashRunning": true,
+            "sawIntRunning": true,
+            "sawKillExit": true,
+            "sawKillRunning": true
+          },
+          "guard": "interrupt, interrupt+crash, and kill never appear in needs or ready",
+          "ok": true
+        }
+      ],
+      "step": "interrupted and killed chats stay out of needs and ready, even on error exit"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "burstCoalesced": true,
             "sawAll11": true,
             "statsOk": true,

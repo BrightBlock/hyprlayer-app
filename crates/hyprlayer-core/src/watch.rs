@@ -13,6 +13,7 @@ use hyprlayer_models::{
 use serde::Serialize;
 
 pub const ACTIVE_WINDOW_MS: f64 = 48.0 * 60.0 * 60.0 * 1000.0;
+pub const FAILED_WINDOW_MS: f64 = 30.0 * 60.0 * 1000.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -206,6 +207,7 @@ pub struct WatchRecentWorkstream {
     pub person_stopped: bool,
     pub has_turn_done: bool,
     pub last_turn_stopped: bool,
+    pub last_turn_failed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -977,6 +979,9 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
                 let pr_closed_or_merged = ws
                     .observed_pr
                     .is_some_and(|p| matches!(p.state, PrState::Merged | PrState::Closed));
+                if pr_closed_or_merged {
+                    continue;
+                }
                 let open_pr = ws
                     .observed_pr
                     .filter(|p| p.state == PrState::Open)
@@ -989,14 +994,16 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
                         }
                     });
                 if let Some(sid) = ws.latest_session_id.as_deref()
+                    && !ws.person_stopped
+                    && !ws.last_turn_stopped
                     && matches!(
                         ws.latest_session_state,
                         Some(SessionState::Crashed | SessionState::SpawnFailed)
                     )
                     && let Some(at) = sess_at
-                    && input.server_now - at < ACTIVE_WINDOW_MS
+                    && input.server_now - at < FAILED_WINDOW_MS
                 {
-                    let expires_at = at + ACTIVE_WINDOW_MS;
+                    let expires_at = at + FAILED_WINDOW_MS;
                     next_expiry_ms =
                         Some(next_expiry_ms.map_or(expires_at, |cur| cur.min(expires_at)));
                     needs.push(WatchNeed {
@@ -1010,8 +1017,6 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
                             session_id: sid.to_string(),
                         },
                     });
-                } else if pr_closed_or_merged {
-                    continue;
                 } else if let Some(pr) = open_pr {
                     ready.push(WatchReady {
                         id: format!("ready:pr:{}:{pr}", ws.workstream_id),
@@ -1029,6 +1034,7 @@ pub fn build_snapshot(input: WatchInput) -> WatchBuild {
                 } else if let Some(sid) = ws.latest_session_id.as_deref()
                     && !ws.person_stopped
                     && !ws.last_turn_stopped
+                    && !ws.last_turn_failed
                     && matches!(
                         ws.latest_session_state,
                         Some(SessionState::Completed | SessionState::Idle | SessionState::Running)
