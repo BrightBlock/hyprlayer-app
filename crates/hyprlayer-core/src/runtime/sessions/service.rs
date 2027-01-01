@@ -3700,6 +3700,7 @@ impl SessionService<'_> {
                             protected_write_paths: Vec::new(),
                             protected_read_paths: Vec::new(),
                             network_off: false,
+                            strict_mcp: true,
                         };
                         let policy_json = serde_json::to_string(&guard_policy)
                             .map_err(|e| CoreError::Io(std::io::Error::other(e)))?;
@@ -3731,7 +3732,7 @@ impl SessionService<'_> {
                 if chat_policy.network_off {
                     env.push(("RUSTC_WRAPPER".into(), String::new()));
                 }
-                let codex_mcp_servers = if lead.is_none() && !chat_policy.network_off {
+                let codex_mcp_servers = if lead.is_none() && chat_policy.is_empty() {
                     chat_agent.and_then(ChatAgentSnapshot::codex_mcp_servers)
                 } else {
                     None
@@ -4026,7 +4027,7 @@ impl SessionService<'_> {
                                 &self.runtime.paths.claude_config_dir,
                                 &worktree_path,
                             ),
-                            strict_mcp_config: chat_policy.network_off,
+                            strict_mcp_config: !chat_policy.is_empty(),
                             prompt: snap.system_prompt_appendix(true),
                         }
                     }

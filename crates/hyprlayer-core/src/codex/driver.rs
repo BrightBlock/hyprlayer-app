@@ -1324,6 +1324,9 @@ impl AgentSandbox {
                 "permissions.{AGENT_PROFILE}.network.enabled={}",
                 !self.network_off
             ));
+            if self.network_off {
+                pairs.push("web_search='disabled'".to_string());
+            }
             pairs.push("features.request_permissions_tool=false".to_string());
         }
         pairs.push("agents.enabled=false".to_string());

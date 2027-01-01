@@ -256,6 +256,9 @@ impl ChatAgentSnapshot {
     }
 
     pub fn claude_mcp_allowed_tools(&self) -> Vec<String> {
+        if !self.protection_policy().is_empty() {
+            return Vec::new();
+        }
         self.tools
             .iter()
             .filter(|t| t.starts_with("mcp__"))
@@ -450,11 +453,12 @@ impl ChatAgentSnapshot {
             protected_write_paths,
             protected_read_paths,
             network_off: policy.network_off,
+            strict_mcp: !policy.is_empty(),
         })
     }
 
     pub fn claude_merged_mcp_config(&self, base_mcp_config: Option<&str>) -> Option<String> {
-        if self.protection_policy().network_off {
+        if !self.protection_policy().is_empty() {
             return Some(
                 base_mcp_config
                     .map(str::to_string)

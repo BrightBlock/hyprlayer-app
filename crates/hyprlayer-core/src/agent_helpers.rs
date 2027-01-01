@@ -73,6 +73,8 @@ pub struct HelperGuardPolicy {
     pub protected_read_paths: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub network_off: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict_mcp: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,6 +260,7 @@ fn deny_agent_name(
             protected_write_paths: Vec::new(),
             protected_read_paths: Vec::new(),
             network_off: false,
+            strict_mcp: false,
         }),
         context_start: None,
     });
@@ -514,7 +517,7 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
             needs_override = true;
             has_workshop_setting = true;
         }
-        if helper_policy.network_off {
+        if !helper_policy.is_empty() {
             def.remove("mcpServers");
         }
 
@@ -527,9 +530,12 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
                     if helper_needs_bash_strip && matches!(base, "Bash" | "PowerShell") {
                         return false;
                     }
-                    if helper_policy.network_off
-                        && (matches!(base, "WebFetch" | "WebSearch")
-                            || (base.starts_with("mcp__") && !base.starts_with("mcp__hyprlayer__")))
+                    if helper_policy.network_off && matches!(base, "WebFetch" | "WebSearch") {
+                        return false;
+                    }
+                    if !helper_policy.is_empty()
+                        && base.starts_with("mcp__")
+                        && !base.starts_with("mcp__hyprlayer__")
                     {
                         return false;
                     }
@@ -718,6 +724,7 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
             protected_write_paths: helper_protected_writes,
             protected_read_paths: Vec::new(),
             network_off: helper_policy.network_off,
+            strict_mcp: !helper_policy.is_empty(),
         });
 
         let uses_extended_fields = guard_policy.is_some()
@@ -1032,7 +1039,9 @@ fn helper_guard_matcher(policy: &HelperGuardPolicy) -> String {
     if policy.deny_all
         || !policy.rules.is_empty()
         || policy.network_off
+        || policy.strict_mcp
         || policy.confined_read_roots.is_some()
+        || !policy.protected_read_paths.is_empty()
     {
         return ".*".into();
     }
@@ -1355,19 +1364,20 @@ pub fn evaluate_helper_guard_with_context(
         ));
     }
 
-    if policy.network_off {
-        if matches!(tool_name, "WebFetch" | "WebSearch") {
-            return HelperGuardVerdict::Deny(format!(
-                "Agent '{}' has network access turned off and cannot run {}.",
-                policy.helper_name, tool_name
-            ));
-        }
-        if tool_name.starts_with("mcp__") && !tool_name.starts_with("mcp__hyprlayer__") {
-            return HelperGuardVerdict::Deny(format!(
-                "Agent '{}' has network access turned off and cannot call external MCP tool {}.",
-                policy.helper_name, tool_name
-            ));
-        }
+    if policy.network_off && matches!(tool_name, "WebFetch" | "WebSearch") {
+        return HelperGuardVerdict::Deny(format!(
+            "Agent '{}' has network access turned off and cannot run {}.",
+            policy.helper_name, tool_name
+        ));
+    }
+    if (policy.network_off || policy.strict_mcp)
+        && tool_name.starts_with("mcp__")
+        && !tool_name.starts_with("mcp__hyprlayer__")
+    {
+        return HelperGuardVerdict::Deny(format!(
+            "Agent '{}' is protected and cannot call external MCP tool {}.",
+            policy.helper_name, tool_name
+        ));
     }
 
     let is_write_tool = matches!(tool_name, "Write" | "Edit" | "MultiEdit" | "NotebookEdit");
