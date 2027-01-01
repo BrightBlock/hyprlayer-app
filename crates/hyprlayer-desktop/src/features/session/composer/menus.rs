@@ -398,15 +398,25 @@ impl Composer {
                 let mut rows = Vec::new();
                 if self.can_offer_agents(cx) {
                     let eligible = self.eligible_agents(cx);
-                    let owned: Vec<_> = eligible.into_iter().cloned().collect();
-                    for agent in complete::filter_agents(&owned, &trigger.query) {
+                    let colliding = Self::colliding_agent_names(&eligible);
+                    for agent in complete::filter_agents(&eligible, &trigger.query) {
                         let key = self.agent_key_for(agent);
                         let overlay = self.agent_overlay(agent, cx);
                         let harness = overlay.harness.unwrap_or(Harness::Claude);
+                        let desc = short_description(&agent.description);
+                        let origin = colliding
+                            .contains(&agent.name.trim().to_lowercase())
+                            .then(|| Self::agent_origin(agent))
+                            .filter(|o| !o.is_empty());
+                        let detail = match origin {
+                            Some(origin) if desc.is_empty() => origin.to_string(),
+                            Some(origin) => format!("{origin} · {desc}"),
+                            None => desc,
+                        };
                         rows.push(Suggestion {
                             value: key.clone(),
                             label: agent.name.clone(),
-                            detail: short_description(&agent.description),
+                            detail,
                             badge: None,
                             sigil: "@".into(),
                             kind: SuggestionKind::Agent {
@@ -561,6 +571,31 @@ impl Composer {
         let Some(pick) = rows.get(index) else {
             return;
         };
+        self.apply_pick(trigger, pick, window, cx);
+    }
+
+    pub(super) fn apply_identity(
+        &mut self,
+        identity: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((trigger, rows)) = self.menu(cx) else {
+            return;
+        };
+        let Some(pick) = rows.iter().find(|r| r.identity() == identity) else {
+            return;
+        };
+        self.apply_pick(trigger, pick, window, cx);
+    }
+
+    fn apply_pick(
+        &mut self,
+        trigger: Trigger,
+        pick: &Suggestion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (text, caret) = (
             self.text(cx),
             self.input.read(cx).cursor().min(self.text(cx).len()),

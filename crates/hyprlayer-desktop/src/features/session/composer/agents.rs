@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
 
@@ -47,6 +47,65 @@ impl Composer {
 
     pub(super) fn agent_key_for(&self, agent: &AgentFile) -> String {
         overlay_key(agent, Some(Path::new(self.project())))
+    }
+
+    pub(super) fn agent_origin(agent: &AgentFile) -> &str {
+        if agent.source == "plugin" {
+            agent
+                .plugin
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .unwrap_or("plugin")
+        } else if agent.source == "project" {
+            "project"
+        } else if agent.source == "user" {
+            "user"
+        } else {
+            agent.source.as_str()
+        }
+    }
+
+    pub(super) fn colliding_agent_names(agents: &[&AgentFile]) -> HashSet<String> {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for agent in agents {
+            *counts.entry(agent.name.trim().to_lowercase()).or_default() += 1;
+        }
+        counts
+            .into_iter()
+            .filter_map(|(name, count)| (count > 1).then_some(name))
+            .collect()
+    }
+
+    pub(super) fn colliding_token_tips(&self, cx: &App) -> HashMap<String, String> {
+        let spans = self.input.read(cx).tokens();
+        if spans.is_empty() {
+            return HashMap::new();
+        }
+        let eligible = self.eligible_agents(cx);
+        let colliding = Self::colliding_agent_names(&eligible);
+        if colliding.is_empty() {
+            return HashMap::new();
+        }
+        let Some(agents) = self.agent_files(cx) else {
+            return HashMap::new();
+        };
+        let mut tips = HashMap::new();
+        for span in spans {
+            let id = span.token().id();
+            if let Some(agent) = self.find_agent(agents, id)
+                && colliding.contains(&agent.name.trim().to_lowercase())
+            {
+                let origin = Self::agent_origin(agent);
+                if !origin.is_empty() {
+                    tips.insert(
+                        id.to_string(),
+                        format!("{} · {origin}", span.token().label()),
+                    );
+                }
+            }
+        }
+        tips
     }
 
     pub(super) fn find_agent<'a>(

@@ -792,18 +792,34 @@ impl Composer {
             "stage": self.stage.as_str(),
             "attachments": self.attachments,
             "library": self.library.as_ref().and_then(|dump| dump(cx)),
-            "menu": menu.map(|(trigger, rows)| json!({
-                "kind": format!("{:?}", trigger.kind),
-                "query": trigger.query,
-                "active": self.menu.active,
-                "rows": rows.iter().map(|r| {
-                    let shown = match &r.kind {
-                        super::complete::SuggestionKind::Agent { name, .. } => name.as_str(),
-                        _ => r.value.as_str(),
-                    };
-                    format!("{}{}", r.sigil, shown)
-                }).collect::<Vec<_>>(),
-            })),
+            "menu": menu.map(|(trigger, rows)| {
+                let mut m = json!({
+                    "kind": format!("{:?}", trigger.kind),
+                    "query": trigger.query,
+                    "active": self.menu.active,
+                    "rows": rows.iter().map(|r| {
+                        let shown = match &r.kind {
+                            super::complete::SuggestionKind::Agent { name, .. } => name.as_str(),
+                            _ => r.value.as_str(),
+                        };
+                        format!("{}{}", r.sigil, shown)
+                    }).collect::<Vec<_>>(),
+                });
+                if rows
+                    .iter()
+                    .any(|r| matches!(r.kind, super::complete::SuggestionKind::Agent { .. }))
+                    && let Some(obj) = m.as_object_mut()
+                {
+                    obj.insert(
+                        "details".into(),
+                        rows.iter()
+                            .map(|r| r.detail.as_str())
+                            .collect::<Vec<_>>()
+                            .into(),
+                    );
+                }
+                m
+            }),
             "notice": notice.as_ref().map(Notice::kind),
             "question": self.question.as_ref().map(|q| q.read(cx).dump(cx)),
             "handoff": self.handoff(cx).map(|b| b.dump()),

@@ -90,13 +90,14 @@ impl Suggestion {
     }
 }
 
-pub fn filter_agents<'a>(all: &'a [AgentFile], query: &str) -> Vec<&'a AgentFile> {
+pub fn filter_agents<'a>(all: &[&'a AgentFile], query: &str) -> Vec<&'a AgentFile> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
-        return all.iter().collect();
+        return all.to_vec();
     }
     let (prefix, substr): (Vec<_>, Vec<_>) = all
         .iter()
+        .copied()
         .filter_map(|a| {
             let name = a.name.to_lowercase();
             let desc = a.description.to_lowercase();

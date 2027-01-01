@@ -84,6 +84,8 @@ impl Render for Composer {
             let row_el = |i: usize, s: &Suggestion, cx: &mut Context<Self>| {
                 let id = format!("composer:suggestion:{i}");
                 let identity = s.identity();
+                let hover_id = identity.clone();
+                let click_id = identity;
                 let label = match &s.kind {
                     SuggestionKind::Command => format!("{}{}", s.sigil, s.label),
                     SuggestionKind::File | SuggestionKind::Agent { .. } => s.label.clone(),
@@ -108,13 +110,16 @@ impl Render for Composer {
                             false => el.hover(move |s| s.bg(t.edge.opacity(0.5))),
                         })
                         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                            if *hovered && this.menu.active != i {
+                            if *hovered && this.menu.active_id.as_deref() != Some(hover_id.as_str())
+                            {
                                 this.menu.active = i;
-                                this.menu.active_id = Some(identity.clone());
+                                this.menu.active_id = Some(hover_id.clone());
                                 cx.notify();
                             }
                         }))
-                        .on_click(cx.listener(move |this, _, window, cx| this.apply(i, window, cx)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.apply_identity(&click_id, window, cx)
+                        }))
                         .when_some(agent_brand, |el, brand| {
                             el.child(
                                 div()
@@ -392,6 +397,7 @@ impl Render for Composer {
         let token_click = cx.weak_entity();
         let token_hover = cx.weak_entity();
         let hovered_token = self.hovered_token.clone();
+        let colliding_tips = self.colliding_token_tips(cx);
         let warn_chip = self.session.is_none() && agent_block.is_some();
         let input = Textarea::new(&self.input)
             .appearance(false)
@@ -421,7 +427,10 @@ impl Render for Composer {
                 let t = tokens(cx);
                 let is_hovered = hovered_token.as_ref() == Some(&ctx.range());
                 let label = ctx.token().label().clone();
-                let tip_name = label.clone();
+                let tip_name = colliding_tips
+                    .get(ctx.token().id())
+                    .cloned()
+                    .unwrap_or_else(|| label.to_string());
                 let glyph = if is_hovered { Key::Close } else { Key::Agents };
                 let chip_id = format!("composer:agent-chip:{}", ctx.token().id());
                 tracked(
@@ -451,7 +460,7 @@ impl Render for Composer {
                                 .text_color(t.ink),
                             (false, false) => el.bg(t.edge).text_color(t.ink),
                         })
-                        .tooltip(hyprlayer_ui::track::tip(tip_name.to_string()))
+                        .tooltip(hyprlayer_ui::track::tip(tip_name))
                         .child(
                             div()
                                 .flex_shrink_0()
