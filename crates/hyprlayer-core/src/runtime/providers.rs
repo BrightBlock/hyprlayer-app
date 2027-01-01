@@ -836,6 +836,8 @@ impl ProviderService<'_> {
             model: (!model.is_empty()).then(|| model.to_string()),
             effort: None,
             append_system_prompt: (!system.is_empty()).then(|| system.to_string()),
+            lead_system_prompt: None,
+            lead_ask: None,
             env: vec![("PATH".to_string(), path.to_string_lossy().into_owned())],
             launch_dir,
             on_title: None,

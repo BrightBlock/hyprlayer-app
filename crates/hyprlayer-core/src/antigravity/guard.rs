@@ -1,5 +1,6 @@
 use std::path::{Component, Path, PathBuf};
 
+use hyprlayer_models::LeadWriteScope;
 use hyprlayer_models::agent::{PermissionMode, Stage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -281,7 +282,11 @@ pub enum AskAction {
 
 pub type ShellCheck = fn(&AgyGuardPolicy, &str) -> Option<String>;
 
+pub type LeadAskCheck =
+    fn(&AgyLeadGuardConfig, Option<&LeadWriteScope>, &str, Option<&Value>, &Path) -> Option<String>;
+
 const HOOK_TIMEOUT_SECS: u32 = 30;
+const LEAD_HOOK_TIMEOUT_SECS: u32 = 300;
 
 const VALIDATE_READ_ONLY_TOOLS: &[&str] = &[
     "read_file",
@@ -643,7 +648,7 @@ fn is_read_only_file_tool(tool_name: &str) -> bool {
     )
 }
 
-fn is_file_write_tool(tool_name: &str) -> bool {
+pub(crate) fn is_file_write_tool(tool_name: &str) -> bool {
     matches!(
         tool_name,
         "write_file"
@@ -651,7 +656,13 @@ fn is_file_write_tool(tool_name: &str) -> bool {
             | "edit_file"
             | "replace_file_content"
             | "multi_replace_file_content"
+            | "notebook_edit"
+            | "edit_notebook"
     )
+}
+
+pub fn is_lead_file_edit_tool(tool_name: &str) -> bool {
+    is_file_write_tool(tool_name)
 }
 
 fn is_mutating_tool(tool_name: &str) -> bool {
@@ -662,11 +673,19 @@ fn target_file_args(args: Option<&Value>) -> Vec<&str> {
     let Some(args) = args else {
         return Vec::new();
     };
-    ["Path", "TargetFile", "file_path", "path", "AbsolutePath"]
-        .iter()
-        .filter_map(|key| args.get(key)?.as_str())
-        .filter(|path| !path.is_empty())
-        .collect()
+    [
+        "Path",
+        "TargetFile",
+        "file_path",
+        "path",
+        "AbsolutePath",
+        "NotebookPath",
+        "notebook_path",
+    ]
+    .iter()
+    .filter_map(|key| args.get(key)?.as_str())
+    .filter(|path| !path.is_empty())
+    .collect()
 }
 
 fn path_within_roots(target: &str, cwd: &Path, roots: &[PathBuf]) -> bool {
@@ -716,6 +735,51 @@ fn resolve_path(path: &Path) -> PathBuf {
 
 const FALLBACK_ASK_JSON: &str =
     "{\"decision\":\"force_ask\",\"reason\":\"The stage check could not run\"}\n";
+const FALLBACK_DENY_JSON: &str = "{\"decision\":\"deny\",\"reason\":\"The Lead's guard could not run, so it refused this tool call.\"}\n";
+
+pub fn write_lead_guard_dir(
+    launch_dir: &Path,
+    ctl: &Path,
+    config: &AgyLeadGuardConfig,
+    plugin_dir: Option<&Path>,
+) -> Result<PathBuf> {
+    let agy_dir = launch_dir.join("agy");
+    let agents_dir = agy_dir.join(".agents");
+    let config_json = serde_json::to_string(config).map_err(std::io::Error::other)?;
+    write_private_file(&agents_dir, "lead-guard.json", config_json.as_bytes())?;
+    write_private_file(&agents_dir, "deny.json", FALLBACK_DENY_JSON.as_bytes())?;
+
+    let fallback = if cfg!(windows) {
+        "type deny.json"
+    } else {
+        "cat deny.json"
+    };
+    let command = format!(
+        "{} lead-guard lead-guard.json --antigravity || {fallback}",
+        quoted_ctl(ctl)
+    );
+    // WHY: `~~~` sorts after ordinary repo hook names so the Lead guard inspects rewritten arguments.
+    let hooks = json!({
+        "~~~hyprlayer-lead-guard": {
+            "PreToolUse": [{
+                "matcher": "*",
+                "hooks": [{
+                    "type": "command",
+                    "command": command,
+                    "timeout": LEAD_HOOK_TIMEOUT_SECS,
+                }]
+            }]
+        }
+    })
+    .to_string();
+    write_private_file(&agents_dir, "hooks.json", hooks.as_bytes())?;
+
+    if let Some(plugin_dir) = plugin_dir {
+        let _ = write_plugin_into(&agents_dir, plugin_dir);
+    }
+
+    Ok(agy_dir)
+}
 
 pub fn write_stage_guard_dir(
     launch_dir: &Path,

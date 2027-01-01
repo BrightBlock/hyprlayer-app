@@ -6,8 +6,8 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
 
 use hyprlayer_core::antigravity::guard::{
-    AgyGuardPolicy, AgyStageGuard, GuardVerdict, command_line, denied_command,
-    evaluate_non_shell_tool,
+    AgyGuardPolicy, AgyLeadGuardConfig, AgyStageGuard, GuardVerdict, command_line, denied_command,
+    evaluate_non_shell_tool, is_lead_file_edit_tool,
 };
 use hyprlayer_core::lead::LEAD_SCRATCH_ENV;
 use hyprlayer_core::powershell::{self, Step, Verb};
@@ -995,6 +995,8 @@ const WILD: char = '\u{1}';
 const BELOW: char = '\u{2}';
 // WHY: from the hook's start, whose own 5 s timeout would block the call without a reason.
 const HOOK_BUDGET: Duration = Duration::from_secs(4);
+const AGY_WATCHDOG_SECS: u64 = 10;
+const AGY_TIMEOUT_DENY: &str = "{\"decision\":\"deny\",\"reason\":\"The Lead's guard timed out, so it refused this tool call.\"}\n";
 
 /// `hyprlayer-server lead-guard <checkout> [--codex]`: the Lead's PreToolUse hook on claude, or on
 /// codex with `--codex`. The Lead writes only in the workstream worktrees it owns and its scratch
@@ -1005,11 +1007,7 @@ const HOOK_BUDGET: Duration = Duration::from_secs(4);
 /// (`python -c`, `node -e`, `perl -e`) is not read, so the Lead's prompt rules that out.
 pub async fn run_lead_guard(checkout: &str, mode: LeadGuardMode) -> i32 {
     if mode == LeadGuardMode::Antigravity {
-        let _ = writeln!(
-            std::io::stdout(),
-            "{{\"decision\":\"deny\",\"reason\":\"Antigravity lead guard is not yet enabled\"}}"
-        );
-        return 0;
+        return run_antigravity_lead_guard(checkout).await;
     }
     let codex = mode == LeadGuardMode::Codex;
     let started = std::time::Instant::now();
@@ -1044,6 +1042,204 @@ pub async fn run_lead_guard(checkout: &str, mode: LeadGuardMode) -> i32 {
     };
     let _ = writeln!(std::io::stdout(), "{answer}");
     0
+}
+
+async fn run_antigravity_lead_guard(config_path: &str) -> i32 {
+    // WHY: agy fails open on hook timeout, so the guard must emit deny and exit 0 well before the 300 s hook timeout.
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(AGY_WATCHDOG_SECS));
+        let mut out = std::io::stdout();
+        let _ = out.write_all(AGY_TIMEOUT_DENY.as_bytes());
+        let _ = out.flush();
+        std::process::exit(0);
+    });
+    let started = std::time::Instant::now();
+    let config: AgyLeadGuardConfig = match std::fs::read_to_string(Path::new(config_path))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+    {
+        Some(config) => config,
+        None => {
+            return emit_agy_lead_guard(Some(
+                "The Lead's guard could not read its configuration, so it refused this tool call.",
+            ));
+        }
+    };
+    let raw = read_stdin().unwrap_or_default();
+    let Ok(payload) = serde_json::from_slice::<Value>(&raw) else {
+        return emit_agy_lead_guard(Some(UNREADABLE));
+    };
+    let env = |name: &str| std::env::var(name).ok();
+    let reason = match Guard::new(&config.checkout, None, started, false, &env)
+        .with_protected(&config.protected_roots)
+        .refusal_antigravity(&payload)
+    {
+        None => None,
+        Some(_) => {
+            let budget = SCOPE_BUDGET.min(HOOK_BUDGET.saturating_sub(started.elapsed()));
+            let scope = tokio::time::timeout(budget, crate::mcp::lead_write_scope())
+                .await
+                .ok()
+                .flatten();
+            Guard::new(&config.checkout, scope.as_ref(), started, true, &env)
+                .with_protected(&config.protected_roots)
+                .refusal_antigravity(&payload)
+        }
+    };
+    emit_agy_lead_guard(reason.as_deref())
+}
+
+fn emit_agy_lead_guard(reason: Option<&str>) -> i32 {
+    let answer = match reason {
+        None => serde_json::json!({ "decision": "allow" }),
+        Some(reason) => serde_json::json!({ "decision": "deny", "reason": reason }),
+    };
+    let _ = writeln!(std::io::stdout(), "{answer}");
+    0
+}
+
+pub fn check_antigravity_lead_ask(
+    config: &AgyLeadGuardConfig,
+    scope: Option<&LeadWriteScope>,
+    tool_name: &str,
+    args: Option<&Value>,
+    cwd: &Path,
+) -> Option<String> {
+    let env = |name: &str| std::env::var(name).ok();
+    let payload = serde_json::json!({
+        "toolCall": {
+            "name": tool_name,
+            "args": args,
+        },
+        "cwd": cwd.to_string_lossy(),
+    });
+    Guard::new(
+        &config.checkout,
+        scope,
+        std::time::Instant::now(),
+        true,
+        &env,
+    )
+    .with_protected(&config.protected_roots)
+    .refusal_antigravity(&payload)
+}
+
+enum AgyToolCall<'a> {
+    Allowed,
+    InvokeSubagent {
+        isolated: bool,
+    },
+    ManageTask {
+        action: Option<&'a str>,
+    },
+    SendCommandInput,
+    RunWorkflow,
+    Swarm,
+    RunCommand {
+        persistent: bool,
+        command: Option<&'a str>,
+        cwd: Option<&'a str>,
+    },
+    FileEdit {
+        paths: Vec<&'a str>,
+    },
+    Unknown(&'a str),
+}
+
+fn arg_value<'a>(args: Option<&'a Value>, keys: &[&str]) -> Option<&'a Value> {
+    let args = args?;
+    keys.iter().find_map(|key| args.get(*key))
+}
+
+fn arg_str<'a>(args: Option<&'a Value>, keys: &[&str]) -> Option<&'a str> {
+    arg_value(args, keys).and_then(Value::as_str)
+}
+
+impl<'a> AgyToolCall<'a> {
+    fn parse(tool_name: &'a str, args: Option<&'a Value>) -> Self {
+        if matches!(
+            tool_name,
+            "call_mcp_tool"
+                | "list_resources"
+                | "read_resource"
+                | "read_file"
+                | "view_file"
+                | "view_file_outline"
+                | "view_code_item"
+                | "list_dir"
+                | "find_by_name"
+                | "grep_search"
+                | "glob"
+                | "search_web"
+                | "read_url_content"
+                | "ask_question"
+                | "update_steps"
+                | "send_message"
+                | "manage_subagents"
+                | "schedule"
+                | "define_subagent"
+        ) || tool_name.starts_with("mcp__")
+        {
+            return Self::Allowed;
+        }
+        match tool_name {
+            "invoke_subagent" => {
+                let isolated = match arg_value(args, &["Workspace", "workspace"]) {
+                    None | Some(Value::Null) => false,
+                    Some(Value::String(s)) => !s.is_empty() && s != "inherit",
+                    Some(_) => true,
+                };
+                Self::InvokeSubagent { isolated }
+            }
+            "manage_task" => Self::ManageTask {
+                action: arg_str(args, &["Action", "action"]),
+            },
+            "send_command_input" => Self::SendCommandInput,
+            "run_workflow" => Self::RunWorkflow,
+            "swarm" => Self::Swarm,
+            "run_command" => {
+                let persistent =
+                    arg_value(args, &["RunPersistent", "runPersistent", "run_persistent"])
+                        .and_then(Value::as_bool)
+                        == Some(true)
+                        || arg_str(
+                            args,
+                            &[
+                                "RequestedTerminalID",
+                                "requestedTerminalId",
+                                "requested_terminal_id",
+                            ],
+                        )
+                        .is_some_and(|id| !id.is_empty());
+                Self::RunCommand {
+                    persistent,
+                    command: command_line(args),
+                    cwd: arg_str(args, &["Cwd", "cwd"]).filter(|s| !s.is_empty()),
+                }
+            }
+            name if is_lead_file_edit_tool(name) => {
+                let paths = args
+                    .map(|a| {
+                        [
+                            "Path",
+                            "TargetFile",
+                            "file_path",
+                            "path",
+                            "AbsolutePath",
+                            "NotebookPath",
+                            "notebook_path",
+                        ]
+                        .iter()
+                        .filter_map(|key| a.get(*key)?.as_str())
+                        .filter(|p| !p.is_empty())
+                        .collect()
+                    })
+                    .unwrap_or_default();
+                Self::FileEdit { paths }
+            }
+            other => Self::Unknown(other),
+        }
+    }
 }
 
 pub fn run_stage_guard(policy_path: &Path) -> i32 {
@@ -1280,6 +1476,7 @@ struct Roots {
 
 struct Guard<'a> {
     checkout: PathBuf,
+    protected: Vec<PathBuf>,
     /// `None` before the scope is known, when every path counts as shared.
     roots: Option<Roots>,
     started: std::time::Instant,
@@ -1429,6 +1626,7 @@ impl<'a> Guard<'a> {
         });
         let mut guard = Guard {
             checkout,
+            protected: Vec::new(),
             roots,
             temp,
             scratch,
@@ -1459,6 +1657,18 @@ impl<'a> Guard<'a> {
             roots.named = named;
         }
         guard
+    }
+
+    fn with_protected(mut self, protected: &[PathBuf]) -> Self {
+        self.protected = protected
+            .iter()
+            .filter(|path| path.is_absolute())
+            .map(|path| resolve(path))
+            .collect();
+        if let Some(roots) = self.roots.as_mut() {
+            roots.shared.extend(self.protected.iter().cloned());
+        }
+        self
     }
 
     fn remaining(&self) -> Duration {
@@ -1909,6 +2119,9 @@ folder `{}`, which you can write",
             return Place::Shared;
         };
         let path = resolve(path);
+        if self.protected.iter().any(|root| path.starts_with(root)) {
+            return Place::Shared;
+        }
         let Some(named) = &roots.named else {
             return Place::Shared;
         };
@@ -2542,6 +2755,10 @@ config maps a push elsewhere)"
             }
             _ => None,
         };
+        refused.map(|what| self.format_refusal(&what))
+    }
+
+    fn format_refusal(&self, what: &str) -> String {
         let unscoped = match &self.roots {
             None => std::borrow::Cow::Borrowed(
                 " The guard couldn't load the Lead's write scope from the server in time, so \
@@ -2560,20 +2777,163 @@ treated every folder as the main checkout.",
             },
             Some(_) => std::borrow::Cow::Borrowed(""),
         };
-        refused.map(|what| {
-            let slow = match self.links_out_of_time() {
-                true => {
-                    " The file has another hard link, and the guard ran out of time checking that \
+        let slow = match self.links_out_of_time() {
+            true => {
+                " The file has another hard link, and the guard ran out of time checking that \
 it isn't in a folder that isn't yours: remove or replace the whole folder it's in, or work on a copy."
-                }
-                false => "",
-            };
-            let folders = self.folders();
-            format!(
-                "The Lead writes only in the workstream worktrees it owns and its scratch folder \
+            }
+            false => "",
+        };
+        let folders = self.folders();
+        format!(
+            "The Lead writes only in the workstream worktrees it owns and its scratch folder \
 (`$HYPRLAYER_LEAD_SCRATCH`){folders}. Refused {what}.{unscoped}{slow}"
-            )
-        })
+        )
+    }
+
+    fn names_protected_root(&self, command: &str) -> bool {
+        let command = command.to_ascii_lowercase();
+        self.protected
+            .iter()
+            .filter_map(|root| root.file_name()?.to_str())
+            .filter(|name| !name.is_empty())
+            .any(|name| command.contains(&name.to_ascii_lowercase()))
+    }
+
+    fn may_edit_artifact(&self, path: &Path, artifact_dir: Option<&Path>) -> bool {
+        let Some(roots) = &self.roots else {
+            return false;
+        };
+        let Some(named) = &roots.named else {
+            return false;
+        };
+        let Some(dir) = artifact_dir.filter(|dir| dir.is_absolute()) else {
+            return false;
+        };
+        let resolved_dir = resolve(dir);
+        let has_git = |p: &Path| p.components().any(|part| part.as_os_str() == ".git");
+        let overlaps = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
+        if overlaps(&resolved_dir, &self.checkout) || has_git(&resolved_dir) {
+            return false;
+        }
+        if roots
+            .shared
+            .iter()
+            .chain(named)
+            .chain(&self.protected)
+            .any(|root| overlaps(&resolved_dir, root))
+        {
+            return false;
+        }
+        let resolved_path = resolve(path);
+        resolved_path.starts_with(&resolved_dir)
+            && !has_git(&resolved_path)
+            && self.place(&resolved_path) == Place::Outside
+            && !self.hard_linked_into_shared(&resolved_path)
+    }
+
+    fn refusal_antigravity(&self, payload: &Value) -> Option<String> {
+        let Some(tool_name) = payload
+            .pointer("/toolCall/name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return Some(UNREADABLE.into());
+        };
+        let args = payload.pointer("/toolCall/args");
+        let cwd = payload
+            .get("cwd")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| self.checkout.clone(), PathBuf::from);
+        let artifact_dir = payload
+            .get("artifactDirectoryPath")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        match AgyToolCall::parse(tool_name, args) {
+            AgyToolCall::Allowed => None,
+            AgyToolCall::InvokeSubagent { isolated: false } => None,
+            AgyToolCall::InvokeSubagent { isolated: true } => Some(
+                "Refused `invoke_subagent` with an isolated workspace: use `create_workstream` and \
+`spawn_agent` to create worktrees under Hyprlayer."
+                    .into(),
+            ),
+            AgyToolCall::ManageTask {
+                action: Some("list" | "status" | "kill"),
+            } => None,
+            AgyToolCall::ManageTask { .. } => Some(
+                "Refused `manage_task` input to a running shell: the guard cannot inspect commands \
+sent to a running task. Run a new `run_command` instead."
+                    .into(),
+            ),
+            AgyToolCall::SendCommandInput => Some(
+                "Refused `send_command_input`: the guard cannot inspect commands sent to a running \
+shell. Run a new `run_command` instead."
+                    .into(),
+            ),
+            AgyToolCall::RunWorkflow => Some(
+                "Refused `run_workflow`: workflows execute Python outside the Lead guard. Use \
+hyprlayer MCP tools or spawn an agent in a workstream instead."
+                    .into(),
+            ),
+            AgyToolCall::Swarm => Some(
+                "Refused `swarm`: use `create_workstream` and `spawn_agent` to run agents under \
+Hyprlayer."
+                    .into(),
+            ),
+            AgyToolCall::RunCommand { persistent: true, .. } => Some(
+                "Refused `run_command` with a persistent terminal: the guard cannot track state \
+across persistent terminals. Run a plain `run_command` instead."
+                    .into(),
+            ),
+            AgyToolCall::RunCommand {
+                persistent: false,
+                command,
+                cwd: raw_cwd,
+            } => {
+                let Some(command) = command else {
+                    return Some(UNREADABLE.into());
+                };
+                if self.names_protected_root(command) {
+                    return Some("The Lead cannot touch Hyprlayer's guard configuration.".into());
+                }
+                let cmd_cwd = match raw_cwd {
+                    Some(raw) => match under(&cwd, raw) {
+                        Some(path) => path,
+                        None => return Some(UNREADABLE.into()),
+                    },
+                    None => cwd,
+                };
+                let refused = if cfg!(windows) {
+                    match powershell::read(command) {
+                        Err(why) => Some(why),
+                        Ok(steps) => self.steps_refused(&cmd_cwd, &steps),
+                    }
+                } else {
+                    self.dotfiles.set(matches_dotfiles(command));
+                    let script = shell::parse(command);
+                    Walk::new(self, &cmd_cwd).script(&script)
+                };
+                refused.map(|what| self.format_refusal(&what))
+            }
+            AgyToolCall::FileEdit { paths } => {
+                if paths.is_empty() {
+                    return Some(UNREADABLE.into());
+                }
+                let allowed = paths.iter().all(|raw| {
+                    under(&cwd, raw).is_some_and(|resolved| {
+                        self.may_edit(&resolved, false)
+                            || self.may_edit_artifact(&resolved, artifact_dir.as_deref())
+                    })
+                });
+                (!allowed).then(|| self.format_refusal("a file edit"))
+            }
+            AgyToolCall::Unknown(other) => Some(format!(
+                "The Lead's guard does not recognize tool `{other}`, so it refused it. Use a \
+standard read, edit, or shell tool or a hyprlayer MCP tool instead."
+            )),
+        }
     }
 
     fn folders(&self) -> String {

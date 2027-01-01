@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use hyprlayer_models::agent::{PermissionMode, Stage};
 use hyprlayer_models::session::{
-    ClientRef, Question, QuestionAnswers, QuestionOption, SessionEvent,
+    ClientRef, Question, QuestionAnswers, QuestionOption, QuestionSubject, SessionEvent,
 };
 use serde_json::{Map, Value, json};
 
@@ -136,6 +136,7 @@ pub struct PendingQuestionField {
 pub struct PendingQuestion {
     pub rpc_id: Value,
     pub fields: Vec<PendingQuestionField>,
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -276,6 +277,21 @@ impl Translator {
             .chain(self.pending_questions.keys())
             .cloned()
             .collect()
+    }
+
+    pub fn question_source(&self, request_id: &str) -> Option<String> {
+        self.pending_questions
+            .get(request_id)
+            .and_then(|pending| pending.source.clone())
+    }
+
+    pub fn extract_permission_call(&mut self, params: &Value) -> (String, Option<Value>, PathBuf) {
+        let (_, merged) = self.resolve_permission_tool_call(params);
+        (
+            merged.raw_name.unwrap_or_default(),
+            merged.raw_input,
+            self.cwd.clone(),
+        )
     }
 
     pub fn total_thread_tokens(&self) -> Option<u32> {
@@ -573,10 +589,21 @@ impl Translator {
         params: &Value,
         stdin_open: bool,
     ) -> TranslatorOut {
+        self.on_server_request_with_lead_refusal(id, method, params, None, stdin_open)
+    }
+
+    pub fn on_server_request_with_lead_refusal(
+        &mut self,
+        id: &Value,
+        method: &str,
+        params: &Value,
+        lead_refusal: Option<String>,
+        stdin_open: bool,
+    ) -> TranslatorOut {
         let mut out = TranslatorOut::default();
         match method {
             "session/request_permission" => {
-                self.handle_permission_request(id, params, &mut out);
+                self.handle_permission_request(id, params, lead_refusal, &mut out);
             }
             "elicitation/create" => {
                 self.handle_elicitation_request(id, params, &mut out);
@@ -1197,7 +1224,7 @@ impl Translator {
         }
     }
 
-    fn handle_permission_request(&mut self, id: &Value, params: &Value, out: &mut TranslatorOut) {
+    fn resolve_permission_tool_call(&mut self, params: &Value) -> (Option<String>, CachedToolCall) {
         let tool_call = params.get("toolCall").unwrap_or(&Value::Null);
         let call_id = tool_call
             .get("toolCallId")
@@ -1219,22 +1246,49 @@ impl Translator {
                 content: tool_call.get("content").cloned(),
             },
         };
+        (call_id, merged)
+    }
+
+    fn handle_permission_request(
+        &mut self,
+        id: &Value,
+        params: &Value,
+        lead_refusal: Option<String>,
+        out: &mut TranslatorOut,
+    ) {
+        let (call_id, merged) = self.resolve_permission_tool_call(params);
         let (allow_option_id, deny_option_id) = permission_option_ids(params.get("options"));
         let raw_name = merged.raw_name.as_deref().unwrap_or_default();
 
-        match guard::evaluate_permission_ask(
-            &self.policy,
-            self.shell_check.filter(|_| self.posture.answers_asks()),
-            raw_name,
-            merged.raw_input.as_ref(),
-            &self.cwd,
-        ) {
+        let action = if self.posture.is_lead() {
+            if let Some(reason) = lead_refusal {
+                AskAction::AutoDeny(reason)
+            } else if self.posture.dont_ask {
+                AskAction::AutoDeny("Permission denied in dontAsk mode".into())
+            } else if self.posture.answers_asks()
+                || (self.posture.answers_file_edit_asks() && guard::is_file_write_tool(raw_name))
+            {
+                AskAction::AutoAllow
+            } else {
+                AskAction::AskUser
+            }
+        } else {
+            guard::evaluate_permission_ask(
+                &self.policy,
+                self.shell_check.filter(|_| self.posture.answers_asks()),
+                raw_name,
+                merged.raw_input.as_ref(),
+                &self.cwd,
+            )
+        };
+
+        match action {
             AskAction::AutoAllow => {
                 out.replies
                     .push(permission_selected_reply(id, &allow_option_id));
             }
             AskAction::AutoDeny(reason) => {
-                if self.posture.answers_asks()
+                if (self.posture.answers_asks() || self.posture.answers_file_edit_asks())
                     && self.pending_deny_reasons.is_empty()
                     && self.denials_told < MAX_DENIALS_TOLD
                 {
@@ -1273,7 +1327,7 @@ impl Translator {
     }
 
     fn handle_elicitation_request(&mut self, id: &Value, params: &Value, out: &mut TranslatorOut) {
-        let (questions, fields) = parse_elicitation_schema(params);
+        let (questions, fields, source) = parse_elicitation_schema(params);
         if questions.is_empty() {
             out.replies.push(json!({
                 "jsonrpc": "2.0",
@@ -1284,17 +1338,19 @@ impl Translator {
         }
         self.flush_buffers(&mut out.events);
         let request_id = self.unique_question_request_id(params, id);
+        let subject = question_subject(source.as_deref());
         self.pending_questions.insert(
             request_id.clone(),
             PendingQuestion {
                 rpc_id: id.clone(),
                 fields,
+                source,
             },
         );
         out.events.push(SessionEvent::QuestionAsk {
             request_id,
             questions,
-            subject: None,
+            subject,
         });
     }
 
@@ -1672,6 +1728,32 @@ fn normalize_tool_call(
             }
             ("Task".into(), Value::Object(out))
         }
+        "ask_question" => {
+            let mut out = match raw_input {
+                Some(Value::Object(map)) => map.clone(),
+                _ => Map::new(),
+            };
+            if let Some(questions) = out.get_mut("questions").and_then(Value::as_array_mut) {
+                for entry in questions {
+                    if let Some(obj) = entry.as_object_mut()
+                        && let Some(q) = obj.get("question").and_then(Value::as_str)
+                    {
+                        let stripped = strip_question_source(q).1.to_string();
+                        obj.insert("question".into(), Value::String(stripped));
+                    }
+                }
+            }
+            if let Some(t) = out.get("title").and_then(Value::as_str) {
+                let stripped = strip_question_source(t).1.to_string();
+                out.insert("title".into(), Value::String(stripped));
+            }
+            if out.is_empty()
+                && let Some(title) = title
+            {
+                out.insert("title".into(), strip_question_source(title).1.into());
+            }
+            ("ask_question".into(), Value::Object(out))
+        }
         other => {
             let mut out = match raw_input {
                 Some(Value::Object(map)) => map.clone(),
@@ -1844,14 +1926,51 @@ fn permission_cancelled_reply(rpc_id: &Value) -> Value {
     })
 }
 
-fn parse_elicitation_schema(params: &Value) -> (Vec<Question>, Vec<PendingQuestionField>) {
+pub fn strip_question_source(text: &str) -> (Option<String>, &str) {
+    let trimmed = text.trim_start();
+    let Some(rest) = trimmed.strip_prefix('[') else {
+        return (None, text);
+    };
+    let Some((tag, after)) = rest.split_once(']') else {
+        return (None, text);
+    };
+    let Some((kind, id)) = tag.split_once(':') else {
+        return (None, text);
+    };
+    if matches!(kind, "relay" | "workstream")
+        && !id.is_empty()
+        && !id.chars().any(char::is_whitespace)
+    {
+        return (Some(format!("{kind}:{id}")), after.trim_start());
+    }
+    (None, text)
+}
+
+fn question_subject(source: Option<&str>) -> Option<QuestionSubject> {
+    let (kind, id) = source?.split_once(':')?;
+    let workstream_id = id.trim();
+    (kind.trim() == "workstream" && !workstream_id.is_empty()).then(|| QuestionSubject {
+        workstream_id: workstream_id.to_string(),
+        archive: false,
+    })
+}
+
+fn parse_elicitation_schema(
+    params: &Value,
+) -> (Vec<Question>, Vec<PendingQuestionField>, Option<String>) {
     let Some(props) = params
         .pointer("/requestedSchema/properties")
         .and_then(Value::as_object)
     else {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), None);
     };
-    let fallback_message = params.get("message").and_then(Value::as_str);
+    let (fallback_source, fallback_message) = match params.get("message").and_then(Value::as_str) {
+        Some(msg) => {
+            let (src, stripped) = strip_question_source(msg);
+            (src, Some(stripped))
+        }
+        None => (None, None),
+    };
 
     let mut keys: Vec<&String> = props
         .keys()
@@ -1861,21 +1980,36 @@ fn parse_elicitation_schema(params: &Value) -> (Vec<Question>, Vec<PendingQuesti
 
     let mut questions = Vec::with_capacity(keys.len());
     let mut fields = Vec::with_capacity(keys.len());
+    let mut source: Option<String> = None;
 
     for key in keys {
         let Some(prop) = props.get(key) else {
             continue;
         };
-        let title = prop
+        let raw_title = prop
             .get("title")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let description = prop
+        let raw_description = prop
             .get("description")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        let title = raw_title.map(|t| {
+            let (src, stripped) = strip_question_source(t);
+            if source.is_none() {
+                source = src;
+            }
+            stripped
+        });
+        let description = raw_description.map(|d| {
+            let (src, stripped) = strip_question_source(d);
+            if source.is_none() {
+                source = src;
+            }
+            stripped
+        });
         let (question_text, header) = match (title, description) {
             (Some(t), Some(d)) => (d.to_string(), t.to_string()),
             (Some(t), None) => (t.to_string(), String::new()),
@@ -1919,7 +2053,7 @@ fn parse_elicitation_schema(params: &Value) -> (Vec<Question>, Vec<PendingQuesti
         });
     }
 
-    (questions, fields)
+    (questions, fields, source.or(fallback_source))
 }
 
 fn user_denied(reason: &str) -> String {

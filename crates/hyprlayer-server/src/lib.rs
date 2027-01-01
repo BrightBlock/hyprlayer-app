@@ -419,6 +419,7 @@ async fn serve() -> i32 {
                 #[cfg(not(unix))]
                 runtime_dir: None,
                 stage_shell_check: hook::denied_shell,
+                lead_ask_check: hook::check_antigravity_lead_ask,
             });
         }
         Err(e) => tracing::warn!("agents get no control endpoint: cannot resolve this binary: {e}"),

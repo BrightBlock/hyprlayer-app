@@ -605,6 +605,9 @@ impl AgentDriver for AgyDriver {
     fn pending_requests(&self) -> Option<Vec<String>> {
         Some(self.pending_requests())
     }
+    fn question_source(&self, request_id: &str) -> Option<String> {
+        self.question_source(request_id)
+    }
     fn interrupt(&self) -> Result<()> {
         self.interrupt()
     }
