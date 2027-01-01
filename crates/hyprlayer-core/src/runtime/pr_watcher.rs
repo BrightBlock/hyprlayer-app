@@ -75,11 +75,10 @@ pub(crate) fn cached_age(cache: &PrCache, id: &str) -> Option<Duration> {
 
 pub(crate) fn edit_cached_pr(cache: &PrCache, id: &str, edit: impl FnOnce(&mut PrStatus)) {
     let mut cache = cache.write().unwrap_or_else(PoisonError::into_inner);
-    if let Some(entry) = cache.get_mut(id)
-        && let PrLookup::Found { pr } | PrLookup::Failed { last: Some(pr), .. } = &mut entry.lookup
+    if let Some(PrLookup::Found { pr } | PrLookup::Failed { last: Some(pr), .. }) =
+        cache.get_mut(id).map(|e| &mut e.lookup)
     {
         edit(pr);
-        entry.asked = Instant::now();
     }
 }
 
@@ -302,6 +301,11 @@ pub(crate) struct Tracked {
 }
 
 impl Tracked {
+    fn ask_again(&mut self, polled_at: Instant) {
+        self.settled = None;
+        self.due = polled_at + MIN_TICK;
+    }
+
     pub(crate) fn is_merged(&self) -> bool {
         self.settled
             .as_ref()
@@ -648,6 +652,9 @@ async fn tick(
         let Some((_, entry_changed)) =
             store_lookup(&ctx.pr_cache, &id, &pr_ref, lookup.clone(), !moved, asked)
         else {
+            if let Some(t) = st.tracked.get_mut(&id) {
+                t.ask_again(polled_at);
+            }
             continue;
         };
         let status = match lookup {
@@ -698,21 +705,6 @@ async fn tick(
             tracing::info!("pr watch: gh is signed in again");
         }
         let changed = st.tracked.get(&id).map(|t| &t.status) != Some(&status);
-        if let Some(s) = status.as_ref().filter(|s| s.state != PrState::Open)
-            && let Some(project) = projects
-                .get(&id)
-                .filter(|_| settles_again(&item, &pr_ref, s))
-        {
-            doc_status::settle_workstream(
-                ctx.db.clone(),
-                &ctx.config,
-                &id,
-                project,
-                s.number,
-                s.state,
-            )
-            .await;
-        }
         let settled = status.as_ref().and_then(|s| Settled::of(s, &item, &pr_ref));
         let own = status.as_ref().filter(|_| projects.contains_key(&id));
         let observed = own.map(PrStatus::observed);
@@ -730,6 +722,7 @@ async fn tick(
                 })
                 && item.observed_ref.as_deref() == Some(pr_ref.as_str())
         });
+        let observed_live = archiver.saw_not_merged(&id);
         let pending_archive = match &merged_status {
             Some(s) => match ctx.runtime.upgrade() {
                 Some(rt) => {
@@ -759,11 +752,35 @@ async fn tick(
         )
         .await;
         let Some(recorded) = recorded else {
+            if observed_live {
+                archiver.note_not_merged(&id);
+            }
             if let Some(t) = st.tracked.get_mut(&id) {
-                t.due = polled_at + MIN_TICK;
+                t.ask_again(polled_at);
+            }
+            if entry_changed {
+                let _ = ctx.events.send(RuntimeEvent::PrStatusChanged {
+                    workstream_id: id,
+                    observed_pr_changed: false,
+                });
             }
             continue;
         };
+        if let Some(s) = status.as_ref().filter(|s| s.state != PrState::Open)
+            && let Some(project) = projects
+                .get(&id)
+                .filter(|_| settles_again(&item, &pr_ref, s))
+        {
+            doc_status::settle_workstream(
+                ctx.db.clone(),
+                &ctx.config,
+                &id,
+                project,
+                s.number,
+                s.state,
+            )
+            .await;
+        }
         if queues_archive {
             archiver.note_wake();
         }
