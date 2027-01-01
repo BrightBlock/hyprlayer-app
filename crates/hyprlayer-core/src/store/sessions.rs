@@ -523,7 +523,6 @@ pub struct Mention {
 }
 
 impl Db {
-    /// Leads and agent chats that are archived, or that ended with no conversation to resume.
     pub fn finished_lead_session_ids(&self) -> Result<Vec<String>> {
         self.with(|conn| {
             let mut statement = conn.prepare(
