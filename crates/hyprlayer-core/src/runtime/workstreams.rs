@@ -1463,50 +1463,49 @@ impl WorkstreamService<'_> {
             &self.runtime.child_env().await,
         )
         .await?;
-        if let Some(pr_ref) = pr_ref {
-            if let Some((item, PrLookup::Found { pr })) = self.look_again(id, &pr_ref).await
-                && pr.state == PrState::Merged
-            {
-                let pending = super::archive_on_merge::pending_for_observed_merge(
-                    self.runtime,
-                    &item,
-                    &pr_ref,
-                    &pr,
-                    true,
+        if let Some(pr_ref) = pr_ref
+            && let Some((item, PrLookup::Found { pr })) = self.look_again(id, &pr_ref).await
+            && pr.state == PrState::Merged
+        {
+            let pending = super::archive_on_merge::pending_for_observed_merge(
+                self.runtime,
+                &item,
+                &pr_ref,
+                &pr,
+                true,
+            )
+            .await;
+            if has_own_pr(&item) {
+                let seen = PrObservation {
+                    observed: Some(pr.observed()),
+                    head: Some(pr.head_ref_oid.clone()),
+                    tip: crate::gitops::local_tip(pr_dir(&item), &pr_ref),
+                    pr_ref,
+                    pending_archive: pending,
+                };
+                let recorded = self
+                    .record_seen(&item.id, &pr, seen)
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                doc_status::settle_workstream(
+                    self.runtime.db.clone(),
+                    &self.runtime.config,
+                    &item.id,
+                    &item.project_path,
+                    pr.number,
+                    pr.state,
                 )
                 .await;
-                if has_own_pr(&item) {
-                    let seen = PrObservation {
-                        observed: Some(pr.observed()),
-                        head: Some(pr.head_ref_oid.clone()),
-                        tip: crate::gitops::local_tip(pr_dir(&item), &pr_ref),
-                        pr_ref,
-                        pending_archive: pending,
-                    };
-                    let recorded = self
-                        .record_seen(&item.id, &pr, seen)
-                        .await
-                        .ok()
-                        .flatten()
-                        .unwrap_or_default();
-                    doc_status::settle_workstream(
-                        self.runtime.db.clone(),
-                        &self.runtime.config,
-                        &item.id,
-                        &item.project_path,
-                        pr.number,
-                        pr.state,
-                    )
-                    .await;
-                    if recorded.changed {
-                        let _ = self.runtime.events.send(RuntimeEvent::PrStatusChanged {
-                            workstream_id: item.id.clone(),
-                            observed_pr_changed: true,
-                        });
-                    }
-                    if recorded.queued_archive {
-                        self.runtime.watchers.archive_wake.notify_one();
-                    }
+                if recorded.changed {
+                    let _ = self.runtime.events.send(RuntimeEvent::PrStatusChanged {
+                        workstream_id: item.id.clone(),
+                        observed_pr_changed: true,
+                    });
+                }
+                if recorded.queued_archive {
+                    self.runtime.watchers.archive_wake.notify_one();
                 }
             }
         }
