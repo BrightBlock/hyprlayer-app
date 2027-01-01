@@ -358,6 +358,37 @@ impl Server {
             .is_none_or(|conn| self.clients.antigravity_harness(conn))
     }
 
+    fn peer_supports_antigravity_lead(&self) -> bool {
+        self.viewer()
+            .is_none_or(|conn| self.clients.antigravity_lead(conn))
+    }
+
+    fn compat_lead_view(&self, mut view: LeadView) -> LeadView {
+        if !self.peer_supports_antigravity() {
+            if view.harness == Harness::Antigravity {
+                view.harness = Harness::Claude;
+            }
+            if view.session_harness == Some(Harness::Antigravity) {
+                view.session_harness = None;
+                view.session_id = None;
+            }
+        }
+        view
+    }
+
+    fn compat_setup_status(&self, mut status: SetupStatus) -> SetupStatus {
+        if !self.peer_supports_antigravity() {
+            status
+                .agents
+                .retain(|agent| agent.harness != Harness::Antigravity);
+            if status.lead.harness == Some(Harness::Antigravity) {
+                status.lead.harness = None;
+                status.lead.needs = None;
+            }
+        }
+        status
+    }
+
     fn compat_binaries(&self, mut binaries: Vec<BinaryStatus>) -> Vec<BinaryStatus> {
         if !self.peer_supports_antigravity() {
             binaries.retain(|b| b.kind != BinaryKind::Antigravity);
@@ -2499,6 +2530,17 @@ impl Dispatch for Server {
         if !self.peer_supports_antigravity() {
             settings.providers.antigravity = before.providers.antigravity.clone();
         }
+        if !self.peer_supports_antigravity_lead()
+            && before
+                .agent_control
+                .lead
+                .as_ref()
+                .is_some_and(|lead| lead.harness == Some(Harness::Antigravity))
+            && let Some(lead) = settings.agent_control.lead.as_mut()
+            && lead.harness.is_none()
+        {
+            lead.harness = Some(Harness::Antigravity);
+        }
         self.runtime.settings().set(settings).await.wire()?;
         Ok(self.runtime.settings().get().await)
     }
@@ -3422,7 +3464,8 @@ impl Dispatch for Server {
     }
 
     async fn get_setup_status(&self) -> Result<SetupStatus, WireError> {
-        self.runtime.setup().status().await.wire()
+        let status = self.runtime.setup().status().await.wire()?;
+        Ok(self.compat_setup_status(status))
     }
 
     async fn resolve_agent_conflicts(
@@ -3793,7 +3836,11 @@ impl Dispatch for Server {
     }
 
     async fn list_leads(&self) -> Result<Vec<LeadView>, WireError> {
-        self.runtime.agent_control().list_leads().await.wire()
+        let leads = self.runtime.agent_control().list_leads().await.wire()?;
+        Ok(leads
+            .into_iter()
+            .map(|view| self.compat_lead_view(view))
+            .collect())
     }
 
     async fn lead_memory(
@@ -3856,11 +3903,13 @@ impl Dispatch for Server {
         project_path: String,
         harness: Option<Harness>,
     ) -> Result<LeadView, WireError> {
-        self.runtime
+        let view = self
+            .runtime
             .agent_control()
             .set_lead_harness(&project_path, harness)
             .await
-            .wire()
+            .wire()?;
+        Ok(self.compat_lead_view(view))
     }
 
     async fn set_lead_remote_control(
@@ -3868,11 +3917,13 @@ impl Dispatch for Server {
         project_path: String,
         enabled: bool,
     ) -> Result<LeadView, WireError> {
-        self.runtime
+        let view = self
+            .runtime
             .agent_control()
             .set_lead_remote_control(&project_path, enabled)
             .await
-            .wire()
+            .wire()?;
+        Ok(self.compat_lead_view(view))
     }
 
     async fn restart_lead(&self, project_path: String) -> Result<bool, WireError> {

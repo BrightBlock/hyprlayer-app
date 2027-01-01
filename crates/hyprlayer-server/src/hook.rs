@@ -47,6 +47,13 @@ const ALLOW_SWITCH: &str =
     r#"{"hookSpecificOutput":{"hookEventName":"PreModelSwitch","permissionDecision":"allow"}}"#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeadGuardMode {
+    Claude,
+    Codex,
+    Antigravity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookEngine {
     Claude,
     Codex,
@@ -996,7 +1003,15 @@ const HOOK_BUDGET: Duration = Duration::from_secs(4);
 /// beyond its own branches. The guard reads the shell forms a model writes: git and file-writing
 /// commands, redirects, substitutions and paths through symlinks. Code run by an interpreter
 /// (`python -c`, `node -e`, `perl -e`) is not read, so the Lead's prompt rules that out.
-pub async fn run_lead_guard(checkout: &str, codex: bool) -> i32 {
+pub async fn run_lead_guard(checkout: &str, mode: LeadGuardMode) -> i32 {
+    if mode == LeadGuardMode::Antigravity {
+        let _ = writeln!(
+            std::io::stdout(),
+            "{{\"decision\":\"deny\",\"reason\":\"Antigravity lead guard is not yet enabled\"}}"
+        );
+        return 0;
+    }
+    let codex = mode == LeadGuardMode::Codex;
     let started = std::time::Instant::now();
     let env = |name: &str| std::env::var(name).ok();
     let checkout = Path::new(checkout);

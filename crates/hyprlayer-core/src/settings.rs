@@ -146,16 +146,12 @@ impl AppSettings {
             }
             Some(lead) => {
                 changed |= crate::lead::refresh_retired_rules(&mut lead.rules);
-                if lead
-                    .harness
-                    .is_some_and(|h| !matches!(h, Harness::Claude | Harness::Codex))
-                {
+                if lead.harness.is_some_and(|h| !h.supports_lead()) {
                     lead.harness = None;
                     changed = true;
                 }
                 let projects_len = lead.project_harnesses.len();
-                lead.project_harnesses
-                    .retain(|_, h| matches!(h, Harness::Claude | Harness::Codex));
+                lead.project_harnesses.retain(|_, h| h.supports_lead());
                 changed |= lead.project_harnesses.len() != projects_len;
             }
         }
@@ -306,7 +302,7 @@ impl Default for AgentControlSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(from = "LeadSettingsWire", into = "LeadSettingsWire")]
 pub struct LeadSettings {
     pub enabled: bool,
     /// The engine every project's Lead starts on; `None` means claude.
@@ -383,7 +379,15 @@ impl LeadSettings {
                     .effort
                     .or_else(|| providers.codex.default_effort.clone()),
             },
-            Harness::Claude | Harness::Opencode | Harness::Antigravity => own,
+            Harness::Antigravity => LeadModelSettings {
+                model: own
+                    .model
+                    .or_else(|| providers.antigravity.preferred_model()),
+                effort: own
+                    .effort
+                    .or_else(|| providers.antigravity.default_effort.clone()),
+            },
+            Harness::Claude | Harness::Opencode => own,
         }
     }
 
@@ -392,7 +396,7 @@ impl LeadSettings {
             .get(project_path)
             .copied()
             .or(self.harness)
-            .filter(|harness| matches!(harness, Harness::Claude | Harness::Codex))
+            .filter(|harness| harness.supports_lead())
             .unwrap_or_default()
     }
 
@@ -431,6 +435,103 @@ impl Default for LeadSettings {
             projects: BTreeMap::new(),
             permission_mode: LeadPermissionMode(None),
             remote_control: BTreeSet::new(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct LeadSettingsWire {
+    enabled: bool,
+    harness: Option<Harness>,
+    project_harnesses: BTreeMap<String, Harness>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    engine: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    project_engines: BTreeMap<String, String>,
+    model: Option<String>,
+    effort: Option<String>,
+    engine_models: BTreeMap<String, LeadModelSettings>,
+    max_live_children: u32,
+    rules: Vec<GuardrailRule>,
+    projects: BTreeMap<String, LeadRuleScope>,
+    permission_mode: LeadPermissionMode,
+    remote_control: BTreeSet<String>,
+}
+
+impl Default for LeadSettingsWire {
+    fn default() -> Self {
+        Self::from(LeadSettings::default())
+    }
+}
+
+fn parse_lead_engine(raw: &str) -> Option<Harness> {
+    match raw {
+        "claude" => Some(Harness::Claude),
+        "codex" => Some(Harness::Codex),
+        "antigravity" => Some(Harness::Antigravity),
+        _ => None,
+    }
+}
+
+impl From<LeadSettings> for LeadSettingsWire {
+    fn from(lead: LeadSettings) -> Self {
+        let (harness, engine) = match lead.harness {
+            Some(Harness::Antigravity) => (None, Some(Harness::Antigravity.as_str().into())),
+            other => (other, None),
+        };
+        let mut project_harnesses = BTreeMap::new();
+        let mut project_engines = BTreeMap::new();
+        for (path, chosen) in lead.project_harnesses {
+            if chosen == Harness::Antigravity {
+                project_engines.insert(path, Harness::Antigravity.as_str().into());
+            } else {
+                project_harnesses.insert(path, chosen);
+            }
+        }
+        Self {
+            enabled: lead.enabled,
+            harness,
+            project_harnesses,
+            engine,
+            project_engines,
+            model: lead.model,
+            effort: lead.effort,
+            engine_models: lead.engine_models,
+            max_live_children: lead.max_live_children,
+            rules: lead.rules,
+            projects: lead.projects,
+            permission_mode: lead.permission_mode,
+            remote_control: lead.remote_control,
+        }
+    }
+}
+
+impl From<LeadSettingsWire> for LeadSettings {
+    fn from(wire: LeadSettingsWire) -> Self {
+        let harness = wire
+            .engine
+            .as_deref()
+            .and_then(parse_lead_engine)
+            .or(wire.harness);
+        let mut project_harnesses = wire.project_harnesses;
+        for (path, raw) in wire.project_engines {
+            if let Some(chosen) = parse_lead_engine(&raw).filter(|h| h.supports_lead()) {
+                project_harnesses.insert(path, chosen);
+            }
+        }
+        Self {
+            enabled: wire.enabled,
+            harness,
+            project_harnesses,
+            model: wire.model,
+            effort: wire.effort,
+            engine_models: wire.engine_models,
+            max_live_children: wire.max_live_children,
+            rules: wire.rules,
+            projects: wire.projects,
+            permission_mode: wire.permission_mode,
+            remote_control: wire.remote_control,
         }
     }
 }

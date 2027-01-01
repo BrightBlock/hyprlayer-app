@@ -45,7 +45,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use client::{ConnectError, RpcClient};
 use dispatch::{Answer, Server};
 use events::Clients;
-use hook::HookEngine;
+use hook::{HookEngine, LeadGuardMode};
 use logging::RepeatGate;
 use outbound::Outbound;
 use rpc::Response;
@@ -60,7 +60,7 @@ use transport::{
 /// standalone server must land on the same profile (ADR-0009).
 pub const APP_IDENTIFIER: &str = "ai.brightblock.hyprlayer";
 
-const USAGE: &str = "usage: hyprlayer-server [serve|relay|status|watch --json|stop [--when-idle|--if-idle]|logs|--version|hook <claude|codex|antigravity|opencode> [event]|lead-guard <checkout> [--codex]|stage-guard <policy>|helper-guard <policy> [--codex]|statusline <claude|antigravity>|ctl <verb>|mcp [--read-only]]";
+const USAGE: &str = "usage: hyprlayer-server [serve|relay|status|watch --json|stop [--when-idle|--if-idle]|logs|--version|hook <claude|codex|antigravity|opencode> [event]|lead-guard <checkout|config> [--codex|--antigravity]|stage-guard <policy>|helper-guard <policy> [--codex]|statusline <claude|antigravity>|ctl <verb>|mcp [--read-only]]";
 const STOP_POLLS: u32 = 100;
 /// How much of each log file `logs` prints.
 const LOGS_TAIL_BYTES: u64 = 64 * 1024;
@@ -103,7 +103,7 @@ pub enum Command {
     /// A Lead's PreToolUse hook on claude, or on codex with `--codex`.
     LeadGuard {
         checkout: String,
-        codex: bool,
+        mode: LeadGuardMode,
     },
     StageGuard {
         policy: PathBuf,
@@ -156,12 +156,13 @@ impl Command {
                 let Some(checkout) = args.next() else {
                     return Err(format!("lead-guard needs the checkout path\n{USAGE}"));
                 };
-                let codex = match args.next().as_deref() {
-                    None => false,
-                    Some("--codex") => true,
+                let mode = match args.next().as_deref() {
+                    None => LeadGuardMode::Claude,
+                    Some("--codex") => LeadGuardMode::Codex,
+                    Some("--antigravity") => LeadGuardMode::Antigravity,
                     Some(other) => return Err(format!("unexpected argument `{other}`\n{USAGE}")),
                 };
-                Command::LeadGuard { checkout, codex }
+                Command::LeadGuard { checkout, mode }
             }
             Some("stage-guard") => {
                 let Some(policy) = args.next() else {
@@ -245,7 +246,7 @@ pub async fn run(command: Command) -> i32 {
             0
         }
         Command::Hook(engine, event) => hook::run_hook(engine, event).await,
-        Command::LeadGuard { checkout, codex } => hook::run_lead_guard(&checkout, codex).await,
+        Command::LeadGuard { checkout, mode } => hook::run_lead_guard(&checkout, mode).await,
         Command::StageGuard { policy } => hook::run_stage_guard(&policy),
         Command::HelperGuard { policy, codex } => hook::run_helper_guard(&policy, codex),
         Command::Statusline(engine) => statusline::run_statusline(engine).await,

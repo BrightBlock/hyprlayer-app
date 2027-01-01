@@ -19,13 +19,32 @@ pub enum AgyStageGuard {
     Commit,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AgyGuard {
+    #[default]
+    None,
+    Stage {
+        stage: AgyStageGuard,
+        tool_guard: bool,
+    },
+    Lead,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyLeadGuardConfig {
+    pub checkout: PathBuf,
+    #[serde(default)]
+    pub protected_roots: Vec<PathBuf>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgyPosture {
     pub acp_mode: &'static str,
     pub bypass: bool,
     pub dont_ask: bool,
-    pub stage_guard: AgyStageGuard,
-    pub tool_guard: bool,
+    pub accept_edits: bool,
+    pub guard: AgyGuard,
 }
 
 impl AgyPosture {
@@ -35,43 +54,43 @@ impl AgyPosture {
                 acp_mode: "default",
                 bypass: false,
                 dont_ask: false,
-                stage_guard: AgyStageGuard::None,
-                tool_guard: false,
+                accept_edits: false,
+                guard: AgyGuard::None,
             },
             PermissionMode::AcceptEdits => Self {
                 acp_mode: "accept-edits",
                 bypass: false,
                 dont_ask: false,
-                stage_guard: AgyStageGuard::None,
-                tool_guard: false,
+                accept_edits: false,
+                guard: AgyGuard::None,
             },
             PermissionMode::Auto => Self {
                 acp_mode: "auto",
                 bypass: false,
                 dont_ask: false,
-                stage_guard: AgyStageGuard::None,
-                tool_guard: false,
+                accept_edits: false,
+                guard: AgyGuard::None,
             },
             PermissionMode::Plan => Self {
                 acp_mode: "plan",
                 bypass: false,
                 dont_ask: false,
-                stage_guard: AgyStageGuard::None,
-                tool_guard: false,
+                accept_edits: false,
+                guard: AgyGuard::None,
             },
             PermissionMode::DontAsk => Self {
                 acp_mode: "default",
                 bypass: false,
                 dont_ask: true,
-                stage_guard: AgyStageGuard::None,
-                tool_guard: false,
+                accept_edits: false,
+                guard: AgyGuard::None,
             },
             PermissionMode::BypassPermissions => Self {
                 acp_mode: "auto",
                 bypass: true,
                 dont_ask: false,
-                stage_guard: AgyStageGuard::None,
-                tool_guard: false,
+                accept_edits: false,
+                guard: AgyGuard::None,
             },
         }
     }
@@ -86,8 +105,11 @@ impl AgyPosture {
                 },
                 bypass: mode == PermissionMode::BypassPermissions,
                 dont_ask: mode == PermissionMode::DontAsk,
-                stage_guard: AgyStageGuard::Validate,
-                tool_guard: false,
+                accept_edits: false,
+                guard: AgyGuard::Stage {
+                    stage: AgyStageGuard::Validate,
+                    tool_guard: false,
+                },
             },
             Stage::Commit => Self {
                 acp_mode: match mode {
@@ -99,37 +121,124 @@ impl AgyPosture {
                 },
                 bypass: mode == PermissionMode::BypassPermissions,
                 dont_ask: mode == PermissionMode::DontAsk,
-                stage_guard: AgyStageGuard::Commit,
-                tool_guard: false,
+                accept_edits: false,
+                guard: AgyGuard::Stage {
+                    stage: AgyStageGuard::Commit,
+                    tool_guard: false,
+                },
             },
             _ => Self::from_permission_mode(mode),
         }
     }
 
+    pub fn for_lead(mode: PermissionMode) -> Self {
+        match mode {
+            PermissionMode::Plan => Self {
+                acp_mode: "plan",
+                bypass: false,
+                dont_ask: false,
+                accept_edits: false,
+                guard: AgyGuard::Lead,
+            },
+            PermissionMode::Default => Self {
+                acp_mode: "default",
+                bypass: false,
+                dont_ask: false,
+                accept_edits: false,
+                guard: AgyGuard::Lead,
+            },
+            PermissionMode::DontAsk => Self {
+                acp_mode: "default",
+                bypass: false,
+                dont_ask: true,
+                accept_edits: false,
+                guard: AgyGuard::Lead,
+            },
+            PermissionMode::AcceptEdits => Self {
+                acp_mode: "default",
+                bypass: false,
+                dont_ask: false,
+                accept_edits: true,
+                guard: AgyGuard::Lead,
+            },
+            PermissionMode::Auto => Self {
+                acp_mode: "auto",
+                bypass: false,
+                dont_ask: false,
+                accept_edits: false,
+                guard: AgyGuard::Lead,
+            },
+            PermissionMode::BypassPermissions => Self {
+                acp_mode: "default",
+                bypass: true,
+                dont_ask: false,
+                accept_edits: false,
+                guard: AgyGuard::Lead,
+            },
+        }
+    }
+
     pub fn with_tool_guard(mut self, guarded: bool) -> Self {
-        self.tool_guard = guarded;
+        self.guard = match self.guard {
+            AgyGuard::Lead => AgyGuard::Lead,
+            AgyGuard::None => {
+                if guarded {
+                    AgyGuard::Stage {
+                        stage: AgyStageGuard::None,
+                        tool_guard: true,
+                    }
+                } else {
+                    AgyGuard::None
+                }
+            }
+            AgyGuard::Stage { stage, .. } => {
+                if stage == AgyStageGuard::None && !guarded {
+                    AgyGuard::None
+                } else {
+                    AgyGuard::Stage {
+                        stage,
+                        tool_guard: guarded,
+                    }
+                }
+            }
+        };
         self
+    }
+
+    pub fn stage_guard(&self) -> AgyStageGuard {
+        match self.guard {
+            AgyGuard::Stage { stage, .. } => stage,
+            AgyGuard::None | AgyGuard::Lead => AgyStageGuard::None,
+        }
+    }
+
+    pub fn is_lead(&self) -> bool {
+        self.guard == AgyGuard::Lead
     }
 
     // WHY: agy lets a call through when its hook fails, so a guarded stage's asks must reach the driver.
     pub fn skips_permissions(&self) -> bool {
-        self.bypass && self.stage_guard == AgyStageGuard::None && !self.tool_guard
+        self.bypass && self.guard == AgyGuard::None
     }
 
     pub fn answers_asks(&self) -> bool {
         self.bypass && !self.skips_permissions()
     }
 
+    pub fn answers_file_edit_asks(&self) -> bool {
+        self.accept_edits && self.guard == AgyGuard::Lead
+    }
+
     pub fn needs_hook(&self) -> bool {
-        self.stage_guard != AgyStageGuard::None || self.dont_ask || self.tool_guard
+        self.guard != AgyGuard::None || self.dont_ask
     }
 
     pub fn needs_relaunch(self, next: Self) -> bool {
         self.bypass != next.bypass
             || self.needs_hook() != next.needs_hook()
-            || self.stage_guard != next.stage_guard
+            || self.guard != next.guard
             || self.dont_ask != next.dont_ask
-            || self.tool_guard != next.tool_guard
+            || self.accept_edits != next.accept_edits
     }
 }
 

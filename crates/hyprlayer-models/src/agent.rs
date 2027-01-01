@@ -37,6 +37,13 @@ impl Harness {
             _ => Harness::Claude,
         }
     }
+
+    pub fn supports_lead(self) -> bool {
+        match self {
+            Harness::Claude | Harness::Codex | Harness::Antigravity => true,
+            Harness::Opencode => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -507,8 +507,12 @@ impl AgyDriver {
                 session_id: self.session_id.clone(),
             });
         }
-        let next = AgyPosture::for_stage(state.stage, mode)
-            .with_tool_guard(state.policy.has_tool_restrictions());
+        let next = if state.posture.is_lead() {
+            AgyPosture::for_lead(mode)
+        } else {
+            AgyPosture::for_stage(state.stage, mode)
+                .with_tool_guard(state.policy.has_tool_restrictions())
+        };
         if state.posture.needs_relaunch(next) {
             return Err(CoreError::OutputParse {
                 program: "antigravity".into(),

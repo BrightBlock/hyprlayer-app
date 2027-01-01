@@ -185,8 +185,10 @@ impl AgentControlService<'_> {
         project_path: &str,
         harness: Option<Harness>,
     ) -> Result<LeadView> {
-        if harness.is_some_and(|h| !matches!(h, Harness::Claude | Harness::Codex)) {
-            return Err(super::denied("the Lead can use Claude or Codex"));
+        if harness.is_some_and(|h| !h.supports_lead()) {
+            return Err(super::denied(
+                "the Lead can use Claude, Codex, or Antigravity",
+            ));
         }
         if !self
             .runtime

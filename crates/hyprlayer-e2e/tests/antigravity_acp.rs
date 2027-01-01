@@ -1692,6 +1692,7 @@ async fn antigravity_acp() {
         flow_control: false,
         link_credit: false,
         antigravity_harness: false,
+        antigravity_lead: false,
         ..Features::ALL
     }
     .names();

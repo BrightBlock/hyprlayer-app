@@ -788,7 +788,7 @@ impl ProviderService<'_> {
         let path = self.runtime.binaries.augmented_path().await;
         let posture = AgyPosture::for_stage(Stage::General, claude::PermissionMode::DontAsk);
         let mut policy = AgyGuardPolicy {
-            stage_guard: posture.stage_guard,
+            stage_guard: posture.stage_guard(),
             dont_ask: posture.dont_ask,
             report_only: false,
             thoughts_roots: Vec::new(),

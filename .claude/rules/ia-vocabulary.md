@@ -5,7 +5,7 @@
 | Term | Means |
 |---|---|
 | **agent** | UI umbrella term for an LLM conversation |
-| **harness** | chat runtime driven via `AgentDriver` trait (claude, codex, opencode) |
+| **harness** | chat runtime driven via `AgentDriver` trait (claude, codex, opencode, antigravity) |
 | **engine** | opaque CLI binary the multiplexer runs in a PTY |
 | **provider** | model vendor (Anthropic, OpenAI, etc.) |
 

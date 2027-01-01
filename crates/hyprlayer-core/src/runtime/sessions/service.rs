@@ -4293,7 +4293,7 @@ impl SessionService<'_> {
                     .map(|snap| snap.rules.clone())
                     .unwrap_or_default();
                 let mut guard_policy = AgyGuardPolicy {
-                    stage_guard: posture.stage_guard,
+                    stage_guard: posture.stage_guard(),
                     dont_ask: posture.dont_ask,
                     report_only: *report_only,
                     thoughts_roots,
@@ -4305,7 +4305,7 @@ impl SessionService<'_> {
                 let plugin_dir = endpoint.and_then(|e| e.plugin_dir.as_deref());
                 let posture = posture.with_tool_guard(guard_policy.has_tool_restrictions());
                 let launch_dir = if posture.needs_hook() {
-                    let guard_detail = if posture.stage_guard
+                    let guard_detail = if posture.stage_guard()
                         != crate::antigravity::AgyStageGuard::None
                         || posture.dont_ask
                     {

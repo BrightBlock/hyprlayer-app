@@ -39,6 +39,7 @@ pub const CODEX_HOOK_EVENTS: [&str; 8] = [
 /// The oldest codex every injected flag was probed on.
 pub const CODEX_HOOKS_MIN: [u64; 3] = [0, 164, 0];
 pub const CODEX_LEAD_MIN: [u64; 3] = [0, 174, 0];
+pub const ANTIGRAVITY_LEAD_MIN: [u64; 3] = [1, 6, 7];
 
 const HOOK_TIMEOUT_SECS: u32 = 5;
 /// Above the face's 90 s budget for the server's create plus its local fallback.
