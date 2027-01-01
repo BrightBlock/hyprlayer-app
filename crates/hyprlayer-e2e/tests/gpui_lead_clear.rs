@@ -916,6 +916,8 @@ fn gpui_lead_clear_sends() {
     let draft = "E2E_KEPT one\n- two";
     let sitting = next;
     let confirmed = keep_draft(&mut shell, draft);
+    shell.link().watch_replies();
+    shell.link().hold_requests("");
     let mut shell = shell.reopen(&io, &sandbox);
     let closed = open_board(&mut shell, &shop) && lead(&shell.dump())["dock"] == "closed";
     let holds = |d: &Value| lead(d)["dock"] == "open" && lead(d)["composer"] == draft;
@@ -942,7 +944,46 @@ fn gpui_lead_clear_sends() {
         let down = shell.wait(SETTLE, |d| lead(d)["dock"] == "closed").0;
         went && up && down
     });
+    // WHY: force active-list arrival while read_ended is in flight and the new Lead is still running.
+    goal_stub::control(&sandbox, "hold", "1");
+    shell.link().hold_requests("list_active_sessions");
+    shell.link().hold_replies("list_sessions");
+    shell.link().take_commands();
     ask(&mut shell, "E2E_BAR");
+    let deadline = Instant::now() + SETTLE;
+    let (mut list_asked, mut next_id) = (false, String::new());
+    while Instant::now() < deadline && !(list_asked && !next_id.is_empty()) {
+        let d = shell.wait(Duration::from_millis(50), |_| false).1;
+        list_asked |= shell
+            .link()
+            .take_commands()
+            .iter()
+            .any(|c| c == "list_sessions");
+        if let Some(id) = seated(&d).filter(|id| id != &sitting) {
+            next_id = id;
+        }
+    }
+    shell.wait(Duration::from_millis(150), |_| false);
+    goal_stub::clear(&sandbox, "hold");
+    goal_stub::control(&sandbox, "release", "");
+    io.handle().block_on(async {
+        let release = sandbox.root.join("goal-control").join("release");
+        eventually(SETTLE, || !release.exists()).await;
+    });
+    shell.link().release_requests();
+    let deadline = Instant::now() + SETTLE;
+    while !next_id.is_empty()
+        && !shell.nav(|n, _, cx| {
+            n.sessions.read(cx).current(cx).is_some_and(|rows| {
+                rows.iter()
+                    .any(|r| r.session.id == next_id && !r.session.working)
+            })
+        })
+        && Instant::now() < deadline
+    {
+        shell.wait(Duration::from_millis(50), |_| false);
+    }
+    shell.link().release_replies();
     let next = next_lead(&mut shell, &sitting);
     j.alias(&next, "$LEAD_KEPT");
     let (beside, _) = shell.wait(SETTLE, holds);

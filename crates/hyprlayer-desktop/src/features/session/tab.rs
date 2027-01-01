@@ -283,6 +283,12 @@ struct Clearing {
     then: AfterClear,
 }
 
+struct Restoring {
+    id: String,
+    recheck: bool,
+    _task: Task<()>,
+}
+
 pub struct SessionTab {
     shared: Rc<Shared>,
     place: TabPlace,
@@ -299,7 +305,7 @@ pub struct SessionTab {
     /// session's view then keeps.
     pending: Option<Entity<Composer>>,
     /// The log read for a session the live list no longer holds.
-    restoring: Option<Task<()>>,
+    restoring: Option<Restoring>,
     /// The handoff this tab last asked to attach, so a re-render doesn't ask again.
     attached: Option<String>,
     replaced: bool,
@@ -916,10 +922,7 @@ impl SessionTab {
 
     fn seat_to_follow(&self, cx: &App) -> Option<String> {
         let composer = self.pending.as_ref()?.read(cx);
-        let ready = self.emptied_lead()
-            && self.clearing.is_none()
-            && self.restoring.is_none()
-            && !composer.waiting();
+        let ready = self.emptied_lead() && self.clearing.is_none() && !composer.waiting();
         self.lead_here(cx).filter(|_| ready)?.session_id.clone()
     }
 
@@ -931,9 +934,11 @@ impl SessionTab {
             return self.open_seat(row, window, cx);
         }
         self.read_ended(id, window, cx, |this, row, window, cx| {
-            if this.seat_to_follow(cx).as_ref() == Some(&row.session.id) {
+            let matches = this.seat_to_follow(cx).as_ref() == Some(&row.session.id);
+            if matches {
                 this.open_seat(row, window, cx);
             }
+            matches
         });
     }
 
@@ -1073,6 +1078,7 @@ impl SessionTab {
         self.session = None;
         self.active_agent = None;
         self.model = None;
+        self.restoring = None;
         self._model.clear();
         self.shared.watch.update(cx, |w, _| w.schedule());
         if let Some(composer) = composer {
@@ -1281,11 +1287,13 @@ impl SessionTab {
     /// or a lost harness leaves a dead row idle.
     fn restore(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.read_ended(id, window, cx, |this, row, window, cx| {
+            let matches = this.place.spec.key.as_deref() == Some(row.session.id.as_str());
             let unopened = (this.model.as_ref())
                 .is_none_or(|m| m.read(cx).entry().is_none() && m.read(cx).error().is_some());
-            if unopened {
+            if matches && unopened {
                 this.open(row, this.shown(cx), window, cx);
             }
+            matches && unopened
         });
     }
 
@@ -1294,12 +1302,16 @@ impl SessionTab {
         id: String,
         window: &mut Window,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, ActiveSession, &mut Window, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, ActiveSession, &mut Window, &mut Context<Self>) -> bool + 'static,
     ) {
-        let Some(client) = (self.restoring.is_none())
-            .then(|| self.shared.connection.read(cx).client())
-            .flatten()
-        else {
+        if let Some(restoring) = &mut self.restoring {
+            if restoring.id == id {
+                restoring.recheck = true;
+                return;
+            }
+            self.restoring = None;
+        }
+        let Some(client) = self.shared.connection.read(cx).client() else {
             return;
         };
         let ws = self.place.workstream.clone();
@@ -1307,7 +1319,8 @@ impl SessionTab {
             .shared
             .io
             .spawn(async move { client.list_sessions(ws).await });
-        self.restoring = Some(cx.spawn_in(window, async move |this, cx| {
+        let requested = id.clone();
+        let task = cx.spawn_in(window, async move |this, cx| {
             let ended = (reply
                 .await
                 .ok()
@@ -1316,21 +1329,52 @@ impl SessionTab {
                 .into_iter())
             .find(|s| s.id == id && (is_terminal(s.state) || s.state == SessionState::Idle));
             let _ = this.update_in(cx, |this, window, cx| {
-                this.restoring = None;
+                let recheck = this.restoring.take().is_some_and(|r| r.recheck);
                 let workstream = (this.shared.workstreams.read(cx).current(cx))
                     .and_then(|list| list.iter().find(|w| w.item.id == this.place.workstream))
                     .map(|w| w.item.clone());
-                if let Some((session, workstream)) = ended.zip(workstream) {
-                    let row = ActiveSession {
-                        session,
-                        workstream,
-                        background_pending: false,
-                        glance: None,
-                    };
-                    then(this, row, window, cx);
+                let opened = match ended.zip(workstream) {
+                    Some((session, workstream)) => {
+                        let row = ActiveSession {
+                            session,
+                            workstream,
+                            background_pending: false,
+                            glance: None,
+                        };
+                        then(this, row, window, cx)
+                    }
+                    None => false,
+                };
+                if !opened {
+                    this.after_read_ended(&id, recheck, window, cx);
                 }
             });
-        }));
+        });
+        self.restoring = Some(Restoring {
+            id: requested,
+            recheck: false,
+            _task: task,
+        });
+    }
+
+    fn after_read_ended(
+        &mut self,
+        requested: &str,
+        recheck: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(seat) = self.seat_to_follow(cx) {
+            if self.shared.row(&seat, cx).is_some() || seat != requested || recheck {
+                self.follow_seat(window, cx);
+            }
+            return;
+        }
+        if let Some(key) = self.place.spec.key.as_deref()
+            && (self.shared.row(key, cx).is_some() || key != requested || recheck)
+        {
+            self.build(self.shown(cx), window, cx);
+        }
     }
 
     /// `unsentFromLastLoad`: the model starts from the sends saved for its session.
@@ -1352,6 +1396,7 @@ impl SessionTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.restoring = None;
         self.origin = Some(row.session.origin);
         self.hold(row.session.clone(), cx);
         // Kept on the tab, so closing it later never has to guess (`markAgentTabSeen`).
