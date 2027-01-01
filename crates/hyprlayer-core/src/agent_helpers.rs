@@ -1629,11 +1629,7 @@ fn extract_glob_pattern_paths(tool_name: &str, input: &Value, cwd: &Path) -> Vec
             && norm.as_bytes()[2] == b'/';
         if norm.starts_with('/') || norm.starts_with("//") || is_windows_abs {
             let target = if static_prefix.is_empty() {
-                if is_windows_abs {
-                    &norm[..3]
-                } else {
-                    "/"
-                }
+                if is_windows_abs { &norm[..3] } else { "/" }
             } else {
                 static_prefix
             };

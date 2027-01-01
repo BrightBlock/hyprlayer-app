@@ -338,9 +338,9 @@ pub fn check_provider_protections(
                 "{} on Windows can't keep this agent in the worktree",
                 harness.display_name()
             )),
-            Harness::Codex if !policy.network_off => {
-                Some("Codex can't keep this agent in the worktree while network access is on".into())
-            }
+            Harness::Codex if !policy.network_off => Some(
+                "Codex can't keep this agent in the worktree while network access is on".into(),
+            ),
             Harness::Claude | Harness::Codex => None,
         };
         if let Some(detail) = detail {
@@ -556,9 +556,7 @@ fn evaluate_shell_call(
     if allow_targets.is_empty() {
         return None;
     }
-    let Some(analysis) = analysis else {
-        return None;
-    };
+    let analysis = analysis?;
     if analysis.commands.is_empty()
         || analysis.has_writes
         || analysis.ununderstood
@@ -668,9 +666,10 @@ fn single_command_matches_allow(
     if args.len() < want_args.len() {
         return false;
     }
-    want_args.iter().enumerate().all(|(i, want)| {
-        args_literal.get(i).copied() == Some(true) && glob_match(want, &args[i])
-    })
+    want_args
+        .iter()
+        .enumerate()
+        .all(|(i, want)| args_literal.get(i).copied() == Some(true) && glob_match(want, &args[i]))
 }
 
 fn parse_rule_prefix_words(prefix: &str) -> Vec<String> {
@@ -923,7 +922,10 @@ fn normalize_pattern_path(raw: &str) -> String {
 fn is_any_os_absolute(norm: &str) -> bool {
     let bytes = norm.as_bytes();
     norm.starts_with('/')
-        || (bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/')
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'/')
 }
 
 fn webfetch_matches(pattern: &str, raw_url: &str, is_allow: bool) -> bool {

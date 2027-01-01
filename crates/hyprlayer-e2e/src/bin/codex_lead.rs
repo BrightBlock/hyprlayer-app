@@ -166,8 +166,8 @@ fn app_server(args: &[String]) {
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
     // As codex does, `$TMPDIR` counts as excluded only while the profile does not write it.
-    let tmpdir_excluded = !has_special_tmpdir
-        && std::env::var("TMPDIR").map_or(true, |dir| !roots.contains(&dir));
+    let tmpdir_excluded =
+        !has_special_tmpdir && std::env::var("TMPDIR").map_or(true, |dir| !roots.contains(&dir));
     let slash_tmp_excluded = !has_special_slash_tmp;
     let mut trusted = false;
     let mut turns = 0;

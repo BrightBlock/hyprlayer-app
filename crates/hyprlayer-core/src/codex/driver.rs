@@ -438,8 +438,11 @@ impl CodexDriver {
             if thread["activePermissionProfile"]["id"] != AGENT_PROFILE {
                 return Err(err("codex did not apply the agent permission profile"));
             }
-            if !codex_sandbox_matches(&thread["sandbox"], plan.expected_kind, !plan.network_enabled)
-            {
+            if !codex_sandbox_matches(
+                &thread["sandbox"],
+                plan.expected_kind,
+                !plan.network_enabled,
+            ) {
                 let detail = match plan.expected_kind {
                     CodexSandboxKind::ReadOnly => {
                         "codex did not keep the read-only sandbox for this mode"

@@ -979,10 +979,7 @@ fn analyze_words(
         "find" => {
             let mut idx = 0;
             while idx < rest.len() {
-                if matches!(
-                    rest[idx].as_str(),
-                    "-exec" | "-execdir" | "-ok" | "-okdir"
-                ) {
+                if matches!(rest[idx].as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
                     let cmd_start = idx + 1;
                     let mut end = cmd_start;
                     while end < rest.len() && !matches!(rest[end].as_str(), ";" | "+") {
@@ -992,8 +989,8 @@ fn analyze_words(
                         out.ununderstood = true;
                         out.unknown_command = true;
                     } else {
-                        let sub_raw = raw_words
-                            .and_then(|rw| rw.get(start + 1 + cmd_start..start + 1 + end));
+                        let sub_raw =
+                            raw_words.and_then(|rw| rw.get(start + 1 + cmd_start..start + 1 + end));
                         analyze_words(&rest[cmd_start..end], sub_raw, false, depth + 1, out);
                     }
                     idx = end + 1;

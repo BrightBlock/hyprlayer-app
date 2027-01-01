@@ -1301,8 +1301,7 @@ async fn chat_agent_protections_unix() {
             Ok((session, _, _, _)) => {
                 c.launch_and_converse(session.id)
                     .await
-                    .err()
-                    .expect("launch_and_converse must fail")
+                    .expect_err("launch_and_converse must fail")
                     .code
             }
         }
@@ -1460,8 +1459,7 @@ async fn chat_agent_protections_unix() {
         let switch_refused = c
             .set_session_harness(failed_sid, Harness::Opencode, None, None)
             .await
-            .err()
-            .expect("set_harness to OpenCode must refuse offline agent");
+            .expect_err("set_harness to OpenCode must refuse offline agent");
         write_file(
             &user_claude_settings,
             r#"{"sandbox":{"unknownFutureKey":true}}"#,
@@ -2102,18 +2100,15 @@ async fn chat_agent_protections_unix() {
                 title: None,
             })
             .await
-            .err()
-            .expect("protected agent must not spawn");
+            .expect_err("protected agent must not spawn");
         let msg_plain_err = agent_client
             .send_agent_message(plain_sess.id.clone(), "do work".into(), false)
             .await
-            .err()
-            .expect("protected agent must not message unprotected session");
+            .expect_err("protected agent must not message unprotected session");
         let script_err = agent_client
             .script_start(wt_ws.clone(), hyprlayer_core::ScriptKind::Setup)
             .await
-            .err()
-            .expect("protected agent must not run host script");
+            .expect_err("protected agent must not run host script");
         let queue_err = agent_client
             .add_lead_queue_item(
                 project.clone(),
@@ -2121,13 +2116,11 @@ async fn chat_agent_protections_unix() {
                 "run host task".into(),
             )
             .await
-            .err()
-            .expect("protected agent must not add lead queue item");
+            .expect_err("protected agent must not add lead queue item");
         let pr_net_err = agent_client
             .workstream_pr_status(wt_ws.clone())
             .await
-            .err()
-            .expect("offline agent must not call network PR status");
+            .expect_err("offline agent must not call network PR status");
         {
             let db_path = sandbox.app_data.join("hyprlayer.db");
             let db = hyprlayer_core::store::Db::open(&db_path).expect("open db");
@@ -2137,8 +2130,7 @@ async fn chat_agent_protections_unix() {
         let corrupt_gate_err = agent_client
             .script_start(wt_ws.clone(), hyprlayer_core::ScriptKind::Setup)
             .await
-            .err()
-            .expect("corrupt snapshot must fail closed");
+            .expect_err("corrupt snapshot must fail closed");
         let equal_weaker = weaker_protection_reason(
             &ProtectionPolicy {
                 network_off: true,

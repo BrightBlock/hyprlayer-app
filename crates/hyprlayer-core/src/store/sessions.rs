@@ -787,16 +787,34 @@ impl Db {
         &self,
         id: &str,
     ) -> Result<crate::agent_protections::ProtectionPolicy> {
-        let row: Option<(Option<String>, Option<String>, Option<String>, i64)> =
-            self.with(|conn| {
-                conn.query_row(
-                    "SELECT agent_key, agent_name, agent_snapshot, allow_network FROM sessions WHERE id = ?1",
-                    params![id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-                )
-                .optional()
-            })?;
-        let Some((agent_key, agent_name, snapshot, allow_network)) = row else {
+        struct ProtectionRow {
+            agent_key: Option<String>,
+            agent_name: Option<String>,
+            snapshot: Option<String>,
+            allow_network: i64,
+        }
+        let row = self.with(|conn| {
+            conn.query_row(
+                "SELECT agent_key, agent_name, agent_snapshot, allow_network FROM sessions WHERE id = ?1",
+                params![id],
+                |row| {
+                    Ok(ProtectionRow {
+                        agent_key: row.get(0)?,
+                        agent_name: row.get(1)?,
+                        snapshot: row.get(2)?,
+                        allow_network: row.get(3)?,
+                    })
+                },
+            )
+            .optional()
+        })?;
+        let Some(ProtectionRow {
+            agent_key,
+            agent_name,
+            snapshot,
+            allow_network,
+        }) = row
+        else {
             return Err(CoreError::SessionNotFound {
                 session_id: id.to_string(),
             });
