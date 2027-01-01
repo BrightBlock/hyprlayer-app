@@ -125,7 +125,7 @@ Every capture here gets [the visual checklist](README.md#visual-checklist). `d` 
 - **Reach.** here.
 
 ## Open an exact place: `--open` (#805)
-- **Drive.** Run the launch command again with `--open '<target>'`, both with the app closed and with it running. A target is `{"serverId":"local","projectPath":"<path>","workstreamId":"<ws>","target":{"kind":"session","sessionId":"<sid>"}}`. Other kinds: `terminal` (`terminalId`), `workstream` (`workstreamId`), `queue` and `mergeQueue` (`projectPath`), `server`. With a remote active host, `serverId` is its `destination` in `hosts.json`.
+- **Drive.** Run the launch command again with `--open '<target>'`, both with the app closed and with it running. A target is `{"serverId":"local","projectPath":"<path>","workstreamId":"<ws>","target":{"kind":"session","sessionId":"<sid>"}}`. Other kinds: `terminal` (`terminalId`), `workstream` (`workstreamId`), `queue` and `mergeQueue` (`projectPath`), `server`. In an ssh-mode run `serverId` must be the container's `destination` in `hosts.json`: `local` switches the client to this machine and starts a server on it.
 - **Pass.**
   - Closed: the app starts at the target. Running: the second process exits 0, and the first goes there.
   - Session: `state.shell.route` is the workstream, `state.session.id` the session and `state.session.following` is true, also from a closed tab or a scrolled-up chat. A queue target opens the board.
@@ -154,7 +154,7 @@ Every capture here gets [the visual checklist](README.md#visual-checklist). `d` 
   - First start: `on:true`, `record:"placed"`, and `$R/omarchy/plugins/hyprlayer.status/` holds the plugin.
   - Off: `on:false`, `record:"off"`, the folder is gone, and both stay so after a relaunch.
   - Edited: change `Panel.qml` there and relaunch. The edit stays, and `note` says so.
-- **Visual.** On a real bar, the panel lists Needs you, Running, Ready to review, Queue and Servers, and hides an empty section. The logo's top layer is red while an agent needs you. A row click opens what `--open` opens.
+- **Visual.** On a real bar, the panel lists Needs you, Running, Ready to review, Queue and Servers, and hides an empty section. The logo's top layer takes the Omarchy theme's alert colour while an agent needs you. A row click opens what `--open` opens.
 - **Reach.** here for the switch and the install, on Linux only. The panel itself is QML in the user's own shell, which the bridge can't drive: report it as not checked unless the user offers a throwaway Omarchy session.
 
 ## Window and single instance
