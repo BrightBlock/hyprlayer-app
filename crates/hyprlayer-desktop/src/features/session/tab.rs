@@ -1553,6 +1553,12 @@ impl SessionTab {
     fn attend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let wanted = self.session_id().is_some_and(|id| ask::wanted(id, cx));
         let shown = wanted && self.show_ask(window, cx);
+        if wanted
+            && !shown
+            && let Some(transcript) = self.transcript(cx)
+        {
+            transcript.update(cx, |t, cx| t.scroll_to_bottom(cx));
+        }
         if wanted && (shown || self.asks_known(cx)) {
             ask::settle(cx);
         }
@@ -1588,7 +1594,15 @@ impl SessionTab {
         if !ask::wanted(model.read(cx).id(), cx) || !self.shown_or_led(cx) {
             return;
         }
-        if self.show_ask(window, cx) || self.asks_known(cx) {
+        let shown = self.show_ask(window, cx);
+        let known = self.asks_known(cx);
+        if !shown
+            && known
+            && let Some(transcript) = self.transcript(cx)
+        {
+            transcript.update(cx, |t, cx| t.scroll_to_bottom(cx));
+        }
+        if shown || known {
             ask::settle(cx);
         }
     }

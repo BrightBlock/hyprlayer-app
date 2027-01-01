@@ -4099,6 +4099,8 @@ fn gpui_merge_line() {
             project_path: project.clone(),
         },
         ask: None,
+        server_id: None,
+        project_path: None,
     });
     let (queue_shown, d_queue) = shell.wait(SETTLE, |d| {
         d["shell"]["route"]["project"] == json!(project) && painted(d, &card0)

@@ -87,6 +87,7 @@ impl Navigation {
         let Some(project) = self.workstream(workstream, cx).map(|w| w.item.project_path) else {
             return;
         };
+        self.cancel_pending_bar_target();
         let lead = self.lead_for(&project, cx);
         let seated = lead.as_ref().and_then(|l| l.session_id.as_deref());
         let past = session.filter(|id| Some(*id) != seated).map(|id| PastLead {

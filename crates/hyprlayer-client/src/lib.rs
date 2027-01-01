@@ -13,6 +13,7 @@ pub mod error;
 pub mod geometry;
 pub mod hosts;
 pub mod kept_server;
+pub mod omarchy_bar;
 pub mod paths;
 pub mod provision;
 pub mod server_version;

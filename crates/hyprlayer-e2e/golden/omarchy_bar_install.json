@@ -1,0 +1,371 @@
+{
+  "scenario": "omarchy_bar_install",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "hasMarker": true,
+            "hasPanel": true,
+            "putCount": 1,
+            "rescanned": true,
+            "status": {
+              "canToggle": true,
+              "note": null,
+              "noteIsError": false,
+              "on": true,
+              "record": "placed"
+            },
+            "validated": true
+          },
+          "guard": "first_run_places_with_no_shell_json",
+          "ok": true
+        }
+      ],
+      "step": "first run installs and places widget with no shell.json"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "putCount": 0,
+            "rescanCount": 1,
+            "status": {
+              "canToggle": true,
+              "note": null,
+              "noteIsError": false,
+              "on": true,
+              "record": "placed"
+            }
+          },
+          "guard": "upgrade_while_placed_refreshes_without_put",
+          "ok": true
+        }
+      ],
+      "step": "upgrade while placed refreshes files without calling bar put"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "putCount": 0,
+            "status": {
+              "canToggle": true,
+              "note": null,
+              "noteIsError": false,
+              "on": false,
+              "record": "off"
+            }
+          },
+          "guard": "removed_by_hand_flips_record_off_and_never_reputs",
+          "ok": true
+        }
+      ],
+      "step": "user removal flips record off and stays off"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "calls": [
+              "plugin list --json"
+            ],
+            "status": {
+              "canToggle": true,
+              "note": null,
+              "noteIsError": false,
+              "on": false,
+              "record": "off"
+            }
+          },
+          "guard": "upgrade_while_off_leaves_files_and_bar_alone",
+          "ok": true
+        }
+      ],
+      "step": "upgrade while off leaves files and bar untouched"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "status": {
+              "canToggle": true,
+              "note": null,
+              "noteIsError": false,
+              "on": true,
+              "record": "placed"
+            }
+          },
+          "guard": "toggle_on_restores_and_refreshes",
+          "ok": true
+        }
+      ],
+      "step": "toggle on restores and refreshes"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "folderExists": false,
+            "status": {
+              "canToggle": true,
+              "note": null,
+              "noteIsError": false,
+              "on": false,
+              "record": "off"
+            }
+          },
+          "guard": "toggle_off_disables_and_removes_unmodified_folder",
+          "ok": true
+        }
+      ],
+      "step": "toggle off removes unmodified folder"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "editedOff": {
+              "canToggle": true,
+              "note": "Plugin files were edited and were kept.",
+              "noteIsError": false,
+              "on": false,
+              "record": "off"
+            },
+            "editedSync": {
+              "canToggle": true,
+              "note": "Plugin files were edited and are not overwritten.",
+              "noteIsError": false,
+              "on": true,
+              "record": "placed"
+            },
+            "keptAfterOff": true
+          },
+          "guard": "user_edited_files_never_overwritten_or_deleted",
+          "ok": true
+        }
+      ],
+      "step": "user-edited files are never overwritten or deleted"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "foreignSync": {
+              "canToggle": false,
+              "note": "Another plugin already uses hyprlayer.status.",
+              "noteIsError": true,
+              "on": false,
+              "record": "off"
+            },
+            "foreignUntouched": true
+          },
+          "guard": "foreign_folder_left_alone",
+          "ok": true
+        }
+      ],
+      "step": "foreign folder is left alone"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "badLayout": "Omarchy's shell.json is invalid.",
+            "broken": "Omarchy's shell.json is invalid.",
+            "wrongVersion": "Omarchy's shell.json is invalid."
+          },
+          "guard": "broken_shell_json_refused_and_never_edited",
+          "ok": true
+        }
+      ],
+      "step": "broken shell.json is refused without editing it"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "status": {
+              "canToggle": false,
+              "note": "The Omarchy bar is not running.",
+              "noteIsError": true,
+              "on": false,
+              "record": "off"
+            }
+          },
+          "guard": "shell_not_running_blocked",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "status": {
+              "canToggle": false,
+              "note": "The Omarchy bar did not respond.",
+              "noteIsError": true,
+              "on": false,
+              "record": "off"
+            },
+            "withinBudget": true
+          },
+          "guard": "hanging_omarchy_times_out_and_kills_child",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "status": {
+              "canToggle": false,
+              "note": "The omarchy command was not found.",
+              "noteIsError": true,
+              "on": false,
+              "record": "off"
+            }
+          },
+          "guard": "missing_omarchy_command_reported",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "leftoverTmp": false,
+            "status": {
+              "canToggle": false,
+              "note": "The Hyprlayer bar plugin failed Omarchy validation.",
+              "noteIsError": true,
+              "on": false,
+              "record": "off"
+            }
+          },
+          "guard": "validation_failure_cleans_staging_dir",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "status": {
+              "canToggle": false,
+              "note": "Could not write to Omarchy's plugins folder.",
+              "noteIsError": true,
+              "on": false,
+              "record": "off"
+            }
+          },
+          "guard": "read_only_plugins_dir_fails_cleanly",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "status": {
+              "canToggle": false,
+              "note": "The Omarchy bar is not running.",
+              "noteIsError": true,
+              "on": false,
+              "record": "off"
+            }
+          },
+          "guard": "silent_exit_zero_put_failure_detected",
+          "ok": true
+        }
+      ],
+      "step": "shell not running, timeout, missing binary, validation, read-only, and silent put failures"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "contentPreserved": true,
+            "leftovers": false,
+            "status": {
+              "canToggle": true,
+              "note": "Plugin files were edited and are not overwritten.",
+              "noteIsError": false,
+              "on": true,
+              "record": "placed"
+            }
+          },
+          "guard": "edit_during_validate_is_preserved_and_restored",
+          "ok": true
+        }
+      ],
+      "step": "edit during validate is preserved and restored"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "cleanedVerifiedTmp": true,
+            "keptEditedOld": true,
+            "keptForeignTmp": true,
+            "keptLiveTmp": true,
+            "restoredMain": true,
+            "status": {
+              "canToggle": true,
+              "note": null,
+              "noteIsError": false,
+              "on": true,
+              "record": "placed"
+            }
+          },
+          "guard": "crash_between_renames_restores_old_and_cleans_dead_leftovers",
+          "ok": true
+        }
+      ],
+      "step": "crash between renames restores old folder and cleans dead verified leftovers"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "confirmedRemoved": {
+              "canToggle": true,
+              "note": null,
+              "noteIsError": false,
+              "on": false,
+              "record": "off"
+            },
+            "guardedByLayout": {
+              "canToggle": true,
+              "note": null,
+              "noteIsError": false,
+              "on": true,
+              "record": "placed"
+            },
+            "guardedByRelist": {
+              "canToggle": true,
+              "note": null,
+              "noteIsError": false,
+              "on": true,
+              "record": "placed"
+            },
+            "refreshGuardedByLayout": {
+              "canToggle": true,
+              "note": null,
+              "noteIsError": false,
+              "on": true,
+              "record": "placed"
+            },
+            "relistCalls": 2
+          },
+          "guard": "transient_list_miss_confirmed_against_shell_json_and_relist",
+          "ok": true
+        }
+      ],
+      "step": "slow bar at login: transient list miss confirmed against shell.json and second list"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "loginDownTransient": true,
+            "loginRecovered": {
+              "canToggle": true,
+              "note": null,
+              "noteIsError": false,
+              "on": true,
+              "record": "placed"
+            }
+          },
+          "guard": "transient_startup_failure_retries_and_places_once_bar_ready",
+          "ok": true
+        }
+      ],
+      "step": "slow bar at login: transient startup failure signals retry and places once ready"
+    }
+  ]
+}

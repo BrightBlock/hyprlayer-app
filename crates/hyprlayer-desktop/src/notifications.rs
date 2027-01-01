@@ -115,6 +115,8 @@ impl Source<'_> {
             workstream_id: self.id.to_string(),
             about: self.about,
             ask: self.ask,
+            server_id: None,
+            project_path: None,
         }
     }
 }

@@ -1,0 +1,177 @@
+{
+  "scenario": "gpui_open_target",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "controlRejected": true,
+            "dashServerRejected": true,
+            "extraFieldRejected": true,
+            "oversizedRejected": true,
+            "unknownKindRejected": true,
+            "valid": true
+          },
+          "guard": "strict_open_parser_accepts_valid_and_rejects_untrusted",
+          "ok": true
+        }
+      ],
+      "step": "strict --open argument validation"
+    },
+    {
+      "guards": [],
+      "step": "seed project, workstreams, queue, and chat session"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "following": true,
+            "matchesSession": true,
+            "matchesWs1": true,
+            "page": "workstream",
+            "painted": true
+          },
+          "guard": "closed_app_starts_at_exact_chat_newest_message",
+          "ok": true
+        }
+      ],
+      "step": "closed app starts at exact chat target"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "followingAfterOpen": true,
+            "scrolledUp": true
+          },
+          "guard": "scrolled_up_chat_jumps_back_to_newest_message",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "atHome": true,
+            "closedTabs": true,
+            "following": true,
+            "forwarded": true,
+            "matchesSession": true,
+            "matchesWs1": true,
+            "page": "workstream"
+          },
+          "guard": "open_app_reopens_closed_tab_from_single_instance_socket",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "matchesWs2": true,
+            "page": "workstream"
+          },
+          "guard": "open_app_switches_to_workstream_target",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "matchesProject": true,
+            "page": "board"
+          },
+          "guard": "open_app_opens_queue_target",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "matchesProject": true,
+            "page": "board"
+          },
+          "guard": "open_app_opens_merge_queue_target",
+          "ok": true
+        }
+      ],
+      "step": "open app handles targets over single-instance socket"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "projectFallbackPage": "board",
+            "wsFallbackPage": "workstream"
+          },
+          "guard": "vanished_targets_fall_back_without_error_dialog",
+          "ok": true
+        }
+      ],
+      "step": "vanished targets fall back cleanly without error dialogs"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "omarchyBar": {
+              "busy": false,
+              "canToggle": false,
+              "note": "Development builds do not manage the Omarchy bar.",
+              "noteIsError": false,
+              "on": false,
+              "record": "neverPlaced",
+              "visible": true
+            }
+          },
+          "guard": "dev_build_shows_disabled_omarchy_bar_switch_with_note",
+          "ok": true
+        }
+      ],
+      "step": "Appearance tab shows dev-build Omarchy bar switch"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "connectionState": "lost",
+            "disconnected": true,
+            "movedImmediately": true
+          },
+          "guard": "notification_click_navigates_immediately_while_disconnected",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "page": "home",
+            "reconnected": true
+          },
+          "guard": "bar_target_dropped_when_user_navigates_away",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "page": "home",
+            "reconnected": true
+          },
+          "guard": "bar_target_expires_after_wait_limit",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "matchesWs2": true,
+            "page": "workstream"
+          },
+          "guard": "bar_target_pauses_during_sign_in_and_newer_click_wins",
+          "ok": true
+        }
+      ],
+      "step": "notification vs bar targets while disconnected, user nav, timeout, and sign-in pause"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "activeHost": "remote-box",
+            "relaunchSeen": true,
+            "relaunchedOpen": "{\"serverId\":\"remote-box\",\"target\":{\"kind\":\"server\"}}"
+          },
+          "guard": "other_server_switches_hosts_json_and_relaunches_with_open_arg",
+          "ok": true
+        }
+      ],
+      "step": "different server switches hosts.json and relaunches with --open"
+    }
+  ]
+}

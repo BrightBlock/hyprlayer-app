@@ -2,7 +2,7 @@
 //! `notify_user`, `request_attention` and asks (`agentControlBridge.ts`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{App, Context, Entity, Global, Task};
 use hyprlayer_client::client::RpcClient;
@@ -361,7 +361,7 @@ impl Navigation {
             }
             About::Goal { session_id } => !self.on_screen(session_id, ws, cx),
             About::MergeQueue { project_path } => !self.board_in_view(project_path, cx),
-            About::Review { .. } | About::Workstream => true,
+            About::Review { .. } | About::Workstream | About::Queue { .. } | About::Server => true,
         }
     }
 
@@ -433,7 +433,10 @@ impl Navigation {
             };
         let project = self.project_name(&ws.item.project_path, cx);
         let by = match about {
-            About::MergeQueue { .. } | About::Review { .. } => By::TitleItself,
+            About::MergeQueue { .. }
+            | About::Review { .. }
+            | About::Queue { .. }
+            | About::Server => By::TitleItself,
             _ if from_lead => By::Lead { project: &project },
             _ => By::Workstream(&ws.item.title),
         };
@@ -537,44 +540,424 @@ impl Navigation {
             None => row.is_none() && !has_tab,
         }
     }
+}
+
+pub(crate) struct PendingTarget {
+    target: Target,
+    elapsed: Duration,
+    waiting_since: Option<Instant>,
+    _timer: Option<Task<()>>,
+}
+
+impl PendingTarget {
+    fn notification(target: Target) -> Self {
+        Self {
+            target,
+            elapsed: Duration::ZERO,
+            waiting_since: None,
+            _timer: None,
+        }
+    }
+
+    fn bar(target: Target) -> Self {
+        Self {
+            target,
+            elapsed: Duration::ZERO,
+            waiting_since: None,
+            _timer: None,
+        }
+    }
+}
+
+impl Navigation {
+    pub(crate) fn cancel_pending_bar_target(&mut self) {
+        if !self.applying_target
+            && self
+                .early_target
+                .as_ref()
+                .is_some_and(|pending| pending.target.server_id.is_some())
+        {
+            self.early_target = None;
+        }
+    }
 
     pub(crate) fn open_early_target(&mut self, cx: &mut Context<Self>) {
-        if let Some(target) = self.early_target.take() {
-            self.open_target(target, cx);
+        let Some(pending) = self.early_target.take() else {
+            return;
+        };
+        if pending.target.server_id.is_none() {
+            self.open_notification_target(pending.target, cx);
+        } else {
+            self.try_open_bar_target(pending, cx);
+        }
+    }
+
+    fn waiting_for_sign_in(&self, cx: &App) -> bool {
+        self.hosts.read(cx).prompt().is_some()
+            || self.services.connection.read(cx).halted() == Some(crate::connection::Halt::SignIn)
+    }
+
+    fn park_bar_target(&mut self, mut pending: PendingTarget, cx: &mut Context<Self>) {
+        if self.waiting_for_sign_in(cx) {
+            if let Some(since) = pending.waiting_since.take() {
+                pending.elapsed += since.elapsed();
+            }
+            pending._timer = None;
+            self.early_target = Some(pending);
+            return;
+        }
+        let limit = self.bar_target_wait_limit;
+        let since = *pending.waiting_since.get_or_insert_with(Instant::now);
+        let total = pending.elapsed + since.elapsed();
+        if total >= limit {
+            log::info!(
+                "dropping pending bar open target after {}ms",
+                total.as_millis()
+            );
+            return;
+        }
+        let remaining = limit - total;
+        let wait = self.services.io.spawn(async move {
+            tokio::time::sleep(remaining).await;
+        });
+        pending._timer = Some(cx.spawn(async move |this, cx| {
+            let _ = wait.await;
+            let _ = this.update(cx, |this, cx| this.open_early_target(cx));
+        }));
+        self.early_target = Some(pending);
+    }
+
+    fn query_ready<K: Clone + PartialEq + Send + 'static, T: Send + 'static>(
+        query: &Entity<crate::query::Query<K, T>>,
+        cx: &App,
+    ) -> bool {
+        let q = query.read(cx);
+        q.current(cx).is_some() || (q.settled() && q.error().is_some())
+    }
+
+    fn target_ready(&self, target: &Target, cx: &App) -> bool {
+        if self
+            .services
+            .connection
+            .read(cx)
+            .live_generation()
+            .is_none()
+        {
+            return false;
+        }
+        if !Self::query_ready(&self.workstreams, cx)
+            || !Self::query_ready(&self.services.bootstrap, cx)
+        {
+            return false;
+        }
+        match &target.about {
+            About::Session { .. } | About::Goal { .. } => {
+                Self::query_ready(&self.sessions, cx) && Self::query_ready(&self.leads, cx)
+            }
+            About::Terminal { .. } => Self::query_ready(&self.services.ptys, cx),
+            About::Queue { .. } => Self::query_ready(&self.leads, cx),
+            About::Workstream | About::MergeQueue { .. } | About::Review { .. } | About::Server => {
+                true
+            }
+        }
+    }
+
+    fn switch_server_for_target(
+        &mut self,
+        server_id: String,
+        target: Target,
+        cx: &mut Context<Self>,
+    ) {
+        if self.updates.read(cx).busy() {
+            log::info!("skipping server switch to {server_id} while desktop update is in progress");
+            return;
+        }
+        if self.switching_server {
+            return;
+        }
+        let config_dir = self
+            .services
+            .connection
+            .read(cx)
+            .config()
+            .paths
+            .config
+            .clone();
+        let open_arg = target.to_open_arg();
+        self.switching_server = true;
+        let switch = self.services.io.spawn(async move {
+            tokio::task::spawn_blocking(move || {
+                let change = if server_id == hyprlayer_client::hosts::LOCAL_PROFILE {
+                    hyprlayer_client::hosts::HostsChange::Switch {
+                        active: None,
+                        local_profile: None,
+                    }
+                } else {
+                    let file = hyprlayer_client::hosts::load(&config_dir);
+                    if !file.hosts.iter().any(|h| h.destination == server_id) {
+                        return Ok(None);
+                    }
+                    hyprlayer_client::hosts::HostsChange::Switch {
+                        active: Some(server_id),
+                        local_profile: None,
+                    }
+                };
+                hyprlayer_client::hosts::update(&config_dir, &[change]).map(Some)
+            })
+            .await
+            .map_err(|e| std::io::Error::other(e.to_string()))?
+        });
+        cx.spawn(async move |this, cx| {
+            let outcome = switch.await;
+            let _ = this.update(cx, |this, cx| {
+                this.switching_server = false;
+                match outcome {
+                    Ok(Ok(Some(hyprlayer_client::hosts::UpdateOutcome::Saved(_)))) => {
+                        crate::relaunch::relaunch_with_open(open_arg, cx);
+                    }
+                    Ok(Ok(None)) => {
+                        log::warn!("ignoring open target for unknown server");
+                    }
+                    Ok(Ok(_)) => {
+                        log::warn!("could not switch server for open target");
+                    }
+                    Ok(Err(e)) => {
+                        log::warn!("failed to write hosts.json for open target: {e}");
+                    }
+                    Err(e) => {
+                        log::warn!("server switch task failed: {e}");
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn open_project_fallback(&mut self, project_path: Option<&str>, cx: &mut Context<Self>) {
+        if let Some(project) = project_path.filter(|p| self.project(p, cx).is_some()) {
+            self.uncover();
+            self.go(Route::project(project), cx);
+            cx.notify();
+        }
+    }
+
+    fn server_matches_target(&self, wanted: &str, cx: &App) -> bool {
+        match self.services.connection.read(cx).target() {
+            hyprlayer_client::hosts::Target::Own
+            | hyprlayer_client::hosts::Target::LocalProfile(_) => {
+                wanted == hyprlayer_client::hosts::LOCAL_PROFILE
+                    || wanted == self.services.connection.read(cx).target().profile_id()
+            }
+            hyprlayer_client::hosts::Target::Remote(host) => wanted == host.destination,
         }
     }
 
     pub(crate) fn open_target(&mut self, target: Target, cx: &mut Context<Self>) {
+        self.early_target = None;
+        if target.server_id.is_none() {
+            self.open_notification_target(target, cx);
+        } else {
+            self.try_open_bar_target(PendingTarget::bar(target), cx);
+        }
+    }
+
+    fn open_notification_target(&mut self, target: Target, cx: &mut Context<Self>) {
         if self.workstreams.read(cx).last().is_none() {
-            self.early_target = Some(target);
+            self.early_target = Some(PendingTarget::notification(target));
             return;
         }
+        self.applying_target = true;
         let ws = target.workstream_id;
-        if let About::MergeQueue { project_path } = target.about {
-            return self.open_queue_item(&project_path, &ws, cx);
+        match target.about {
+            About::MergeQueue { project_path } => {
+                self.open_queue_item(&project_path, &ws, cx);
+            }
+            About::Queue {
+                project_path,
+                queue_item_id,
+            } => {
+                self.open_lead_queue(&project_path, queue_item_id.as_deref(), &ws, cx);
+            }
+            About::Server => {}
+            about => {
+                if self.workstream(&ws, cx).is_some() {
+                    self.uncover();
+                    match about {
+                        About::Session { session_id } => {
+                            self.open_asking_session(&ws, session_id, cx);
+                        }
+                        About::Terminal { terminal_id } => {
+                            self.open_asking_terminal(&ws, &terminal_id, cx);
+                        }
+                        About::Goal { session_id } => {
+                            self.open_asking_session(&ws, session_id, cx);
+                            if !self.is_lead_workstream(&ws, cx) {
+                                self.show_goal(cx);
+                            }
+                        }
+                        About::Review { message_id } => {
+                            self.open_workstream(&ws, cx);
+                            (self.lead_reviews).update(cx, |r, cx| r.open_at(message_id, cx));
+                        }
+                        About::Workstream
+                        | About::MergeQueue { .. }
+                        | About::Queue { .. }
+                        | About::Server => {
+                            self.open_workstream(&ws, cx);
+                            (self.lead_reviews).update(cx, |r, cx| r.open_for(&ws, cx));
+                        }
+                    }
+                    cx.notify();
+                }
+            }
         }
-        if self.workstream(&ws, cx).is_none() {
+        self.applying_target = false;
+    }
+
+    fn try_open_bar_target(&mut self, pending: PendingTarget, cx: &mut Context<Self>) {
+        if let Some(wanted) = pending.target.server_id.as_deref()
+            && !self.server_matches_target(wanted, cx)
+        {
+            self.switch_server_for_target(wanted.to_string(), pending.target, cx);
             return;
         }
-        self.uncover();
+        if matches!(pending.target.about, About::Server) {
+            let show_hosts = {
+                let conn = self.services.connection.read(cx);
+                conn.halted().is_some()
+                    || !matches!(
+                        conn.status(),
+                        crate::connection::Status::Connected { outdated: false }
+                    )
+            };
+            if show_hosts {
+                self.hosts.update(cx, |h, cx| h.show_dialog(cx));
+            }
+            cx.notify();
+            return;
+        }
+        if !self.target_ready(&pending.target, cx) {
+            self.park_bar_target(pending, cx);
+            return;
+        }
+        let target = pending.target;
+        self.applying_target = true;
+        let mut ws = target.workstream_id;
+        let fallback_project = target.project_path;
         match target.about {
-            About::Session { session_id } => self.open_asking_session(&ws, session_id, cx),
-            About::Terminal { terminal_id } => self.open_asking_terminal(&ws, &terminal_id, cx),
+            About::MergeQueue { project_path } => {
+                self.open_queue_item(&project_path, &ws, cx);
+            }
+            About::Queue {
+                project_path,
+                queue_item_id,
+            } => {
+                self.open_lead_queue(&project_path, queue_item_id.as_deref(), &ws, cx);
+            }
+            About::Session { session_id } => {
+                let resolved_project = if ws.is_empty() {
+                    (self.sessions.read(cx).last().into_iter().flatten())
+                        .find(|a| a.session.id == session_id)
+                        .map(|a| {
+                            ws = a.session.workstream_id.clone();
+                            a.workstream.project_path.clone()
+                        })
+                } else {
+                    None
+                };
+                if !ws.is_empty() && self.workstream(&ws, cx).is_some() {
+                    self.uncover();
+                    self.open_asking_session(&ws, session_id, cx);
+                    cx.notify();
+                } else {
+                    self.open_project_fallback(
+                        resolved_project.as_deref().or(fallback_project.as_deref()),
+                        cx,
+                    );
+                }
+            }
+            About::Terminal { terminal_id } => {
+                if ws.is_empty()
+                    && let Some(found) = (self.services.ptys.read(cx).last().into_iter().flatten())
+                        .find(|a| a.terminal_id == terminal_id)
+                        .map(|a| a.workstream_id.clone())
+                {
+                    ws = found;
+                }
+                if !ws.is_empty() && self.workstream(&ws, cx).is_some() {
+                    self.uncover();
+                    self.open_asking_terminal(&ws, &terminal_id, cx);
+                    cx.notify();
+                } else {
+                    self.open_project_fallback(fallback_project.as_deref(), cx);
+                }
+            }
             About::Goal { session_id } => {
-                self.open_asking_session(&ws, session_id, cx);
-                if !self.is_lead_workstream(&ws, cx) {
-                    self.show_goal(cx);
+                if !ws.is_empty() && self.workstream(&ws, cx).is_some() {
+                    self.uncover();
+                    self.open_asking_session(&ws, session_id, cx);
+                    if !self.is_lead_workstream(&ws, cx) {
+                        self.show_goal(cx);
+                    }
+                    cx.notify();
+                } else {
+                    self.open_project_fallback(fallback_project.as_deref(), cx);
                 }
             }
             About::Review { message_id } => {
-                self.open_workstream(&ws, cx);
-                (self.lead_reviews).update(cx, |r, cx| r.open_at(message_id, cx));
+                if !ws.is_empty() && self.workstream(&ws, cx).is_some() {
+                    self.uncover();
+                    self.open_workstream(&ws, cx);
+                    (self.lead_reviews).update(cx, |r, cx| r.open_at(message_id, cx));
+                    cx.notify();
+                } else {
+                    self.open_project_fallback(fallback_project.as_deref(), cx);
+                }
             }
-            About::Workstream | About::MergeQueue { .. } => {
-                self.open_workstream(&ws, cx);
-                (self.lead_reviews).update(cx, |r, cx| r.open_for(&ws, cx));
+            About::Workstream => {
+                if !ws.is_empty() && self.workstream(&ws, cx).is_some() {
+                    self.uncover();
+                    self.open_workstream(&ws, cx);
+                    (self.lead_reviews).update(cx, |r, cx| r.open_for(&ws, cx));
+                    cx.notify();
+                } else {
+                    self.open_project_fallback(fallback_project.as_deref(), cx);
+                }
             }
+            About::Server => {}
         }
+        self.applying_target = false;
+    }
+
+    fn open_lead_queue(
+        &mut self,
+        project: &str,
+        queue_item_id: Option<&str>,
+        workstream: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project(project, cx).is_none() {
+            return;
+        }
+        if queue_item_id.is_some() {
+            self.uncover();
+            self.state.lead_panel_hidden = false;
+            if let Some(lead_ws) = self.lead_for(project, cx).and_then(|l| l.workstream_id) {
+                self.show_lead(&lead_ws, None, cx);
+            } else {
+                self.state.lead.set_expanded(project, true);
+                self.save();
+                self.go(Route::project(project), cx);
+            }
+            cx.notify();
+            return;
+        }
+        if !workstream.is_empty() {
+            self.open_queue_item(project, workstream, cx);
+            return;
+        }
+        self.uncover();
+        self.go(Route::project(project), cx);
         cx.notify();
     }
 
@@ -585,7 +968,9 @@ impl Navigation {
         self.uncover();
         self.fold_lead(project, cx);
         self.go(Route::project(project), cx);
-        (self.board).update(cx, |b, cx| b.show_item(workstream.to_string(), cx));
+        if !workstream.is_empty() {
+            (self.board).update(cx, |b, cx| b.show_item(workstream.to_string(), cx));
+        }
         cx.notify();
     }
 
@@ -599,7 +984,7 @@ impl Navigation {
         let spec = TabSpec::keyed(SESSION, &session, "");
         if self.is_lead_chat(ws, &spec, cx) {
             ask::want(&session, cx);
-            return self.open_workstream(ws, cx);
+            return self.show_lead(ws, Some(&session), cx);
         }
         let open = (self.state.tabs.get(ws))
             .and_then(|tabs| (tabs.tabs.iter()).find(|t| running(&t.spec) == Some(&session)))

@@ -30,6 +30,7 @@ mod gpui_merge_queue_tour;
 mod gpui_mid_turn;
 mod gpui_onboarding;
 mod gpui_open_in;
+mod gpui_open_target;
 mod gpui_plan;
 mod gpui_pr_status;
 mod gpui_project_surfaces;

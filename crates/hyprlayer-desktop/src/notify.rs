@@ -5,6 +5,10 @@ pub struct Target {
     pub about: About,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<Ask>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_path: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -21,11 +25,27 @@ pub struct Ask {
 )]
 pub enum About {
     Workstream,
-    Session { session_id: String },
-    Terminal { terminal_id: String },
-    Goal { session_id: String },
-    Review { message_id: String },
-    MergeQueue { project_path: String },
+    Session {
+        session_id: String,
+    },
+    Terminal {
+        terminal_id: String,
+    },
+    Goal {
+        session_id: String,
+    },
+    Review {
+        message_id: String,
+    },
+    MergeQueue {
+        project_path: String,
+    },
+    Queue {
+        project_path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queue_item_id: Option<String>,
+    },
+    Server,
 }
 
 impl From<hyprlayer_models::NoticeAbout> for About {
@@ -88,8 +108,215 @@ impl Target {
             workstream_id: id.into(),
             about: About::Workstream,
             ask: None,
+            server_id: None,
+            project_path: None,
         }
     }
+
+    pub fn is_deliverable(&self) -> bool {
+        match &self.about {
+            About::Server => self.server_id.as_deref().is_some_and(|s| !s.is_empty()),
+            About::MergeQueue { project_path } | About::Queue { project_path, .. } => {
+                !project_path.is_empty()
+            }
+            About::Session { session_id } => !session_id.is_empty(),
+            About::Terminal { terminal_id } => !terminal_id.is_empty(),
+            About::Workstream | About::Goal { .. } | About::Review { .. } => {
+                !self.workstream_id.is_empty()
+            }
+        }
+    }
+
+    pub fn to_open_arg(&self) -> Option<String> {
+        let server_id = self
+            .server_id
+            .clone()
+            .unwrap_or_else(|| hyprlayer_client::hosts::LOCAL_PROFILE.to_string());
+        let workstream_id = (!self.workstream_id.is_empty()).then(|| self.workstream_id.clone());
+        let target = match &self.about {
+            About::Session { session_id } | About::Goal { session_id } => {
+                hyprlayer_models::WatchTargetKind::Session {
+                    session_id: session_id.clone(),
+                }
+            }
+            About::Terminal { terminal_id } => hyprlayer_models::WatchTargetKind::Terminal {
+                terminal_id: terminal_id.clone(),
+            },
+            About::MergeQueue { project_path } => hyprlayer_models::WatchTargetKind::MergeQueue {
+                project_path: project_path.clone(),
+            },
+            About::Queue {
+                project_path,
+                queue_item_id,
+            } => hyprlayer_models::WatchTargetKind::Queue {
+                project_path: project_path.clone(),
+                queue_item_id: queue_item_id.clone(),
+                workstream_id: workstream_id.clone(),
+            },
+            About::Workstream | About::Review { .. } => {
+                hyprlayer_models::WatchTargetKind::Workstream {
+                    workstream_id: workstream_id.clone()?,
+                }
+            }
+            About::Server => hyprlayer_models::WatchTargetKind::Server,
+        };
+        let wire = hyprlayer_models::WatchClickTarget {
+            server_id,
+            project_path: self.project_path.clone(),
+            workstream_id,
+            target,
+        };
+        let encoded = serde_json::to_string(&wire).ok()?;
+        (encoded.len() <= MAX_OPEN_TARGET_BYTES).then_some(encoded)
+    }
+}
+
+pub const MAX_OPEN_TARGET_BYTES: usize = 4096;
+const MAX_ID_BYTES: usize = 256;
+const MAX_PATH_BYTES: usize = 2048;
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WireClickTarget {
+    server_id: String,
+    #[serde(default)]
+    project_path: Option<String>,
+    #[serde(default)]
+    workstream_id: Option<String>,
+    target: WireTargetKind,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum WireTargetKind {
+    Session {
+        session_id: String,
+    },
+    Terminal {
+        terminal_id: String,
+    },
+    MergeQueue {
+        project_path: String,
+    },
+    Workstream {
+        workstream_id: String,
+    },
+    Queue {
+        project_path: String,
+        #[serde(default)]
+        queue_item_id: Option<String>,
+        #[serde(default)]
+        workstream_id: Option<String>,
+    },
+    Server,
+}
+
+fn check_field(label: &str, value: &str, max_len: usize) -> Result<(), String> {
+    if value.is_empty() {
+        return Err(format!("{label} is empty"));
+    }
+    if value.len() > max_len {
+        return Err(format!("{label} exceeds {max_len} bytes"));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(format!("{label} contains control characters"));
+    }
+    Ok(())
+}
+
+fn check_server_id(server_id: &str) -> Result<(), String> {
+    check_field("serverId", server_id, MAX_ID_BYTES)?;
+    if server_id.starts_with('-') || server_id.chars().any(char::is_whitespace) {
+        return Err("serverId must not start with '-' or contain whitespace".into());
+    }
+    Ok(())
+}
+
+pub fn parse_open_target(raw: &str) -> Result<Target, String> {
+    if raw.is_empty() {
+        return Err("target is empty".into());
+    }
+    if raw.len() > MAX_OPEN_TARGET_BYTES {
+        return Err(format!(
+            "target exceeds maximum length of {MAX_OPEN_TARGET_BYTES} bytes"
+        ));
+    }
+    if raw.chars().any(char::is_control) {
+        return Err("target contains control characters".into());
+    }
+    let wire: WireClickTarget =
+        serde_json::from_str(raw).map_err(|e| format!("malformed target JSON: {e}"))?;
+    check_server_id(&wire.server_id)?;
+    if let Some(path) = &wire.project_path {
+        check_field("projectPath", path, MAX_PATH_BYTES)?;
+    }
+    if let Some(ws) = &wire.workstream_id {
+        check_field("workstreamId", ws, MAX_ID_BYTES)?;
+    }
+    let (workstream_id, project_path, about) = match wire.target {
+        WireTargetKind::Session { session_id } => {
+            check_field("sessionId", &session_id, MAX_ID_BYTES)?;
+            (
+                wire.workstream_id.unwrap_or_default(),
+                wire.project_path,
+                About::Session { session_id },
+            )
+        }
+        WireTargetKind::Terminal { terminal_id } => {
+            check_field("terminalId", &terminal_id, MAX_ID_BYTES)?;
+            (
+                wire.workstream_id.unwrap_or_default(),
+                wire.project_path,
+                About::Terminal { terminal_id },
+            )
+        }
+        WireTargetKind::MergeQueue { project_path } => {
+            check_field("projectPath", &project_path, MAX_PATH_BYTES)?;
+            (
+                wire.workstream_id.unwrap_or_default(),
+                Some(project_path.clone()),
+                About::MergeQueue { project_path },
+            )
+        }
+        WireTargetKind::Workstream { workstream_id } => {
+            check_field("workstreamId", &workstream_id, MAX_ID_BYTES)?;
+            (workstream_id, wire.project_path, About::Workstream)
+        }
+        WireTargetKind::Queue {
+            project_path,
+            queue_item_id,
+            workstream_id,
+        } => {
+            check_field("projectPath", &project_path, MAX_PATH_BYTES)?;
+            if let Some(id) = &queue_item_id {
+                check_field("queueItemId", id, MAX_ID_BYTES)?;
+            }
+            if let Some(ws) = &workstream_id {
+                check_field("workstreamId", ws, MAX_ID_BYTES)?;
+            }
+            (
+                workstream_id.or(wire.workstream_id).unwrap_or_default(),
+                Some(project_path.clone()),
+                About::Queue {
+                    project_path,
+                    queue_item_id,
+                },
+            )
+        }
+        WireTargetKind::Server => (String::new(), None, About::Server),
+    };
+    Ok(Target {
+        workstream_id,
+        about,
+        ask: None,
+        server_id: Some(wire.server_id),
+        project_path,
+    })
 }
 
 static CLICKS: std::sync::LazyLock<tokio::sync::broadcast::Sender<Target>> =
@@ -107,7 +334,7 @@ pub fn clicks() -> tokio::sync::broadcast::Receiver<Target> {
 }
 
 pub fn click(target: Target) {
-    if !target.workstream_id.is_empty()
+    if target.is_deliverable()
         && let Err(unheard) = CLICKS.send(target)
         && let Ok(mut early) = EARLY.lock()
     {
