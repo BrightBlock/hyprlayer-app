@@ -545,9 +545,9 @@ pub(crate) async fn authorize(
                         .check_can_hand_work_to_session(identity, session_id)
                         .await?;
                 }
-                Request::SendPtyMessage { .. } => {
+                Request::SendPtyMessage { terminal_id, .. } => {
                     control
-                        .check_not_protected(identity, "message a terminal agent")
+                        .check_can_hand_work_to_pty(identity, terminal_id)
                         .await?;
                 }
                 Request::ScriptStart { .. } => {
@@ -563,6 +563,16 @@ pub(crate) async fn authorize(
                 Request::CreateWorkstream { .. } => {
                     control
                         .check_not_protected(identity, "create a workstream")
+                        .await?;
+                }
+                Request::ArchiveWorkstreamForAgent { .. } => {
+                    control
+                        .check_not_protected(identity, "archive a workstream")
+                        .await?;
+                }
+                Request::JoinMergeLine { .. } => {
+                    control
+                        .check_not_protected(identity, "join the merge line")
                         .await?;
                 }
                 Request::CommitWorkstream { .. } => {

@@ -1025,7 +1025,7 @@ impl AgentControlService<'_> {
         interrupt: bool,
     ) -> Result<MessageDelivery> {
         self.require_full(identity).await?;
-        self.check_not_protected(identity, "message a terminal agent")
+        self.check_can_hand_work_to_pty(identity, terminal_id)
             .await?;
         if let Some(row) = self.stored(terminal_id).await?
             && let Some(delivery) = self.resume_with(identity, &row, text).await?

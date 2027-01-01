@@ -1,0 +1,1556 @@
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use hyprlayer_core::agent_protections::{
+    ProtectionPolicy, RuleVerdict, check_provider_protections, evaluate_rules,
+    evaluate_shell_rules, weaker_protection_reason,
+};
+use hyprlayer_core::agents::{AgentOverlay, AgentRule, AgentRuleAction};
+use hyprlayer_core::models::{
+    AgentControlLevel, AgentProtectionKind, PermissionMode, SpawnSessionRequest,
+};
+use hyprlayer_core::{Harness, Session, SessionEvent, Stage};
+use hyprlayer_e2e::agent_stub::{set_level, update_settings};
+use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
+use hyprlayer_e2e::{
+    Journey, Sandbox, Server, Value, agy_stub, codex_lead_stub, eventually, goal_stub, json, text,
+};
+use hyprlayer_proto::ControlFrame;
+use hyprlayer_server::client::{EventStream, RpcClient};
+use hyprlayer_server::streams::StreamStartOpts;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+const IO: Duration = Duration::from_secs(30);
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_agent_protections() {
+    let mut sandbox = Sandbox::new();
+    sandbox.set_env("USERPROFILE", sandbox.home.clone());
+    sandbox.set_env("XDG_CONFIG_HOME", sandbox.home.join(".config"));
+    sandbox.set_env("GIT_CONFIG_GLOBAL", sandbox.home.join(".gitconfig"));
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    goal_stub::control(&sandbox, "idle-turn", "");
+    codex_lead_stub::stage(&sandbox, env!("CARGO_BIN_EXE_codex_lead"));
+    sandbox.stage_binary("opencode", Path::new(env!("CARGO_BIN_EXE_opencode_stub")));
+    let _staged_agy_bin = agy_stub::stage(&sandbox, env!("CARGO_BIN_EXE_agy_stub"));
+
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("chat_agent_protections", &sandbox);
+    let server = Server::start(&sandbox).await;
+    let c = server.client();
+    let project = onboard_and_import(&mut j, &c, &sandbox, &repo).await;
+    set_level(&mut j, &c, AgentControlLevel::Full).await;
+
+    let wt_view = create_workstream(&mut j, &c, &project, "Protected Worktree").await;
+    let wt_ws = text(&wt_view, "/item/id");
+    let outside_dir = sandbox.root.join("outside-secret");
+    std::fs::create_dir_all(&outside_dir).expect("create outside dir");
+    write_file(&outside_dir.join("secret.txt"), "TOP-SECRET\n");
+
+    let user_agents = sandbox.home.join(".claude").join("agents");
+    std::fs::create_dir_all(&user_agents).expect("create agents dir");
+
+    let plain_agent = user_agents.join("plain-agent.md");
+    write_file(
+        &plain_agent,
+        "---\nname: plain-agent\ndescription: Plain agent\n---\nPlain prompt.\n",
+    );
+    let offline_agent = user_agents.join("offline-agent.md");
+    write_file(
+        &offline_agent,
+        "---\nname: offline-agent\ndescription: Offline agent\nmcpServers:\n  ext:\n    command: echo\n    args: [hi]\n---\nOffline prompt.\n",
+    );
+    let confined_agent = user_agents.join("confined-agent.md");
+    write_file(
+        &confined_agent,
+        "---\nname: confined-agent\ndescription: Confined agent\n---\nConfined prompt.\n",
+    );
+    let locked_agent = user_agents.join("locked-agent.md");
+    write_file(
+        &locked_agent,
+        "---\nname: locked-agent\ndescription: Offline and confined with rules\nmcpServers:\n  ext:\n    command: echo\n    args: [hi]\n---\nLocked prompt.\n",
+    );
+    let rules_only_agent = user_agents.join("rules-only.md");
+    write_file(
+        &rules_only_agent,
+        "---\nname: rules-only\ndescription: Rules only\n---\nRules prompt.\n",
+    );
+    let bad_rule_agent = user_agents.join("bad-rule.md");
+    write_file(
+        &bad_rule_agent,
+        "---\nname: bad-rule\ndescription: Bad rule\n---\nBad rule prompt.\n",
+    );
+    let non_bash_deny_agent = user_agents.join("non-bash-deny.md");
+    write_file(
+        &non_bash_deny_agent,
+        "---\nname: non-bash-deny\ndescription: Denies Write\n---\nWrite deny prompt.\n",
+    );
+    let equal_helper = user_agents.join("equal-helper.md");
+    write_file(
+        &equal_helper,
+        "---\nname: equal-helper\ndescription: Equally locked helper\ntools: Read, Bash, WebFetch\n---\nEqual helper.\n",
+    );
+
+    let plain_key = plain_agent.to_string_lossy().into_owned();
+    let offline_key = offline_agent.to_string_lossy().into_owned();
+    let confined_key = confined_agent.to_string_lossy().into_owned();
+    let locked_key = locked_agent.to_string_lossy().into_owned();
+    let rules_only_key = rules_only_agent.to_string_lossy().into_owned();
+    let bad_rule_key = bad_rule_agent.to_string_lossy().into_owned();
+    let non_bash_deny_key = non_bash_deny_agent.to_string_lossy().into_owned();
+    let equal_helper_key = equal_helper.to_string_lossy().into_owned();
+
+    let locked_rules = vec![
+        AgentRule {
+            id: "r-allow".into(),
+            action: AgentRuleAction::Allow,
+            pattern: "Bash(git push:*)".into(),
+        },
+        AgentRule {
+            id: "r-deny".into(),
+            action: AgentRuleAction::Deny,
+            pattern: "Bash(git push:*)".into(),
+        },
+        AgentRule {
+            id: "r-ask".into(),
+            action: AgentRuleAction::Ask,
+            pattern: "Bash(cargo publish:*)".into(),
+        },
+    ];
+    let rules_only_list = locked_rules.clone();
+
+    update_settings(&mut j, &c, {
+        let offline_key = offline_key.clone();
+        let confined_key = confined_key.clone();
+        let locked_key = locked_key.clone();
+        let rules_only_key = rules_only_key.clone();
+        let bad_rule_key = bad_rule_key.clone();
+        let non_bash_deny_key = non_bash_deny_key.clone();
+        let equal_helper_key = equal_helper_key.clone();
+        let locked_rules = locked_rules.clone();
+        let rules_only_list = rules_only_list.clone();
+        move |s| {
+            s.agents.overlays.insert(
+                offline_key.clone(),
+                AgentOverlay {
+                    network: Some(false),
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                confined_key.clone(),
+                AgentOverlay {
+                    outside_worktree: Some(false),
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                locked_key.clone(),
+                AgentOverlay {
+                    network: Some(false),
+                    outside_worktree: Some(false),
+                    rules: locked_rules.clone(),
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                rules_only_key.clone(),
+                AgentOverlay {
+                    rules: rules_only_list.clone(),
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                bad_rule_key.clone(),
+                AgentOverlay {
+                    rules: vec![AgentRule {
+                        id: "bad".into(),
+                        action: AgentRuleAction::Deny,
+                        pattern: "*".into(),
+                    }],
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                non_bash_deny_key.clone(),
+                AgentOverlay {
+                    rules: vec![AgentRule {
+                        id: "w".into(),
+                        action: AgentRuleAction::Deny,
+                        pattern: "Write".into(),
+                    }],
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                equal_helper_key.clone(),
+                AgentOverlay {
+                    network: Some(false),
+                    outside_worktree: Some(false),
+                    rules: locked_rules.clone(),
+                    ..AgentOverlay::default()
+                },
+            );
+        }
+    })
+    .await;
+
+    j.step("unprotected chats launch with no sandbox, strict-mcp, or protection flags");
+    let (plain_sess, _, _, mut plain_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "hello plain",
+        StreamStartOpts {
+            harness: Some(Harness::Claude),
+            agent_key: Some(plain_key.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut plain_ev).await;
+    let plain_argv = first_claude_argv(&sandbox, &plain_sess.id).await;
+    let plain_disallowed = flag_value(&plain_argv, "--disallowedTools");
+    let plain_clean = !plain_argv.contains("--strict-mcp-config")
+        && !plain_argv.contains("--settings")
+        && !plain_disallowed.contains("WebFetch")
+        && !plain_sess.allow_network;
+    j.guard(
+        "agent without protections launches with no sandbox or strict-mcp flags",
+        plain_clean,
+        json!({
+            "hasStrictMcp": plain_argv.contains("--strict-mcp-config"),
+            "hasSettings": plain_argv.contains("--settings"),
+            "allowNetwork": plain_sess.allow_network,
+        }),
+    );
+
+    j.step("older server without agent_protections refuses allow_network locally");
+    let old_err = refuse_allow_network_on_older_server().await;
+    j.guard(
+        "RpcClient refuses allow_network against server without agent_protections feature",
+        old_err.code == "agent_protections_unsupported",
+        json!({ "code": old_err.code }),
+    );
+
+    j.step("shared capability check refuses unsupported providers, Windows, and bad rules");
+    let win_claude_net = check_provider_protections(
+        "offline-agent",
+        &ProtectionPolicy {
+            network_off: true,
+            confined: false,
+            rules: Vec::new(),
+        },
+        Harness::Claude,
+        "windows",
+    );
+    let win_codex_wt = check_provider_protections(
+        "confined-agent",
+        &ProtectionPolicy {
+            network_off: false,
+            confined: true,
+            rules: Vec::new(),
+        },
+        Harness::Codex,
+        "windows",
+    );
+    let win_ok = matches!(
+        win_claude_net,
+        Err(hyprlayer_core::CoreError::ChatAgentProtectionUnsupported {
+            protection: AgentProtectionKind::Network,
+            harness: Harness::Claude,
+            ..
+        })
+    ) && matches!(
+        win_codex_wt,
+        Err(hyprlayer_core::CoreError::ChatAgentProtectionUnsupported {
+            protection: AgentProtectionKind::OutsideWorktree,
+            harness: Harness::Codex,
+            ..
+        })
+    );
+    j.guard(
+        "shared check refuses Claude/Codex network and worktree protections on Windows",
+        win_ok,
+        json!({ "winRefused": win_ok }),
+    );
+
+    let before_rows = c.list_sessions(wt_ws.clone()).await.expect("list").len();
+    let oc_net_err = c
+        .start_stage_session_stream(
+            wt_ws.clone(),
+            Stage::General,
+            "try oc net".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Opencode),
+                agent_key: Some(offline_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .err()
+        .expect("OpenCode must refuse offline agent");
+    let agy_net_err = c
+        .start_stage_session_stream(
+            wt_ws.clone(),
+            Stage::General,
+            "try agy net".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Antigravity),
+                agent_key: Some(offline_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .err()
+        .expect("Antigravity must refuse offline agent");
+    let oc_wt_err = c
+        .start_stage_session_stream(
+            wt_ws.clone(),
+            Stage::General,
+            "try oc wt".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Opencode),
+                agent_key: Some(confined_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .err()
+        .expect("OpenCode must refuse confined agent");
+    let agy_wt_err = c
+        .start_stage_session_stream(
+            wt_ws.clone(),
+            Stage::General,
+            "try agy wt".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Antigravity),
+                agent_key: Some(confined_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .err()
+        .expect("Antigravity must refuse confined agent");
+    let bad_rule_err = c
+        .start_stage_session_stream(
+            wt_ws.clone(),
+            Stage::General,
+            "try bad rule".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                agent_key: Some(bad_rule_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .err()
+        .expect("wildcard-only rule must be refused");
+    let codex_write_deny_err = c
+        .start_stage_session_stream(
+            wt_ws.clone(),
+            Stage::General,
+            "try codex write deny".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Codex),
+                agent_key: Some(non_bash_deny_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .err()
+        .expect("non-Bash deny rule on Codex must be refused");
+    let after_rows = c.list_sessions(wt_ws.clone()).await.expect("list").len();
+    j.guard(
+        "OpenCode/Antigravity refuse network and worktree protections, Codex refuses non-Bash deny, and malformed rules fail cleanly",
+        oc_net_err.code == "chat_agent_protection_unsupported"
+            && oc_net_err.message.contains("OpenCode")
+            && oc_net_err.message.contains("offline")
+            && agy_net_err.code == "chat_agent_protection_unsupported"
+            && agy_net_err.message.contains("Antigravity")
+            && oc_wt_err.code == "chat_agent_protection_unsupported"
+            && oc_wt_err.message.contains("worktree")
+            && agy_wt_err.code == "chat_agent_protection_unsupported"
+            && bad_rule_err.code == "chat_agent_rule_untranslatable"
+            && codex_write_deny_err.code == "chat_agent_rule_untranslatable"
+            && before_rows == after_rows,
+        json!({
+            "ocNet": oc_net_err.code,
+            "agyNet": agy_net_err.code,
+            "ocWt": oc_wt_err.code,
+            "agyWt": agy_wt_err.code,
+            "badRule": bad_rule_err.code,
+            "codexWriteDeny": codex_write_deny_err.code,
+            "rowsCreated": after_rows - before_rows,
+        }),
+    );
+
+    j.step("allow_network overrides one chat only, survives resume, and never edits the agent");
+    let (oc_allowed, _, _, mut oc_allowed_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "allow net once",
+        StreamStartOpts {
+            harness: Some(Harness::Opencode),
+            agent_key: Some(offline_key.clone()),
+            allow_network: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut oc_allowed_ev).await;
+    let oc_still_refused = c
+        .start_stage_session_stream(
+            wt_ws.clone(),
+            Stage::General,
+            "next chat still refused".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Opencode),
+                agent_key: Some(offline_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .is_err();
+    let settings_after = c.get_app_settings().await.expect("get settings");
+    let agent_still_offline = settings_after
+        .agents
+        .overlays
+        .get(&offline_key)
+        .is_some_and(|ov| ov.network == Some(false));
+    let _ = c.kill_session(oc_allowed.id.clone()).await;
+    let (resumed_oc, _, _, mut resumed_oc_ev) = c
+        .resume_session_stream(oc_allowed.id.clone(), None, None, None, None)
+        .await
+        .expect("resume allow_network session");
+    c.send_user_message(
+        oc_allowed.id.clone(),
+        "after resume".into(),
+        vec![],
+        None,
+        Some(uuid::Uuid::new_v4().to_string()),
+        None,
+    )
+    .await
+    .expect("send after resume");
+    wait_turn_done(&mut resumed_oc_ev).await;
+    let _ = c.kill_session(oc_allowed.id.clone()).await;
+    j.guard(
+        "allow_network applies to one chat, survives resume, and leaves the saved agent offline",
+        oc_allowed.allow_network
+            && resumed_oc.allow_network
+            && oc_still_refused
+            && agent_still_offline,
+        json!({
+            "startedAllowNetwork": oc_allowed.allow_network,
+            "resumedAllowNetwork": resumed_oc.allow_network,
+            "nextChatRefused": oc_still_refused,
+            "agentStillOffline": agent_still_offline,
+        }),
+    );
+
+    j.step("OpenCode and Antigravity enforce rules including bash -c and git -C");
+    let (oc_rules_sess, _, _, mut oc_rules_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "rules on opencode",
+        StreamStartOpts {
+            harness: Some(Harness::Opencode),
+            agent_key: Some(rules_only_key.clone()),
+            permission_mode: Some(PermissionMode::BypassPermissions),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut oc_rules_ev).await;
+    let oc_pid = provider_session_id(&c, &wt_ws, &oc_rules_sess.id).await;
+    let oc_data = read_opencode_session(&sandbox, &oc_pid);
+    let oc_perms = oc_data
+        .pointer("/createBody/permissions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let oc_shell_ask = oc_perms
+        .last()
+        .is_some_and(|p| p["action"] == "shell" && p["resource"] == "*" && p["effect"] == "ask");
+
+    c.send_user_message(
+        oc_rules_sess.id.clone(),
+        "E2E_ASK_CMD:bash -c 'git push origin main'".into(),
+        vec![],
+        None,
+        Some(uuid::Uuid::new_v4().to_string()),
+        None,
+    )
+    .await
+    .expect("send denied cmd to opencode");
+    let (oc_deny_asked, oc_deny_status) = wait_turn_outcome(&mut oc_rules_ev).await;
+
+    c.send_user_message(
+        oc_rules_sess.id.clone(),
+        "E2E_ASK_CMD:git status".into(),
+        vec![],
+        None,
+        Some(uuid::Uuid::new_v4().to_string()),
+        None,
+    )
+    .await
+    .expect("send allowed cmd to opencode");
+    let (oc_allow_asked, oc_allow_status) = wait_turn_outcome(&mut oc_rules_ev).await;
+
+    c.send_user_message(
+        oc_rules_sess.id.clone(),
+        "E2E_ASK_CMD:cargo publish".into(),
+        vec![],
+        None,
+        Some(uuid::Uuid::new_v4().to_string()),
+        None,
+    )
+    .await
+    .expect("send ask cmd to opencode");
+    let oc_pub_ask_id = wait_permission_ask(&mut oc_rules_ev).await;
+    c.respond_permission(oc_rules_sess.id.clone(), oc_pub_ask_id.clone(), false, None)
+        .await
+        .expect("reject ask cmd on opencode");
+    let (_, _) = wait_turn_outcome(&mut oc_rules_ev).await;
+    let _ = c.kill_session(oc_rules_sess.id.clone()).await;
+
+    let (agy_rules_sess, _, _, mut agy_rules_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "rules on agy",
+        StreamStartOpts {
+            harness: Some(Harness::Antigravity),
+            agent_key: Some(rules_only_key.clone()),
+            permission_mode: Some(PermissionMode::BypassPermissions),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut agy_rules_ev).await;
+    let agy_launches = agy_stub::launches(&sandbox);
+    let agy_last = agy_launches.last().cloned().unwrap_or(Value::Null);
+    let agy_no_skip_perms = agy_last["skipPermissions"].as_bool() != Some(true);
+    let agy_policy_path = agy_last["addDirs"]
+        .as_array()
+        .and_then(|dirs| {
+            dirs.iter().find_map(|d| {
+                let p = PathBuf::from(d.as_str()?).join(".agents/policy.json");
+                p.is_file().then_some(p)
+            })
+        })
+        .expect("agy stage-guard policy");
+    let agy_bash_c = run_stage_guard_cmd(&agy_policy_path, "bash -c 'git push origin main'");
+    let agy_git_c = run_stage_guard_cmd(&agy_policy_path, "git -C /tmp push origin main");
+    let agy_ask_pub = run_stage_guard_cmd(&agy_policy_path, "cargo publish --dry-run");
+    let agy_safe = run_stage_guard_cmd(&agy_policy_path, "git status");
+    let _ = c.kill_session(agy_rules_sess.id.clone()).await;
+
+    let shared_deny_bash_c = matches!(
+        evaluate_shell_rules(
+            &locked_rules,
+            "bash -c 'git push'",
+            Some(PermissionMode::BypassPermissions)
+        ),
+        Some(RuleVerdict::Deny(_))
+    );
+    let shared_deny_git_c = matches!(
+        evaluate_shell_rules(
+            &locked_rules,
+            "git -C . push",
+            Some(PermissionMode::BypassPermissions)
+        ),
+        Some(RuleVerdict::Deny(_))
+    );
+    let shared_ask_bypass = matches!(
+        evaluate_shell_rules(
+            &locked_rules,
+            "cargo publish",
+            Some(PermissionMode::BypassPermissions)
+        ),
+        Some(RuleVerdict::Ask(_))
+    );
+    let shared_ask_dont_ask = matches!(
+        evaluate_shell_rules(
+            &locked_rules,
+            "cargo publish",
+            Some(PermissionMode::DontAsk)
+        ),
+        Some(RuleVerdict::Deny(_))
+    );
+    j.guard(
+        "OpenCode forces shell asks for exact rule parsing and Antigravity enforces deny/ask rules through stage-guard without skipping permissions",
+        oc_shell_ask
+            && !oc_deny_asked
+            && oc_deny_status.as_deref() == Some("interrupted")
+            && !oc_allow_asked
+            && oc_allow_status.as_deref() != Some("interrupted")
+            && !oc_pub_ask_id.is_empty()
+            && agy_no_skip_perms
+            && agy_bash_c == "deny"
+            && agy_git_c == "deny"
+            && agy_ask_pub == "force_ask"
+            && agy_safe == "allow"
+            && shared_deny_bash_c
+            && shared_deny_git_c
+            && shared_ask_bypass
+            && shared_ask_dont_ask,
+        json!({
+            "ocShellAsk": oc_shell_ask,
+            "ocDenyAsked": oc_deny_asked,
+            "ocDenyStatus": oc_deny_status,
+            "ocAllowAsked": oc_allow_asked,
+            "ocAllowStatus": oc_allow_status,
+            "ocPubAsked": !oc_pub_ask_id.is_empty(),
+            "agyNoSkipPerms": agy_no_skip_perms,
+            "agyBashC": agy_bash_c,
+            "agyGitC": agy_git_c,
+            "agyAskPub": agy_ask_pub,
+            "agySafe": agy_safe,
+        }),
+    );
+
+    let _ = c.kill_session(plain_sess.id.clone()).await;
+    j.finish();
+}
+
+// windows: Claude and Codex sandboxes count as unsupported on native Windows; that refusal is checked in chat_agent_protections
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_agent_protections_unix() {
+    let mut sandbox = Sandbox::new();
+    sandbox.set_env("USERPROFILE", sandbox.home.clone());
+    sandbox.set_env("XDG_CONFIG_HOME", sandbox.home.join(".config"));
+    sandbox.set_env("GIT_CONFIG_GLOBAL", sandbox.home.join(".gitconfig"));
+    goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    goal_stub::control(&sandbox, "idle-turn", "");
+    codex_lead_stub::stage(&sandbox, env!("CARGO_BIN_EXE_codex_lead"));
+
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let mut j = Journey::new("chat_agent_protections_unix", &sandbox);
+    let mut server = Server::start(&sandbox).await;
+    let c = server.client();
+    let project = onboard_and_import(&mut j, &c, &sandbox, &repo).await;
+    set_level(&mut j, &c, AgentControlLevel::Full).await;
+
+    let wt_view = create_workstream(&mut j, &c, &project, "Unix Sandbox Worktree").await;
+    let wt_ws = text(&wt_view, "/item/id");
+    let wt_tree = PathBuf::from(text(&wt_view, "/item/worktreePath"));
+    let thoughts_dir = sandbox.home.join("thoughts");
+    let outside_dir = sandbox.root.join("outside-secret");
+    std::fs::create_dir_all(&outside_dir).expect("create outside dir");
+    write_file(&outside_dir.join("secret.txt"), "TOP-SECRET\n");
+
+    let user_agents = sandbox.home.join(".claude").join("agents");
+    std::fs::create_dir_all(&user_agents).expect("create agents dir");
+
+    let plain_agent = user_agents.join("plain-agent.md");
+    write_file(
+        &plain_agent,
+        "---\nname: plain-agent\ndescription: Plain agent\n---\nPlain prompt.\n",
+    );
+    let offline_agent = user_agents.join("offline-agent.md");
+    write_file(
+        &offline_agent,
+        "---\nname: offline-agent\ndescription: Offline agent\nmcpServers:\n  ext:\n    command: echo\n    args: [hi]\n---\nOffline prompt.\n",
+    );
+    let locked_agent = user_agents.join("locked-agent.md");
+    write_file(
+        &locked_agent,
+        "---\nname: locked-agent\ndescription: Offline and confined with rules\nmcpServers:\n  ext:\n    command: echo\n    args: [hi]\n---\nLocked prompt.\n",
+    );
+    let equal_helper = user_agents.join("equal-helper.md");
+    write_file(
+        &equal_helper,
+        "---\nname: equal-helper\ndescription: Equally locked helper\ntools: Read, Bash, WebFetch\n---\nEqual helper.\n",
+    );
+
+    let plain_key = plain_agent.to_string_lossy().into_owned();
+    let offline_key = offline_agent.to_string_lossy().into_owned();
+    let locked_key = locked_agent.to_string_lossy().into_owned();
+    let equal_helper_key = equal_helper.to_string_lossy().into_owned();
+
+    let locked_rules = vec![
+        AgentRule {
+            id: "r-allow".into(),
+            action: AgentRuleAction::Allow,
+            pattern: "Bash(git push:*)".into(),
+        },
+        AgentRule {
+            id: "r-deny".into(),
+            action: AgentRuleAction::Deny,
+            pattern: "Bash(git push:*)".into(),
+        },
+        AgentRule {
+            id: "r-ask".into(),
+            action: AgentRuleAction::Ask,
+            pattern: "Bash(cargo publish:*)".into(),
+        },
+    ];
+
+    update_settings(&mut j, &c, {
+        let offline_key = offline_key.clone();
+        let locked_key = locked_key.clone();
+        let equal_helper_key = equal_helper_key.clone();
+        let locked_rules = locked_rules.clone();
+        move |s| {
+            s.agents.overlays.insert(
+                offline_key.clone(),
+                AgentOverlay {
+                    network: Some(false),
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                locked_key.clone(),
+                AgentOverlay {
+                    network: Some(false),
+                    outside_worktree: Some(false),
+                    rules: locked_rules.clone(),
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                equal_helper_key.clone(),
+                AgentOverlay {
+                    network: Some(false),
+                    outside_worktree: Some(false),
+                    rules: locked_rules.clone(),
+                    ..AgentOverlay::default()
+                },
+            );
+        }
+    })
+    .await;
+
+    let (plain_sess, _, _, mut plain_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "hello plain unix",
+        StreamStartOpts {
+            harness: Some(Harness::Claude),
+            agent_key: Some(plain_key.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut plain_ev).await;
+
+    {
+        j.step(
+            "Claude preflight refuses conflicting user sandbox settings and allows clean settings",
+        );
+        let user_claude_settings = sandbox.home.join(".claude").join("settings.json");
+        write_file(
+            &user_claude_settings,
+            r#"{"sandbox":{"network":{"allowedDomains":["example.com"]}}}"#,
+        );
+        let conflict_code = start_launch_expect_err(
+            &c,
+            &wt_ws,
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                agent_key: Some(offline_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await;
+        let failed_sid = c
+            .list_sessions(wt_ws.clone())
+            .await
+            .expect("list after conflict")
+            .into_iter()
+            .find(|s| s.agent_key.as_deref() == Some(offline_key.as_str()))
+            .map(|s| s.id)
+            .expect("failed start session row");
+        let switch_refused = c
+            .set_session_harness(failed_sid, Harness::Opencode, None, None)
+            .await
+            .err()
+            .expect("set_harness to OpenCode must refuse offline agent");
+        write_file(
+            &user_claude_settings,
+            r#"{"sandbox":{"unknownFutureKey":true}}"#,
+        );
+        let unknown_code = start_launch_expect_err(
+            &c,
+            &wt_ws,
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                agent_key: Some(offline_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await;
+        write_file(&user_claude_settings, "{not json");
+        let broken_code = start_launch_expect_err(
+            &c,
+            &wt_ws,
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                agent_key: Some(offline_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await;
+        write_file(&user_claude_settings, r#"{"env":{"MY_USER_VAR":"1"}}"#);
+
+        j.guard(
+            "Claude preflight refuses conflicting, unknown, or broken user sandbox settings and set_harness refuses unsupported provider",
+            conflict_code == "chat_agent_claude_settings_conflict"
+                && unknown_code == "chat_agent_claude_settings_conflict"
+                && broken_code == "chat_agent_claude_settings_conflict"
+                && switch_refused.code == "chat_agent_protection_unsupported",
+            json!({
+                "conflict": conflict_code,
+                "unknown": unknown_code,
+                "broken": broken_code,
+                "switchRefused": switch_refused.code,
+            }),
+        );
+
+        j.step("Claude protected chat emits sandbox settings, strict MCP, guard hook, and helper restrictions");
+        let (locked_sess, _, _, mut locked_ev) = start_and_launch(
+            &c,
+            &wt_ws,
+            Stage::General,
+            "run locked",
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                agent_key: Some(locked_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await;
+        wait_turn_done(&mut locked_ev).await;
+        let locked_argv = first_claude_argv(&sandbox, &locked_sess.id).await;
+        let settings_path = flag_value(&locked_argv, "--settings");
+        let settings_json: Value = serde_json::from_str(
+            &std::fs::read_to_string(&settings_path).expect("read settings.json"),
+        )
+        .expect("parse settings.json");
+        let mcp_path = flag_value(&locked_argv, "--mcp-config");
+        let mcp_json: Value =
+            serde_json::from_str(&std::fs::read_to_string(&mcp_path).expect("read mcp.json"))
+                .expect("parse mcp.json");
+        let mcp_only_hyprlayer = mcp_json["mcpServers"].get("hyprlayer").is_some()
+            && mcp_json["mcpServers"].get("ext").is_none();
+        let guard_cmd = settings_json["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let guard_policy_path = extract_guard_policy_path(&guard_cmd);
+
+        let sym_out = wt_tree.join("sym-escape");
+        let _ = std::os::unix::fs::symlink(&outside_dir, &sym_out);
+
+        let hook_out_write = run_helper_guard_cmd(
+            &guard_policy_path,
+            false,
+            "Write",
+            json!({"file_path": outside_dir.join("pwn.txt")}),
+            Some("bypassPermissions"),
+            &wt_tree,
+        );
+        let hook_dotdot_write = run_helper_guard_cmd(
+            &guard_policy_path,
+            false,
+            "Write",
+            json!({"file_path": wt_tree.join("../outside-secret/dd.txt")}),
+            Some("bypassPermissions"),
+            &wt_tree,
+        );
+        let hook_sym_write = run_helper_guard_cmd(
+            &guard_policy_path,
+            false,
+            "Write",
+            json!({"file_path": sym_out.join("sym.txt")}),
+            Some("bypassPermissions"),
+            &wt_tree,
+        );
+        let hook_settings_write = run_helper_guard_cmd(
+            &guard_policy_path,
+            false,
+            "Write",
+            json!({"file_path": &user_claude_settings}),
+            Some("bypassPermissions"),
+            &wt_tree,
+        );
+        let hook_wt_write = run_helper_guard_cmd(
+            &guard_policy_path,
+            false,
+            "Write",
+            json!({"file_path": wt_tree.join("ok.txt")}),
+            Some("bypassPermissions"),
+            &wt_tree,
+        );
+        let hook_thoughts_write = run_helper_guard_cmd(
+            &guard_policy_path,
+            false,
+            "Write",
+            json!({"file_path": thoughts_dir.join("note.md")}),
+            Some("bypassPermissions"),
+            &wt_tree,
+        );
+        let hook_bash_c_deny = run_helper_guard_cmd(
+            &guard_policy_path,
+            false,
+            "Bash",
+            json!({"command": "bash -c 'git -C . push origin main'"}),
+            Some("bypassPermissions"),
+            &wt_tree,
+        );
+        let hook_ask_bypass = run_helper_guard_cmd(
+            &guard_policy_path,
+            false,
+            "Bash",
+            json!({"command": "cargo publish"}),
+            Some("bypassPermissions"),
+            &wt_tree,
+        );
+        let hook_ask_dont_ask = run_helper_guard_cmd(
+            &guard_policy_path,
+            false,
+            "Bash",
+            json!({"command": "cargo publish"}),
+            Some("dontAsk"),
+            &wt_tree,
+        );
+        let hook_weaker_delegate = run_helper_guard_cmd(
+            &guard_policy_path,
+            false,
+            "Agent",
+            json!({"subagent_type": "plain-agent"}),
+            Some("bypassPermissions"),
+            &wt_tree,
+        );
+        let hook_equal_delegate = run_helper_guard_cmd(
+            &guard_policy_path,
+            false,
+            "Agent",
+            json!({"subagent_type": "equal-helper"}),
+            Some("bypassPermissions"),
+            &wt_tree,
+        );
+
+        let deny_write_has_settings = settings_json["sandbox"]["filesystem"]["denyWrite"]
+            .as_array()
+            .is_some_and(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .any(|p| p.contains("settings.json"))
+            });
+        let claude_ok = locked_argv.contains("--strict-mcp-config")
+            && locked_argv.contains("WebFetch")
+            && locked_argv.contains("WebSearch")
+            && locked_argv.contains("Agent(plain-agent)")
+            && mcp_only_hyprlayer
+            && settings_json["sandbox"]["enabled"] == json!(true)
+            && settings_json["sandbox"]["failIfUnavailable"] == json!(true)
+            && settings_json["sandbox"]["allowUnsandboxedCommands"] == json!(false)
+            && settings_json["sandbox"]["network"]["strictAllowlist"] == json!(true)
+            && settings_json["sandbox"]["network"]["allowedDomains"] == json!([])
+            && settings_json["permissions"]["blockReadsOutsideWorkingDirectories"] == json!(true)
+            && deny_write_has_settings
+            && hook_out_write == "deny"
+            && hook_dotdot_write == "deny"
+            && hook_sym_write == "deny"
+            && hook_settings_write == "deny"
+            && hook_wt_write == "allow"
+            && hook_thoughts_write == "allow"
+            && hook_bash_c_deny == "deny"
+            && hook_ask_bypass == "ask"
+            && hook_ask_dont_ask == "deny"
+            && hook_weaker_delegate == "deny"
+            && hook_equal_delegate == "allow";
+        j.guard(
+            "Claude protected chat enforces sandbox, strict MCP, denyWrite on user settings, write/rule hooks, and delegate strictness",
+            claude_ok,
+            json!({
+                "strictMcp": locked_argv.contains("--strict-mcp-config"),
+                "mcpOnlyHyprlayer": mcp_only_hyprlayer,
+                "denyWriteSettings": deny_write_has_settings,
+                "hookOutWrite": hook_out_write,
+                "hookDotDotWrite": hook_dotdot_write,
+                "hookSymWrite": hook_sym_write,
+                "hookSettingsWrite": hook_settings_write,
+                "hookWtWrite": hook_wt_write,
+                "hookThoughtsWrite": hook_thoughts_write,
+                "hookBashCDeny": hook_bash_c_deny,
+                "hookAskBypass": hook_ask_bypass,
+                "hookAskDontAsk": hook_ask_dont_ask,
+                "hookWeakerDelegate": hook_weaker_delegate,
+                "hookEqualDelegate": hook_equal_delegate,
+            }),
+        );
+
+        j.step("offline-only Claude keeps allowWrite:['/'] while denying writes to user Claude settings");
+        let (off_only_sess, _, _, mut off_only_ev) = start_and_launch(
+            &c,
+            &wt_ws,
+            Stage::General,
+            "offline only",
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                agent_key: Some(offline_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await;
+        wait_turn_done(&mut off_only_ev).await;
+        let off_argv = first_claude_argv(&sandbox, &off_only_sess.id).await;
+        let off_settings: Value = serde_json::from_str(
+            &std::fs::read_to_string(flag_value(&off_argv, "--settings"))
+                .expect("read off settings"),
+        )
+        .expect("parse off settings");
+        let off_guard_cmd = off_settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let off_guard_policy = extract_guard_policy_path(&off_guard_cmd);
+        let off_blocks_settings = run_helper_guard_cmd(
+            &off_guard_policy,
+            false,
+            "Write",
+            json!({"file_path": &user_claude_settings}),
+            Some("bypassPermissions"),
+            &wt_tree,
+        );
+        let off_allows_outside = run_helper_guard_cmd(
+            &off_guard_policy,
+            false,
+            "Write",
+            json!({"file_path": outside_dir.join("allowed.txt")}),
+            Some("bypassPermissions"),
+            &wt_tree,
+        );
+        let _ = c.kill_session(off_only_sess.id.clone()).await;
+        j.guard(
+            "offline-only Claude allows outside writes but still protects user Claude settings",
+            off_settings["sandbox"]["filesystem"]["allowWrite"] == json!(["/"])
+                && off_blocks_settings == "deny"
+                && off_allows_outside == "allow",
+            json!({
+                "allowWrite": off_settings["sandbox"]["filesystem"]["allowWrite"],
+                "blocksSettings": off_blocks_settings,
+                "allowsOutside": off_allows_outside,
+            }),
+        );
+
+        j.step("protected session survives live bypass switch, agent edits, and server restart");
+        c.set_session_permission_mode(
+            locked_sess.id.clone(),
+            Some(PermissionMode::BypassPermissions),
+        )
+        .await
+        .expect("live switch to bypass");
+        update_settings(&mut j, &c, {
+            let locked_key = locked_key.clone();
+            move |s| {
+                s.agents.overlays.remove(&locked_key);
+            }
+        })
+        .await;
+        let _ = c.kill_session(locked_sess.id.clone()).await;
+        let stopped = server.shutdown(&c).await;
+        assert!(stopped.status.success(), "server shutdown cleanly");
+        server = Server::start(&sandbox).await;
+        let c = server.client();
+        let (_, _, _, mut resumed_locked_ev) = c
+            .resume_session_stream(locked_sess.id.clone(), None, None, None, None)
+            .await
+            .expect("resume locked after server restart");
+        c.send_user_message(
+            locked_sess.id.clone(),
+            "after restart".into(),
+            vec![],
+            None,
+            Some(uuid::Uuid::new_v4().to_string()),
+            None,
+        )
+        .await
+        .expect("send after restart");
+        wait_turn_done(&mut resumed_locked_ev).await;
+        let launches = goal_stub::launches(&sandbox, &locked_sess.id);
+        let restarted_argv = launches.last().cloned().unwrap_or_default();
+        let _ = c.kill_session(locked_sess.id.clone()).await;
+        j.guard(
+            "protections stay active after live bypass, agent edit, and server restart",
+            restarted_argv.contains("--strict-mcp-config") && restarted_argv.contains("--settings"),
+            json!({
+                "strictMcpAfterRestart": restarted_argv.contains("--strict-mcp-config"),
+                "settingsAfterRestart": restarted_argv.contains("--settings"),
+            }),
+        );
+
+        j.step("Codex applies permission profile, Bash rule hook, and fails closed when profile is ignored");
+        let (codex_sess, _, _, mut codex_ev) = start_and_launch(
+            &c,
+            &wt_ws,
+            Stage::General,
+            "codex locked",
+            StreamStartOpts {
+                harness: Some(Harness::Codex),
+                agent_key: Some(equal_helper_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await;
+        wait_turn_done(&mut codex_ev).await;
+        let codex_argv = codex_launch_argvs(&sandbox, &codex_sess.id);
+        let codex_policy = extract_codex_guard_policy(&codex_argv);
+        let codex_hook_deny = run_helper_guard_cmd(
+            &codex_policy,
+            true,
+            "Bash",
+            json!({"command": "bash -c 'git -C . push'"}),
+            None,
+            &wt_tree,
+        );
+        let codex_hook_allow = run_helper_guard_cmd(
+            &codex_policy,
+            true,
+            "Bash",
+            json!({"command": "ls -la"}),
+            None,
+            &wt_tree,
+        );
+        let _ = c.kill_session(codex_sess.id.clone()).await;
+
+        codex_lead_stub::set_control(&sandbox, "ignore-profile");
+        let codex_unverified_code = start_launch_expect_err(
+            &c,
+            &wt_ws,
+            StreamStartOpts {
+                harness: Some(Harness::Codex),
+                agent_key: Some(equal_helper_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await;
+        codex_lead_stub::clear_control(&sandbox, "ignore-profile");
+        j.guard(
+            "Codex applies hyprlayer-agent profile + Bash hook and refuses startup if profile is ignored",
+            codex_argv.contains("default_permissions='hyprlayer-agent'")
+                && codex_argv.contains("permissions.hyprlayer-agent.network.enabled=false")
+                && codex_argv.contains("features.hooks=true")
+                && codex_hook_deny == "deny"
+                && codex_hook_allow == "allow"
+                && codex_unverified_code == "chat_agent_sandbox_unavailable",
+            json!({
+                "hasProfile": codex_argv.contains("default_permissions='hyprlayer-agent'"),
+                "hasNetOff": codex_argv.contains("permissions.hyprlayer-agent.network.enabled=false"),
+                "codexHookDeny": codex_hook_deny,
+                "codexHookAllow": codex_hook_allow,
+                "unverifiedCode": codex_unverified_code,
+            }),
+        );
+
+        j.step("protected agent cannot hand work to unprotected agents or host scripts");
+        let (prot_caller, _, _, mut prot_caller_ev) = start_and_launch(
+            &c,
+            &wt_ws,
+            Stage::General,
+            "caller locked",
+            StreamStartOpts {
+                harness: Some(Harness::Claude),
+                agent_key: Some(equal_helper_key.clone()),
+                permission_mode: Some(PermissionMode::BypassPermissions),
+                ..Default::default()
+            },
+        )
+        .await;
+        wait_turn_done(&mut prot_caller_ev).await;
+        let caller_mcp_path = flag_value(
+            &first_claude_argv(&sandbox, &prot_caller.id).await,
+            "--mcp-config",
+        );
+        let caller_mcp: Value = serde_json::from_str(
+            &std::fs::read_to_string(&caller_mcp_path).expect("read caller mcp"),
+        )
+        .expect("parse caller mcp");
+        let caller_token = caller_mcp["mcpServers"]["hyprlayer"]["env"]["HYPRLAYER_AGENT_TOKEN"]
+            .as_str()
+            .expect("agent token")
+            .to_string();
+        let agent_client = server.client();
+        agent_client
+            .announce_agent(caller_token)
+            .await
+            .expect("announce protected agent");
+
+        let spawn_err = agent_client
+            .spawn_agent(SpawnSessionRequest {
+                workstream_id: wt_ws.clone(),
+                stage: Some(Stage::General),
+                prompt: "escape".into(),
+                harness: None,
+                model: None,
+                effort: None,
+                permission_mode: None,
+                attached_docs: vec![],
+                title: None,
+            })
+            .await
+            .err()
+            .expect("protected agent must not spawn");
+        let msg_plain_err = agent_client
+            .send_agent_message(plain_sess.id.clone(), "do work".into(), false)
+            .await
+            .err()
+            .expect("protected agent must not message unprotected session");
+        let script_err = agent_client
+            .script_start(wt_ws.clone(), hyprlayer_core::ScriptKind::Setup)
+            .await
+            .err()
+            .expect("protected agent must not run host script");
+        let equal_weaker = weaker_protection_reason(
+            &ProtectionPolicy {
+                network_off: true,
+                confined: true,
+                rules: locked_rules.clone(),
+            },
+            &ProtectionPolicy {
+                network_off: true,
+                confined: true,
+                rules: locked_rules.clone(),
+            },
+        );
+        let rule_verdict = evaluate_rules(
+            &locked_rules,
+            "Bash",
+            Some(&json!({"command": "git push"})),
+            &wt_tree,
+            Some(PermissionMode::BypassPermissions),
+        );
+        let _ = c.kill_session(prot_caller.id.clone()).await;
+        let _ = c.kill_session(plain_sess.id.clone()).await;
+        j.guard(
+            "protected agent is refused spawn_agent, messaging weaker session, and run_script, naming the protection",
+            spawn_err.code == "agent_control_denied"
+                && spawn_err.message.contains("network")
+                && msg_plain_err.code == "agent_control_denied"
+                && msg_plain_err.message.contains("network")
+                && script_err.code == "agent_control_denied"
+                && script_err.message.contains("network")
+                && equal_weaker.is_none()
+                && matches!(rule_verdict, Some(RuleVerdict::Deny(_))),
+            json!({
+                "spawnCode": spawn_err.code,
+                "msgPlainCode": msg_plain_err.code,
+                "scriptCode": script_err.code,
+            }),
+        );
+    }
+
+    j.finish();
+}
+
+fn write_file(path: &Path, content: &str) {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("create parent");
+    }
+    std::fs::write(path, content).expect("write file");
+}
+
+async fn start_and_launch(
+    c: &RpcClient,
+    ws: &str,
+    stage: Stage,
+    input: &str,
+    opts: StreamStartOpts,
+) -> (Session, String, u64, EventStream<SessionEvent>) {
+    let (session, prompt, stream_id, ev) = c
+        .start_stage_session_stream(ws.to_string(), stage, input.to_string(), vec![], opts)
+        .await
+        .expect("start_stage_session_stream");
+    c.launch_and_converse(session.id.clone())
+        .await
+        .expect("launch_and_converse");
+    (session, prompt, stream_id, ev)
+}
+
+async fn start_launch_expect_err(c: &RpcClient, ws: &str, opts: StreamStartOpts) -> String {
+    match c
+        .start_stage_session_stream(ws.to_string(), Stage::General, "try".into(), vec![], opts)
+        .await
+    {
+        Err(e) => e.code,
+        Ok((session, _, _, _)) => {
+            c.launch_and_converse(session.id)
+                .await
+                .err()
+                .expect("launch_and_converse must fail")
+                .code
+        }
+    }
+}
+
+async fn wait_turn_done(ev: &mut EventStream<SessionEvent>) {
+    let ok = tokio::time::timeout(IO, async {
+        while let Some(event) = ev.recv().await {
+            if matches!(event, SessionEvent::TurnDone { .. }) {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false);
+    assert!(ok, "timed out waiting for TurnDone");
+}
+
+async fn wait_turn_outcome(ev: &mut EventStream<SessionEvent>) -> (bool, Option<String>) {
+    tokio::time::timeout(IO, async {
+        let mut saw_ask = false;
+        while let Some(event) = ev.recv().await {
+            match event {
+                SessionEvent::PermissionAsk { .. } => saw_ask = true,
+                SessionEvent::TurnDone { turn_status, .. } => return (saw_ask, turn_status),
+                _ => {}
+            }
+        }
+        panic!("stream ended before TurnDone")
+    })
+    .await
+    .expect("timed out waiting for TurnDone outcome")
+}
+
+async fn wait_permission_ask(ev: &mut EventStream<SessionEvent>) -> String {
+    tokio::time::timeout(IO, async {
+        while let Some(event) = ev.recv().await {
+            if let SessionEvent::PermissionAsk { request_id, .. } = event {
+                return request_id;
+            }
+        }
+        panic!("stream ended before PermissionAsk")
+    })
+    .await
+    .expect("timed out waiting for PermissionAsk")
+}
+
+async fn first_claude_argv(sandbox: &Sandbox, session_id: &str) -> String {
+    let path = sandbox
+        .root
+        .join("goal-control")
+        .join(session_id)
+        .join("argv.log");
+    eventually(IO, || path.is_file()).await;
+    std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn flag_value(argv: &str, flag: &str) -> String {
+    let needle = format!("{flag} ");
+    let Some(pos) = argv.find(&needle) else {
+        return String::new();
+    };
+    let rest = &argv[pos + needle.len()..];
+    if let Some(after_quote) = rest.strip_prefix('\'')
+        && let Some(end) = after_quote.find('\'')
+    {
+        return after_quote[..end].to_string();
+    }
+    if let Some(after_quote) = rest.strip_prefix('"')
+        && let Some(end) = after_quote.find('"')
+    {
+        return after_quote[..end].to_string();
+    }
+    rest.split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn extract_guard_policy_path(cmd: &str) -> PathBuf {
+    let marker = "helper-guard ";
+    let idx = cmd.find(marker).expect("helper-guard in command");
+    let rest = cmd[idx + marker.len()..].trim();
+    let trimmed = rest.trim_matches('\'').trim_matches('"');
+    PathBuf::from(trimmed)
+}
+
+fn extract_codex_guard_policy(argv: &str) -> PathBuf {
+    let idx = argv
+        .find("helper-guard ")
+        .expect("helper-guard in codex argv");
+    let rest = &argv[idx + "helper-guard ".len()..];
+    let rest = rest.trim_start_matches('\'');
+    let end = rest
+        .find('\'')
+        .or_else(|| rest.find(" --codex"))
+        .unwrap_or(rest.len());
+    PathBuf::from(&rest[..end])
+}
+
+fn run_helper_guard_cmd(
+    policy: &Path,
+    codex: bool,
+    tool_name: &str,
+    tool_input: Value,
+    live_mode: Option<&str>,
+    cwd: &Path,
+) -> String {
+    let server_bin = hyprlayer_e2e::server_binary();
+    let mut cmd = Command::new(server_bin);
+    cmd.arg("helper-guard").arg(policy);
+    if codex {
+        cmd.arg("--codex");
+    }
+    let mut payload = json!({
+        "tool_name": tool_name,
+        "tool_input": tool_input,
+        "cwd": cwd,
+    });
+    if let Some(mode) = live_mode {
+        payload["permission_mode"] = json!(mode);
+    }
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn helper-guard");
+    {
+        use std::io::Write;
+        let stdin = child.stdin.as_mut().expect("stdin");
+        let _ = stdin.write_all(payload.to_string().as_bytes());
+    }
+    let out = child.wait_with_output().expect("wait helper-guard");
+    assert!(out.status.success(), "helper-guard exited non-zero");
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if stdout.is_empty() || stdout == "{}" {
+        return "allow".into();
+    }
+    let parsed: Value = serde_json::from_str(&stdout).expect("parse helper-guard json");
+    parsed
+        .pointer("/hookSpecificOutput/permissionDecision")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_string()
+}
+
+fn run_stage_guard_cmd(policy: &Path, command: &str) -> String {
+    let server_bin = hyprlayer_e2e::server_binary();
+    let mut child = Command::new(server_bin)
+        .arg("stage-guard")
+        .arg(policy)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn stage-guard");
+    {
+        use std::io::Write;
+        let payload = json!({
+            "toolCall": {
+                "name": "run_command",
+                "args": { "CommandLine": command }
+            }
+        });
+        let _ = child
+            .stdin
+            .as_mut()
+            .expect("stdin")
+            .write_all(payload.to_string().as_bytes());
+    }
+    let out = child.wait_with_output().expect("wait stage-guard");
+    assert!(out.status.success(), "stage-guard exited non-zero");
+    let parsed: Value = serde_json::from_slice(&out.stdout).expect("parse stage-guard json");
+    parsed["decision"].as_str().unwrap_or("unknown").to_string()
+}
+
+fn codex_launch_argvs(sandbox: &Sandbox, session_id: &str) -> String {
+    let path = sandbox
+        .root
+        .join("agent-control")
+        .join(session_id)
+        .join("launches.jsonl");
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+async fn provider_session_id(c: &RpcClient, ws: &str, session_id: &str) -> String {
+    let found = tokio::time::timeout(IO, async {
+        loop {
+            if let Ok(list) = c.list_sessions(ws.to_string()).await
+                && let Some(pid) = list
+                    .into_iter()
+                    .find(|s| s.id == session_id)
+                    .and_then(|s| s.provider_session_id)
+            {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    found.expect("provider session id")
+}
+
+fn read_opencode_session(sandbox: &Sandbox, oc_id: &str) -> Value {
+    let path = sandbox
+        .app_data
+        .join("opencode")
+        .join("opencode-stub")
+        .join("sessions")
+        .join(format!("{oc_id}.json"));
+    serde_json::from_str(&std::fs::read_to_string(path).expect("read opencode session"))
+        .expect("parse opencode session")
+}
+
+async fn refuse_allow_network_on_older_server() -> hyprlayer_proto::WireError {
+    let (client_io, server_io) = tokio::io::duplex(4096);
+    tokio::spawn(async move {
+        let (rd, mut wr) = tokio::io::split(server_io);
+        let mut lines = BufReader::new(rd).lines();
+        let _ = lines.next_line().await;
+        let hello: ControlFrame<Value, Value, Value, Value, Value> = ControlFrame::Hello {
+            protocol_version: hyprlayer_proto::PROTOCOL_VERSION,
+            build: Some("old-build".into()),
+            version: Some("0.10.5".into()),
+            features: vec![hyprlayer_proto::CHAT_AGENT.into()],
+            stream_window: Some(hyprlayer_proto::STREAM_WINDOW),
+            os: Some(std::env::consts::OS.into()),
+        };
+        let line = serde_json::to_string(&hello).expect("encode hello");
+        let bytes = hyprlayer_proto::frame::encode_control(&line);
+        let _ = wr.write_all(&bytes).await;
+        let _ = wr.flush().await;
+        let _ = lines.next_line().await;
+    });
+    let client = RpcClient::connect(client_io)
+        .await
+        .expect("connect old server");
+    client
+        .start_stage_session_stream(
+            "ws-1".into(),
+            Stage::General,
+            "hi".into(),
+            vec![],
+            StreamStartOpts {
+                agent_key: Some("some-agent".into()),
+                allow_network: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .err()
+        .expect("old server must refuse allow_network")
+}

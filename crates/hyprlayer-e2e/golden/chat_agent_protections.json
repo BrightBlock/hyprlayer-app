@@ -1,0 +1,93 @@
+{
+  "scenario": "chat_agent_protections",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "allowNetwork": false,
+            "hasSettings": false,
+            "hasStrictMcp": false
+          },
+          "guard": "agent without protections launches with no sandbox or strict-mcp flags",
+          "ok": true
+        }
+      ],
+      "step": "unprotected chats launch with no sandbox, strict-mcp, or protection flags"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "code": "agent_protections_unsupported"
+          },
+          "guard": "RpcClient refuses allow_network against server without agent_protections feature",
+          "ok": true
+        }
+      ],
+      "step": "older server without agent_protections refuses allow_network locally"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "winRefused": true
+          },
+          "guard": "shared check refuses Claude/Codex network and worktree protections on Windows",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "agyNet": "chat_agent_protection_unsupported",
+            "agyWt": "chat_agent_protection_unsupported",
+            "badRule": "chat_agent_rule_untranslatable",
+            "codexWriteDeny": "chat_agent_rule_untranslatable",
+            "ocNet": "chat_agent_protection_unsupported",
+            "ocWt": "chat_agent_protection_unsupported",
+            "rowsCreated": 0
+          },
+          "guard": "OpenCode/Antigravity refuse network and worktree protections, Codex refuses non-Bash deny, and malformed rules fail cleanly",
+          "ok": true
+        }
+      ],
+      "step": "shared capability check refuses unsupported providers, Windows, and bad rules"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agentStillOffline": true,
+            "nextChatRefused": true,
+            "resumedAllowNetwork": true,
+            "startedAllowNetwork": true
+          },
+          "guard": "allow_network applies to one chat, survives resume, and leaves the saved agent offline",
+          "ok": true
+        }
+      ],
+      "step": "allow_network overrides one chat only, survives resume, and never edits the agent"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agyAskPub": "force_ask",
+            "agyBashC": "deny",
+            "agyGitC": "deny",
+            "agyNoSkipPerms": true,
+            "agySafe": "allow",
+            "ocAllowAsked": false,
+            "ocAllowStatus": "completed",
+            "ocDenyAsked": false,
+            "ocDenyStatus": "interrupted",
+            "ocPubAsked": true,
+            "ocShellAsk": true
+          },
+          "guard": "OpenCode forces shell asks for exact rule parsing and Antigravity enforces deny/ask rules through stage-guard without skipping permissions",
+          "ok": true
+        }
+      ],
+      "step": "OpenCode and Antigravity enforce rules including bash -c and git -C"
+    }
+  ]
+}

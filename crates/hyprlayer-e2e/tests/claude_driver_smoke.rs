@@ -22,6 +22,8 @@ async fn drives_a_real_no_tool_turn_to_completion() {
         tools: None,
         chat_hooks: None,
         chat_guard_policy: None,
+        extra_settings: None,
+        strict_mcp_config: false,
         add_dirs: vec![],
         resume: None,
         resume_at: None,

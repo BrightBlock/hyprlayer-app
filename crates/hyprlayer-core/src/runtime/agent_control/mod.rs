@@ -300,6 +300,19 @@ impl AgentControlService<'_> {
         Ok(())
     }
 
+    pub async fn check_can_hand_work_to_pty(
+        &self,
+        identity: &AgentIdentity,
+        terminal_id: &str,
+    ) -> Result<()> {
+        if matches!(&identity.parent, Some(AgentCaller::Terminal { terminal_id: p }) if p == terminal_id)
+        {
+            return Ok(());
+        }
+        self.check_not_protected(identity, "message a terminal agent")
+            .await
+    }
+
     /// A command check is a shell on the server, which only a bypass caller already has.
     pub async fn check_goal_checks(
         &self,

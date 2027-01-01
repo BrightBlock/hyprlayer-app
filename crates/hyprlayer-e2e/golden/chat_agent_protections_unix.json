@@ -1,0 +1,104 @@
+{
+  "scenario": "chat_agent_protections_unix",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "broken": "chat_agent_claude_settings_conflict",
+            "conflict": "chat_agent_claude_settings_conflict",
+            "switchRefused": "chat_agent_protection_unsupported",
+            "unknown": "chat_agent_claude_settings_conflict"
+          },
+          "guard": "Claude preflight refuses conflicting, unknown, or broken user sandbox settings and set_harness refuses unsupported provider",
+          "ok": true
+        }
+      ],
+      "step": "Claude preflight refuses conflicting user sandbox settings and allows clean settings"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "denyWriteSettings": true,
+            "hookAskBypass": "ask",
+            "hookAskDontAsk": "deny",
+            "hookBashCDeny": "deny",
+            "hookDotDotWrite": "deny",
+            "hookEqualDelegate": "allow",
+            "hookOutWrite": "deny",
+            "hookSettingsWrite": "deny",
+            "hookSymWrite": "deny",
+            "hookThoughtsWrite": "allow",
+            "hookWeakerDelegate": "deny",
+            "hookWtWrite": "allow",
+            "mcpOnlyHyprlayer": true,
+            "strictMcp": true
+          },
+          "guard": "Claude protected chat enforces sandbox, strict MCP, denyWrite on user settings, write/rule hooks, and delegate strictness",
+          "ok": true
+        }
+      ],
+      "step": "Claude protected chat emits sandbox settings, strict MCP, guard hook, and helper restrictions"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "allowWrite": [
+              "/"
+            ],
+            "allowsOutside": "allow",
+            "blocksSettings": "deny"
+          },
+          "guard": "offline-only Claude allows outside writes but still protects user Claude settings",
+          "ok": true
+        }
+      ],
+      "step": "offline-only Claude keeps allowWrite:['/'] while denying writes to user Claude settings"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "settingsAfterRestart": true,
+            "strictMcpAfterRestart": true
+          },
+          "guard": "protections stay active after live bypass, agent edit, and server restart",
+          "ok": true
+        }
+      ],
+      "step": "protected session survives live bypass switch, agent edits, and server restart"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "codexHookAllow": "allow",
+            "codexHookDeny": "deny",
+            "hasNetOff": true,
+            "hasProfile": true,
+            "unverifiedCode": "chat_agent_sandbox_unavailable"
+          },
+          "guard": "Codex applies hyprlayer-agent profile + Bash hook and refuses startup if profile is ignored",
+          "ok": true
+        }
+      ],
+      "step": "Codex applies permission profile, Bash rule hook, and fails closed when profile is ignored"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "msgPlainCode": "agent_control_denied",
+            "scriptCode": "agent_control_denied",
+            "spawnCode": "agent_control_denied"
+          },
+          "guard": "protected agent is refused spawn_agent, messaging weaker session, and run_script, naming the protection",
+          "ok": true
+        }
+      ],
+      "step": "protected agent cannot hand work to unprotected agents or host scripts"
+    }
+  ]
+}

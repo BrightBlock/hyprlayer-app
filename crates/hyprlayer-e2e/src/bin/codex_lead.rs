@@ -127,24 +127,36 @@ fn app_server(args: &[String]) {
     let dir = root().join("agent-control").join(session);
     let _ = fs::create_dir_all(&dir);
     record_launch(&dir, args);
-    let guard = config(args, "hooks.PreToolUse").and_then(|hooks| {
-        Some(
-            hooks
-                .get(0)?
+    let profile_id = config(args, "default_permissions")
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_else(|| "hyprlayer-lead".into());
+    let (guard, guard_matcher) = config(args, "hooks.PreToolUse")
+        .and_then(|hooks| {
+            let entry = hooks.get(0)?;
+            let matcher = entry
+                .get("matcher")
+                .and_then(|m| m.as_str())
+                .unwrap_or("Bash|apply_patch")
+                .to_string();
+            let command = entry
                 .get("hooks")?
                 .get(0)?
                 .get("command")?
                 .as_str()?
-                .to_string(),
-        )
-    });
-    let roots: Vec<String> = config(args, "permissions.hyprlayer-lead.filesystem")
+                .to_string();
+            Some((Some(command), matcher))
+        })
+        .unwrap_or((None, "Bash|apply_patch".into()));
+    let roots: Vec<String> = config(args, &format!("permissions.{profile_id}.filesystem"))
         .and_then(|fs| fs.as_table().cloned())
         .unwrap_or_default()
         .into_iter()
         .filter(|(_, access)| access.as_str() == Some("write"))
         .map(|(path, _)| path)
         .collect();
+    let network_access = config(args, &format!("permissions.{profile_id}.network.enabled"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
     // As codex does, `$TMPDIR` counts as excluded only while the profile does not write it.
     let tmpdir_excluded = std::env::var("TMPDIR").map_or(true, |dir| !roots.contains(&dir));
     let mut trusted = false;
@@ -200,7 +212,7 @@ fn app_server(args: &[String]) {
                 "eventName": "preToolUse",
                 "handlerType": "command",
                 "command": command,
-                "matcher": "Bash|apply_patch",
+                "matcher": guard_matcher,
                 "enabled": true,
                 "key": KEY,
                 "currentHash": HASH,
@@ -217,16 +229,21 @@ fn app_server(args: &[String]) {
                     .ok()
                     .filter(|v| !v.is_empty())
                     .unwrap_or_else(|| "user".into());
+                let ignore_profile = control("ignore-profile").exists();
                 json!({
                     "thread": { "id": THREAD },
                     "model": "stub-model",
                     "approvalPolicy": request["params"]["approvalPolicy"],
                     "approvalsReviewer": reviewer,
-                    "activePermissionProfile": { "id": "hyprlayer-lead" },
+                    "activePermissionProfile": if ignore_profile {
+                        Value::Null
+                    } else {
+                        json!({ "id": profile_id })
+                    },
                     "sandbox": {
                         "type": "workspaceWrite",
                         "writableRoots": roots,
-                        "networkAccess": true,
+                        "networkAccess": if ignore_profile { true } else { network_access },
                         "excludeTmpdirEnvVar": tmpdir_excluded,
                         "excludeSlashTmp": true,
                     },
