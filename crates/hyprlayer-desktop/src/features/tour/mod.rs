@@ -45,9 +45,13 @@ pub struct TourRowSummary {
     pub paused_at: Option<usize>,
 }
 
-pub fn with(nav: &Navigation, cx: &mut App, f: impl FnOnce(&mut Tour, &mut Context<Tour>)) {
+pub fn with(
+    nav: &Navigation,
+    cx: &mut App,
+    f: impl FnOnce(&mut Tour, &Navigation, &mut Context<Tour>),
+) {
     if let Some(tour) = nav.tour.as_ref().and_then(|t| t.upgrade()) {
-        tour.update(cx, f);
+        tour.update(cx, |t, cx| f(t, nav, cx));
     }
 }
 
@@ -208,19 +212,19 @@ impl Tour {
         let practice = cx.new(|_| PracticeBoard::new());
         let subscriptions = vec![
             cx.observe(&connection, |this, _, cx| {
-                if this.active_step(cx) {
+                if this.active_step(this.nav.read(cx), cx) {
                     cx.notify();
                 }
             }),
             cx.observe(&bootstrap, |this, _, cx| {
                 this.launch(cx);
                 this.start_owed_first_run(cx);
-                if this.active_step(cx) {
+                if this.active_step(this.nav.read(cx), cx) {
                     cx.notify();
                 }
             }),
             cx.observe(&practice, |this, _, cx| {
-                if this.active_step(cx) {
+                if this.active_step(this.nav.read(cx), cx) {
                     cx.notify();
                 }
             }),
@@ -258,7 +262,8 @@ impl Tour {
     }
 
     fn sync_nav_observe(&mut self, cx: &mut Context<Self>) {
-        let watch = self.active_step(cx) || self.rings_callout_pending();
+        let watch =
+            (!self.suspended && self.store.active().is_some()) || self.rings_callout_pending();
         match (watch, self.nav_observe.is_some()) {
             (true, false) => {
                 let nav = self.nav.clone();
@@ -278,7 +283,7 @@ impl Tour {
         !self.store.is_seen(RINGS_FEATURE)
     }
 
-    fn rings_callout_ready(&self, cx: &App) -> bool {
+    fn rings_callout_ready(&self, nav: &Navigation, cx: &App) -> bool {
         if self.suspended
             || !self.decided
             || self.store.active().is_some()
@@ -287,7 +292,6 @@ impl Tour {
         {
             return false;
         }
-        let nav = self.nav.read(cx);
         if nav.appearance.critters != CritterChoice::MatchTheme
             || nav.critter_set() != critter::Set::Ring
         {
@@ -303,14 +307,14 @@ impl Tour {
             .any(|w| Some(&w.item.id) != own.as_ref() && !nav.archiving.contains(&w.item.id))
     }
 
-    fn active_or_callout(&self, cx: &App) -> Option<ActiveTour> {
+    fn active_or_callout(&self, nav: &Navigation, cx: &App) -> Option<ActiveTour> {
         if self.suspended {
             return None;
         }
         if let Some(active) = self.store.active() {
             return Some(active);
         }
-        if self.rings_callout_ready(cx)
+        if self.rings_callout_ready(nav, cx)
             && let Some(step) = steps::by_id(RINGS_STEP_ID)
         {
             return Some(ActiveTour {
@@ -394,8 +398,8 @@ impl Tour {
         }
     }
 
-    pub fn active_step(&self, cx: &App) -> bool {
-        self.active_or_callout(cx).is_some()
+    pub fn active_step(&self, nav: &Navigation, cx: &App) -> bool {
+        self.active_or_callout(nav, cx).is_some()
     }
 
     pub fn intro_step(&self) -> bool {
@@ -447,14 +451,27 @@ impl Tour {
     }
 
     fn start_tour(&mut self, path: TourPath, cx: &mut Context<Self>) {
+        self.start_tour_with(None, path, cx);
+    }
+
+    fn start_tour_with(
+        &mut self,
+        nav: Option<&Navigation>,
+        path: TourPath,
+        cx: &mut Context<Self>,
+    ) {
         if path == TourPath::MergeQueue {
             self.practice.update(cx, |p, _| p.reset());
         }
-        self.update_store(cx, |s| s.start(path, &path_steps(path), None));
+        self.update_store_with(nav, cx, |s| s.start(path, &path_steps(path), None));
     }
 
     pub fn take_the_tour(&mut self, cx: &mut Context<Self>) {
         self.start_tour(TourPath::FirstRun, cx);
+    }
+
+    pub fn take_the_tour_in(&mut self, nav: &Navigation, cx: &mut Context<Self>) {
+        self.start_tour_with(Some(nav), TourPath::FirstRun, cx);
     }
 
     pub fn take_merge_queue_tour(&mut self, cx: &mut Context<Self>) {
@@ -463,9 +480,17 @@ impl Tour {
     }
 
     pub fn show_whats_new(&mut self, cx: &mut Context<Self>) {
+        self.show_whats_new_with(None, cx);
+    }
+
+    pub fn show_whats_new_in(&mut self, nav: &Navigation, cx: &mut Context<Self>) {
+        self.show_whats_new_with(Some(nav), cx);
+    }
+
+    fn show_whats_new_with(&mut self, nav: Option<&Navigation>, cx: &mut Context<Self>) {
         if let Some(entry) = self.release.notes.clone() {
             self.notes.reopen(entry);
-            self.update_store(cx, |s| s.pause());
+            self.update_store_with(nav, cx, |s| s.pause());
         }
     }
 
@@ -510,11 +535,24 @@ impl Tour {
     }
 
     pub fn pause(&mut self, cx: &mut Context<Self>) {
-        if self.store.active().is_none() && self.rings_callout_ready(cx) {
+        self.pause_with(None, cx);
+    }
+
+    pub fn pause_in(&mut self, nav: &Navigation, cx: &mut Context<Self>) {
+        self.pause_with(Some(nav), cx);
+    }
+
+    fn pause_with(&mut self, nav: Option<&Navigation>, cx: &mut Context<Self>) {
+        let callout = self.store.active().is_none()
+            && match nav {
+                Some(nav) => self.rings_callout_ready(nav, cx),
+                None => self.rings_callout_ready(self.nav.read(cx), cx),
+            };
+        if callout {
             self.dismiss_rings_callout(cx);
             return;
         }
-        self.update_store(cx, |s| s.pause());
+        self.update_store_with(nav, cx, |s| s.pause());
     }
 
     fn on_settings_dialog_closed(&mut self, cx: &mut Context<Self>) {
@@ -528,12 +566,25 @@ impl Tour {
     }
 
     fn update_store(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut TourStore)) {
-        let was_active = self.active_step(cx);
+        self.update_store_with(None, cx, f);
+    }
+
+    fn update_store_with(
+        &mut self,
+        nav: Option<&Navigation>,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut TourStore),
+    ) {
+        let active = |this: &Self, cx: &App| match nav {
+            Some(nav) => this.active_step(nav, cx),
+            None => this.active_step(this.nav.read(cx), cx),
+        };
+        let was_active = active(self, cx);
         let was_practice = self.practice_board().is_some();
         let was_step = self.store.active().map(|t| t.step.id);
         f(&mut self.store);
         self.resume_open = false;
-        let is_active = self.active_step(cx);
+        let is_active = active(self, cx);
         let is_practice = self.practice_board().is_some();
         let is_step = self.store.active().map(|t| t.step.id);
         if !is_practice {
@@ -749,7 +800,7 @@ impl Tour {
     fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Frame> {
         self.close_settings_if_needed(window, cx);
         let tour = self
-            .active_or_callout(cx)
+            .active_or_callout(self.nav.read(cx), cx)
             .filter(|t| t.path != TourPath::WhatsNew || !window.has_active_dialog(cx));
         let was_active = self.was_active;
         self.was_active = tour.is_some();
@@ -1068,9 +1119,9 @@ impl Tour {
         let summary = |t: &ActiveTour| json!({ "path": t.path, "step": t.step.id, "index": t.index, "total": t.steps.len() });
         let s = &self.store.state;
         let practice_merged = self.practice.read(cx).is_merged();
-        let active = self.active_or_callout(cx).map(|t| {
+        let nav = self.nav.read(cx);
+        let active = self.active_or_callout(nav, cx).map(|t| {
             let run = self.run.as_ref().filter(|r| r.key == (t.path, t.step.id));
-            let nav = self.nav.read(cx);
             let project = tour_project(nav, &self.store, cx);
             let target = t
                 .step

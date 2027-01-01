@@ -983,7 +983,7 @@ impl Render for Desktop {
         let blocked = matches!(self.connection.read(cx).status(), Status::Blocked { .. });
         // Setup replaces the shell: none of its commands, and no tour, while it shows.
         let shell = !blocked && matches!(self.setup, Setup::Hidden);
-        let tour_active = shell && self.tour.read(cx).active_step(cx);
+        let tour_active = shell && self.tour.read(cx).active_step(self.navigation.read(cx), cx);
         Anchors::begin(cx, tour_active);
         let tour = shell.then(|| {
             let over_dialog = self.tour.read(cx).over_dialog();
@@ -1004,7 +1004,7 @@ impl Render for Desktop {
         root(t)
             .when(shell, |el| {
                 el.capture_action(cx.listener(|this, _: &Dismiss, _, cx| {
-                    if this.tour.read(cx).active_step(cx) {
+                    if this.tour.read(cx).active_step(this.navigation.read(cx), cx) {
                         let board = this.navigation.read(cx).board.clone();
                         if board.read(cx).is_dragging() {
                             board.update(cx, |b, cx| b.cancel_drag(cx));
