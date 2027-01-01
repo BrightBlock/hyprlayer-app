@@ -1394,7 +1394,7 @@ impl SessionService<'_> {
 
     /// A harness still running holds its directories; the next start prunes them instead.
     async fn remove_lead_dirs(&self, session: &Session) {
-        if !session.lead || self.is_live(&session.id).await {
+        if (!session.lead && session.agent_key.is_none()) || self.is_live(&session.id).await {
             return;
         }
         let (data, id) = (self.runtime.paths.app_data_dir.clone(), session.id.clone());
@@ -2032,6 +2032,43 @@ impl SessionService<'_> {
             .await?;
         // An app-owned home: the user's exec-policy rules would run commands outside the sandbox,
         // and codex has no switch to ignore them. Only the sign-in is shared.
+        let (home, own_auth) = self
+            .prepare_isolated_codex_home(session, || {
+                refused(
+                    "the codex Lead needs file-based codex credentials (auth.json); sign in with file storage",
+                )
+            })
+            .await?;
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        Ok(CodexLead {
+            env: vec![
+                ("CODEX_HOME".into(), text(&home)),
+                (lead::LEAD_SCRATCH_ENV.into(), text(&scratch)),
+                ("TMPDIR".into(), text(&scratch)),
+            ],
+            args: [
+                format!(
+                    "projects.{}.trust_level='untrusted'",
+                    toml::Value::String(project_path.to_string())
+                ),
+                codex::FILE_SIGN_IN.to_string(),
+            ]
+            .into_iter()
+            .flat_map(|pair| ["-c".to_string(), pair])
+            .collect(),
+            sandbox: LeadSandbox {
+                guard: inject::codex_lead_guard_command(&endpoint.ctl, project_path),
+                writable,
+            },
+            own_auth,
+        })
+    }
+
+    async fn prepare_isolated_codex_home(
+        &self,
+        session: &Session,
+        missing_auth: impl FnOnce() -> CoreError,
+    ) -> Result<(PathBuf, Option<CodexLeadAuth>)> {
         let LeadCodexHome {
             path: home,
             own_sign_in,
@@ -2059,35 +2096,11 @@ impl SessionService<'_> {
             let config = home.join("config.toml");
             blocking(move || Ok(copy_codex_safe_config(&user_config, &config)?)).await?;
             if !home.join("auth.json").is_file() {
-                return Err(refused(
-                    "the codex Lead needs file-based codex credentials (auth.json); sign in with file storage",
-                ));
+                return Err(missing_auth());
             }
             None
         };
-        let text = |path: &Path| path.to_string_lossy().into_owned();
-        Ok(CodexLead {
-            env: vec![
-                ("CODEX_HOME".into(), text(&home)),
-                (lead::LEAD_SCRATCH_ENV.into(), text(&scratch)),
-                ("TMPDIR".into(), text(&scratch)),
-            ],
-            args: [
-                format!(
-                    "projects.{}.trust_level='untrusted'",
-                    toml::Value::String(project_path.to_string())
-                ),
-                codex::FILE_SIGN_IN.to_string(),
-            ]
-            .into_iter()
-            .flat_map(|pair| ["-c".to_string(), pair])
-            .collect(),
-            sandbox: LeadSandbox {
-                guard: inject::codex_lead_guard_command(&endpoint.ctl, project_path),
-                writable,
-            },
-            own_auth,
-        })
+        Ok((home, own_auth))
     }
 
     pub(super) async fn sync_lead_codex_config(&self, home: &Path) -> Result<()> {
@@ -3599,10 +3612,39 @@ impl SessionService<'_> {
                 let chat_policy = chat_agent
                     .map(ChatAgentSnapshot::protection_policy)
                     .unwrap_or_default();
+                let mut protected_own_auth = None;
                 let agent_sandbox = if lead.is_none()
                     && !chat_policy.is_empty()
                     && let Some(snap) = chat_agent
                 {
+                    let (isolated_home, agent_own_auth) = self
+                        .prepare_isolated_codex_home(session, || {
+                            CoreError::ChatAgentSandboxUnavailable {
+                                name: snap.name.clone(),
+                                harness: Harness::Codex,
+                                detail: "protected Codex chats need file-based codex credentials (auth.json); sign in with file storage".into(),
+                            }
+                        })
+                        .await?;
+                    protected_own_auth = agent_own_auth;
+                    env.push((
+                        "CODEX_HOME".into(),
+                        isolated_home.to_string_lossy().into_owned(),
+                    ));
+                    extra_args.push("-c".into());
+                    extra_args.push(format!(
+                        "projects.{}.trust_level='untrusted'",
+                        toml::Value::String(session.cwd.clone())
+                    ));
+                    if project_path != session.cwd {
+                        extra_args.push("-c".into());
+                        extra_args.push(format!(
+                            "projects.{}.trust_level='untrusted'",
+                            toml::Value::String(project_path.to_string())
+                        ));
+                    }
+                    extra_args.push("-c".into());
+                    extra_args.push(codex::FILE_SIGN_IN.to_string());
                     let confined_paths = if chat_policy.confined {
                         Some(resolve_confined_paths(
                             Path::new(&session.cwd),
@@ -3621,16 +3663,18 @@ impl SessionService<'_> {
                     } else {
                         None
                     };
-                    let (writable, readable, read_only_subpaths, deny_read) = match &confined_paths
-                    {
-                        Some(paths) => (
-                            paths.sandbox_write_roots(),
-                            paths.sandbox_read_roots(),
-                            paths.git_read_only_paths(),
-                            paths.secret_deny_read_paths(),
-                        ),
-                        None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
-                    };
+                    let (writable, readable, mut read_only_subpaths, deny_read) =
+                        match &confined_paths {
+                            Some(paths) => (
+                                paths.sandbox_write_roots(),
+                                paths.sandbox_read_roots(),
+                                paths.git_read_only_paths(),
+                                paths.secret_deny_read_paths(),
+                            ),
+                            None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+                        };
+                    read_only_subpaths.push(isolated_home);
+                    read_only_subpaths.push(self.runtime.paths.codex_home.clone());
                     let (guard, launch_dir) = if !chat_policy.rules.is_empty() {
                         let ctl_endpoint = self
                             .runtime
@@ -3735,7 +3779,10 @@ impl SessionService<'_> {
                     PriorTurns::default()
                 };
 
-                let own_auth = lead.as_ref().and_then(|lead| lead.own_auth.clone());
+                let own_auth = lead
+                    .as_ref()
+                    .and_then(|lead| lead.own_auth.clone())
+                    .or(protected_own_auth);
                 let (driver, rx) = CodexDriver::spawn(CodexSpawnConfig {
                     codex_bin: bin,
                     cwd: PathBuf::from(&session.cwd),
