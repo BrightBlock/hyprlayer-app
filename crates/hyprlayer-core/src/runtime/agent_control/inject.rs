@@ -192,6 +192,14 @@ pub fn codex_lead_guard_command(ctl: &Path, checkout: &str) -> String {
     )
 }
 
+pub fn codex_helper_guard_command(ctl: &Path, policy_path: &Path) -> String {
+    format!(
+        "{} helper-guard {} --codex",
+        codex_invoke(&ctl.to_string_lossy()),
+        codex_shell_quote(&policy_path.to_string_lossy())
+    )
+}
+
 /// claude runs hooks and the statusLine through Git Bash on Windows, and `sh` elsewhere.
 pub(crate) fn quoted_ctl(ctl: &Path) -> String {
     let ctl = ctl.to_string_lossy();

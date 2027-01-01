@@ -30,6 +30,8 @@ const EVENT_CHANNEL_CAP: usize = 1024;
 const STARTUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
 const LEAD_PROFILE: &str = "hyprlayer-lead";
 const LEAD_HOOK_MATCHER: &str = "Bash|apply_patch";
+const AGENT_PROFILE: &str = "hyprlayer-agent";
+const AGENT_HOOK_MATCHER: &str = "Bash";
 
 const REQUEST_USER_INPUT_CONFIG: &str = "tools.experimental_request_user_input.enabled=true";
 // Opt-in since codex 0.152; without it `turn/plan/updated` never fires.
@@ -77,6 +79,18 @@ pub struct LeadSandbox {
     pub writable: Vec<PathBuf>,
 }
 
+#[derive(Debug, Clone)]
+pub struct AgentSandbox {
+    pub agent_name: String,
+    pub network_off: bool,
+    pub confined: bool,
+    pub writable: Vec<PathBuf>,
+    pub readable: Vec<PathBuf>,
+    pub read_only_subpaths: Vec<PathBuf>,
+    pub guard: Option<String>,
+    pub launch_dir: Option<PathBuf>,
+}
+
 pub struct SpawnConfig {
     pub codex_bin: PathBuf,
     pub cwd: PathBuf,
@@ -92,6 +106,7 @@ pub struct SpawnConfig {
     pub env: Vec<(String, String)>,
     pub developer_instructions: Option<String>,
     pub lead: Option<LeadSandbox>,
+    pub agent_sandbox: Option<AgentSandbox>,
     pub mcp_servers: Option<serde_json::Map<String, Value>>,
     /// Per-spawn `-c` pairs after the fixed app-server args.
     pub extra_args: Vec<String>,
@@ -156,6 +171,8 @@ impl CodexDriver {
             .kill_on_drop(true);
         if let Some(lead) = &config.lead {
             cmd.args(lead.config_args());
+        } else if let Some(sandbox) = &config.agent_sandbox {
+            cmd.args(sandbox.config_args());
         }
         for (k, v) in &config.env {
             cmd.env(k, v);
@@ -169,15 +186,25 @@ impl CodexDriver {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
-        let mut child = crate::process::spawn_supervised(&mut cmd).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                CoreError::BinaryMissing {
-                    name: "codex".into(),
+        let agent_launch_dir = config
+            .agent_sandbox
+            .as_ref()
+            .and_then(|s| s.launch_dir.clone());
+        let mut child = match crate::process::spawn_supervised(&mut cmd) {
+            Ok(child) => child,
+            Err(e) => {
+                if let Some(dir) = &agent_launch_dir {
+                    let _ = std::fs::remove_dir_all(dir);
                 }
-            } else {
-                CoreError::Io(e)
+                return Err(if e.kind() == std::io::ErrorKind::NotFound {
+                    CoreError::BinaryMissing {
+                        name: "codex".into(),
+                    }
+                } else {
+                    CoreError::Io(e)
+                });
             }
-        })?;
+        };
 
         let killer = child.killer();
         let stdin = child.take_stdin().expect("stdin piped");
@@ -210,6 +237,7 @@ impl CodexDriver {
             stderr_ring.clone(),
             kill_flag.clone(),
             link.clone(),
+            agent_launch_dir,
         ));
 
         let driver = Self {
@@ -326,6 +354,58 @@ impl CodexDriver {
         }
     }
 
+    async fn trust_agent_guard(&self, sandbox: &AgentSandbox, cwd: &Path) -> Result<Option<Value>> {
+        let Some(guard) = sandbox.guard.as_deref() else {
+            return Ok(None);
+        };
+        let listing = self.request("hooks/list", json!({ "cwds": [cwd] })).await?;
+        let hook = matching_hook(&listing, guard, AGENT_HOOK_MATCHER);
+        let (key, hash) = hook
+            .and_then(|hook| hook["key"].as_str().zip(hook["currentHash"].as_str()))
+            .ok_or_else(|| CoreError::ChatAgentSandboxUnavailable {
+                name: sandbox.agent_name.clone(),
+                harness: Harness::Codex,
+                detail: "codex did not load the agent's rule guard hook".into(),
+            })?;
+        Ok(Some(
+            json!({ "hooks.state": { (key): { "trusted_hash": hash, "enabled": true } } }),
+        ))
+    }
+
+    async fn verify_agent_sandbox(
+        &self,
+        sandbox: &AgentSandbox,
+        thread: &Value,
+        thread_id: &str,
+    ) -> Result<()> {
+        let err = |detail: &str| CoreError::ChatAgentSandboxUnavailable {
+            name: sandbox.agent_name.clone(),
+            harness: Harness::Codex,
+            detail: detail.to_string(),
+        };
+        if sandbox.uses_profile() {
+            if thread["activePermissionProfile"]["id"] != AGENT_PROFILE {
+                return Err(err("codex did not apply the agent permission profile"));
+            }
+            if sandbox.network_off && thread["sandbox"]["networkAccess"] != false {
+                return Err(err("codex did not turn network access off"));
+            }
+            if sandbox.confined && thread["sandbox"]["type"] != "workspaceWrite" {
+                return Err(err("codex did not apply worktree confinement"));
+            }
+        }
+        if let Some(guard) = sandbox.guard.as_deref() {
+            let listing = self
+                .request("hooks/list", json!({ "threadId": thread_id }))
+                .await?;
+            match matching_hook(&listing, guard, AGENT_HOOK_MATCHER) {
+                Some(hook) if hook["trustStatus"] == "trusted" => {}
+                _ => return Err(err("codex does not trust the agent's rule guard hook")),
+            }
+        }
+        Ok(())
+    }
+
     async fn handshake(&self, config: &SpawnConfig) -> Result<Opened> {
         self.request("initialize", initialize_params()).await?;
         self.notify("initialized", json!({}))?;
@@ -344,6 +424,19 @@ impl CodexDriver {
         let (method, mut params) = thread_params(config);
         if let Some(lead) = &config.lead {
             params["config"] = self.trust_lead_guard(lead, &config.cwd).await?;
+        } else if let Some(sandbox) = &config.agent_sandbox
+            && let Some(trust) = self.trust_agent_guard(sandbox, &config.cwd).await?
+        {
+            match params.get_mut("config").and_then(Value::as_object_mut) {
+                Some(existing) => {
+                    if let Some(map) = trust.as_object() {
+                        for (k, v) in map {
+                            existing.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
+                None => params["config"] = trust,
+            }
         }
 
         let cut = match (&config.resume, &config.owed_cut) {
@@ -370,6 +463,9 @@ impl CodexDriver {
             .to_string();
         if let Some(lead) = &config.lead {
             self.verify_lead(lead, &config.env, &result, &thread_id)
+                .await?;
+        } else if let Some(sandbox) = &config.agent_sandbox {
+            self.verify_agent_sandbox(sandbox, &result, &thread_id)
                 .await?;
         }
         let model = result
@@ -1070,12 +1166,21 @@ fn thread_params(config: &SpawnConfig) -> (&'static str, Value) {
         "approvalPolicy": approval_policy,
         "sandbox": sandbox,
     });
+    let uses_agent_profile = config
+        .agent_sandbox
+        .as_ref()
+        .is_some_and(AgentSandbox::uses_profile);
     if config.lead.is_some() {
         params
             .as_object_mut()
             .expect("thread params object")
             .remove("sandbox");
         params["approvalPolicy"] = json!("never");
+    } else if uses_agent_profile {
+        params
+            .as_object_mut()
+            .expect("thread params object")
+            .remove("sandbox");
     }
     if let Some(model) = &config.model {
         params["model"] = json!(model);
@@ -1084,7 +1189,7 @@ fn thread_params(config: &SpawnConfig) -> (&'static str, Value) {
         params["developerInstructions"] = json!(instructions);
     }
     let mut thread_config = serde_json::Map::new();
-    if config.lead.is_none() && sandbox == "workspace-write" {
+    if config.lead.is_none() && !uses_agent_profile && sandbox == "workspace-write" {
         let roots: Vec<String> = config
             .add_dirs
             .iter()
@@ -1175,7 +1280,68 @@ fn lead_sandbox_matches(sandbox: &Value, roots: &[PathBuf], tmpdir: Option<&Path
         })
 }
 
+impl AgentSandbox {
+    fn uses_profile(&self) -> bool {
+        self.network_off || self.confined
+    }
+
+    fn config_args(&self) -> Vec<String> {
+        let mut pairs = Vec::new();
+        if self.uses_profile() {
+            let filesystem: toml::Table = if self.confined {
+                std::iter::once((":minimal".to_string(), "read".into()))
+                    .chain(
+                        self.readable
+                            .iter()
+                            .map(|p| (p.to_string_lossy().into_owned(), "read".into())),
+                    )
+                    .chain(
+                        self.writable
+                            .iter()
+                            .map(|p| (p.to_string_lossy().into_owned(), "write".into())),
+                    )
+                    .chain(
+                        self.read_only_subpaths
+                            .iter()
+                            .map(|p| (p.to_string_lossy().into_owned(), "read".into())),
+                    )
+                    .collect()
+            } else {
+                std::iter::once((":root".to_string(), "write".into())).collect()
+            };
+            pairs.push(format!("default_permissions='{AGENT_PROFILE}'"));
+            pairs.push(format!(
+                "permissions.{AGENT_PROFILE}.filesystem={}",
+                toml::Value::Table(filesystem)
+            ));
+            pairs.push(format!(
+                "permissions.{AGENT_PROFILE}.network.enabled={}",
+                !self.network_off
+            ));
+            pairs.push("features.request_permissions_tool=false".to_string());
+        }
+        pairs.push("agents.enabled=false".to_string());
+        pairs.push("features.multi_agent=false".to_string());
+        pairs.push("features.multi_agent_v2=false".to_string());
+        if let Some(guard) = &self.guard {
+            pairs.push("features.hooks=true".to_string());
+            pairs.push(format!(
+                "hooks.PreToolUse=[{{matcher='{AGENT_HOOK_MATCHER}',hooks=[{{type='command',command={},timeout=5,onFailure='block'}}]}}]",
+                toml::Value::String(guard.clone())
+            ));
+        }
+        pairs
+            .into_iter()
+            .flat_map(|pair| ["-c".to_string(), pair])
+            .collect()
+    }
+}
+
 fn lead_hook<'a>(listing: &'a Value, guard: &str) -> Option<&'a Value> {
+    matching_hook(listing, guard, LEAD_HOOK_MATCHER)
+}
+
+fn matching_hook<'a>(listing: &'a Value, guard: &str, matcher: &str) -> Option<&'a Value> {
     listing["data"]
         .as_array()?
         .iter()
@@ -1186,7 +1352,7 @@ fn lead_hook<'a>(listing: &'a Value, guard: &str) -> Option<&'a Value> {
                 && hook["eventName"] == "preToolUse"
                 && hook["handlerType"] == "command"
                 && hook["command"] == guard
-                && hook["matcher"] == LEAD_HOOK_MATCHER
+                && hook["matcher"] == matcher
                 && hook["enabled"] == true
         })
 }
@@ -1337,6 +1503,7 @@ async fn read_and_wait(
     stderr_ring: Arc<StdMutex<Vec<String>>>,
     kill_flag: Arc<KillFlag>,
     link: Arc<Link>,
+    launch_dir: Option<PathBuf>,
 ) {
     let mut lines = BufReader::new(stdout).lines();
     let mut clean_exit = false;
@@ -1374,6 +1541,9 @@ async fn read_and_wait(
     }
 
     let status = child.wait().await;
+    if let Some(dir) = launch_dir {
+        let _ = std::fs::remove_dir_all(dir);
+    }
     let code = status.as_ref().ok().and_then(|s| s.code());
     let stderr_tail = stderr_ring.lock().map(|r| r.join("\n")).unwrap_or_default();
 

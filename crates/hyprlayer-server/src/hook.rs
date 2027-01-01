@@ -1094,7 +1094,7 @@ fn emit_stage_guard_verdict(verdict: &GuardVerdict) -> i32 {
     0
 }
 
-pub fn run_helper_guard(policy_path: &Path) -> i32 {
+pub fn run_helper_guard(policy_path: &Path, codex: bool) -> i32 {
     use hyprlayer_core::agent_helpers::{
         HelperGuardPolicy, HelperGuardVerdict, evaluate_helper_guard_with_context,
     };
@@ -1106,17 +1106,19 @@ pub fn run_helper_guard(policy_path: &Path) -> i32 {
     {
         Some(policy) => policy,
         None => {
-            return emit_helper_guard_verdict(&HelperGuardVerdict::Deny(
-                "Helper guard policy could not be read".into(),
-            ));
+            return emit_helper_guard_verdict(
+                &HelperGuardVerdict::Deny("Helper guard policy could not be read".into()),
+                codex,
+            );
         }
     };
     let payload: Value = match read_stdin().and_then(|raw| serde_json::from_slice(&raw).ok()) {
         Some(payload) => payload,
         None => {
-            return emit_helper_guard_verdict(&HelperGuardVerdict::Deny(
-                "Helper guard could not read the hook payload".into(),
-            ));
+            return emit_helper_guard_verdict(
+                &HelperGuardVerdict::Deny("Helper guard could not read the hook payload".into()),
+                codex,
+            );
         }
     };
     let Some(tool_name) = payload
@@ -1124,9 +1126,10 @@ pub fn run_helper_guard(policy_path: &Path) -> i32 {
         .and_then(Value::as_str)
         .filter(|name| !name.is_empty())
     else {
-        return emit_helper_guard_verdict(&HelperGuardVerdict::Deny(
-            "Helper guard payload is missing tool_name".into(),
-        ));
+        return emit_helper_guard_verdict(
+            &HelperGuardVerdict::Deny("Helper guard payload is missing tool_name".into()),
+            codex,
+        );
     };
     let live_mode = payload
         .get("permission_mode")
@@ -1145,13 +1148,20 @@ pub fn run_helper_guard(policy_path: &Path) -> i32 {
         live_mode,
         &cwd,
     );
-    emit_helper_guard_verdict(&verdict)
+    emit_helper_guard_verdict(&verdict, codex)
 }
 
-fn emit_helper_guard_verdict(verdict: &hyprlayer_core::agent_helpers::HelperGuardVerdict) -> i32 {
+fn emit_helper_guard_verdict(
+    verdict: &hyprlayer_core::agent_helpers::HelperGuardVerdict,
+    codex: bool,
+) -> i32 {
     use hyprlayer_core::agent_helpers::HelperGuardVerdict;
 
     let (decision, reason) = match verdict {
+        HelperGuardVerdict::Allow if codex => {
+            let _ = writeln!(std::io::stdout(), "{{}}");
+            return 0;
+        }
         HelperGuardVerdict::Allow => return 0,
         HelperGuardVerdict::Ask(reason) => ("ask", reason.as_str()),
         HelperGuardVerdict::Deny(reason) => ("deny", reason.as_str()),

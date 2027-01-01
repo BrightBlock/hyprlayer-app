@@ -31,8 +31,8 @@ use crate::claude::{
     ClaudeDriver, ExitOutcome, PermissionMode, SessionEvent, SessionState, SpawnConfig, memory,
 };
 use crate::codex::{
-    self, CodexDriver, CollabMode, LeadSandbox, PriorTurns, SpawnConfig as CodexSpawnConfig,
-    config_sets_developer_instructions,
+    self, AgentSandbox, CodexDriver, CollabMode, LeadSandbox, PriorTurns,
+    SpawnConfig as CodexSpawnConfig, config_sets_developer_instructions,
 };
 use crate::error::{CoreError, Result};
 use crate::lead;
@@ -3594,12 +3594,102 @@ impl SessionService<'_> {
                     env.extend(lead.env.clone());
                     extra_args.extend(lead.args.clone());
                 }
-                let codex_mcp_servers = if lead.is_none() {
+                let chat_policy = chat_agent
+                    .map(ChatAgentSnapshot::protection_policy)
+                    .unwrap_or_default();
+                let agent_sandbox = if lead.is_none()
+                    && !chat_policy.is_empty()
+                    && let Some(snap) = chat_agent
+                {
+                    let confined_paths = chat_policy.confined.then(|| {
+                        resolve_confined_paths(
+                            Path::new(&session.cwd),
+                            &add_dirs,
+                            &self.runtime.environment.home_dir,
+                            |k| {
+                                self.runtime
+                                    .environment
+                                    .var(k)
+                                    .map(|v| v.to_string_lossy().into_owned())
+                            },
+                        )
+                    });
+                    let (writable, readable, read_only_subpaths) = match &confined_paths {
+                        Some(paths) => {
+                            let mut ro = Vec::new();
+                            if let Some(common) = &paths.git_common {
+                                for guarded in ["config", "hooks"] {
+                                    let p = common.join(guarded);
+                                    if p.exists() {
+                                        ro.push(p);
+                                    }
+                                }
+                            }
+                            (paths.sandbox_write_roots(), paths.sandbox_read_roots(), ro)
+                        }
+                        None => (Vec::new(), Vec::new(), Vec::new()),
+                    };
+                    let (guard, launch_dir) = if !chat_policy.rules.is_empty() {
+                        let ctl_endpoint = self
+                            .runtime
+                            .agent_control_endpoint
+                            .as_ref()
+                            .ok_or_else(|| CoreError::ChatAgentSandboxUnavailable {
+                                name: snap.name.clone(),
+                                harness: Harness::Codex,
+                                detail: "the rule guard hook binary is unavailable".into(),
+                            })?;
+                        let dir = self.runtime.pty_agents.chat_launch_dir();
+                        let guard_policy = crate::agent_helpers::HelperGuardPolicy {
+                            helper_name: snap.name.clone(),
+                            permission_mode: None,
+                            parent_mode: permission_mode,
+                            allowed_delegates: None,
+                            allowed_skills: None,
+                            safe_delegates: None,
+                            deny_all: false,
+                            rules: chat_policy.rules.clone(),
+                            confined_write_roots: None,
+                            confined_read_roots: None,
+                            protected_write_paths: Vec::new(),
+                            network_off: false,
+                        };
+                        let policy_json = serde_json::to_string(&guard_policy)
+                            .map_err(|e| CoreError::Io(std::io::Error::other(e)))?;
+                        let policy_path = write_private_launch_file(
+                            &dir,
+                            "codex-agent-guard.json",
+                            policy_json.as_bytes(),
+                        )?;
+                        let cmd =
+                            inject::codex_helper_guard_command(&ctl_endpoint.ctl, &policy_path);
+                        (Some(cmd), Some(dir))
+                    } else {
+                        (None, None)
+                    };
+                    Some(AgentSandbox {
+                        agent_name: snap.name.clone(),
+                        network_off: chat_policy.network_off,
+                        confined: chat_policy.confined,
+                        writable,
+                        readable,
+                        read_only_subpaths,
+                        guard,
+                        launch_dir,
+                    })
+                } else {
+                    None
+                };
+                if chat_policy.network_off {
+                    env.push(("RUSTC_WRAPPER".into(), String::new()));
+                }
+                let codex_mcp_servers = if lead.is_none() && !chat_policy.network_off {
                     chat_agent.and_then(ChatAgentSnapshot::codex_mcp_servers)
                 } else {
                     None
                 };
                 if lead.is_none()
+                    && agent_sandbox.is_none()
                     && let Some(snap) = chat_agent
                     && snap.codex_disable_agents()
                 {
@@ -3657,6 +3747,7 @@ impl SessionService<'_> {
                     env,
                     developer_instructions,
                     lead: lead.map(|lead| lead.sandbox),
+                    agent_sandbox,
                     mcp_servers: codex_mcp_servers,
                     extra_args,
                 })
@@ -4837,4 +4928,29 @@ fn owes_first_turn(log: &[SessionLogEntry]) -> bool {
         failed,
         Some(ExitOutcome::SpawnFailed | ExitOutcome::Crashed)
     )
+}
+
+fn write_private_launch_file(dir: &Path, name: &str, contents: &[u8]) -> Result<PathBuf> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    let path = dir.join(name);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+        builder.mode(0o700);
+        options.mode(0o600);
+        builder.create(dir)?;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        let mut file = options.open(&path)?;
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+        std::io::Write::write_all(&mut file, contents)?;
+    }
+    #[cfg(not(unix))]
+    {
+        builder.create(dir)?;
+        std::io::Write::write_all(&mut options.open(&path)?, contents)?;
+    }
+    Ok(path)
 }
