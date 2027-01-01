@@ -79,9 +79,26 @@ pub struct LeadSandbox {
     pub writable: Vec<PathBuf>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodexSandboxKind {
+    ReadOnly,
+    WorkspaceWrite,
+    FullWriteOffline,
+}
+
+#[derive(Debug, Clone)]
+struct CodexProfilePlan {
+    filesystem: toml::Table,
+    network_enabled: bool,
+    expected_kind: CodexSandboxKind,
+}
+
 #[derive(Debug, Clone)]
 pub struct AgentSandbox {
     pub agent_name: String,
+    pub base_posture: CodexPosture,
+    pub worktree: PathBuf,
+    pub add_dirs: Vec<PathBuf>,
     pub network_off: bool,
     pub confined: bool,
     pub writable: Vec<PathBuf>,
@@ -384,15 +401,24 @@ impl CodexDriver {
             harness: Harness::Codex,
             detail: detail.to_string(),
         };
-        if sandbox.uses_profile() {
+        if let Some(plan) = build_codex_agent_profile(sandbox) {
             if thread["activePermissionProfile"]["id"] != AGENT_PROFILE {
                 return Err(err("codex did not apply the agent permission profile"));
             }
-            if sandbox.network_off && thread["sandbox"]["networkAccess"] != false {
-                return Err(err("codex did not turn network access off"));
-            }
-            if sandbox.confined && thread["sandbox"]["type"] != "workspaceWrite" {
-                return Err(err("codex did not apply worktree confinement"));
+            if !codex_sandbox_matches(&thread["sandbox"], plan.expected_kind, !plan.network_enabled)
+            {
+                let detail = match plan.expected_kind {
+                    CodexSandboxKind::ReadOnly => {
+                        "codex did not keep the read-only sandbox for this mode"
+                    }
+                    CodexSandboxKind::WorkspaceWrite if sandbox.confined => {
+                        "codex did not apply worktree confinement"
+                    }
+                    CodexSandboxKind::WorkspaceWrite | CodexSandboxKind::FullWriteOffline => {
+                        "codex did not turn network access off"
+                    }
+                };
+                return Err(err(detail));
             }
         }
         if let Some(guard) = sandbox.guard.as_deref() {
@@ -1281,6 +1307,101 @@ fn lead_sandbox_matches(sandbox: &Value, roots: &[PathBuf], tmpdir: Option<&Path
         })
 }
 
+fn build_codex_agent_profile(sandbox: &AgentSandbox) -> Option<CodexProfilePlan> {
+    if !sandbox.uses_profile() {
+        return None;
+    }
+    let base_read_only = sandbox.base_posture.sandbox == "read-only";
+    let base_full = sandbox.base_posture.sandbox == "danger-full-access";
+    let base_network = sandbox.base_posture.network_access || base_full;
+    let network_enabled = base_network && !sandbox.network_off;
+
+    let mut filesystem = toml::Table::new();
+    let expected_kind = match (base_read_only, base_full, sandbox.confined) {
+        (true, _, false) => {
+            filesystem.insert(":root".into(), "read".into());
+            CodexSandboxKind::ReadOnly
+        }
+        (true, _, true) => {
+            filesystem.insert(":minimal".into(), "read".into());
+            for p in sandbox.readable.iter().chain(&sandbox.writable) {
+                filesystem.insert(p.to_string_lossy().into_owned(), "read".into());
+            }
+            for p in &sandbox.deny_read {
+                filesystem.insert(p.to_string_lossy().into_owned(), "none".into());
+            }
+            CodexSandboxKind::ReadOnly
+        }
+        (false, _, true) => {
+            filesystem.insert(":minimal".into(), "read".into());
+            for p in &sandbox.readable {
+                filesystem.insert(p.to_string_lossy().into_owned(), "read".into());
+            }
+            for p in &sandbox.writable {
+                filesystem.insert(p.to_string_lossy().into_owned(), "write".into());
+            }
+            for p in &sandbox.read_only_subpaths {
+                filesystem.insert(p.to_string_lossy().into_owned(), "read".into());
+            }
+            for p in &sandbox.deny_read {
+                filesystem.insert(p.to_string_lossy().into_owned(), "none".into());
+            }
+            CodexSandboxKind::WorkspaceWrite
+        }
+        (false, false, false) => {
+            filesystem.insert(":root".into(), "read".into());
+            filesystem.insert(
+                sandbox.worktree.to_string_lossy().into_owned(),
+                "write".into(),
+            );
+            for dir in &sandbox.add_dirs {
+                filesystem.insert(dir.to_string_lossy().into_owned(), "write".into());
+            }
+            filesystem.insert(":tmpdir".into(), "write".into());
+            filesystem.insert(":slash_tmp".into(), "write".into());
+            for p in &sandbox.read_only_subpaths {
+                filesystem.insert(p.to_string_lossy().into_owned(), "read".into());
+            }
+            CodexSandboxKind::WorkspaceWrite
+        }
+        (false, true, false) => {
+            filesystem.insert(":root".into(), "write".into());
+            for p in &sandbox.read_only_subpaths {
+                filesystem.insert(p.to_string_lossy().into_owned(), "read".into());
+            }
+            CodexSandboxKind::FullWriteOffline
+        }
+    };
+
+    Some(CodexProfilePlan {
+        filesystem,
+        network_enabled,
+        expected_kind,
+    })
+}
+
+fn codex_sandbox_matches(
+    sandbox: &Value,
+    expected_kind: CodexSandboxKind,
+    must_block_network: bool,
+) -> bool {
+    match expected_kind {
+        CodexSandboxKind::ReadOnly => {
+            sandbox["type"] == "readOnly"
+                && (!must_block_network || sandbox["networkAccess"] == false)
+        }
+        CodexSandboxKind::WorkspaceWrite => {
+            sandbox["type"] == "workspaceWrite"
+                && (!must_block_network || sandbox["networkAccess"] == false)
+        }
+        CodexSandboxKind::FullWriteOffline => {
+            (sandbox["type"] == "workspaceWrite" && sandbox["networkAccess"] == false)
+                || (sandbox["type"] == "externalSandbox"
+                    && sandbox["networkAccess"] == "restricted")
+        }
+    }
+}
+
 impl AgentSandbox {
     fn uses_profile(&self) -> bool {
         self.network_off || self.confined
@@ -1288,43 +1409,17 @@ impl AgentSandbox {
 
     fn config_args(&self) -> Vec<String> {
         let mut pairs = Vec::new();
-        if self.uses_profile() {
-            let filesystem: toml::Table = if self.confined {
-                std::iter::once((":minimal".to_string(), "read".into()))
-                    .chain(
-                        self.readable
-                            .iter()
-                            .map(|p| (p.to_string_lossy().into_owned(), "read".into())),
-                    )
-                    .chain(
-                        self.writable
-                            .iter()
-                            .map(|p| (p.to_string_lossy().into_owned(), "write".into())),
-                    )
-                    .chain(
-                        self.read_only_subpaths
-                            .iter()
-                            .map(|p| (p.to_string_lossy().into_owned(), "read".into())),
-                    )
-                    .chain(
-                        self.deny_read
-                            .iter()
-                            .map(|p| (p.to_string_lossy().into_owned(), "none".into())),
-                    )
-                    .collect()
-            } else {
-                std::iter::once((":root".to_string(), "write".into())).collect()
-            };
+        if let Some(plan) = build_codex_agent_profile(self) {
             pairs.push(format!("default_permissions='{AGENT_PROFILE}'"));
             pairs.push(format!(
                 "permissions.{AGENT_PROFILE}.filesystem={}",
-                toml::Value::Table(filesystem)
+                toml::Value::Table(plan.filesystem)
             ));
             pairs.push(format!(
                 "permissions.{AGENT_PROFILE}.network.enabled={}",
-                !self.network_off
+                plan.network_enabled
             ));
-            if self.network_off {
+            if !plan.network_enabled {
                 pairs.push("web_search='disabled'".to_string());
             }
             pairs.push("features.request_permissions_tool=false".to_string());

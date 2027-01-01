@@ -3717,6 +3717,9 @@ impl SessionService<'_> {
                     };
                     Some(AgentSandbox {
                         agent_name: snap.name.clone(),
+                        base_posture: posture,
+                        worktree: PathBuf::from(&session.cwd),
+                        add_dirs: add_dirs.clone(),
                         network_off: chat_policy.network_off,
                         confined: chat_policy.confined,
                         writable,

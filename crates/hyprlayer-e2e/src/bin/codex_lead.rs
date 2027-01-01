@@ -147,18 +147,28 @@ fn app_server(args: &[String]) {
             Some((Some(command), matcher))
         })
         .unwrap_or((None, "Bash|apply_patch".into()));
-    let roots: Vec<String> = config(args, &format!("permissions.{profile_id}.filesystem"))
+    let fs_table = config(args, &format!("permissions.{profile_id}.filesystem"))
         .and_then(|fs| fs.as_table().cloned())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let has_root_write = fs_table.get(":root").and_then(toml::Value::as_str) == Some("write");
+    let has_non_root_entries = fs_table.keys().any(|k| k != ":root");
+    let has_special_tmpdir = fs_table.get(":tmpdir").and_then(toml::Value::as_str) == Some("write");
+    let has_special_slash_tmp =
+        fs_table.get(":slash_tmp").and_then(toml::Value::as_str) == Some("write");
+    let roots: Vec<String> = fs_table
         .into_iter()
-        .filter(|(_, access)| access.as_str() == Some("write"))
-        .map(|(path, _)| path)
+        .filter(|(k, access)| {
+            access.as_str() == Some("write") && !matches!(k.as_str(), ":tmpdir" | ":slash_tmp")
+        })
+        .map(|(path, _)| if path == ":root" { "/".into() } else { path })
         .collect();
     let network_access = config(args, &format!("permissions.{profile_id}.network.enabled"))
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
     // As codex does, `$TMPDIR` counts as excluded only while the profile does not write it.
-    let tmpdir_excluded = std::env::var("TMPDIR").map_or(true, |dir| !roots.contains(&dir));
+    let tmpdir_excluded = !has_special_tmpdir
+        && std::env::var("TMPDIR").map_or(true, |dir| !roots.contains(&dir));
+    let slash_tmp_excluded = !has_special_slash_tmp;
     let mut trusted = false;
     let mut turns = 0;
     let mut held: Option<(Turn, Held)> = None;
@@ -230,6 +240,33 @@ fn app_server(args: &[String]) {
                     .filter(|v| !v.is_empty())
                     .unwrap_or_else(|| "user".into());
                 let ignore_profile = control("ignore-profile").exists();
+                let sandbox = if ignore_profile {
+                    json!({
+                        "type": "workspaceWrite",
+                        "writableRoots": roots,
+                        "networkAccess": true,
+                        "excludeTmpdirEnvVar": tmpdir_excluded,
+                        "excludeSlashTmp": slash_tmp_excluded,
+                    })
+                } else if roots.is_empty() && !has_special_tmpdir && !has_special_slash_tmp {
+                    json!({
+                        "type": "readOnly",
+                        "networkAccess": network_access,
+                    })
+                } else if has_root_write && !has_non_root_entries {
+                    json!({
+                        "type": "externalSandbox",
+                        "networkAccess": if network_access { "enabled" } else { "restricted" },
+                    })
+                } else {
+                    json!({
+                        "type": "workspaceWrite",
+                        "writableRoots": roots,
+                        "networkAccess": network_access,
+                        "excludeTmpdirEnvVar": tmpdir_excluded,
+                        "excludeSlashTmp": slash_tmp_excluded,
+                    })
+                };
                 json!({
                     "thread": { "id": THREAD },
                     "model": "stub-model",
@@ -240,13 +277,7 @@ fn app_server(args: &[String]) {
                     } else {
                         json!({ "id": profile_id })
                     },
-                    "sandbox": {
-                        "type": "workspaceWrite",
-                        "writableRoots": roots,
-                        "networkAccess": if ignore_profile { true } else { network_access },
-                        "excludeTmpdirEnvVar": tmpdir_excluded,
-                        "excludeSlashTmp": true,
-                    },
+                    "sandbox": sandbox,
                 })
             }
             "turn/start" => {
