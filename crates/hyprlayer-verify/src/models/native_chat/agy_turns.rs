@@ -21,6 +21,7 @@ pub struct Consts {
     max_other_tools: u8,
     max_restarts: u8,
     max_prompt_errors: u8,
+    publish_before_relaunch_settles: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -108,10 +109,11 @@ enum FromAgy {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 enum Event {
+    #[default]
+    Relaunched,
     Echo(Message),
     Declined(Message),
     Ask,
-    #[default]
     AskResolved,
     AskedToolResult,
     OtherToolResult,
@@ -443,6 +445,7 @@ impl StopLog {
                     self.owed = Debt::Stopped;
                 }
             }
+            Event::Relaunched => self = self.cut_off(),
             Event::AskResolved | Event::AskedToolResult => {}
         }
         self
@@ -1136,7 +1139,7 @@ impl AgyTurns {
         let event = self.bus.pop()?;
         self.stop_log = self.stop_log.after(event);
         match event {
-            Event::OtherToolResult => {}
+            Event::Relaunched | Event::OtherToolResult => {}
             Event::Echo(message) => {
                 self.in_turn = true;
                 self.stored.insert(message);
@@ -1227,10 +1230,15 @@ impl AgyTurns {
         self.ask_pending = false;
         self.driver_ended = false;
         self.stdin_open = true;
-        self.bus.clear();
         self.owed_echoes.clear();
-        self.stop_log = self.stop_log.cut_off();
-        self.debt = self.stop_log.owed;
+        if consts.publish_before_relaunch_settles {
+            self.bus = Seq::of(&[Event::Relaunched]);
+            self.debt = self.stop_log.cut_off().owed;
+        } else {
+            self.bus.clear();
+            self.stop_log = self.stop_log.cut_off();
+            self.debt = self.stop_log.owed;
+        }
         self.live = true;
         self.procs += 1;
 
@@ -1445,8 +1453,9 @@ impl AgyTurns {
     // WHY: only the log of an earlier launch is read again, so once no launch can follow, storing
     // these changes nothing but the queue; a state without them is the one after they are stored.
     fn skip_idle_news(&mut self, consts: &Consts) {
-        if self.procs >= consts.max_procs && self.bus.has(&Event::OtherToolResult) {
-            self.bus.retain(|event| *event != Event::OtherToolResult);
+        let idle = |event: &Event| matches!(event, Event::Relaunched | Event::OtherToolResult);
+        if self.procs >= consts.max_procs && self.bus.iter().any(idle) {
+            self.bus.retain(|event| !idle(event));
         }
     }
 
@@ -1990,6 +1999,7 @@ pub fn checks() -> Vec<Box<dyn Check>> {
                 max_other_tools: 1,
                 max_restarts: 1,
                 max_prompt_errors: 1,
+                publish_before_relaunch_settles: false,
             },
         ),
         config(
@@ -2005,6 +2015,7 @@ pub fn checks() -> Vec<Box<dyn Check>> {
                 max_other_tools: 1,
                 max_restarts: 0,
                 max_prompt_errors: 1,
+                publish_before_relaunch_settles: false,
             },
         ),
         config(
@@ -2020,6 +2031,7 @@ pub fn checks() -> Vec<Box<dyn Check>> {
                 max_other_tools: 0,
                 max_restarts: 0,
                 max_prompt_errors: 0,
+                publish_before_relaunch_settles: false,
             },
         ),
         config(
@@ -2035,6 +2047,7 @@ pub fn checks() -> Vec<Box<dyn Check>> {
                 max_other_tools: 0,
                 max_restarts: 0,
                 max_prompt_errors: 0,
+                publish_before_relaunch_settles: false,
             },
         ),
         config(
@@ -2050,6 +2063,7 @@ pub fn checks() -> Vec<Box<dyn Check>> {
                 max_other_tools: 0,
                 max_restarts: 0,
                 max_prompt_errors: 0,
+                publish_before_relaunch_settles: false,
             },
         ),
         config(
@@ -2065,6 +2079,7 @@ pub fn checks() -> Vec<Box<dyn Check>> {
                 max_other_tools: 0,
                 max_restarts: 0,
                 max_prompt_errors: 0,
+                publish_before_relaunch_settles: false,
             },
         ),
         config(
@@ -2080,6 +2095,23 @@ pub fn checks() -> Vec<Box<dyn Check>> {
                 max_other_tools: 1,
                 max_restarts: 0,
                 max_prompt_errors: 0,
+                publish_before_relaunch_settles: false,
+            },
+        ),
+        config(
+            "AgyTurns-earlypublish",
+            Consts {
+                typed: &[Message::First],
+                from_agents: &[Message::FromAgent],
+                every_sender_known: false,
+                asks: false,
+                max_procs: 3,
+                max_exits: 2,
+                max_interrupts: 1,
+                max_other_tools: 1,
+                max_restarts: 0,
+                max_prompt_errors: 0,
+                publish_before_relaunch_settles: true,
             },
         ),
     ]

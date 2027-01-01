@@ -111,7 +111,7 @@ names, so each rule is checked per provider.
   a cut request left open in its history, and exit); another client that ends the
   session (`Exit::EndedByPerson`) or restarts it under the op lock (`Exit::Restarted`, `OtherRelaunch`); and the
   shared relay, actor and desktop. `AgyTurns-stops` trades the ask, the agent message and the
-  reload for a second message, one of agy's own commands and a second stop. Five more each show what no other
+  reload for a second message, one of agy's own commands and a second stop. Six more each show what no other
   config does:
 
   | Config | What only it shows |
@@ -120,7 +120,8 @@ names, so each rule is checked per provider.
   | `-twice` | Two exits with an ask: `RestartKeeps` past one exit. |
   | `-agents` | Two agent messages with known senders: one is resent, waits behind the other, and is lost again; its sender is told. |
   | `-nosender` | The same with no sender to tell. `NoLostAgentMessage` fails (finding 50). |
-  | `-late` | A Stop between two relaunches, with a message of each kind: its note is owed across the second (finding 53). |
+  | `-late` | A Stop between two relaunches, with a message of each kind: its note is owed across the second once `launch_driver` settles `Relaunched` before `session_registry.insert` (finding 53). |
+  | `-earlypublish` | The old `launch_driver` registration order (`publish_before_relaunch_settles`): publishing the driver before `Relaunched` settles lets a lockless `keep_for_relaunch` notice and a Stop land ahead of `Relaunched`. `StoppedStaysStopped` fails (finding 53). |
 
 - `restart_wake.rs` covers one session cut off mid-turn by server restarts:
   `settle_stale_sessions` queuing its wake, `wake::check` and `wake_one`, the
@@ -520,7 +521,7 @@ States of each config:
 | `SessionTurns` | 3,461,081, `-thirdlaunch` 7,795, `-context` 2,350,898, `-contextexit` 1,881,853, `-now` 1,643,595, `-nowagent` 3,400,201, `-nowcontext` 2,881,715 |
 | `CodexTurns` | 6,632,880, `-compact` 4,591,582, `-agentcompact` 6,941,984, `-now` 6,678,272, `-nowcompact` 5,598,904, `-three` 5,368,556 |
 | `OpenCodeTurns` | 19,452,553, `-command` 2,099,334, `-commandmoved` 7,318,151, `-death` 1,122,043, `-gap` 541,623, `-moved` 4,049,225, `-now` 2,226,374, `-nowgap` 476,780, `-stop` 699,346, `-takeback` 796,837, `-takecommand` 1,030,478, `-three` 1,905,908, `-twogaps` 626,324 |
-| `AgyTurns` | 5,468,411, `-stops` 5,502,226, `-steered` 232,197, `-twice` 92,429, `-agents` 120,392, `-nosender` 20,062, `-late` 222,863 |
+| `AgyTurns` | 5,468,411, `-stops` 5,502,226, `-steered` 232,197, `-twice` 92,429, `-agents` 120,392, `-nosender` 20,062, `-late` 222,863, `-earlypublish` 429,485 |
 | `RestartWake` | 1,010 |
 | `PtyResume` | 1,327,877, `-nowait` 3,426,326, `-rolledback` 1,702,644, `-crossed` 2,621,124 |
 | `SessionSync` | 3,926,831, `-restart` 6,783,584 |
@@ -1463,12 +1464,17 @@ When one of these is fixed in the code, change the model to match, run
     had exited. Now `relaunch` (agent_control/resume.rs) takes the workstream's lock itself, reads the row
     again under both and refuses when it is gone. `PtyResume-crossed` keeps the old read.
 
-53. **Model only: `AgyTurns-late.StoppedStaysStopped`: a relaunch seemed to forget a Stop stored just before it.**
-    The model queued `Relaunched` like any other event, so a send and a Stop could get into the log ahead of it, and
-    `Ledger::after` (antigravity/stop_note.rs) then settled that Stop's mark. The code can't do this. `launch_driver`
-    sends `Relaunched`, waits in `stay_stopped` (`settle_arrivals`) until it is stored, and only then gives the new agy
-    its first prompt (`held::resend`). Other sends wait for the op lock, and `keep_for_relaunch`, which doesn't, sends
-    only to a Lead, which is never antigravity. `relaunch` now puts it in the stop log at once.
+53. **Fixed: `AgyTurns-earlypublish.StoppedStaysStopped`: a relaunch could forget a Stop stored ahead of `Relaunched`.**
+    Before antigravity could run a Lead, `keep_for_relaunch` (the only send that skips the op lock) never reached an
+    antigravity session, so `Relaunched` settling inside `stay_stopped` (`settle_arrivals`) kept sends and Stops from
+    landing ahead of it. Now that antigravity can run a Lead, `keep_for_relaunch` does reach antigravity: under the
+    old `launch_driver` order (`session_registry.insert` before `Relaunched` settled), a lockless Lead notice and a
+    Stop could land ahead of `Relaunched` in the log, and `Ledger::after` (antigravity/stop_note.rs) then settled
+    that Stop's mark (`all_logged`), dropping the owed note across the next relaunch. `launch_driver`
+    (runtime/sessions/service.rs) now sends `Relaunched` and settles it in `stay_stopped` / `settle_arrivals` before
+    `session_registry.insert` publishes the driver. `AgyTurns-late` models the fixed order (settling `Relaunched` in
+    `stop_log` before `live = true`) and passes; `AgyTurns-earlypublish` (`publish_before_relaunch_settles`) plants
+    the old registration order by queuing `Event::Relaunched` on `bus` and fails `StoppedStaysStopped`.
 
 54. **Fixed (found by the model, reproduced by `gpui_mid_turn`): `KeptSends-unflushed.GoesOn`: a message declined before its send is answered waited for no reason.**
     The server answers each request in a task of its own (hyprlayer-server/src/lib.rs) and streams events
@@ -1788,7 +1794,7 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 | `StopLog::after`, `StopLog::cut_off` | `stop_note::debt_after`, stop_note.rs:43, over `session_turn_log` and `session_stops`, as `SessionService::owed_stop_note` reads it before a relaunch |
 | `ClientAttach` | the desktop attaches to a session another client brought back |
 | `DriverStepEnds` | `begin_chunk`, protocol.rs:1050 (a chunk under another `messageId`) and a new call in `handle_tool_update`, 1095, through `flush_buffers` |
-| `ClientResume` | `session/load` in a fresh `agy acp` process and driver (reapplying model, effort and mode, and starting from the debt the log shows), then `held::resend` |
+| `ClientResume` | `session/load` in a fresh `agy acp` process and driver (reapplying model, effort and mode, and starting from the debt the log shows), settling `Relaunched` before `session_registry.insert`, then `held::resend` (`publish_before_relaunch_settles` models the old order where `Event::Relaunched` stays queued on `bus` after `live = true`) |
 
 `pty_resume.rs`:
 
@@ -2095,9 +2101,9 @@ attachment together).
   desktop reload or restart, and one generic prompt error (`max_prompt_errors: 1`,
   `MAX_ASK_RESENDS` 2). `-stops` has three composer messages, one of them agy's own
   command, two interrupts, no agent message, ask or reload. `-steered` has two composer messages, an agent's
-  and one interrupt. `-twice`, `-agents`, `-nosender` and `-late` have three processes and two exits: `-twice` with
+  and one interrupt. `-twice`, `-agents`, `-nosender`, `-late` and `-earlypublish` have three processes and two exits: `-twice` with
   a message of each kind and an ask, `-agents` with a composer message and two agents', `-nosender` with two agents'
-  alone, and `-late` with a message of each kind, one interrupt and one other tool result. These five have no
+  alone, and `-late` and `-earlypublish` with a message of each kind, one interrupt and one other tool result. These six have no
   reload and no prompt error.
 - Assumptions about `agy acp` 1.6.4 (measured live on ACP v1 over stdio): a
   second `session/prompt` sent while a turn runs with no ask open steers the
