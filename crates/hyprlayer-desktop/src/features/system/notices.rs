@@ -661,10 +661,20 @@ impl Navigation {
         }
     }
 
+    fn server_matches_target(&self, wanted: &str, cx: &App) -> bool {
+        match self.services.connection.read(cx).target() {
+            hyprlayer_client::hosts::Target::Own
+            | hyprlayer_client::hosts::Target::LocalProfile(_) => {
+                wanted == hyprlayer_client::hosts::LOCAL_PROFILE
+                    || wanted == self.services.connection.read(cx).target().profile_id()
+            }
+            hyprlayer_client::hosts::Target::Remote(host) => wanted == host.destination,
+        }
+    }
+
     pub(crate) fn open_target(&mut self, target: Target, cx: &mut Context<Self>) {
-        let current_server = self.services.connection.read(cx).target().profile_id();
         if let Some(wanted) = target.server_id.as_deref()
-            && wanted != current_server
+            && !self.server_matches_target(wanted, cx)
         {
             self.switch_server_for_target(wanted.to_string(), target, cx);
             return;

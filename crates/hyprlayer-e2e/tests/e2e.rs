@@ -38,6 +38,7 @@ mod mid_turn_messages;
 mod notes_folder_missing;
 mod notes_junctions;
 mod notes_links;
+mod omarchy_bar_install;
 mod onboarding_input;
 mod opencode_driver_smoke;
 mod opencode_key_edited_outside;
