@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use hyprlayer_client::hosts::Target;
+use hyprlayer_client::hosts::{self, HostsChange, LOCAL_PROFILE, Target, UpdateOutcome};
 use hyprlayer_desktop::config::{Config, DiskAccess, Editors, Launch, USAGE};
 use hyprlayer_desktop::io::Io;
 use hyprlayer_desktop::single_instance::{self, Instance};
@@ -59,7 +59,30 @@ fn main() {
         eprintln!("cannot create {}: {e}", paths.log.display());
         std::process::exit(1);
     }
+    if let Err(e) = std::fs::create_dir_all(&paths.data) {
+        eprintln!("cannot create {}: {e}", paths.data.display());
+        std::process::exit(1);
+    }
     logging::init(&paths.log);
+    let guard = match single_instance::acquire(&paths.data, launch.open.as_ref()) {
+        Ok(Instance::First(guard)) => guard,
+        Ok(Instance::Second) => {
+            log::info!("another client holds this profile; asked it to come forward");
+            return;
+        }
+        Err(e) => {
+            log::error!("cannot take this profile's instance lock: {e}");
+            std::process::exit(1);
+        }
+    };
+    if launch.attach.is_none()
+        && let Some(server_id) = launch
+            .open
+            .as_ref()
+            .and_then(|target| target.server_id.as_deref())
+    {
+        preselect_server(&paths.config, server_id);
+    }
     let cli_auto_update = launch.cli_auto_update_enabled(
         cfg!(feature = "packaged"),
         std::env::var("HYPRLAYER_AUTO_UPDATE_CLI").ok().as_deref(),
@@ -96,18 +119,46 @@ fn main() {
         config.paths.data.display(),
         config.paths.log.display(),
     );
-    let guard = match single_instance::acquire(&config.paths.data) {
-        Ok(Instance::First(guard)) => guard,
-        Ok(Instance::Second) => {
-            log::info!("another client holds this profile; asked it to come forward");
-            return;
-        }
-        Err(e) => {
-            log::error!("cannot take this profile's instance lock: {e}");
-            std::process::exit(1);
-        }
-    };
+    if let Some(target) = launch.open {
+        hyprlayer_desktop::notify::click(target);
+    }
     update::recover(&config.updates);
     hyprlayer_desktop::notify::listen();
     shell::run(config, Io::start(), guard, relaunch_args);
+}
+
+fn preselect_server(config_dir: &std::path::Path, server_id: &str) {
+    if hosts::target(config_dir).profile_id() == server_id {
+        return;
+    }
+    let change = if server_id == LOCAL_PROFILE {
+        HostsChange::Switch {
+            active: None,
+            local_profile: None,
+        }
+    } else {
+        let file = hosts::load(config_dir);
+        if !file.hosts.iter().any(|h| h.destination == server_id) {
+            log::warn!("--open named unknown server {server_id}; keeping current server");
+            return;
+        }
+        HostsChange::Switch {
+            active: Some(server_id.to_string()),
+            local_profile: None,
+        }
+    };
+    match hosts::update(config_dir, &[change]) {
+        Ok(UpdateOutcome::Saved(_)) => {
+            log::info!("switched active server to {server_id} for --open");
+        }
+        Ok(UpdateOutcome::Refused { .. }) => {
+            log::warn!("server switch to {server_id} was refused; keeping current server");
+        }
+        Ok(UpdateOutcome::Damaged) => {
+            log::warn!("hosts.json is damaged; keeping current server for --open");
+        }
+        Err(e) => {
+            log::warn!("could not switch active server to {server_id}: {e}");
+        }
+    }
 }

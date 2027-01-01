@@ -20,20 +20,39 @@ pub struct Relaunch {
 impl Global for Relaunch {}
 
 #[derive(Default)]
-struct Requested(bool);
+struct Requested {
+    requested: bool,
+    open: Option<String>,
+}
 
 impl Global for Requested {}
 
 pub fn requested(cx: &App) -> bool {
-    cx.try_global::<Requested>().is_some_and(|r| r.0)
+    cx.try_global::<Requested>().is_some_and(|r| r.requested)
+}
+
+pub fn requested_open(cx: &App) -> Option<String> {
+    cx.try_global::<Requested>().and_then(|r| r.open.clone())
 }
 
 pub fn relaunch(cx: &mut App) {
-    cx.default_global::<Requested>().0 = true;
-    let Some(args) = cx.try_global::<Relaunch>().map(|r| r.args.clone()) else {
+    relaunch_with_open(None, cx);
+}
+
+pub fn relaunch_with_open(open: Option<String>, cx: &mut App) {
+    {
+        let req = cx.default_global::<Requested>();
+        req.requested = true;
+        req.open = open.clone();
+    }
+    let Some(mut args) = cx.try_global::<Relaunch>().map(|r| r.args.clone()) else {
         log::info!("a relaunch was requested; this window cannot relaunch itself");
         return;
     };
+    if let Some(target) = open {
+        args.push("--open".to_string());
+        args.push(target);
+    }
     let spawned = std::env::current_exe().and_then(|exe| {
         std::process::Command::new(relaunch_path(exe, Path::exists))
             .args(&args)

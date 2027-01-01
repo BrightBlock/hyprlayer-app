@@ -373,6 +373,7 @@ pub struct Navigation {
     pub(crate) panel_fold: Option<drawer::PanelFold>,
     panel_folds: usize,
     pub(crate) early_target: Option<crate::notify::Target>,
+    pub(crate) switching_server: bool,
     pub(crate) unposted: crate::features::system::notices::Unposted,
     /// `asideViewChosen`: the person picked an aside panel this run, so auto-open leaves it alone.
     pub aside_view_chosen: bool,
@@ -679,6 +680,7 @@ impl Navigation {
             // The board's cards fold them; also adopt missed PTY spawns on (re)connect.
             cx.observe(&ptys, |this, _, cx| {
                 this.reconcile_spawned_ptys(cx);
+                this.open_early_target(cx);
                 cx.notify();
             }),
             // A title-bar popover joins the Escape order, as its registry entry does.
@@ -697,8 +699,14 @@ impl Navigation {
                 this.save();
                 cx.notify();
             }),
-            cx.observe(&connection, |this, _, cx| this.follow_connection(cx)),
-            cx.observe(&services.bootstrap, |_, _, cx| cx.notify()),
+            cx.observe(&connection, |this, _, cx| {
+                this.follow_connection(cx);
+                this.open_early_target(cx);
+            }),
+            cx.observe(&services.bootstrap, |this, _, cx| {
+                this.open_early_target(cx);
+                cx.notify();
+            }),
             cx.observe(&workstreams, |this, _, cx| {
                 this.drop_gone_item(cx);
                 this.open_early_target(cx);
@@ -708,6 +716,7 @@ impl Navigation {
                 this.take_lead_tabs(cx);
                 this.adopt_session_titles(cx);
                 this.reconcile_spawned_sessions(cx);
+                this.open_early_target(cx);
                 this.post_held(cx);
                 cx.notify();
             }),
@@ -718,6 +727,7 @@ impl Navigation {
             cx.observe(&leads, |this, _, cx| {
                 this.take_lead_tabs(cx);
                 this.leave_lead_page(cx);
+                this.open_early_target(cx);
                 cx.notify();
             }),
             cx.observe(&hosts, |this, hosts, cx| {
@@ -914,6 +924,7 @@ impl Navigation {
             panel_fold: None,
             panel_folds: 0,
             early_target: None,
+            switching_server: false,
             unposted: Default::default(),
             lead_threads,
             last_items: HashMap::new(),

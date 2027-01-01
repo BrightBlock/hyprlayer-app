@@ -58,13 +58,15 @@ pub struct Launch {
     pub identifier: Option<String>,
     pub profile_dir: Option<PathBuf>,
     pub attach: Option<PathBuf>,
+    pub open: Option<crate::notify::Target>,
 }
 
-pub const USAGE: &str = "usage: hyprlayer-native [--identifier <id>] [--profile-dir <dir>] [--attach <server-data-dir>] | watch --json [--identifier <id>] [--profile-dir <dir>]
+pub const USAGE: &str = "usage: hyprlayer-native [--identifier <id>] [--profile-dir <dir>] [--attach <server-data-dir>] [--open <target>] | watch --json [--identifier <id>] [--profile-dir <dir>]
   --identifier   profile identifier (default ai.brightblock.hyprlayer when packaged, else ai.brightblock.hyprlayer.dev
                  or the identifier the build baked in)
   --profile-dir  keep config, data and logs under <dir>/{config,data,logs} instead of the identifier's dirs
   --attach       attach to the server already running on that data dir; never spawn or replace one
+  --open         open a specific session, terminal, queue, workstream, or server target (JSON)
   watch --json   stream merged live status for this machine and configured remote hosts as newline JSON";
 
 impl Launch {
@@ -77,6 +79,13 @@ impl Launch {
                 "--identifier" => launch.identifier = Some(value()?),
                 "--profile-dir" => launch.profile_dir = Some(value()?.into()),
                 "--attach" => launch.attach = Some(value()?.into()),
+                "--open" => {
+                    let raw = value()?;
+                    launch.open = Some(
+                        crate::notify::parse_open_target(&raw)
+                            .map_err(|e| format!("invalid --open target: {e}"))?,
+                    );
+                }
                 other => return Err(format!("unknown argument {other}")),
             }
         }

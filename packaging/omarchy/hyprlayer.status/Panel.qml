@@ -89,6 +89,16 @@ Panel {
     root.close()
   }
 
+  function openTarget(clickTarget) {
+    if (!appCommand) return
+    if (clickTarget && typeof clickTarget === "object") {
+      Quickshell.execDetached([appCommand, "--open", JSON.stringify(clickTarget)])
+      root.close()
+      return
+    }
+    openApp()
+  }
+
   onBinaryChanged: {
     if (panelId > 0) Local.FeedService.setBinary(root.binary)
   }
@@ -351,8 +361,12 @@ Panel {
       if (row.folds) toggleSection(row.key)
       return
     }
-    if (row.t === "need" || row.t === "run" || row.t === "ready" || row.t === "queue" || row.t === "host") {
-      openApp()
+    if (row.t === "need" || row.t === "run" || row.t === "ready" || row.t === "host") {
+      openTarget(row.e ? row.e.clickTarget : null)
+      return
+    }
+    if (row.t === "queue") {
+      openTarget(row.e && row.e.queue ? row.e.queue.clickTarget : null)
     }
   }
 
