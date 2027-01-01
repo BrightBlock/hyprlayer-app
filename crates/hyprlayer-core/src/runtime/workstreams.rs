@@ -612,6 +612,7 @@ impl WorkstreamService<'_> {
 
     pub async fn set_base_branch(&self, id: &str, base: &str) -> Result<()> {
         ensure_running(self.runtime)?;
+        let asked = Instant::now();
         let item = self.find(id).await?;
         let base = base.trim().to_string();
         if base.is_empty() {
@@ -629,7 +630,7 @@ impl WorkstreamService<'_> {
             let known = match (cached, &pr_ref) {
                 (Some(pr), _) => Some(pr),
                 (None, Some(pr_ref)) => self
-                    .lookup_and_store(&item, pr_ref, false)
+                    .lookup_and_store(&item, pr_ref, false, asked)
                     .await
                     .known()
                     .cloned(),
@@ -645,7 +646,7 @@ impl WorkstreamService<'_> {
                         .await;
                 let still_open = match &pr_ref {
                     Some(pr_ref) => self
-                        .lookup_and_store(&item, pr_ref, false)
+                        .lookup_and_store(&item, pr_ref, false, Instant::now())
                         .await
                         .known()
                         .is_some_and(|pr| pr.state == PrState::Open),
@@ -1054,6 +1055,7 @@ impl WorkstreamService<'_> {
 
     pub async fn pr_status(&self, req: WorkstreamPrStatusRequest) -> Result<WorkstreamPrStatus> {
         ensure_running(self.runtime)?;
+        let asked = Instant::now();
         let item = self.find(&req.id).await?;
         let cache = &self.runtime.watchers.pr_cache;
         let Some(pr_ref) = current_pr_ref(&item) else {
@@ -1066,13 +1068,17 @@ impl WorkstreamService<'_> {
                 self.record_shown(&item, &pr_ref, &shown, false).await;
                 Ok(shown)
             }
-            _ => Ok(self.lookup_and_store(&item, &pr_ref, false).await),
+            _ => Ok(self.lookup_and_store(&item, &pr_ref, false, asked).await),
         }
     }
 
-    pub(crate) async fn refresh_pr_in_background(&self, item: &Workstream) -> Option<PrLookup> {
+    pub(crate) async fn refresh_pr_in_background(
+        &self,
+        item: &Workstream,
+        asked: Instant,
+    ) -> Option<PrLookup> {
         let pr_ref = current_pr_ref(item)?;
-        Some(self.lookup_and_store(item, &pr_ref, true).await)
+        Some(self.lookup_and_store(item, &pr_ref, true, asked).await)
     }
 
     async fn lookup_and_store(
@@ -1080,8 +1086,8 @@ impl WorkstreamService<'_> {
         item: &Workstream,
         pr_ref: &str,
         background: bool,
+        asked: Instant,
     ) -> PrLookup {
-        let asked = std::time::Instant::now();
         let watchers = &self.runtime.watchers;
         let next = match self.runtime.binaries.require(BinaryKind::Gh).await {
             _ if not_github(item) => PrLookup::NotGitHub,
@@ -1391,7 +1397,7 @@ impl WorkstreamService<'_> {
                 }
             };
         self.set_pr(id, Some(pr_number)).await?;
-        let linked = std::time::Instant::now();
+        let linked = Instant::now();
         self.runtime
             .merge_lines()
             .pr_changed(&item, Some(pr_number))
@@ -1441,6 +1447,7 @@ impl WorkstreamService<'_> {
 
     pub async fn merge_pr(&self, id: &str, method: MergeMethod) -> Result<()> {
         ensure_running(self.runtime)?;
+        let asked = Instant::now();
         let item = self.find(id).await?;
         let gh = self.runtime.binaries.require(BinaryKind::Gh).await?;
         let auto = self.runtime.settings.get().await.git.automerge;
@@ -1449,7 +1456,7 @@ impl WorkstreamService<'_> {
         let lookup = match &pr_ref {
             Some(pr_ref) => Some(match cached_lookup(cache, &item.id, pr_ref) {
                 Some(lookup) => lookup,
-                None => self.lookup_and_store(&item, pr_ref, false).await,
+                None => self.lookup_and_store(&item, pr_ref, false, asked).await,
             }),
             None => cached_lookup_any_ref(cache, &item.id).map(|(_, lookup)| lookup),
         };
@@ -1474,7 +1481,9 @@ impl WorkstreamService<'_> {
         )
         .await?;
         if let Some(pr_ref) = pr_ref {
-            let lookup = self.lookup_and_store(&item, &pr_ref, false).await;
+            let lookup = self
+                .lookup_and_store(&item, &pr_ref, false, Instant::now())
+                .await;
             if let PrLookup::Found { pr } = lookup
                 && pr.state == PrState::Merged
             {

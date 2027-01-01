@@ -605,7 +605,6 @@ async fn tick(
         }
     }
 
-    let asked = Instant::now();
     let to_poll: Vec<(Workstream, String)> = items
         .into_iter()
         .filter(|item| !item.is_folder())
@@ -650,7 +649,7 @@ async fn tick(
             .as_deref()
             .is_some_and(|seen| seen != pr_ref);
         let Some((_, entry_changed)) =
-            store_lookup(&ctx.pr_cache, &id, &pr_ref, lookup.clone(), !moved, asked)
+            store_lookup(&ctx.pr_cache, &id, &pr_ref, lookup.clone(), !moved, now)
         else {
             if let Some(t) = st.tracked.get_mut(&id) {
                 t.ask_again(polled_at);
