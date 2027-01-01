@@ -25,13 +25,15 @@
             "context": {
               "tokens": 1200
             },
-            "dockRemoteHidden": true,
+            "dockRemoteDisabled": true,
             "effort": "Default",
             "harness": "antigravity",
             "model": "antigravity:gemini-4-neon",
-            "panelRemoteHidden": true
+            "panelRemoteDisabled": true,
+            "projectSettingsRemoteOff": true,
+            "remoteSavedForClaude": true
           },
-          "guard": "Antigravity Lead replies cleanly in the dock panel with model, effort, and context meter, and no Remote Control buttons",
+          "guard": "Antigravity Lead shows disabled Remote Control button with reason tooltip, no link or error, and keeps saved Remote Control untouched",
           "ok": true
         }
       ],
@@ -64,12 +66,16 @@
       "guards": [
         {
           "evidence": {
+            "agyBackClean": true,
             "agyBackHarness": "antigravity",
             "agyPending": true,
+            "agyPendingDisablesRemote": true,
             "claudeHarness": "claude",
-            "claudePending": true
+            "claudeHasRemoteUrl": true,
+            "claudePending": true,
+            "claudeRemoteRestored": true
           },
-          "guard": "both Antigravity -> Claude and Claude -> Antigravity show the pending banner and hand off cleanly in the same panel",
+          "guard": "both Antigravity -> Claude and Claude -> Antigravity hand off cleanly while preserving and disabling Remote Control appropriately",
           "ok": true
         }
       ],
