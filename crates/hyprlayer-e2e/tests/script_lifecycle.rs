@@ -396,8 +396,12 @@ async fn lead_sandbox_archive_script() {
         "#!/bin/sh\necho 'sccache: error: Operation not permitted (os error 1)' >&2\nexit 2\n";
     const CARGO_TOML: &str =
         "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    const CARGO_CONFIG: &str =
+        "[build]\nrustc-wrapper = \"sccache\"\nrustc-workspace-wrapper = \"sccache\"\n";
     const ARCHIVE_SETTINGS: &str = r#"[scripts]
 archive = '''
+PATH="$HL_WORKTREE_PATH/.e2e-bin:$PATH"
+export PATH
 test -n "$HL_SANDBOX_NOTICE"
 cargo clean
 touch "$TMPDIR/sandbox-tmp-ok"
@@ -407,7 +411,7 @@ HEREDOC_OK
 EOF')
   test "$out" = "HEREDOC_OK"
 fi
-if touch "$HOME/escaped" 2>/dev/null; then
+if touch "$HL_PROJECT_PATH/.git/escaped" 2>/dev/null; then
   exit 9
 fi
 '''
@@ -422,25 +426,13 @@ fi
         .expect("locate rustc sysroot");
     assert!(sysroot.status.success(), "rustc --print sysroot failed");
     let sysroot = PathBuf::from(String::from_utf8_lossy(&sysroot.stdout).trim());
-    let bin = sandbox.root.join("bin");
-    for tool in ["cargo", "rustc"] {
-        std::os::unix::fs::symlink(sysroot.join("bin").join(tool), bin.join(tool))
-            .expect("link rust toolchain binary");
-    }
-    sandbox.write_script(&bin.join("sccache"), FAKE_SCCACHE);
-    let cargo_dir = sandbox.home.join(".cargo");
-    std::fs::create_dir_all(&cargo_dir).expect("create sandbox .cargo");
-    std::fs::write(
-        cargo_dir.join("config.toml"),
-        "[build]\nrustc-wrapper = \"sccache\"\nrustc-workspace-wrapper = \"sccache\"\n",
-    )
-    .expect("write sandbox cargo config");
 
     let repo = sandbox.fixture_repo(
         "demo",
         &[
             ("Cargo.toml", CARGO_TOML),
             ("src/main.rs", "fn main() {}\n"),
+            (".cargo/config.toml", CARGO_CONFIG),
             (".hyprlayer/settings.toml", ARCHIVE_SETTINGS),
         ],
     );
@@ -456,6 +448,13 @@ fi
     let view = create_workstream(&mut j, &c, &project, "Cargo archive").await;
     let ws = text(&view, "/item/id");
     let wt = PathBuf::from(text(&view, "/item/worktreePath"));
+    let bin = wt.join(".e2e-bin");
+    std::fs::create_dir_all(&bin).expect("create worktree bin dir");
+    for tool in ["cargo", "rustc"] {
+        std::os::unix::fs::symlink(sysroot.join("bin").join(tool), bin.join(tool))
+            .expect("link rust toolchain binary");
+    }
+    sandbox.write_script(&bin.join("sccache"), FAKE_SCCACHE);
     let target_marker = wt.join("target").join("marker");
     std::fs::create_dir_all(target_marker.parent().expect("target dir")).expect("create target");
     std::fs::write(&target_marker, "clean me\n").expect("write target marker");
@@ -470,21 +469,19 @@ fi
         .expect("list_workstreams")
         .iter()
         .any(|w| w.item.id == ws);
+    let escaped = repo.join(".git").join("escaped").exists();
     let evidence = json!({
         "failed": tool_failed(&archived),
         "error": tool_failed(&archived)
             .then(|| tool_text(&archived))
             .unwrap_or_default(),
         "stillActive": still_active,
-        "escaped": sandbox.home.join("escaped").exists(),
+        "escaped": escaped,
         "cleanedTarget": !target_marker.exists(),
     });
     j.guard(
         "the sandboxed archive script skips sccache, runs cargo clean and zsh heredoc, stays confined, and archives the workstream",
-        !tool_failed(&archived)
-            && !still_active
-            && !sandbox.home.join("escaped").exists()
-            && !target_marker.exists(),
+        !tool_failed(&archived) && !still_active && !escaped && !target_marker.exists(),
         evidence,
     );
 
