@@ -22,8 +22,8 @@ use crate::runtime::script_registry::RunPhase;
 use crate::runtime::scripts::RunLifecycleRequest;
 use crate::scripts::ScriptKind;
 use crate::store::{
-    ArchiveRecord, ClaudeWorktree, Db, NewClaudeWorktree, NewWorkstream, ObservedPr, Workstream,
-    WorkstreamDoc, WorkstreamStatus, WorktreeMode, now_ms,
+    ArchiveRecord, ClaudeWorktree, Db, NewClaudeWorktree, NewWorkstream, ObservedPr, PrObservation,
+    Workstream, WorkstreamDoc, WorkstreamStatus, WorktreeMode, now_ms,
 };
 use crate::worktree::seed::SeedReport;
 use crate::worktree::thoughts_links::{self, LinkStatus};
@@ -33,8 +33,8 @@ use super::HyprlayerRuntime;
 use super::agent_control::AgentIdentity;
 use super::doc_status;
 use super::pr_watcher::{
-    PrBudget, cached_lookup, cached_lookup_any_ref, edit_cached_pr, failure_cause, store_lookup,
-    store_merged_if_matching,
+    PrBudget, cached_lookup, cached_lookup_any_ref, edit_cached_pr, failure_cause,
+    record_while_cached, store_lookup, store_merged_if_matching,
 };
 use super::scripts::StartedBy;
 
@@ -612,6 +612,7 @@ impl WorkstreamService<'_> {
 
     pub async fn set_base_branch(&self, id: &str, base: &str) -> Result<()> {
         ensure_running(self.runtime)?;
+        let asked = Instant::now();
         let item = self.find(id).await?;
         let base = base.trim().to_string();
         if base.is_empty() {
@@ -629,7 +630,7 @@ impl WorkstreamService<'_> {
             let known = match (cached, &pr_ref) {
                 (Some(pr), _) => Some(pr),
                 (None, Some(pr_ref)) => self
-                    .lookup_and_store(&item, pr_ref, false)
+                    .lookup_and_store(&item, pr_ref, false, asked)
                     .await
                     .known()
                     .cloned(),
@@ -645,7 +646,7 @@ impl WorkstreamService<'_> {
                         .await;
                 let still_open = match &pr_ref {
                     Some(pr_ref) => self
-                        .lookup_and_store(&item, pr_ref, false)
+                        .lookup_and_store(&item, pr_ref, false, Instant::now())
                         .await
                         .known()
                         .is_some_and(|pr| pr.state == PrState::Open),
@@ -992,33 +993,41 @@ impl WorkstreamService<'_> {
                 head_ref_oid: status_for_write.head_ref_oid.clone(),
                 failures: 0,
             });
-            let recorded = if own_pr && worktree_on_branch(&worktree, &head_ref) {
-                let observed = ObservedPr {
-                    number: status_for_write.number,
-                    state: status_for_write.state,
+            let (recorded, queued_archive) = if own_pr && worktree_on_branch(&worktree, &head_ref) {
+                let queues_archive = pending.is_some();
+                let seen = PrObservation {
+                    observed: Some(status_for_write.observed()),
+                    head: Some(status_for_write.head_ref_oid.clone()),
+                    tip: crate::gitops::local_tip(&worktree, &pr_ref),
+                    pr_ref: pr_ref.clone(),
+                    pending_archive: pending,
                 };
-                let tip = crate::gitops::local_tip(&worktree, &pr_ref);
-                db.record_pr_observation_with_pending(
+                record_while_cached(
+                    &db,
+                    &cache,
                     &item_for_write.id,
-                    Some(observed),
-                    &pr_ref,
-                    Some(&status_for_write.head_ref_oid),
-                    tip.as_deref(),
-                    pending.as_ref(),
+                    Some(&status_for_write),
+                    &seen,
                 )
+                .map(|written| {
+                    (
+                        written.unwrap_or(false),
+                        written.is_some() && queues_archive,
+                    )
+                })
                 .unwrap_or_else(|e| {
                     tracing::warn!("recording {}'s merged PR failed: {e}", item_for_write.id);
-                    false
+                    (false, false)
                 })
             } else {
-                false
+                (false, false)
             };
-            Ok(Some((pr_ref, changed, recorded, pending.is_some())))
+            Ok(Some((changed, recorded, queued_archive)))
         })
         .await
         .ok()
         .flatten();
-        let Some((_pr_ref, changed, recorded, queued_archive)) = outcome else {
+        let Some((changed, recorded, queued_archive)) = outcome else {
             self.runtime.watchers.pr_kick.kick(&item.id);
             return;
         };
@@ -1046,6 +1055,7 @@ impl WorkstreamService<'_> {
 
     pub async fn pr_status(&self, req: WorkstreamPrStatusRequest) -> Result<WorkstreamPrStatus> {
         ensure_running(self.runtime)?;
+        let asked = Instant::now();
         let item = self.find(&req.id).await?;
         let cache = &self.runtime.watchers.pr_cache;
         let Some(pr_ref) = current_pr_ref(&item) else {
@@ -1054,15 +1064,21 @@ impl WorkstreamService<'_> {
         };
         match cached_lookup(cache, &item.id, &pr_ref) {
             Some(PrLookup::Found { pr }) if !moved_past(&item, &pr_ref, &pr) => {
-                Ok(PrLookup::Found { pr })
+                let shown = PrLookup::Found { pr };
+                self.record_shown(&item, &pr_ref, &shown, false).await;
+                Ok(shown)
             }
-            _ => Ok(self.lookup_and_store(&item, &pr_ref, false).await),
+            _ => Ok(self.lookup_and_store(&item, &pr_ref, false, asked).await),
         }
     }
 
-    pub(crate) async fn refresh_pr_in_background(&self, item: &Workstream) -> Option<PrLookup> {
+    pub(crate) async fn refresh_pr_in_background(
+        &self,
+        item: &Workstream,
+        asked: Instant,
+    ) -> Option<PrLookup> {
         let pr_ref = current_pr_ref(item)?;
-        Some(self.lookup_and_store(item, &pr_ref, true).await)
+        Some(self.lookup_and_store(item, &pr_ref, true, asked).await)
     }
 
     async fn lookup_and_store(
@@ -1070,8 +1086,8 @@ impl WorkstreamService<'_> {
         item: &Workstream,
         pr_ref: &str,
         background: bool,
+        asked: Instant,
     ) -> PrLookup {
-        let started = std::time::Instant::now();
         let watchers = &self.runtime.watchers;
         let next = match self.runtime.binaries.require(BinaryKind::Gh).await {
             _ if not_github(item) => PrLookup::NotGitHub,
@@ -1090,11 +1106,21 @@ impl WorkstreamService<'_> {
             pr_ref,
             next.clone(),
             true,
-            started,
-        ) else {
-            return cached_lookup(&watchers.pr_cache, &item.id, pr_ref).unwrap_or(next);
+            asked,
+        )
+        .or_else(|| {
+            let newer = cached_lookup(&watchers.pr_cache, &item.id, pr_ref)?;
+            Some((newer, false))
+        }) else {
+            return next;
         };
-        let recorded = match &stored {
+        self.record_shown(item, pr_ref, &stored, changed).await;
+        stored
+    }
+
+    // WHY: once HEAD detaches, only the row still names the branch this PR was found on.
+    async fn record_shown(&self, item: &Workstream, pr_ref: &str, shown: &PrLookup, changed: bool) {
+        let recorded = match shown {
             PrLookup::Found { pr }
                 if pr.state == PrState::Open && item.observed_ref.as_deref() != Some(pr_ref) =>
             {
@@ -1108,22 +1134,36 @@ impl WorkstreamService<'_> {
                 observed_pr_changed: recorded,
             });
         }
-        stored
     }
 
     async fn record_open_pr(&self, item: &Workstream, pr_ref: &str, pr: &PrStatus) -> bool {
-        let db = self.runtime.db.clone();
-        let (id, pr_ref, head) = (item.id.clone(), pr_ref.to_string(), pr.head_ref_oid.clone());
-        let observed = ObservedPr {
-            number: pr.number,
-            state: pr.state,
+        let seen = PrObservation {
+            pr_ref: pr_ref.to_string(),
+            observed: Some(pr.observed()),
+            head: Some(pr.head_ref_oid.clone()),
+            ..PrObservation::default()
         };
-        blocking(move || db.record_pr_observation(&id, Some(observed), &pr_ref, Some(&head), None))
+        self.record_seen(&item.id, pr, seen)
             .await
             .unwrap_or_else(|e| {
                 tracing::warn!("recording {}'s PR failed: {e}", item.id);
-                false
+                None
             })
+            .unwrap_or(false)
+    }
+
+    async fn record_seen(
+        &self,
+        id: &str,
+        shown: &PrStatus,
+        seen: PrObservation,
+    ) -> Result<Option<bool>> {
+        let (db, cache) = (
+            self.runtime.db.clone(),
+            self.runtime.watchers.pr_cache.clone(),
+        );
+        let (id, shown) = (id.to_string(), shown.clone());
+        blocking(move || record_while_cached(&db, &cache, &id, Some(&shown), &seen)).await
     }
 
     pub async fn list_bases(&self, project_path: &str) -> Result<WorkstreamBases> {
@@ -1322,7 +1362,6 @@ impl WorkstreamService<'_> {
 
     pub async fn attach_pr(&self, id: &str, pr_number: u32) -> Result<Option<PrStatus>> {
         ensure_running(self.runtime)?;
-        let started = std::time::Instant::now();
         let item = self.find(id).await?;
         if item.is_folder() {
             return Err(CoreError::WorkstreamFolderNoGit);
@@ -1358,19 +1397,20 @@ impl WorkstreamService<'_> {
                 }
             };
         self.set_pr(id, Some(pr_number)).await?;
+        let linked = Instant::now();
         self.runtime
             .merge_lines()
             .pr_changed(&item, Some(pr_number))
             .await;
-        self.record_and_settle(&item, &pr_ref, &status).await?;
         store_lookup(
             &self.runtime.watchers.pr_cache,
             id,
             &pr_ref,
             PrLookup::Found { pr: status.clone() },
             true,
-            started,
+            linked,
         );
+        self.record_and_settle(&item, &pr_ref, &status).await?;
         let _ = self.runtime.events.send(RuntimeEvent::PrStatusChanged {
             workstream_id: id.to_string(),
             observed_pr_changed: true,
@@ -1384,16 +1424,13 @@ impl WorkstreamService<'_> {
         pr_ref: &str,
         status: &PrStatus,
     ) -> Result<()> {
-        let (db, wid, reference) = (self.runtime.db.clone(), item.id.clone(), pr_ref.to_string());
-        let observed = ObservedPr {
-            number: status.number,
-            state: status.state,
+        let seen = PrObservation {
+            pr_ref: pr_ref.to_string(),
+            observed: Some(status.observed()),
+            head: Some(status.head_ref_oid.clone()),
+            ..PrObservation::default()
         };
-        let head = status.head_ref_oid.clone();
-        blocking(move || {
-            db.record_pr_observation(&wid, Some(observed), &reference, Some(&head), None)
-        })
-        .await?;
+        self.record_seen(&item.id, status, seen).await?;
         if status.state != PrState::Open && has_own_pr(item) {
             doc_status::settle_workstream(
                 self.runtime.db.clone(),
@@ -1410,6 +1447,7 @@ impl WorkstreamService<'_> {
 
     pub async fn merge_pr(&self, id: &str, method: MergeMethod) -> Result<()> {
         ensure_running(self.runtime)?;
+        let asked = Instant::now();
         let item = self.find(id).await?;
         let gh = self.runtime.binaries.require(BinaryKind::Gh).await?;
         let auto = self.runtime.settings.get().await.git.automerge;
@@ -1418,7 +1456,7 @@ impl WorkstreamService<'_> {
         let lookup = match &pr_ref {
             Some(pr_ref) => Some(match cached_lookup(cache, &item.id, pr_ref) {
                 Some(lookup) => lookup,
-                None => self.lookup_and_store(&item, pr_ref, false).await,
+                None => self.lookup_and_store(&item, pr_ref, false, asked).await,
             }),
             None => cached_lookup_any_ref(cache, &item.id).map(|(_, lookup)| lookup),
         };
@@ -1443,7 +1481,9 @@ impl WorkstreamService<'_> {
         )
         .await?;
         if let Some(pr_ref) = pr_ref {
-            let lookup = self.lookup_and_store(&item, &pr_ref, false).await;
+            let lookup = self
+                .lookup_and_store(&item, &pr_ref, false, Instant::now())
+                .await;
             if let PrLookup::Found { pr } = lookup
                 && pr.state == PrState::Merged
             {
@@ -1463,28 +1503,20 @@ impl WorkstreamService<'_> {
                 )
                 .await;
                 if has_own_pr(&item) {
-                    let db = self.runtime.db.clone();
-                    let wid = item.id.clone();
-                    let reference = pr_ref.clone();
-                    let head = pr.head_ref_oid.clone();
-                    let tip = crate::gitops::local_tip(pr_dir(&item), &pr_ref);
-                    let observed = ObservedPr {
-                        number: pr.number,
-                        state: pr.state,
+                    let queues_archive = pending.is_some();
+                    let seen = PrObservation {
+                        observed: Some(pr.observed()),
+                        head: Some(pr.head_ref_oid.clone()),
+                        tip: crate::gitops::local_tip(pr_dir(&item), &pr_ref),
+                        pr_ref,
+                        pending_archive: pending,
                     };
-                    let pending_write = pending.clone();
-                    let recorded = blocking(move || {
-                        db.record_pr_observation_with_pending(
-                            &wid,
-                            Some(observed),
-                            &reference,
-                            Some(&head),
-                            tip.as_deref(),
-                            pending_write.as_ref(),
-                        )
-                    })
-                    .await
-                    .unwrap_or(false);
+                    let recorded = self
+                        .record_seen(&item.id, &pr, seen)
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or(false);
                     doc_status::settle_workstream(
                         self.runtime.db.clone(),
                         &self.runtime.config,
@@ -1500,7 +1532,7 @@ impl WorkstreamService<'_> {
                             observed_pr_changed: true,
                         });
                     }
-                    if pending.is_some() {
+                    if queues_archive {
                         self.runtime.watchers.archive_wake.notify_one();
                     }
                 }
@@ -3355,8 +3387,8 @@ fn head_off_branch(item: &Workstream) -> bool {
         return false;
     }
     let dir = head_dir(item);
-    crate::gitops::linked_head_detached(&dir)
-        || crate::gitops::linked_head_branch(&dir).is_some_and(|head| on_base(item, &head))
+    // WHY: an archive moves the worktree before its row says so, and a HEAD nobody can read names no branch.
+    crate::gitops::linked_head_branch(&dir).is_none_or(|head| on_base(item, &head))
 }
 
 fn head_dir(item: &Workstream) -> PathBuf {

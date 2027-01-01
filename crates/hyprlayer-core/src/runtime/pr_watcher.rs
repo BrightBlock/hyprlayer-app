@@ -13,7 +13,7 @@ use crate::gitops;
 use crate::index::watcher::WatchHandle;
 use crate::pr::{self, PrLookup, PrLookupFailure, PrState, PrStatus, Quota};
 use crate::process::binaries::{BinaryKind, BinaryResolver};
-use crate::store::{Db, ObservedPr, PendingMergeArchive, Workstream, now_ms};
+use crate::store::{Db, ObservedPr, PrObservation, Workstream, now_ms};
 use hyprlayer_models::RuntimeEvent;
 
 use super::HyprlayerRuntime;
@@ -50,7 +50,7 @@ pub type WorktreeWatch = Arc<AsyncMutex<HashMap<String, Option<WatchHandle>>>>;
 pub(crate) struct PrEntry {
     pub(crate) pr_ref: String,
     pub(crate) lookup: PrLookup,
-    written: Instant,
+    asked: Instant,
 }
 
 pub(crate) type PrCache = Arc<RwLock<HashMap<String, PrEntry>>>;
@@ -70,7 +70,7 @@ pub(crate) fn cached_lookup_any_ref(cache: &PrCache, id: &str) -> Option<(String
 
 pub(crate) fn cached_age(cache: &PrCache, id: &str) -> Option<Duration> {
     let cache = cache.read().unwrap_or_else(PoisonError::into_inner);
-    cache.get(id).map(|e| e.written.elapsed())
+    cache.get(id).map(|e| e.asked.elapsed())
 }
 
 pub(crate) fn edit_cached_pr(cache: &PrCache, id: &str, edit: impl FnOnce(&mut PrStatus)) {
@@ -82,16 +82,32 @@ pub(crate) fn edit_cached_pr(cache: &PrCache, id: &str, edit: impl FnOnce(&mut P
     }
 }
 
+pub(crate) fn record_while_cached(
+    db: &Db,
+    cache: &PrCache,
+    id: &str,
+    shown: Option<&PrStatus>,
+    seen: &PrObservation,
+) -> Result<Option<bool>, CoreError> {
+    db.record_pr_observation(id, seen, || {
+        let cache = cache.read().unwrap_or_else(PoisonError::into_inner);
+        cache.get(id).is_none_or(|e| {
+            e.pr_ref == seen.pr_ref
+                && e.lookup.known().map(PrStatus::observed) == shown.map(PrStatus::observed)
+        })
+    })
+}
+
 pub(crate) fn store_lookup(
     cache: &PrCache,
     id: &str,
     pr_ref: &str,
     next: PrLookup,
     keep_last: bool,
-    started: Instant,
+    asked: Instant,
 ) -> Option<(PrLookup, bool)> {
     let mut cache = cache.write().unwrap_or_else(PoisonError::into_inner);
-    if cache.get(id).is_some_and(|e| started < e.written) {
+    if cache.get(id).is_some_and(|e| asked < e.asked) {
         return None;
     }
     let same_ref = cache.get(id).filter(|e| e.pr_ref == pr_ref);
@@ -108,7 +124,7 @@ pub(crate) fn store_lookup(
         PrEntry {
             pr_ref: pr_ref.to_string(),
             lookup: next.clone(),
-            written: Instant::now(),
+            asked,
         },
     );
     Some((next, changed))
@@ -143,7 +159,7 @@ pub(crate) fn store_merged_if_matching(
         PrEntry {
             pr_ref: pr_ref.to_string(),
             lookup: next,
-            written: Instant::now(),
+            asked: Instant::now(),
         },
     );
     Some(changed)
@@ -285,6 +301,11 @@ pub(crate) struct Tracked {
 }
 
 impl Tracked {
+    fn ask_again(&mut self, polled_at: Instant) {
+        self.settled = None;
+        self.due = polled_at + MIN_TICK;
+    }
+
     pub(crate) fn is_merged(&self) -> bool {
         self.settled
             .as_ref()
@@ -630,6 +651,9 @@ async fn tick(
         let Some((_, entry_changed)) =
             store_lookup(&ctx.pr_cache, &id, &pr_ref, lookup.clone(), !moved, now)
         else {
+            if let Some(t) = st.tracked.get_mut(&id) {
+                t.ask_again(polled_at);
+            }
             continue;
         };
         let status = match lookup {
@@ -680,6 +704,67 @@ async fn tick(
             tracing::info!("pr watch: gh is signed in again");
         }
         let changed = st.tracked.get(&id).map(|t| &t.status) != Some(&status);
+        let settled = status.as_ref().and_then(|s| Settled::of(s, &item, &pr_ref));
+        let own = status.as_ref().filter(|_| projects.contains_key(&id));
+        let observed = own.map(PrStatus::observed);
+        let head = own.map(|s| s.head_ref_oid.clone());
+        let tip = own.and(settled.as_ref()).and_then(|s| s.tip_then.clone());
+        let merged_status = status
+            .as_ref()
+            .filter(|s| s.state == PrState::Merged)
+            .cloned();
+        let was_merged = merged_status.as_ref().is_some_and(|s| {
+            item.observed_pr
+                == Some(ObservedPr {
+                    number: s.number,
+                    state: PrState::Merged,
+                })
+                && item.observed_ref.as_deref() == Some(pr_ref.as_str())
+        });
+        let observed_live = archiver.saw_not_merged(&id);
+        let pending_archive = match &merged_status {
+            Some(s) => match ctx.runtime.upgrade() {
+                Some(rt) => {
+                    archiver
+                        .pending_for_poll(&rt, &item, &pr_ref, s, was_merged)
+                        .await
+                }
+                None => None,
+            },
+            None => {
+                archiver.note_not_merged(&id);
+                None
+            }
+        };
+        let queues_archive = pending_archive.is_some();
+        let recorded = record_observed(
+            ctx,
+            &id,
+            status.clone(),
+            PrObservation {
+                pr_ref: pr_ref.clone(),
+                observed,
+                head,
+                tip,
+                pending_archive,
+            },
+        )
+        .await;
+        let Some(recorded) = recorded else {
+            if observed_live {
+                archiver.note_not_merged(&id);
+            }
+            if let Some(t) = st.tracked.get_mut(&id) {
+                t.ask_again(polled_at);
+            }
+            if entry_changed {
+                let _ = ctx.events.send(RuntimeEvent::PrStatusChanged {
+                    workstream_id: id,
+                    observed_pr_changed: false,
+                });
+            }
+            continue;
+        };
         if let Some(s) = status.as_ref().filter(|s| s.state != PrState::Open)
             && let Some(project) = projects
                 .get(&id)
@@ -695,51 +780,7 @@ async fn tick(
             )
             .await;
         }
-        let settled = status.as_ref().and_then(|s| Settled::of(s, &item, &pr_ref));
-        let own = status.as_ref().filter(|_| projects.contains_key(&id));
-        let observed = own.map(|s| ObservedPr {
-            number: s.number,
-            state: s.state,
-        });
-        let head = own.map(|s| s.head_ref_oid.clone());
-        let tip = own.and(settled.as_ref()).and_then(|s| s.tip_then.clone());
-        let merged_status = status
-            .as_ref()
-            .filter(|s| s.state == PrState::Merged)
-            .cloned();
-        let was_merged = merged_status.as_ref().is_some_and(|s| {
-            item.observed_pr
-                == Some(ObservedPr {
-                    number: s.number,
-                    state: PrState::Merged,
-                })
-                && item.observed_ref.as_deref() == Some(pr_ref.as_str())
-        });
-        let pending_archive = match &merged_status {
-            Some(s) => match ctx.runtime.upgrade() {
-                Some(rt) => {
-                    archiver
-                        .pending_for_poll(&rt, &item, &pr_ref, s, was_merged)
-                        .await
-                }
-                None => None,
-            },
-            None => {
-                archiver.note_not_merged(&id);
-                None
-            }
-        };
-        let recorded = record_observed(
-            ctx.db.clone(),
-            &id,
-            observed,
-            &pr_ref,
-            head,
-            tip,
-            pending_archive.clone(),
-        )
-        .await;
-        if pending_archive.is_some() {
+        if queues_archive {
             archiver.note_wake();
         }
         let due = polled_at + cadence(&status, active.contains(&id));
@@ -827,35 +868,25 @@ fn settles_again(row_at_tick_start: &Workstream, pr_ref: &str, s: &PrStatus) -> 
 }
 
 async fn record_observed(
-    db: Arc<Db>,
+    ctx: &PrWatcherContext,
     id: &str,
-    observed: Option<ObservedPr>,
-    pr_ref: &str,
-    head: Option<String>,
-    tip: Option<String>,
-    pending_archive: Option<PendingMergeArchive>,
-) -> bool {
-    let (wid, reference) = (id.to_string(), pr_ref.to_string());
+    shown: Option<PrStatus>,
+    seen: PrObservation,
+) -> Option<bool> {
+    let (db, cache, wid) = (ctx.db.clone(), ctx.pr_cache.clone(), id.to_string());
     let written = tokio::task::spawn_blocking(move || {
-        db.record_pr_observation_with_pending(
-            &wid,
-            observed,
-            &reference,
-            head.as_deref(),
-            tip.as_deref(),
-            pending_archive.as_ref(),
-        )
+        record_while_cached(&db, &cache, &wid, shown.as_ref(), &seen)
     })
     .await;
     match written {
         Ok(Ok(recorded)) => recorded,
         Ok(Err(e)) => {
             tracing::warn!("pr watch: recording {id}'s PR failed: {e}");
-            false
+            Some(false)
         }
         Err(e) => {
             tracing::warn!("pr watch: record task join error: {e}");
-            false
+            Some(false)
         }
     }
 }

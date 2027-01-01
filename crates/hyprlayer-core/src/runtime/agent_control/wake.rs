@@ -472,6 +472,7 @@ impl Watch {
                 if cached_age(cache, workstream_id).is_some_and(|age| age < POLL) {
                     return None;
                 }
+                let asked = std::time::Instant::now();
                 let item = match rt.workstreams().find(workstream_id).await {
                     Ok(item) => item,
                     Err(e) => {
@@ -479,7 +480,10 @@ impl Watch {
                         return None;
                     }
                 };
-                let lookup = rt.workstreams().refresh_pr_in_background(&item).await?;
+                let lookup = rt
+                    .workstreams()
+                    .refresh_pr_in_background(&item, asked)
+                    .await?;
                 pr_report(&item, &lookup, *until).await
             }
             Watch::Timer | Watch::Report(_) | Watch::Agent { .. } | Watch::AnyAgent { .. } => None,

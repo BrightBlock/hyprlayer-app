@@ -19,6 +19,15 @@ pub struct PendingMergeArchive {
     pub failures: u32,
 }
 
+#[derive(Default)]
+pub struct PrObservation {
+    pub pr_ref: String,
+    pub observed: Option<ObservedPr>,
+    pub head: Option<String>,
+    pub tip: Option<String>,
+    pub pending_archive: Option<PendingMergeArchive>,
+}
+
 pub struct NewWorkstream {
     pub project_path: String,
     pub title: String,
@@ -583,24 +592,19 @@ impl Db {
     pub fn record_pr_observation(
         &self,
         id: &str,
-        observed: Option<ObservedPr>,
-        pr_ref: &str,
-        head: Option<&str>,
-        tip: Option<&str>,
-    ) -> Result<bool> {
-        self.record_pr_observation_with_pending(id, observed, pr_ref, head, tip, None)
-    }
-
-    pub fn record_pr_observation_with_pending(
-        &self,
-        id: &str,
-        observed: Option<ObservedPr>,
-        pr_ref: &str,
-        head: Option<&str>,
-        tip: Option<&str>,
-        pending_archive: Option<&PendingMergeArchive>,
-    ) -> Result<bool> {
+        seen: &PrObservation,
+        still_current: impl FnOnce() -> bool,
+    ) -> Result<Option<bool>> {
+        let PrObservation {
+            pr_ref,
+            observed,
+            head,
+            tip,
+            pending_archive,
+        } = seen;
+        let observed = *observed;
         let pending_raw = pending_archive
+            .as_ref()
             .filter(|_| observed.is_some_and(|o| o.state == PrState::Merged))
             .map(serde_json::to_string)
             .transpose()
@@ -609,6 +613,9 @@ impl Db {
                 detail: e.to_string(),
             })?;
         self.with(|conn| {
+            if !still_current() {
+                return Ok(None);
+            }
             let tx = conn.unchecked_transaction()?;
             let (number, state, seen, same_marks, had_pending): (
                 Option<u32>,
@@ -641,7 +648,7 @@ impl Db {
                 && pending_raw.is_none()
                 && !(clear_pending && had_pending)
             {
-                return Ok(false);
+                return Ok(Some(false));
             }
             if moved && observed.is_none_or(|now| now.state != PrState::Merged) {
                 tx.execute(
@@ -670,7 +677,7 @@ impl Db {
                 ],
             )?;
             tx.commit()?;
-            Ok(changed)
+            Ok(Some(changed))
         })
     }
 

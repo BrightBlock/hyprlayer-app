@@ -273,6 +273,10 @@ impl MergeArchiver {
         }
     }
 
+    pub(crate) fn saw_not_merged(&self, id: &str) -> bool {
+        self.saw_not_merged.contains(id)
+    }
+
     pub(crate) async fn pending_for_poll(
         &mut self,
         rt: &HyprlayerRuntime,

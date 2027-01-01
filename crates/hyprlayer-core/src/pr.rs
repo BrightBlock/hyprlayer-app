@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{CoreError, Result};
 use crate::gitops::GitHubRemote;
 use crate::process::Exec;
+use crate::store::ObservedPr;
 
 pub use hyprlayer_models::workstream::{MergeMethod, PrState};
 
@@ -182,6 +183,13 @@ pub enum PrLookup {
 }
 
 impl PrStatus {
+    pub(crate) fn observed(&self) -> ObservedPr {
+        ObservedPr {
+            number: self.number,
+            state: self.state,
+        }
+    }
+
     pub(crate) fn recorded(number: u32, state: PrState, url: String, head_ref_oid: String) -> Self {
         PrStatus {
             number,
