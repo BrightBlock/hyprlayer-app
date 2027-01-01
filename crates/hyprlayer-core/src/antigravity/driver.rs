@@ -25,6 +25,11 @@ type TitleCallback = Arc<dyn Fn(String) + Send + Sync>;
 type PendingReplies =
     Arc<StdMutex<HashMap<u64, oneshot::Sender<std::result::Result<Value, RpcError>>>>>;
 
+pub type LeadAskFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>>;
+pub type LeadAskEvaluator =
+    Arc<dyn Fn(String, Option<Value>, PathBuf) -> LeadAskFuture + Send + Sync>;
+
 pub struct SpawnConfig {
     pub agy_bin: PathBuf,
     pub cwd: PathBuf,
@@ -42,6 +47,8 @@ pub struct SpawnConfig {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub append_system_prompt: Option<String>,
+    pub lead_system_prompt: Option<String>,
+    pub lead_ask: Option<LeadAskEvaluator>,
     pub env: Vec<(String, String)>,
     pub launch_dir: Option<PathBuf>,
     pub on_title: Option<TitleCallback>,
@@ -137,14 +144,17 @@ impl AgyDriver {
         tokio::spawn(read_and_wait(
             child,
             stdout,
-            events_tx.clone(),
-            stderr_ring.clone(),
-            kill_flag.clone(),
-            pending.clone(),
-            state.clone(),
-            stdin_tx.downgrade(),
-            config.launch_dir.clone(),
-            config.on_title.clone(),
+            ReaderContext {
+                events: events_tx.clone(),
+                stderr_ring: stderr_ring.clone(),
+                kill_flag: kill_flag.clone(),
+                pending: pending.clone(),
+                state: state.clone(),
+                stdin_tx: stdin_tx.downgrade(),
+                launch_dir: config.launch_dir.clone(),
+                on_title: config.on_title.clone(),
+                lead_ask: config.lead_ask.clone(),
+            },
         ));
 
         let driver = Self {
@@ -205,62 +215,110 @@ impl AgyDriver {
     async fn handshake(&self, config: &SpawnConfig) -> Result<Opened> {
         self.request("initialize", initialize_params()).await?;
 
-        let (method, params, resuming) = match &config.resume {
-            Some(session_id) => (
-                "session/load",
-                json!({
-                    "sessionId": session_id,
-                    "cwd": config.cwd.to_string_lossy(),
-                    "mcpServers": config.mcp_servers,
-                }),
-                true,
-            ),
-            None => {
-                let mut params = json!({
-                    "cwd": config.cwd.to_string_lossy(),
-                    "mcpServers": config.mcp_servers,
-                });
-                if let Some(append) = &config.append_system_prompt {
-                    params["_meta"] = json!({
-                        "antigravity": {
-                            "systemPrompt": { "append": append }
-                        }
-                    });
+        // WHY: `session/new` persists `_meta.antigravity.systemPrompt.append` permanently while
+        // `session/load` applies it per load without duplicating stale instructions across resumes,
+        // compactions, or rewinds.
+        let (result, session_id, rewound) = match (&config.resume, &config.lead_system_prompt) {
+            (None, Some(lead_prompt)) => {
+                let created = self
+                    .request(
+                        "session/new",
+                        json!({
+                            "cwd": config.cwd.to_string_lossy(),
+                            "mcpServers": config.mcp_servers,
+                        }),
+                    )
+                    .await?;
+                let session_id = created
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .ok_or_else(|| CoreError::OutputParse {
+                        program: "antigravity".into(),
+                        detail: "session/new returned no sessionId".into(),
+                    })?;
+                if let Some(slot) = &config.created_session_id {
+                    *lock(slot) = Some(session_id.clone());
                 }
-                ("session/new", params, false)
+                let load_id = {
+                    let mut state = lock(&self.state);
+                    let id = state.alloc_rpc_id();
+                    state.init_rpc_id = Some(id);
+                    state.replay(id);
+                    id
+                };
+                let loaded = self
+                    .request_with_id(
+                        load_id,
+                        "session/load",
+                        json!({
+                            "sessionId": session_id,
+                            "cwd": config.cwd.to_string_lossy(),
+                            "mcpServers": config.mcp_servers,
+                            "_meta": system_prompt_meta(lead_prompt),
+                        }),
+                    )
+                    .await?;
+                (loaded, session_id, true)
+            }
+            (resume, lead_prompt) => {
+                let (method, params, resuming) = match resume {
+                    Some(session_id) => {
+                        let mut params = json!({
+                            "sessionId": session_id,
+                            "cwd": config.cwd.to_string_lossy(),
+                            "mcpServers": config.mcp_servers,
+                        });
+                        if let Some(append) = lead_prompt {
+                            params["_meta"] = system_prompt_meta(append);
+                        }
+                        ("session/load", params, true)
+                    }
+                    None => {
+                        let mut params = json!({
+                            "cwd": config.cwd.to_string_lossy(),
+                            "mcpServers": config.mcp_servers,
+                        });
+                        if let Some(append) = &config.append_system_prompt {
+                            params["_meta"] = system_prompt_meta(append);
+                        }
+                        ("session/new", params, false)
+                    }
+                };
+
+                let init_id = {
+                    let mut state = lock(&self.state);
+                    let id = state.alloc_rpc_id();
+                    state.init_rpc_id = Some(id);
+                    if resuming {
+                        state.replay(id);
+                    }
+                    id
+                };
+                let opened = self.request_with_id(init_id, method, params).await?;
+                let cut = config.owed_cut.as_ref().filter(|_| resuming);
+                let forked = match cut {
+                    Some(cut) => self.fork_after(config, cut).await,
+                    None => None,
+                };
+                let rewound = cut.is_none() || forked.is_some();
+                let result = forked.unwrap_or(opened);
+                let session_id = result
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| config.resume.clone())
+                    .ok_or_else(|| CoreError::OutputParse {
+                        program: "antigravity".into(),
+                        detail: format!("{method} returned no sessionId"),
+                    })?;
+
+                if !resuming && let Some(slot) = &config.created_session_id {
+                    *lock(slot) = Some(session_id.clone());
+                }
+                (result, session_id, rewound)
             }
         };
-
-        let init_id = {
-            let mut state = lock(&self.state);
-            let id = state.alloc_rpc_id();
-            state.init_rpc_id = Some(id);
-            if resuming {
-                state.replay(id);
-            }
-            id
-        };
-        let opened = self.request_with_id(init_id, method, params).await?;
-        let cut = config.owed_cut.as_ref().filter(|_| resuming);
-        let forked = match cut {
-            Some(cut) => self.fork_after(config, cut).await,
-            None => None,
-        };
-        let rewound = cut.is_none() || forked.is_some();
-        let result = forked.unwrap_or(opened);
-        let session_id = result
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .or_else(|| config.resume.clone())
-            .ok_or_else(|| CoreError::OutputParse {
-                program: "antigravity".into(),
-                detail: format!("{method} returned no sessionId"),
-            })?;
-
-        if !resuming && let Some(slot) = &config.created_session_id {
-            *lock(slot) = Some(session_id.clone());
-        }
         lock(&self.state).session_id = session_id.clone();
 
         let mut active_model = current_config_value(&result, "model")
@@ -372,10 +430,11 @@ impl AgyDriver {
             state.replay(id);
             id
         };
-        let mut loaded = self
-            .request_with_id(id, "session/load", params(session_id))
-            .await
-            .ok()?;
+        let mut load = params(session_id);
+        if let Some(append) = &config.lead_system_prompt {
+            load["_meta"] = system_prompt_meta(append);
+        }
+        let mut loaded = self.request_with_id(id, "session/load", load).await.ok()?;
         loaded["sessionId"] = json!(session_id);
         (lock(&self.state).replayed.len() == cut.kept).then_some(loaded)
     }
@@ -591,6 +650,10 @@ impl AgyDriver {
         lock(&self.state).pending_request_ids()
     }
 
+    pub fn question_source(&self, request_id: &str) -> Option<String> {
+        lock(&self.state).question_source(request_id)
+    }
+
     pub fn interrupt(&self) -> Result<()> {
         let mut state = lock(&self.state);
         let out = state.on_interrupt();
@@ -697,6 +760,14 @@ impl AgyDriver {
     }
 }
 
+fn system_prompt_meta(append: &str) -> Value {
+    json!({
+        "antigravity": {
+            "systemPrompt": { "append": append }
+        }
+    })
+}
+
 fn initialize_params() -> Value {
     json!({
         "protocolVersion": 1,
@@ -773,10 +844,7 @@ async fn stderr_loop(stderr: tokio::process::ChildStderr, ring: Arc<StdMutex<Vec
     }
 }
 
-#[expect(clippy::too_many_arguments)]
-async fn read_and_wait(
-    mut child: crate::process::SupervisedChild,
-    stdout: tokio::process::ChildStdout,
+struct ReaderContext {
     events: broadcast::Sender<SessionEvent>,
     stderr_ring: Arc<StdMutex<Vec<String>>>,
     kill_flag: Arc<KillFlag>,
@@ -785,6 +853,13 @@ async fn read_and_wait(
     stdin_tx: mpsc::WeakUnboundedSender<String>,
     launch_dir: Option<PathBuf>,
     on_title: Option<TitleCallback>,
+    lead_ask: Option<LeadAskEvaluator>,
+}
+
+async fn read_and_wait(
+    mut child: crate::process::SupervisedChild,
+    stdout: tokio::process::ChildStdout,
+    ctx: ReaderContext,
 ) {
     let mut lines = BufReader::new(stdout).lines();
 
@@ -797,22 +872,14 @@ async fn read_and_wait(
                             "antigravity sent a line that is not JSON-RPC ({} bytes)",
                             line.len()
                         );
-                        let _ = events.send(SessionEvent::ProtocolError {
+                        let _ = ctx.events.send(SessionEvent::ProtocolError {
                             detail: "antigravity sent output the app could not read".into(),
                             raw: line.chars().take(2000).collect(),
                         });
                     }
                     continue;
                 };
-                route_incoming(
-                    incoming,
-                    &events,
-                    &kill_flag,
-                    &pending,
-                    &state,
-                    &stdin_tx,
-                    on_title.as_ref(),
-                );
+                route_incoming(incoming, &ctx).await;
             }
             Ok(None) => break,
             Err(e) => {
@@ -823,13 +890,13 @@ async fn read_and_wait(
     }
 
     {
-        let mut s = lock(&state);
+        let mut s = lock(&ctx.state);
         for declined in s.on_eof() {
-            let _ = events.send(declined);
+            let _ = ctx.events.send(declined);
         }
     }
 
-    if let Ok(mut map) = pending.lock() {
+    if let Ok(mut map) = ctx.pending.lock() {
         for (_, tx) in map.drain() {
             let _ = tx.send(Err(RpcError {
                 code: -1,
@@ -839,56 +906,52 @@ async fn read_and_wait(
     }
 
     let status = child.wait().await;
-    if let Some(dir) = &launch_dir {
+    if let Some(dir) = &ctx.launch_dir {
         remove_launch_dir(dir);
     }
     let code = status.as_ref().ok().and_then(|s| s.code());
-    let stderr_tail = stderr_ring.lock().map(|r| r.join("\n")).unwrap_or_default();
+    let stderr_tail = ctx
+        .stderr_ring
+        .lock()
+        .map(|r| r.join("\n"))
+        .unwrap_or_default();
 
-    let outcome = kill_flag.outcome().unwrap_or_else(|| match &status {
+    let outcome = ctx.kill_flag.outcome().unwrap_or_else(|| match &status {
         Ok(s) if s.success() => ExitOutcome::Completed,
         Ok(s) => crate::process::exit::outcome_from_status(s),
         Err(_) => ExitOutcome::SpawnFailed,
     });
 
-    let _ = events.send(SessionEvent::Exited {
+    let _ = ctx.events.send(SessionEvent::Exited {
         outcome,
         code,
         stderr_tail,
     });
 }
 
-fn route_incoming(
-    incoming: Incoming,
-    events: &broadcast::Sender<SessionEvent>,
-    kill_flag: &KillFlag,
-    pending: &PendingReplies,
-    state: &Arc<StdMutex<Translator>>,
-    stdin_tx: &mpsc::WeakUnboundedSender<String>,
-    on_title: Option<&TitleCallback>,
-) {
+async fn route_incoming(incoming: Incoming, ctx: &ReaderContext) {
     match incoming {
         Incoming::Response { id, result } => {
             let handled_as_prompt = {
-                let mut s = lock(state);
+                let mut s = lock(&ctx.state);
                 if s.is_active_prompt(id) {
-                    let out = if kill_flag.outcome().is_some() {
+                    let out = if ctx.kill_flag.outcome().is_some() {
                         s.on_prompt_response_killed(id, result.clone())
                     } else {
-                        s.on_prompt_response(id, result.clone(), stdin_open(stdin_tx))
+                        s.on_prompt_response(id, result.clone(), stdin_open(&ctx.stdin_tx))
                     };
-                    write_lines(stdin_tx, out.replies);
-                    send_events(events, out.events);
+                    write_lines(&ctx.stdin_tx, out.replies);
+                    send_events(&ctx.events, out.events);
                     true
                 } else {
                     let out = s.observe_response(id, &result);
-                    write_lines(stdin_tx, out.replies);
-                    send_events(events, out.events);
+                    write_lines(&ctx.stdin_tx, out.replies);
+                    send_events(&ctx.events, out.events);
                     false
                 }
             };
             if !handled_as_prompt {
-                let waiter = pending.lock().ok().and_then(|mut map| map.remove(&id));
+                let waiter = ctx.pending.lock().ok().and_then(|mut map| map.remove(&id));
                 match waiter {
                     Some(tx) => {
                         let _ = tx.send(result);
@@ -907,21 +970,35 @@ fn route_incoming(
         }
         Incoming::Notification { method, params } => {
             let title = {
-                let mut s = lock(state);
-                let out = s.on_notification(&method, &params, stdin_open(stdin_tx));
-                write_lines(stdin_tx, out.replies);
-                send_events(events, out.events);
+                let mut s = lock(&ctx.state);
+                let out = s.on_notification(&method, &params, stdin_open(&ctx.stdin_tx));
+                write_lines(&ctx.stdin_tx, out.replies);
+                send_events(&ctx.events, out.events);
                 out.title
             };
-            if let (Some(cb), Some(title)) = (on_title, title) {
+            if let (Some(cb), Some(title)) = (ctx.on_title.as_ref(), title) {
                 cb(title);
             }
         }
         Incoming::ServerRequest { id, method, params } => {
-            let mut s = lock(state);
-            let out = s.on_server_request(&id, &method, &params, stdin_open(stdin_tx));
-            write_lines(stdin_tx, out.replies);
-            send_events(events, out.events);
+            let lead_refusal = if method == "session/request_permission"
+                && let Some(eval) = &ctx.lead_ask
+            {
+                let (raw_name, raw_input, cwd) = lock(&ctx.state).extract_permission_call(&params);
+                eval(raw_name, raw_input, cwd).await
+            } else {
+                None
+            };
+            let mut s = lock(&ctx.state);
+            let out = s.on_server_request_with_lead_refusal(
+                &id,
+                &method,
+                &params,
+                lead_refusal,
+                stdin_open(&ctx.stdin_tx),
+            );
+            write_lines(&ctx.stdin_tx, out.replies);
+            send_events(&ctx.events, out.events);
         }
     }
 }
