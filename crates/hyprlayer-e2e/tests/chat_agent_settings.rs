@@ -256,7 +256,7 @@ async fn chat_agent_settings() {
         .await
         .is_err();
     drop(base_oc_ev);
-    let _ = c.kill_session(base_oc_sess.id.clone()).await;
+    kill_and_wait_ended(&c, &base_oc_sess.id).await;
     let (_, _, _, _base_oc_resumed) = c
         .resume_session_stream(
             base_oc_sess.id.clone(),
@@ -978,7 +978,7 @@ async fn chat_agent_settings() {
     .await;
     wait_turn_done(&mut default_model_ev).await;
     let default_model_argv = first_claude_argv(&sandbox, &default_model_sess.id).await;
-    let _ = c.kill_session(default_model_sess.id.clone()).await;
+    kill_and_wait_ended(&c, &default_model_sess.id).await;
     let (_, _, _, mut default_resumed_ev) = c
         .resume_session_stream(
             default_model_sess.id.clone(),
@@ -1078,7 +1078,7 @@ async fn chat_agent_settings() {
         .pointer("/params/developerInstructions")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let _ = c.kill_session(codex_sess.id.clone()).await;
+    kill_and_wait_ended(&c, &codex_sess.id).await;
     let (_, _, _, mut codex_resumed_ev) = c
         .resume_session_stream(
             codex_sess.id.clone(),
@@ -1259,7 +1259,7 @@ async fn chat_agent_settings() {
         .is_some_and(|arr| !arr.is_empty());
 
     drop(oc_ev);
-    let _ = c.kill_session(oc_sess.id.clone()).await;
+    kill_and_wait_ended(&c, &oc_sess.id).await;
     let (_, _, _, oc_resumed_ev) = c
         .resume_session_stream(
             oc_sess.id.clone(),
@@ -1788,7 +1788,7 @@ async fn chat_agent_settings() {
     .await;
     wait_turn_done(&mut pmb_ev).await;
     let pmb_argv = first_claude_argv(&sandbox, &person_main_bypass.id).await;
-    let _ = c.kill_session(person_main_bypass.id.clone()).await;
+    kill_and_wait_ended(&c, &person_main_bypass.id).await;
 
     let (live_switch_sess, _, _, mut ls_ev) = start_and_launch(
         &c,
@@ -1856,7 +1856,7 @@ async fn chat_agent_settings() {
         )
         .await
         .expect("person-picked bypass resumes in main");
-    let _ = c.kill_session(person_main_bypass.id.clone()).await;
+    kill_and_wait_ended(&c, &person_main_bypass.id).await;
 
     let (_, _, _, _switched_default) = c
         .resume_session_stream(
@@ -1868,7 +1868,7 @@ async fn chat_agent_settings() {
         )
         .await
         .expect("switch to default on resume");
-    let _ = c.kill_session(person_main_bypass.id.clone()).await;
+    kill_and_wait_ended(&c, &person_main_bypass.id).await;
     let (_, _, _, mut resumed_none_ev) = c
         .resume_session_stream(person_main_bypass.id.clone(), None, None, None, None)
         .await
@@ -2136,6 +2136,24 @@ async fn wait_turn_done(events: &mut EventStream<SessionEvent>) {
     .await
     .unwrap_or(false);
     assert!(ok, "turn finished within timeout");
+}
+
+async fn kill_and_wait_ended(c: &RpcClient, session_id: &str) {
+    let _ = c.kill_session(session_id.to_string()).await;
+    let ended = tokio::time::timeout(IO, async {
+        loop {
+            let active = c
+                .list_active_sessions()
+                .await
+                .expect("list_active_sessions");
+            if !active.iter().any(|a| a.session.id == session_id) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "session {session_id} ended within timeout");
 }
 
 async fn first_claude_argv(sandbox: &Sandbox, session_id: &str) -> String {
