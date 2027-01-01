@@ -776,6 +776,16 @@ impl Db {
         Ok(snap)
     }
 
+    pub fn set_session_agent_snapshot(&self, id: &str, snapshot_json: &str) -> Result<()> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE sessions SET agent_snapshot = ?2 WHERE id = ?1",
+                params![id, snapshot_json],
+            )?;
+            Ok(())
+        })
+    }
+
     /// A mode the harness reports switching to. `false`, and nothing written, when the session
     /// asks for Auto and the report is only Auto's resolution, the stage's own mode.
     pub fn record_reported_permission_mode(&self, id: &str, mode: PermissionMode) -> Result<bool> {
@@ -791,13 +801,13 @@ impl Db {
                 return Ok(true);
             };
             let parsed_requested = requested.as_deref().and_then(PermissionMode::try_parse);
-            if parsed_requested == Some(mode) {
-                return Ok(false);
-            }
             if parsed_requested.is_none()
                 && mode == pipeline::policy_for(Stage::parse(&stage)).permission_mode
             {
                 return Ok(false);
+            }
+            if parsed_requested == Some(mode) {
+                return Ok(true);
             }
             conn.execute(
                 "UPDATE sessions

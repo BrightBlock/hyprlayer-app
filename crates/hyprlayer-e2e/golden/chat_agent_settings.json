@@ -6,9 +6,10 @@
         {
           "evidence": {
             "clean": true,
-            "originStaysNone": true
+            "originStaysNone": true,
+            "secondClientSawMode": true
           },
-          "guard": "no-agent Claude chat keeps baseline argv and omits agent fields and permissionModeOrigin even after reported mode",
+          "guard": "no-agent Claude chat keeps baseline argv, delivers mode event to a second client, and omits agent fields and permissionModeOrigin even after reported mode",
           "ok": true
         },
         {
@@ -20,9 +21,11 @@
         },
         {
           "evidence": {
-            "clean": true
+            "clean": true,
+            "liveSwitchRefused": true,
+            "noResumePatch": true
           },
-          "guard": "no-agent OpenCode chat keeps baseline POST /session with no permissions, variant or synthetic prompt",
+          "guard": "no-agent OpenCode chat (even in Validate with picked mode) keeps main POST /session, refuses live mode switch, and sends no PATCH on resume",
           "ok": true
         },
         {
@@ -124,12 +127,13 @@
       "guards": [
         {
           "evidence": {
+            "defaultModelOmitted": true,
             "leadNoAgent": true,
             "personWon": true,
             "shipAgentKept": true,
             "validateReadOnly": true
           },
-          "guard": "person picks beat agent; Validate keeps read-only denies; Ship keeps --agent; Lead ignores default_agent",
+          "guard": "person picks beat agent (including explicit model=\"default\" omitting --model on start and resume); Validate keeps read-only denies; Ship keeps --agent; Lead ignores default_agent",
           "ok": true
         }
       ],
@@ -168,6 +172,7 @@
               "providerID": "opencode",
               "variant": "low"
             },
+            "refusedPatchRolledBack": true,
             "resumePatched": true,
             "skillRestrict": true
           },
@@ -236,6 +241,7 @@
             "item29Replayed": true,
             "movedWorktreeRefused": "chat_agent_bypass_outside_worktree",
             "swapAgent": "fail-then-move",
+            "swapDefaultModelNone": true,
             "swapHarness": "codex",
             "swapModel": "gpt-5.4-codex"
           },

@@ -83,6 +83,8 @@ pub struct ChatAgentSnapshot {
     pub mcp_servers: Option<Map<String, Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hooks: Option<Value>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_default_model: bool,
 }
 
 // WHY: mcpServers and hooks can hold credentials or env secrets, so Debug redacts their contents.
@@ -653,6 +655,7 @@ pub fn resolve_chat_agent(input: &ChatAgentResolveInput<'_>) -> Result<ChatAgent
         preloaded_skills,
         mcp_servers,
         hooks,
+        use_default_model: false,
     })
 }
 

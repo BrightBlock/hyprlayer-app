@@ -160,11 +160,34 @@ async fn chat_agent_settings() {
         && base_claude_json.get("permissionModeOrigin").is_none()
         && base_claude_json.get("agentHelpers").is_none();
     let base_claude_id = base_claude_sess.id.clone();
+    let (_, mut base_claude_ev2) = c
+        .attach_session_stream(base_claude_id.clone())
+        .await
+        .expect("attach second client to ordinary claude chat");
+    c.set_session_permission_mode(base_claude_id.clone(), Some(PermissionMode::Plan))
+        .await
+        .expect("switch ordinary claude mode to Plan");
+    let second_client_saw_mode = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(ev) = base_claude_ev2.recv().await {
+            if matches!(
+                ev,
+                SessionEvent::PermissionModeChanged {
+                    mode: PermissionMode::Plan
+                }
+            ) {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false);
+    drop(base_claude_ev2);
     {
         let db_path = sandbox.app_data.join("hyprlayer.db");
         let db = hyprlayer_core::store::Db::open(&db_path).expect("open db for item 1");
         let _ = db
-            .record_reported_permission_mode(&base_claude_id, PermissionMode::Plan)
+            .record_reported_permission_mode(&base_claude_id, PermissionMode::AcceptEdits)
             .expect("record reported mode on ordinary chat");
     }
     let after_reported = c
@@ -178,9 +201,13 @@ async fn chat_agent_settings() {
     let ordinary_origin_stays_none = after_reported.permission_mode_origin.is_none()
         && after_reported_json.get("permissionModeOrigin").is_none();
     j.guard(
-        "no-agent Claude chat keeps baseline argv and omits agent fields and permissionModeOrigin even after reported mode",
-        base_claude_clean && ordinary_origin_stays_none,
-        json!({ "clean": base_claude_clean, "originStaysNone": ordinary_origin_stays_none }),
+        "no-agent Claude chat keeps baseline argv, delivers mode event to a second client, and omits agent fields and permissionModeOrigin even after reported mode",
+        base_claude_clean && second_client_saw_mode && ordinary_origin_stays_none,
+        json!({
+            "clean": base_claude_clean,
+            "secondClientSawMode": second_client_saw_mode,
+            "originStaysNone": ordinary_origin_stays_none,
+        }),
     );
     let _ = c.kill_session(base_claude_id).await;
 
@@ -211,11 +238,12 @@ async fn chat_agent_settings() {
     let (base_oc_sess, _, _, mut base_oc_ev) = start_and_launch(
         &c,
         &wt_ws,
-        Stage::General,
+        Stage::Validate,
         "hello baseline opencode",
         StreamStartOpts {
             harness: Some(Harness::Opencode),
             model: Some("opencode/stub-free".into()),
+            permission_mode: Some(PermissionMode::Plan),
             ..Default::default()
         },
     )
@@ -223,15 +251,41 @@ async fn chat_agent_settings() {
     wait_turn_done(&mut base_oc_ev).await;
     let base_oc_id = provider_session_id(&c, &wt_ws, &base_oc_sess.id).await;
     let base_oc_file = read_opencode_session(&sandbox, &base_oc_id);
+    let base_oc_live_switch_refused = c
+        .set_session_permission_mode(base_oc_sess.id.clone(), Some(PermissionMode::AcceptEdits))
+        .await
+        .is_err();
+    drop(base_oc_ev);
+    let _ = c.kill_session(base_oc_sess.id.clone()).await;
+    let (_, _, _, _base_oc_resumed) = c
+        .resume_session_stream(
+            base_oc_sess.id.clone(),
+            None,
+            None,
+            Some(PermissionMode::AcceptEdits),
+            None,
+        )
+        .await
+        .expect("resume ordinary opencode");
+    let base_oc_after_resume = read_opencode_session(&sandbox, &base_oc_id);
+    let base_oc_no_patch = base_oc_after_resume["patchedPermissions"]
+        .as_array()
+        .is_none_or(Vec::is_empty);
     let base_oc_clean = base_oc_file.pointer("/createBody/permissions").is_none()
         && base_oc_file.pointer("/createBody/model/variant").is_none()
         && base_oc_file["agentPrompts"]
             .as_array()
-            .is_none_or(Vec::is_empty);
+            .is_none_or(Vec::is_empty)
+        && base_oc_live_switch_refused
+        && base_oc_no_patch;
     j.guard(
-        "no-agent OpenCode chat keeps baseline POST /session with no permissions, variant or synthetic prompt",
+        "no-agent OpenCode chat (even in Validate with picked mode) keeps main POST /session, refuses live mode switch, and sends no PATCH on resume",
         base_oc_clean,
-        json!({ "clean": base_oc_clean }),
+        json!({
+            "clean": base_oc_clean,
+            "liveSwitchRefused": base_oc_live_switch_refused,
+            "noResumePatch": base_oc_no_patch,
+        }),
     );
     let _ = c.kill_session(base_oc_sess.id).await;
 
@@ -909,18 +963,92 @@ async fn chat_agent_settings() {
         .expect("lead row");
     let _ = c.kill_session(lead_id).await;
 
+    let (default_model_sess, _, _, mut default_model_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "explicit default model",
+        StreamStartOpts {
+            agent_key: Some(full_key.clone()),
+            model: Some("default".into()),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut default_model_ev).await;
+    let default_model_argv = first_claude_argv(&sandbox, &default_model_sess.id).await;
+    let _ = c.kill_session(default_model_sess.id.clone()).await;
+    let (_, _, _, mut default_resumed_ev) = c
+        .resume_session_stream(
+            default_model_sess.id.clone(),
+            None,
+            None,
+            default_model_sess.requested_permission_mode,
+            None,
+        )
+        .await
+        .expect("resume explicit default model");
+    c.send_user_message(
+        default_model_sess.id.clone(),
+        "still default after resume".into(),
+        vec![],
+        None,
+        Some(uuid::Uuid::new_v4().to_string()),
+        None,
+    )
+    .await
+    .expect("send default resumed turn");
+    wait_turn_done(&mut default_resumed_ev).await;
+    let default_resumed_argv = last_claude_argv(&sandbox, &default_model_sess.id);
+    let (_, _, _, mut default_relaunch_ev) = c
+        .restart_session_stream(
+            default_model_sess.id.clone(),
+            None,
+            None,
+            Some(PermissionMode::Plan),
+        )
+        .await
+        .expect("relaunch explicit default model with new permission mode");
+    c.send_user_message(
+        default_model_sess.id.clone(),
+        "still default after relaunch with plan".into(),
+        vec![],
+        None,
+        Some(uuid::Uuid::new_v4().to_string()),
+        None,
+    )
+    .await
+    .expect("send default relaunched turn");
+    wait_turn_done(&mut default_relaunch_ev).await;
+    let default_relaunch_argv = last_claude_argv(&sandbox, &default_model_sess.id);
+    let default_model_row = c
+        .list_sessions(wt_ws.clone())
+        .await
+        .expect("list after default resume")
+        .into_iter()
+        .find(|s| s.id == default_model_sess.id)
+        .expect("default model row");
+    let _ = c.kill_session(default_model_sess.id).await;
+    let default_model_ok = default_model_sess.model.is_none()
+        && default_model_row.model.as_deref() != Some("default")
+        && !default_model_argv.contains("--model")
+        && !default_resumed_argv.contains("--model")
+        && !default_relaunch_argv.contains("--model");
+
     j.guard(
-        "person picks beat agent; Validate keeps read-only denies; Ship keeps --agent; Lead ignores default_agent",
+        "person picks beat agent (including explicit model=\"default\" omitting --model on start and resume); Validate keeps read-only denies; Ship keeps --agent; Lead ignores default_agent",
         pick_argv.contains("--model claude-sonnet-4-6")
             && pick_argv.contains("--effort high")
             && pick_argv.contains("--permission-mode plan")
             && person_pick_sess.permission_mode_origin == Some(PermissionModeOrigin::Person)
+            && default_model_ok
             && val_argv.contains("Write")
             && val_argv.contains("Bash(git commit:*)")
             && ship_argv.contains("--agent hyprlayer-ship")
             && lead_row.agent_key.is_none(),
         json!({
             "personWon": pick_argv.contains("--model claude-sonnet-4-6") && pick_argv.contains("--effort high") && pick_argv.contains("--permission-mode plan"),
+            "defaultModelOmitted": default_model_ok,
             "validateReadOnly": val_argv.contains("Write") && val_argv.contains("Bash(git commit:*)"),
             "shipAgentKept": ship_argv.contains("--agent hyprlayer-ship"),
             "leadNoAgent": lead_row.agent_key.is_none(),
@@ -1077,6 +1205,39 @@ async fn chat_agent_settings() {
             p["action"] == "task" && p["resource"] == "helper-a" && p["effect"] == "allow"
         });
     let oc_count_start = oc_data_1["agentPrompts"].as_array().map_or(0, Vec::len);
+    let oc_control = sandbox
+        .app_data
+        .join("opencode")
+        .join("opencode-stub")
+        .join("control.json");
+    write_file(&oc_control, r#"{"refusesPermissionPatch": true}"#);
+    let oc_refused_err = c
+        .set_session_permission_mode(oc_sess.id.clone(), Some(PermissionMode::Plan))
+        .await
+        .is_err();
+    let oc_refused_shown = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(ev) = oc_ev.recv().await {
+            if matches!(ev, SessionEvent::ProtocolError { .. }) {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false);
+    let oc_after_refused = c
+        .list_sessions(wt_ws.clone())
+        .await
+        .expect("list after refused oc mode switch")
+        .into_iter()
+        .find(|s| s.id == oc_sess.id)
+        .expect("oc row after refused switch");
+    let oc_refused_rolled_back = oc_refused_err
+        && oc_refused_shown
+        && oc_after_refused.requested_permission_mode == Some(PermissionMode::AcceptEdits)
+        && oc_after_refused.permission_mode_origin == Some(PermissionModeOrigin::Agent);
+    write_file(&oc_control, "{}");
+
     let oc_live_mode_ok = c
         .set_session_permission_mode(oc_sess.id.clone(), Some(PermissionMode::Plan))
         .await
@@ -1177,6 +1338,7 @@ async fn chat_agent_settings() {
             && oc_has_skill_restrict
             && oc_has_delegate_restrict
             && oc_live_mode_ok
+            && oc_refused_rolled_back
             && oc_patched_live
             && oc_patched_on_resume
             && oc_denied_tools_not_reallowed
@@ -1190,6 +1352,7 @@ async fn chat_agent_settings() {
             "skillRestrict": oc_has_skill_restrict,
             "delegateRestrict": oc_has_delegate_restrict,
             "liveModePatched": oc_live_mode_ok && oc_patched_live,
+            "refusedPatchRolledBack": oc_refused_rolled_back,
             "resumePatched": oc_patched_on_resume,
             "deniedToolsNotReallowed": oc_denied_tools_not_reallowed,
             "counts": [oc_count_start, oc_count_resumed, oc_count_rew2, oc_count_rew1],
@@ -1826,6 +1989,21 @@ async fn chat_agent_settings() {
         .into_iter()
         .find(|s| s.id == swap_sess.id)
         .expect("swapped row");
+    c.set_session_harness(
+        swap_sess.id.clone(),
+        Harness::Claude,
+        Some("default".into()),
+        None,
+    )
+    .await
+    .expect("set_session_harness with explicit default clears model");
+    let after_swap_default = c
+        .list_sessions(wt2_ws.clone())
+        .await
+        .expect("list after default swap")
+        .into_iter()
+        .find(|s| s.id == swap_sess.id)
+        .expect("default swapped row");
 
     let wt2_git = wt2_tree.join(".git");
     std::fs::remove_file(&wt2_git).expect("remove worktree .git pointer");
@@ -1908,7 +2086,9 @@ async fn chat_agent_settings() {
             && recovered_stdin.contains("UNSENT_FIRST_TURN_ITEM29")
             && after_swap.harness == Harness::Codex
             && after_swap.model.as_deref() == Some("gpt-5.4-codex")
-            && after_swap.agent_name.as_deref() == Some("fail-then-move"),
+            && after_swap.agent_name.as_deref() == Some("fail-then-move")
+            && after_swap_default.harness == Harness::Claude
+            && after_swap_default.model.is_none(),
         json!({
             "item27NoBypassReturn": !item27_argv.contains("--permission-mode bypassPermissions"),
             "movedWorktreeRefused": moved_resume_err.code,
@@ -1916,6 +2096,7 @@ async fn chat_agent_settings() {
             "item29Replayed": recovered_stdin.contains("UNSENT_FIRST_TURN_ITEM29"),
             "swapHarness": after_swap.harness.as_str(),
             "swapModel": after_swap.model,
+            "swapDefaultModelNone": after_swap_default.model.is_none(),
             "swapAgent": after_swap.agent_name,
         }),
     );

@@ -514,6 +514,13 @@ impl Stub {
                 respond_empty(stream);
             }
             ("PATCH", ["session", id]) => {
+                if self.control().refuses_permission_patch {
+                    return respond(
+                        stream,
+                        500,
+                        &json!({ "message": "permission patch refused" }),
+                    );
+                }
                 if let Some(perms) = request.body.get("permissions").cloned() {
                     let _ = self.commit(id, |session, _| {
                         session["permissions"] = perms.clone();
@@ -1509,6 +1516,7 @@ impl Stub {
             late_cancels: ms("lateCancels"),
             slow_cancels: ms("slowCancels"),
             refuses_cancels: on("refusesCancels"),
+            refuses_permission_patch: on("refusesPermissionPatch"),
             cut_command: on("cutCommand"),
             command_answer: ms("commandAnswer"),
             agent: control["agent"].as_str().unwrap_or("build").to_string(),
@@ -1595,6 +1603,7 @@ struct Control {
     late_cancels: Duration,
     slow_cancels: Duration,
     refuses_cancels: bool,
+    refuses_permission_patch: bool,
     cut_command: bool,
     command_answer: Duration,
     agent: String,
