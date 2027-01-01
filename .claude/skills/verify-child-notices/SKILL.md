@@ -406,7 +406,7 @@ behind by that restart, `forget_closed_asks` takes the new ask for the old one a
 Run this from the repo root:
 
 ```sh
-cargo xtask verify diff child-notices e0942ed826e5c6b485fd08efdbebd645ba9945ee
+cargo xtask verify diff child-notices 87f49a381bc118c624ed6641738a893a63b263ed
 ```
 
 Anything listed means: read the diff against the tables below. These changes
@@ -446,7 +446,7 @@ spawner (`session_spawner`'s `hearer`, through leads.rs `lead_heir`).
 | `FollowupSend`, `FollowupOpen` | `send_followup` (service.rs:2254) → `send_app_turn`, which may fail on a live child as on a dead one; the harness echoes the follow-up, or a queued turn opens first, and the actor opens the follow-up's turn |
 | `FollowupSettle` | `followup_settled` (notices.rs:1006) → `settle_followup` :447: a sent follow-up's first turn end is spent, or skipped when it comes; an unsent one's held end goes to `notice_turn_end` |
 | `Restart` | `HyprlayerRuntime::shutdown`, runtime/mod.rs (tasks stopped, sessions killed); `ChildNotices` is memory. Before it, `land_stops` says the server is stopping (`server_stops`), lets the worker finish its queue, and `hand_on_all` waits for each `Waiter`'s `last_try`, which only holds a session's notice (`held::keep_across_restart`); the next server's sweep resumes the spawner for it, or keeps it if the spawner's last turn was stopped (`held_reads.rs` in verify-native-chat). The model may lose any of them (`excused`), as a crash does, and the turn ends a wait it killed would have handed over |
-| `Exit` | the child exits by itself or a person stops it (`-revived` only) |
+| `Exit` | the child exits by itself, a person stops it, or archiving it ends its idle harness (`end_idle_for_archive`, service.rs) (`-revived` only) |
 | `Revive` | the child's process is started again: after a server restart by `wake_one` (sessions/wake.rs) or by a message to it (`revive_session`, spawn.rs:569); in the same server life by a message (`-revived` only) |
 
 `child_relays.rs`:
@@ -642,4 +642,4 @@ action, re-run, and say what you changed.
    forward only after you have read the covered code at the new commit and
    confirmed the models describe it.
 
-Last confirmed against: `e0942ed826e5c6b485fd08efdbebd645ba9945ee`.
+Last confirmed against: `87f49a381bc118c624ed6641738a893a63b263ed`.

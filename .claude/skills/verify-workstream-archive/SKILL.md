@@ -1,6 +1,6 @@
 ---
 name: verify-workstream-archive
-description: Model-check that archiving a workstream lets go of everything the app holds open in the worktree before it moves it, that the move survives a transient outside holder, and that no delete in a worktree reaches files behind a link, with klaw. Use before merging any change to WorkstreamService's archive_inner or stop_for_archive, worktree/manager.rs's move_worktree, clean_ignored, prune_listed, hold_root, take_out_links, ensure_git_removes or remove, hook.rs's remove_claude_layout, index/watcher.rs's WatchHandle, terminal/mod.rs's PtySession kill or released, process/job.rs, process/mod.rs's SupervisedChild::wait, the terminal or script registries' teardown, or anything new that opens files or runs processes inside a worktree. Also use whenever an archive fails with "Permission denied" (usually on Windows).
+description: Model-check that archiving a workstream lets go of everything the app holds open in the worktree before it moves it, that the move survives a transient outside holder, and that no delete in a worktree reaches files behind a link, with klaw. Use before merging any change to WorkstreamService's archive_inner, archive_auto or stop_for_archive, archive_on_merge.rs's workstream_busy_for_sessions or check_checkout_local, worktree/manager.rs's move_worktree, clean_ignored, prune_listed, hold_root, take_out_links, ensure_git_removes or remove, hook.rs's remove_claude_layout, index/watcher.rs's WatchHandle, terminal/mod.rs's PtySession kill or released, process/job.rs, process/mod.rs's SupervisedChild::wait, the terminal or script registries' teardown, or anything new that opens files or runs processes inside a worktree. Also use whenever an archive fails with "Permission denied" (usually on Windows).
 ---
 
 # Verify workstream archive
@@ -71,7 +71,7 @@ model checker in Rust, on this machine; it needs only cargo. It prints `PASS` or
 `FAIL` per rule and the distinct states of each config, compares the lines with
 `expected.txt`, and exits non-zero when they differ. Once built it
 takes about 0.01 s on 4 threads. Distinct states: `fixed` 179, `v0_9_0` 3,153, `fixed_refused` 229, `app_deletes` 12,164,
-`git_deletes` 2,496, `unchecked` 12,296, `unheld` 20,820.
+`git_deletes` 2,496, `unchecked` 12,296, `unheld` 20,820, `auto_recheck` 85.
 `HYPRLAYER_VERIFY_THREADS` sets the threads (default: half of the machine's).
 
 The shortest path to each broken rule goes to `target/verify/workstream-archive/<config>.<Rule>.txt`
@@ -82,7 +82,7 @@ config's constants and rules. For a new action, add its words to `say` in the mo
 
 **Open: a watch that can't be reopened stays off.** `fixed_unwatchable` fails `RollbackRearms`: when
 `open_worktree_watch` fails after a rolled-back move, `archive_inner` only logs "stays off"
-(workstreams.rs:2255). The disarm left the workstream's key in `worktree_watch` with no handle, and `watch`
+(workstreams.rs:2486). The disarm left the workstream's key in `worktree_watch` with no handle, and `watch`
 skips a key it already has (workstreams.rs:774), so nothing opens it until a client stops watching that
 workstream and then watches it again.
 
@@ -98,22 +98,22 @@ one goes in it (and in `Holder`) and in this table, with how archive confirms it
 | Holder | Released by | Confirmed by |
 |---|---|---|
 | `watch` | `WatchHandle::release`, index/watcher.rs:34 | `configure` after the unwatches; notify's Windows thread answers it only after closing their handles (watcher.rs:44) |
-| `terminal` | `TerminalRegistry::remove_for_workstream` (runtime/terminal_registry.rs:101) → `PtySession::kill_all` (terminal/mod.rs:816) ends the terminal's job | `PtySession::released` (terminal/mod.rs:849): the job has no processes; awaited in `stop_for_archive` (workstreams.rs:2230) |
+| `terminal` | `TerminalRegistry::remove_for_workstream` (runtime/terminal_registry.rs:111) → `PtySession::kill_all` (terminal/mod.rs:832) ends the terminal's job | `PtySession::released` (terminal/mod.rs:908): the job has no processes; awaited in `stop_for_archive` (workstreams.rs:2630) |
 | `script` | `ScriptRegistry::clear_workstream` (runtime/script_registry.rs:153), a `PtySession` | as `terminal` |
 | `archive_script` | what the Archive script left running: `Run::drive` ends its job once the script exits (`ends_with_child`, runtime/scripts.rs) | `end_tree` (process/mod.rs): the job has no processes, before the run returns and the archive goes on |
-| `harness` | `end_quietly_and_await_exit` (workstreams.rs:2216) | `SupervisedChild::wait` (process/mod.rs:957) returns only once the harness's job is empty, before the session leaves the registry |
+| `harness` | `end_quietly_and_await_exit` (workstreams.rs:2614) | `SupervisedChild::wait` (process/mod.rs:1069) returns only once the harness's job is empty, before the session leaves the registry |
 
 | Model action | Code |
 |---|---|
-| `Start` | `stop_for_archive`, workstreams.rs:2198 (called at 2019), then the watch release at workstreams.rs:2076 |
+| `Start` | `stop_for_archive`, workstreams.rs:2588 (called at 2409), then the watch release at workstreams.rs:2466 |
 | `Released(h)` | the OS closing the handles: a job emptying, notify's thread closing a directory handle |
 | `Stopped` | the waits above |
 | `Move` with retries | `move_worktree`, worktree/manager.rs:823; `MOVE_RETRY_BACKOFFS` (manager.rs:17) |
-| `Rearmed`, `RearmFails` | `open_worktree_watch`, then `watch.insert`, on a failed move, workstreams.rs:2255 |
-| `MoveFails` | `move_worktree` returning an error other than "Permission denied", worktree/manager.rs:851 |
+| `Rearmed`, `RearmFails` | `open_worktree_watch`, then `watch.insert`, on a failed move, workstreams.rs:2486 |
+| `MoveFails` | `move_worktree` returning an error other than "Permission denied", worktree/manager.rs:847 |
 | `Look`, `Prune` | `prune_listed`, `prune` and `hold`, worktree/manager.rs:682, 711 and 787; git only lists (`clean_ignored`, manager.rs:549), with the worktree's own folder held (`hold_root`, manager.rs:761) |
 | `Refuse` | `ensure_git_removes`, manager.rs:654 |
-| `TakeOut`, `Remove` | `take_out_links` (manager.rs:633), then `git worktree remove`: `WorktreeManager::remove` (manager.rs:421) and `remove_claude_layout` (hook.rs:298) |
+| `TakeOut`, `Remove` | `take_out_links` (manager.rs:633), then `git worktree remove`: `WorktreeManager::remove` (manager.rs:421) and `remove_claude_layout` (hook.rs:303) |
 | `StartAuto`, `ScriptDone`, `RecheckAndLock`, `EndHarness`, `CommitArchive` | `archive_auto` / `archive_inner` auto mode (`workstreams.rs`), `workstream_busy_for_sessions` and `check_checkout_local` (`archive_on_merge.rs`) |
 
 What the steps assume, where the names don't say it:
@@ -149,6 +149,9 @@ What the steps assume, where the names don't say it:
   delete. Both callers remove a worktree nothing runs in.
 - An external editor writing to the worktree after `AutoRecheck`'s post-script recheck has already
   passed and teardown/move has started (external tools do not take the server's locks).
+- Terminal agents and plain terminals in an automatic archive. The recheck reads them as busy or not
+  (`workstream_busy_for_sessions`), but holds no lock on them, so a message or command that reaches one between the
+  recheck and its kill is cut off. `AutoRecheck` has chat sessions only.
 - A worktree folder that is itself a link. `hold_root` refuses it, so neither route deletes there.
 - Deletes that never go through git: `remove_dir_all` (purge, a husk, the original after a
   move to another drive) takes a link away without following it.
@@ -162,7 +165,7 @@ What the steps assume, where the names don't say it:
 A change to any of these files since the sync commit may move the model:
 
 ```sh
-cargo xtask verify diff workstream-archive 289bf5a9f5b2d66e9274cff9e486a37657e9d597
+cargo xtask verify diff workstream-archive 87f49a381bc118c624ed6641738a893a63b263ed
 ```
 
 ## When a change is intended
@@ -173,4 +176,4 @@ cargo xtask verify diff workstream-archive 289bf5a9f5b2d66e9274cff9e486a37657e9d
    which fails `GitMeetsNoLink` and `OutsideFilesStay`) and see `check.sh` report it, then undo the break.
 3. Run `check.sh`, and update `expected.txt` only for verdicts the change meant to move.
 
-Last confirmed against: `289bf5a9f5b2d66e9274cff9e486a37657e9d597`.
+Last confirmed against: `87f49a381bc118c624ed6641738a893a63b263ed`.

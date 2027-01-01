@@ -551,7 +551,7 @@ to match, run `check.sh`, and change that rule's lines in `expected.txt` to
 Run this from the repo root:
 
 ```sh
-cargo xtask verify diff pty-hook-fold 289bf5a9f5b2d66e9274cff9e486a37657e9d597
+cargo xtask verify diff pty-hook-fold 87f49a381bc118c624ed6641738a893a63b263ed
 ```
 
 Anything listed means: read the diff against the tables below. These do not
@@ -830,4 +830,4 @@ also takes the session claude's first statusLine names before its
    forward only after you have read the covered code at the new commit and
    confirmed the models describe it.
 
-Last confirmed against: `289bf5a9f5b2d66e9274cff9e486a37657e9d597`.
+Last confirmed against: `87f49a381bc118c624ed6641738a893a63b263ed`.

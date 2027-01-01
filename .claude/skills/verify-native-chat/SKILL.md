@@ -1517,9 +1517,9 @@ against the models at that commit:
 - A flushed message whose send fails, other than as stale, goes back to the
   composer (`send_failed`). `ClientSend`'s `"err"` counts it kept either way
   (reported failed, or returned).
-- An attach's replayed frames land before its sends: on `Msg::Attached` (model/frames.rs:230) `received`
-  (model/effects.rs:496) takes the frames already on the stream, and `attached`
-  (store/restore.rs:267) dispatches them
+- An attach's replayed frames land before its sends: on `Msg::Attached` (model/frames.rs:271) `received`
+  (model/effects.rs:516) takes the frames already on the stream, and `attached`
+  (store/restore.rs:285) dispatches them
   after `show_open_turn`, as `Reopen` has it, and before `settle_folded`, the
   flush and the deferred sends (`resolve`). A replayed `Exited` from a process
   that died between a resume's catch-up read and its attach now ends the
@@ -1530,22 +1530,22 @@ against the models at that commit:
   marks no end to the replay. The models' `ClientResume` and `Reopen` are one
   step each, so that window is outside them.
 - A closed tab ends its session: `SessionTabs::close`
-  (tab.rs:113) kills it through the server (`Shared::end`, 203), and `tab.archive`
+  (tab.rs:117) kills it through the server (`Shared::end`, 219), and `tab.archive`
   also archives it, retrying while the server reports it busy. An agent-spawned
   session detaches, as does one the tab adopted (`TabSpec.adopted`: running before
   this client opened it; `tab.archive` still ends it), and so does one whose origin
   nothing names: a tab the shell never built, with no listed row and no persisted
   `TabSpec.origin`, since ending another desktop's session is the worse miss.
   A detach also asks the server to withdraw the session's relayed asks
-  (`Shared::withdraw_relays`, tab.rs:222, #377), which no model covers. The
+  (`Shared::withdraw_relays`, tab.rs:238, #377), which no model covers. The
   model saves its entry's queued, deferred and unechoed
-  sends (`unsent`, store/mod.rs:252)
+  sends (`unsent`, store/mod.rs:309)
   to `native-unsent.json` (`Kept`, kept.rs) after every step and the open read
-  (`SessionModel::keep_unsent`, model/actions.rs:495), dropping them once both lists are empty, and
+  (`SessionModel::keep_unsent`, model/actions.rs:575), dropping them once both lists are empty, and
   `Desktop`'s quit handler flushes a pending write. A close of either kind
-  leaves that copy. The session's next tab (`SessionTab::open`, tab.rs:994,
+  leaves that copy. The session's next tab (`SessionTab::open`, tab.rs:1333,
   after a close, a relaunch or a failed open) hands the saved sends to `restore`
-  (store/restore.rs:129) in `Meta.unsent`, whose `settle_folded` settles each against
+  (store/restore.rs:133) in `Meta.unsent`, whose `settle_folded` settles each against
   the folded log. That is `ClientRestart`, which `NoLostUserMessage` covers. A
   tab switch keeps the model, so nothing is restored; the `gpui_session` E2E
   switches tabs with one queued, and `gpui_session_followups` quits with one
@@ -1577,7 +1577,7 @@ against the models at that commit:
 Run this from the repo root (the sync commit):
 
 ```sh
-cargo xtask verify diff native-chat 289bf5a9f5b2d66e9274cff9e486a37657e9d597
+cargo xtask verify diff native-chat 87f49a381bc118c624ed6641738a893a63b263ed
 ```
 
 Anything listed means: read the diff against the tables below. A change to
@@ -1624,14 +1624,14 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 | `Serve` | `SessionService::send`: `took_in` or `held::is_known` (`Db::knows_message`: held, shown or declined) ignores one it has, `reserve_turn` refuses a stale `base_rev`, `held::hold` writes the row before the driver has the message |
 | `LosesTrack` | `took_in` forgets: the actor retired, or an older server's cap on lapsed reservations |
 | `ClaudeReads` | claude's `started` frame → `Inbox::frame` → `spawn_relay`. The wire uuid is the message's id (`Inbox::wire_id`) |
-| `Stores` | the actor's `handle_event` stores the echo, then `held::read` (behind `settle_arrivals`) finds it in the log and releases the row. Where the echo is itself the read (`echo_is_read`), both are one transaction (`SessionRowMutation.reads`) |
+| `Stores` | the actor's `handle_event` stores the echo, then `held::read` (behind `settle_arrivals`) finds it in the log and releases the row. Where the echo is itself the read (`echo_is_read`), both are one transaction (`SessionRowMutation.reads`), but for a message between Leads that is still `sending`: its row goes in `held::read`, with the note that it was read (`Db::mark_held_read`, verify-lead-threads) |
 | `TurnEnds` | the turn's result; a decline is a `cancelled` `CommandLifecycle`, which releases the reservation and the row |
 | `DeskReads` | `dispatch`, `hand_back`, `send_failed`, and `reask` on a reply that `send_receipts` says to look at again, which then flushes |
 | `Reload`, `Reconnects` | `settle_folded` (`settle_taken_back`, `settle_delivered`, `drop_removed`, `HandBack::Logged`), `confirm`, then `settle_unconfirmed`, from `attached` and `pull_finished` |
 | `EventPassesReply` | an event about a message arrives before the reply to its send: `defer_hand_back` keeps it in `send_receipts` |
 | `Type` | you type a message |
 | `LinkDrops` | a disconnect, or a quit, after which `kept.rs` gives the chips back with their ids |
-| `ServerStops`, `LeftoverReads`, `ServerStarts` | a kill or a clean stop; claude reading on; `reap_orphans`, then `held::settle_read`: a held message claude's own conversation has goes into the log if it was not shown, and its row goes |
+| `ServerStops`, `LeftoverReads`, `ServerStarts` | a kill or a clean stop; claude reading on; `reap_orphans`, then `held::settle_read`: a held message claude's own conversation has (for another harness, one the log shows) goes into the log if it was not shown, and its row goes |
 | `Wake` (`launch`) | `launch_driver` → `held::resend`: drops a person's row the log does not show (the desktop still has the message), and gives the rest again |
 | `Rewind` | `SessionService::rewind`: `waiting`, `cancel_queued_message` for each, then `ActorState::rewind` asks the driver. Refused with something waiting: `RewindRefused`, nothing cut. Refused with nothing waiting, or halfway: the log is cut and the harness relaunched without the removed turns (`RewindOwed`). `rewind_session_events` cuts, stores `Rewound` (`removed`, `declined`, `taken_back`) and deletes the rows in one transaction; the declines after it are for older apps |
 | `RewindTorn` | only in `-twostep`: the cut and the boundary were two commits |
@@ -1691,7 +1691,7 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 | `LastTry` | `Waiter::run`'s `server_stopping` arm → `last_try` → `held::keep_across_restart`; a `Waiter` in `past_exit` comes back to that arm, and one already past it is refused by `revive` and held by `keep_notice`, which sends nothing while the server stops |
 | `RefusedAsItStops` | the same refusal, returned to `message_agent` |
 | `ClaudeReads` | claude's `started` frame → `Inbox::frame`; `Inbox::read_by` for a claude without frames → `read_message` |
-| `Relay` | `spawn_relay` → `read_id` → `held::release`; an echo → `handle_event`, which stores no replay; `Exited` → `registry.remove`, `held::report_undelivered` |
+| `Relay` | `spawn_relay` → `read_id` → `held::read`; an echo → `handle_event`, which stores no replay; `Exited` → `registry.remove`, `held::report_undelivered` |
 | `Stop` | `ClaudeDriver::interrupt`: the interrupt line and `Inbox::read_by_stop` under one `Inbox` lock, so no send lands between them |
 | `Exit` | the harness exits by itself |
 | `Relaunch`, `Relaunched` | a relaunch with new settings: the old harness is detached (`kill_for_relaunch`), then a new one starts |
@@ -1754,7 +1754,7 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 | `ClientNowWaiting` | `OpenCodeDriver::send_waiting_now` → `Core::recall`: a `DELETE /inbox/:id` for each waiting message of a person's (`Turn.recalled`, the model's `asked_for_now`). One that comes back joins `Turn.returned` (`brought_back_for_now`); one that was read is dropped from the set |
 | `ClientTakeBack`, `OcTake`, `TakeEnds` | `OpenCodeDriver::cancel_queued_message`: the message joins `Turn.withdrawing` (`taking`) and its `DELETE` goes out beside the queue; a command with no name yet is withdrawn by `adopt_or_withdraw`. It returns once the message is withdrawn or read, at `STOP_WAIT`, or as the `DELETE` fails, and `Core::taken_back` sends the wake held for it (`Turn.wake_held`). The model lets the deadline pass at any time, and takes a failed `DELETE` for one OpenCode never got |
 | `ClientAnswer` | `respond_permission` / `answer_question` → `Core::take_ask` (closes a held ask at once), then the reply under the ask's owner session on the queue |
-| `AgentAnswer` | `OpenCodeDriver::reply_as`, opencode/driver.rs:1305, called as claude's is: only an ask `Core.asks` holds is taken (`take_ask`) and replied to (`reply_permission`, `reply_form`) |
+| `AgentAnswer` | `OpenCodeDriver::reply_as`, opencode/driver.rs:2219, called as claude's is: only an ask `Core.asks` holds is taken (`take_ask`) and replied to (`reply_permission`, `reply_form`) |
 | `resend_now`, `renew_ids` (in `DriverRead` and `Resync`) | `Core::resend_recalled`: once no withdrawal is outstanding, cuts for the messages that came back and posts them again under new ids (`Post::renewed`), so nothing said of the old id matches |
 | `Interrupt` | `OpenCodeDriver::interrupt` → `Core::stop`: hands back what a send now had brought back, withdraws every held ask (`withdrawal`: `PermissionResolved` or `QuestionAnswered` with `withdrawn: true`), marks the stop (`Turn.stopping`, whenever a turn, a run or an undelivered message exists), queues `DELETE /inbox/:id` for every undelivered message (held ones join `stop_cancels`), then `/interrupt?resume=false` for the session and for each subagent that holds an ask |
 | `OcPost`, `OcPostReply` | `spawn_posts` and `send_post`: one queue per driver, each POST once the one before is answered; the first waits for a stop an ended driver of the session still has in flight (`OpenCodeServer::stop_in_flight`). A dead server fails a prompt (`Core::post_failed`: a held echo is handed back, an echoed one's turn fails); `interrupted: false` → a read-back, then `Core::stop_missed`; a failed DELETE → `cancel_failed`. `cancel` of a command with no known name asks for the inbox and the stored messages first (`waiting` → `Core::name_commands`, the model's `look_up_commands`); `wake` is `Post::Wake`: the same, then the newest item the inbox holds that is ours to run (`Core::wakes`), `PATCH` to `queue`, then to `steer`, and the next one if that is refused |
@@ -1774,20 +1774,20 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 
 | Model action | Code |
 |---|---|
-| `send`, `record` (in `ClientSend`, `Land` and `AgentHold`) | `AgyDriver::send_user_turn`, antigravity/driver.rs:321 -> `Translator::enqueue_user_turn`, protocol.rs:332 (refuses once `ended`, queues in `held_back` while `has_pending_asks()`, `has_unread_note()` or it is not empty, echoes immediately when `active_prompts` is empty, otherwise holds the echo on its `PromptSlot`) |
-| `send_prompt` | `Translator::send_prompt`, protocol.rs:377 (writes `session/prompt`, the note its own first block when `take_debt`, 412, owes one; `stop_note::is_own_command` goes alone and leaves the debt) |
-| `ClientAnswer` | `AgyDriver::respond_permission` / `answer_question`, driver.rs:462/483 -> `Translator::respond_permission` / `answer_question`, protocol.rs:707/742 (`flush_when_clear`, 947, flushes `held_back` into `active_prompts` once the last ask closes and `has_stopped_prompt()` is false, up to an unread note) |
-| `AgentAnswer` | `AgyDriver::reply_as`, driver.rs:498 -> `Translator::reply_as`, protocol.rs:762 (takes the ask only while pending and flushes `held_back` the same way) |
-| `Interrupt` | `AgyDriver::interrupt`, driver.rs:515 -> `Translator::on_interrupt`, protocol.rs:798 (declines every message in `held_back`, marks `slot.stopped = true` on every active slot, and writes `session/cancel` when `active_prompts` is non-empty) |
-| `store_stop` | `ActorState::cut` -> `record_stop`, forwarder.rs:1618, ahead of the interrupt or the kill: `open_prompts`, protocol.rs:847, into `session_stops` at the actor's next `seq` |
+| `send`, `record` (in `ClientSend`, `Land` and `AgentHold`) | `AgyDriver::send_user_turn`, antigravity/driver.rs:395 -> `Translator::enqueue_user_turn`, protocol.rs:348 (refuses once `ended`, queues in `held_back` while `has_pending_asks()`, `has_unread_note()` or it is not empty, echoes immediately when `active_prompts` is empty, otherwise holds the echo on its `PromptSlot`) |
+| `send_prompt` | `Translator::send_prompt`, protocol.rs:393 (writes `session/prompt`, the note its own first block when `take_debt`, 431, owes one; `stop_note::is_own_command` goes alone and leaves the debt) |
+| `ClientAnswer` | `AgyDriver::respond_permission` / `answer_question`, driver.rs:537/558 -> `Translator::respond_permission` / `answer_question`, protocol.rs:729/764 (`flush_when_clear`, 967, flushes `held_back` into `active_prompts` once the last ask closes and `has_stopped_prompt()` is false, up to an unread note) |
+| `AgentAnswer` | `AgyDriver::reply_as`, driver.rs:573 -> `Translator::reply_as`, protocol.rs:784 (takes the ask only while pending and flushes `held_back` the same way) |
+| `Interrupt` | `AgyDriver::interrupt`, driver.rs:590 -> `Translator::on_interrupt`, protocol.rs:820 (declines every message in `held_back`, marks `slot.stopped = true` on every active slot, and writes `session/cancel` when `active_prompts` is non-empty) |
+| `store_stop` | `ActorState::cut` -> `record_stop`, forwarder.rs:1722, ahead of the interrupt or the kill: `open_prompts`, protocol.rs:869, into `session_stops` at the actor's next `seq` |
 | `ClientQueue`, `ClientFlushMoving`, `Land` | the desktop's `send_message` while `stop_unsettled`, `flush_queued_message` and `deliver_message` (store/delivery.rs), and `SessionService::send` waiting on the session's op lock |
 | `AgyExit` with `Exit::EndedByPerson` or `Exit::Restarted`, `OtherRelaunch` | `kill_session` / `kill_and_await_exit` and `launch_driver`, for another client |
 | `AgyRead`, `AgyRefuseAfterAnswer`, `AgyRefuseCancelling`, `AgyAsk`, `AgyOtherTool`, `AgyFinish`, `AgyPromptErr`, `AgyExit` | `agy acp` 1.6.4 behaviour on ACP v1 stdio JSON-RPC (see the assumptions below) |
-| `DriverRead` | `route_incoming`, driver.rs:776 -> `Translator::on_prompt_response`, protocol.rs:577 (a head `end_turn` while `active_prompts.len() > 1`, with or without `usage`, accumulates its tokens, removes the prior slot and runs `take_in_head`, 986, without `TurnDone`: the echo goes out at once, or into `owed_echoes` while a message is being written; ask-open `-32603` on an unechoed slot with another prompt active declines when the slot or a remaining slot is stopped, requeues behind pending asks, or resends up to `MAX_ASK_RESENDS`; generic prompt errors decline an unechoed steer when a head remains and otherwise run `finish_prompt_turn`, 872, which calls `withdraw_open_asks`, 919, and declines `held_back` when stopped or flushes it after `TurnDone`), `on_server_request`, 547 (`handle_permission_request`, 1154), `on_notification`, 449 (`handle_tool_update`, 1049), and `on_eof`, 822 (sends the owed echoes, then `decline_unread`, 834: marks `ended`, declines unechoed `active_prompts` and `held_back`; `Exited` follows), and, once killed, `on_prompt_response_killed`, 683 (no turn end) |
-| `settle`, `note_was_read` | `Translator::settle_debt`, protocol.rs:426, and `note_was_read`, 442 (agy's first chunk, tool call or request for the head prompt) |
+| `DriverRead` | `route_incoming`, driver.rs:857 -> `Translator::on_prompt_response`, protocol.rs:599 (a head `end_turn` while `active_prompts.len() > 1`, with or without `usage`, accumulates its tokens, removes the prior slot and runs `take_in_head`, 1006, without `TurnDone`: the echo goes out at once, or into `owed_echoes` while a message is being written; ask-open `-32603` on an unechoed slot with another prompt active declines when the slot or a remaining slot is stopped, requeues behind pending asks, or resends up to `MAX_ASK_RESENDS`; generic prompt errors decline an unechoed steer when a head remains and otherwise run `finish_prompt_turn`, 894, which calls `withdraw_open_asks`, 939, and declines `held_back` when stopped or flushes it after `TurnDone`), `on_server_request`, 569 (`handle_permission_request`, 1200), `on_notification`, 468 (`handle_tool_update`, 1095), and `on_eof`, 844 (sends the owed echoes, then `decline_unread`, 856: marks `ended`, declines unechoed `active_prompts` and `held_back`; `Exited` follows), and, once killed, `on_prompt_response_killed`, 705 (no turn end) |
+| `settle`, `note_was_read` | `Translator::settle_debt`, protocol.rs:445, and `note_was_read`, 461 (agy's first chunk, tool call or request for the head prompt) |
 | `StopLog::after`, `StopLog::cut_off` | `stop_note::debt_after`, stop_note.rs:43, over `session_turn_log` and `session_stops`, as `SessionService::owed_stop_note` reads it before a relaunch |
 | `ClientAttach` | the desktop attaches to a session another client brought back |
-| `DriverStepEnds` | `begin_chunk`, protocol.rs:1004 (a chunk under another `messageId`) and a new call in `handle_tool_update`, 1049, through `flush_buffers` |
+| `DriverStepEnds` | `begin_chunk`, protocol.rs:1050 (a chunk under another `messageId`) and a new call in `handle_tool_update`, 1095, through `flush_buffers` |
 | `ClientResume` | `session/load` in a fresh `agy acp` process and driver (reapplying model, effort and mode, and starting from the debt the log shows), then `held::resend` |
 
 `pty_resume.rs`:
@@ -1812,7 +1812,7 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 | `ArchiveHold` | `archive_inner` takes the project's and the workstream's locks (`lock_pair`) and keeps them to the end |
 | `ArchiveStops` | `stop_for_archive`, then `drop_stored_agents`. `drops_the_row: false` is the failed delete that only warns: the rows stay, a killed one marked exited |
 | `ArchiveWrites` | `db.archive_workstream`: the status is written last |
-| `ArchiveGivesUp` | the archive fails and the workstream stays: `ArchiveScriptFailed` before the stop, `ArchiveRolledBack` after it (`-rolledback`, `-fixed`) |
+| `ArchiveGivesUp` | the archive fails and the workstream stays: `ArchiveScriptFailed`, or an automatic archive that finds work or changes (`AutoArchiveOutcome`), before the stop, `ArchiveRolledBack` after it (`-rolledback`, `-fixed`) |
 
 `rewind_owed.rs`:
 
@@ -2148,6 +2148,9 @@ attachment together).
   between check and wake stands in for them), goals (the goal resumer's
   sessions), the session's own `archived_at` (open to the same race), and
   claude crashing during a wake.
+- Archiving one chat (`set_archived`) ends its idle harness first (`end_idle_for_archive`), under the op lock. No
+  model has it as a step: to them it is the exit `PersonKills` makes, without the person's mark. A chat with a turn,
+  an ask or background work is refused, and a message it had not read is reported to its sender.
 - `ParkedSends`: three messages, and no limit on reads, declines or turns. Left out: dropped links and sends that wait for a
   resume (`Until::Resumed`), Stop, send now (a held one keeps its `timing`), codex's own commands, and a send that crosses the
   decline of an earlier one, as for `KeptSends`.
@@ -2186,7 +2189,9 @@ attachment together).
 - Left out of `OpenCodeTurns`: the note a stop leaves (`note_stop`; withdrawn around a
   compaction and posted again by `note_again`). It is an inbox item posted with
   `resume: false`, so it opens no turn, and no message, ask or stop waits on it.
-  `opencode_resume` checks it.
+  `opencode_resume` checks it. So are a Workshop agent's prompt, posted the same way before the chat's first
+  message (`post_synthetic`), and a mode switch in such a chat (`Post::Permissions`): it waits its turn on the
+  POST queue, and one OpenCode refuses holds nothing behind it. `chat_agent_settings` checks both.
 - `CutReply`: three replies of three deltas and three deaths of the server. Left out: a stop that
   runs out of its time before every actor has saved, which loses what a kill would (up to 2 s
   of text), and a subagent's text, which is stored whole or not at all.
@@ -2490,5 +2495,5 @@ wrong: fix the action, re-run, and say what you changed.
    confirmed the models describe it. The Rust commit moves the same way, for
    the GPUI client's files.
 
-Last confirmed against: `289bf5a9f5b2d66e9274cff9e486a37657e9d597`, the server side and the GPUI
+Last confirmed against: `87f49a381bc118c624ed6641738a893a63b263ed`, the server side and the GPUI
 client's desktop side alike.
