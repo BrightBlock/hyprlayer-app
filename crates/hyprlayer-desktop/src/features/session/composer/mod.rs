@@ -1,5 +1,7 @@
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, IntoElement, Subscription,
@@ -7,11 +9,12 @@ use gpui::{
 };
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::session::transcript::Attachment;
+use hyprlayer_core::agents::AgentFile;
 use hyprlayer_core::docs::vocab::DocType;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_core::skills::SlashCommand;
-use hyprlayer_models::{Harness, Session, Stage, Workstream};
+use hyprlayer_models::{Harness, PermissionMode, Session, Stage, Workstream};
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::input::{InputEvent, TextareaState};
 use hyprlayer_ui::theme::tokens;
@@ -37,6 +40,7 @@ use crate::query::{Query, fetch};
 use crate::tabs::tree::HANDOFF;
 
 mod activity_bar;
+mod agents;
 mod attachments;
 mod commands;
 mod input;
@@ -44,14 +48,29 @@ mod menus;
 mod view;
 
 use activity_bar::{ActivityBarView, Notice};
+pub use agents::{AgentBlock, ResolvedChatAgent};
 use menus::{MODES, Menu, Popup};
 pub(crate) use menus::{mode_icon, mode_tone};
 
 pub(crate) const LEAD_HINT: &str = "Ask the Lead to start, check or land work…";
 pub(crate) const LEAD_OFF: &str = "lead_disabled";
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentOverrides {
+    pub harness: Option<Harness>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission: Option<PermissionMode>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComposerLaunch {
+    pub normal: Launch,
+    pub agent_overrides: AgentOverrides,
+}
+
 /// Called while the composer is updated, so it is handed the stage rather than reading it.
-pub type LaunchFor = std::rc::Rc<dyn Fn(Stage, &App) -> Option<Launch>>;
+pub type LaunchFor = std::rc::Rc<dyn Fn(Stage, &App) -> Option<ComposerLaunch>>;
 
 pub enum ComposerEvent {
     /// A message went out: the transcript follows the tail again.
@@ -88,6 +107,9 @@ pub enum ComposerEvent {
     Menu(crate::status_controls::Menu),
     /// `/plan`: the status bar's pick, made.
     Pick(crate::status_controls::Pick),
+    AgentChanged(Option<ResolvedChatAgent>),
+    DismissDefaultAgent,
+    EditAgents,
 }
 
 /// One `AttachedDoc` as its chip shows it.
@@ -153,6 +175,7 @@ pub struct Composer {
     /// re-read on every reconnect.
     slash: Entity<Query<String, Vec<SlashCommand>>>,
     settings: Entity<Query<(), AppSettings>>,
+    agents: Entity<Query<Option<String>, Vec<AgentFile>>>,
     menu: Menu,
     question: Option<Entity<Question>>,
     error: Option<crate::error::UiError>,
@@ -167,6 +190,14 @@ pub struct Composer {
     walk: Nav,
     recalled: Option<String>,
     hovered: Option<usize>,
+    hovered_token: Option<Range<usize>>,
+    default_agent_dismissed: bool,
+    default_agent_applied: bool,
+    person_typed: bool,
+    suppress_typed_flag: bool,
+    had_chat_agent: bool,
+    last_active_agent: Option<ResolvedChatAgent>,
+    session_row: Option<Session>,
     /// The session row's; the entry learns it only once its stream attaches.
     harness: Option<Harness>,
     clock: Clock,
@@ -194,13 +225,24 @@ impl Composer {
         cx: &mut Context<Self>,
     ) -> Self {
         let draft_key = drafts::key(&connection.read(cx).target().name(), draft);
-        let draft = drafts.read(cx).get(&draft_key).to_string();
+        let (draft, draft_tokens) = {
+            let store = drafts.read(cx);
+            (
+                store.get(&draft_key).to_string(),
+                store.get_tokens(&draft_key),
+            )
+        };
+        let initial_content = Self::content_from_draft(&draft, &draft_tokens);
+        let had_initial_tokens = !initial_content.tokens().is_empty();
+        let person_typed = !draft.is_empty();
         let input = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx)
                 .auto_grow(1, 10)
-                .submit_on_enter(true)
-                .default_value(draft.clone());
-            input.set_selected_range(draft.len()..draft.len(), cx);
+                .submit_on_enter(true);
+            if !draft.is_empty() {
+                input.set_value(initial_content, window, cx);
+                input.set_selected_range(draft.len()..draft.len(), cx);
+            }
             input
         });
         let drawer = cx.new(|cx| Drawer::new(workstream.worktree_path.clone(), cx));
@@ -221,48 +263,76 @@ impl Composer {
             let topics = &[Topic::Bootstrap, Topic::Settings];
             Query::new((), topics, fetch, connection.clone(), io.clone(), cx)
         });
+        let agents = cx.new(|cx| {
+            let fetch = fetch(|c, path| async move { c.list_agent_files(path).await });
+            let topics = &[Topic::Bootstrap, Topic::Settings, Topic::Worktree];
+            let mut query = Query::new(
+                Some(workstream.worktree_path.clone()),
+                topics,
+                fetch,
+                connection.clone(),
+                io.clone(),
+                cx,
+            );
+            query.reread_on_focus(|_| Duration::ZERO, cx);
+            query
+        });
         let owner = cx.entity_id();
-        let subscriptions =
-            vec![
-                cx.on_release(move |_, cx| ImageCache::release_owner(cx, owner)),
-                cx.subscribe(&drawer, |_, _, event: &DrawerEvent, cx| {
-                    let DrawerEvent::ShowAsk(item) = event;
-                    cx.emit(ComposerEvent::ShowAsk(item.clone()));
-                }),
-                cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-                    match event {
-                        InputEvent::Change => this.changed(cx),
-                        InputEvent::PressEnter { secondary, shift } if !shift => {
-                            let timing = match secondary {
-                                true => Timing::Now,
-                                false => Timing::NextStep,
-                            };
-                            this.submit(timing, window, cx)
-                        }
-                        _ => {}
+        let subscriptions = vec![
+            cx.on_release(move |_, cx| ImageCache::release_owner(cx, owner)),
+            cx.subscribe(&drawer, |_, _, event: &DrawerEvent, cx| {
+                let DrawerEvent::ShowAsk(item) = event;
+                cx.emit(ComposerEvent::ShowAsk(item.clone()));
+            }),
+            cx.subscribe_in(
+                &input,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => this.changed(cx),
+                    InputEvent::PressEnter { secondary, shift } if !shift => {
+                        let timing = match secondary {
+                            true => Timing::Now,
+                            false => Timing::NextStep,
+                        };
+                        this.submit(timing, window, cx)
                     }
-                }),
-                cx.subscribe_in(
-                    &drafts,
-                    window,
-                    |this, _, replaced: &drafts::Replaced, window, cx| {
-                        if replaced.key == this.draft_key && replaced.text != this.text(cx) {
-                            this.set_draft(&replaced.text, window, cx);
-                        }
-                    },
-                ),
-                cx.observe(&slash, |_, _, cx| cx.notify()),
-                cx.observe_in(&settings, window, |this, _, window, cx| {
-                    this.forget_lead_off(cx);
-                    this.follow_hint(window, cx);
-                    cx.notify();
-                }),
-                cx.subscribe(&connection, |this, _, notice: &connection::Notice, cx| {
-                    if matches!(notice, connection::Notice::Connected) {
-                        this.reconnected(cx);
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &drafts,
+                window,
+                |this, _, replaced: &drafts::Replaced, window, cx| {
+                    if replaced.key == this.draft_key
+                        && (replaced.text != this.text(cx)
+                            || replaced.tokens != this.draft_tokens(cx))
+                    {
+                        let content = Self::content_from_draft(&replaced.text, &replaced.tokens);
+                        this.set_content(content, replaced.text.len(), window, cx);
                     }
-                }),
-            ];
+                },
+            ),
+            cx.observe(&slash, |_, _, cx| cx.notify()),
+            cx.observe_in(&settings, window, |this, _, window, cx| {
+                this.forget_lead_off(cx);
+                this.follow_hint(window, cx);
+                this.maybe_apply_default_agent(window, cx);
+                this.sync_agent_change(cx);
+                cx.notify();
+            }),
+            cx.observe_in(&agents, window, |this, _, window, cx| {
+                this.sync_renamed_tokens(window, cx);
+                this.reconcile_running_helper_tokens(window, cx);
+                this.maybe_apply_default_agent(window, cx);
+                this.sync_agent_change(cx);
+                cx.notify();
+            }),
+            cx.subscribe(&connection, |this, _, notice: &connection::Notice, cx| {
+                if matches!(notice, connection::Notice::Connected) {
+                    this.reconnected(cx);
+                }
+            }),
+        ];
         let mut this = Self {
             session: None,
             stage,
@@ -286,6 +356,7 @@ impl Composer {
             library: None,
             slash,
             settings,
+            agents,
             menu: Menu::default(),
             question: None,
             error: None,
@@ -296,6 +367,14 @@ impl Composer {
             walk: Nav::default(),
             recalled: None,
             hovered: None,
+            hovered_token: None,
+            default_agent_dismissed: false,
+            default_agent_applied: false,
+            person_typed,
+            suppress_typed_flag: false,
+            had_chat_agent: session.is_none() && had_initial_tokens,
+            last_active_agent: None,
+            session_row: None,
             harness: None,
             clock: Clock::default(),
             activity_bar,
@@ -377,9 +456,11 @@ impl Composer {
     }
 
     pub fn set_session(&mut self, session: &Session, cx: &mut Context<Self>) {
+        self.session_row = Some(session.clone());
         self.set_harness(session.harness);
         self.drawer.update(cx, |d, cx| d.set_session(session, cx));
         self.sync_activity(cx);
+        cx.notify();
     }
 
     pub fn set_harness(&mut self, harness: Harness) {
@@ -387,16 +468,32 @@ impl Composer {
     }
 
     /// Back to an unstarted tab's composer, keeping the mode it ran in.
-    pub fn detach(&mut self, draft: &str, cx: &mut Context<Self>) {
+    pub fn detach(&mut self, draft: &str, window: &mut Window, cx: &mut Context<Self>) {
         let target = self.connection.read(cx).target().name();
         let key = drafts::key(&target, draft);
         let old = std::mem::replace(&mut self.draft_key, key.clone());
-        let text = self.text(cx);
+        let text = if self.session.is_some() && !self.input.read(cx).tokens().is_empty() {
+            let plain = self.serialized_running_text(cx);
+            let caret = plain.len();
+            self.input.update(cx, |s, cx| {
+                s.set_value(
+                    hyprlayer_ui::input::InputContent::new(plain.clone()),
+                    window,
+                    cx,
+                );
+                s.set_selected_range(caret..caret, cx);
+            });
+            plain
+        } else {
+            self.text(cx)
+        };
+        let tokens = self.draft_tokens(cx);
         self.drafts.update(cx, |d, _| {
-            d.set(&old, "");
-            d.set(&key, &text);
+            d.set_with_tokens(&old, "", Vec::new());
+            d.set_with_tokens(&key, &text, tokens);
         });
         self.session = None;
+        self.session_row = None;
         self.attempt = None;
         self.drawer.update(cx, |d, cx| d.follow(None, cx));
         self._session.clear();
@@ -404,12 +501,17 @@ impl Composer {
         self.error = None;
         self.dismissed = None;
         self.hovered = None;
+        self.hovered_token = None;
         self.end_walk();
         self.harness = None;
+        self.had_chat_agent = !self.input.read(cx).tokens().is_empty();
+        self.person_typed = !text.is_empty();
+        self.default_agent_applied = false;
         self.clock = Clock::default();
         self.open = Popup::None;
         self._tick = None;
         self.activity_bar.update(cx, |b, cx| b.set(None, cx));
+        self.sync_agent_change(cx);
         cx.notify();
     }
 
@@ -419,17 +521,42 @@ impl Composer {
             return;
         }
         let typed = self.text(cx);
-        let kept = self.drafts.read(cx).get(&key).to_string();
-        let text = match kept.is_empty() || drafts::holds(&typed, &kept) {
-            true => typed.clone(),
-            false => drafts::ahead_of([kept.as_str()], &typed),
+        let typed_tokens = self.draft_tokens(cx);
+        let (kept, kept_tokens) = {
+            let store = self.drafts.read(cx);
+            (store.get(&key).to_string(), store.get_tokens(&key))
+        };
+        let (text, tokens) = match kept.is_empty() || drafts::holds(&typed, &kept) {
+            true => (typed.clone(), typed_tokens.clone()),
+            false => {
+                let (joined, mut shifted_typed) =
+                    drafts::ahead_of_with_tokens([kept.as_str()], &typed, &typed_tokens);
+                let leading_trim = kept.len() - kept.trim_start().len();
+                let mut combined: Vec<drafts::DraftToken> = kept_tokens
+                    .into_iter()
+                    .filter_map(|t| {
+                        let start = t.start.checked_sub(leading_trim)?;
+                        let end = t.end.checked_sub(leading_trim)?;
+                        let next = drafts::DraftToken {
+                            key: t.key,
+                            name: t.name,
+                            start,
+                            end,
+                        };
+                        next.matches_text(&joined).then_some(next)
+                    })
+                    .collect();
+                combined.append(&mut shifted_typed);
+                (joined, combined)
+            }
         };
         self.drafts.update(cx, |d, _| {
-            d.set(&old, "");
-            d.set(&key, &text);
+            d.set_with_tokens(&old, "", Vec::new());
+            d.set_with_tokens(&key, &text, tokens.clone());
         });
-        if text != typed {
-            self.set_draft(&text, window, cx);
+        if text != typed || tokens != typed_tokens {
+            let content = Self::content_from_draft(&text, &tokens);
+            self.set_content(content, text.len(), window, cx);
         }
     }
 
@@ -665,12 +792,34 @@ impl Composer {
             "stage": self.stage.as_str(),
             "attachments": self.attachments,
             "library": self.library.as_ref().and_then(|dump| dump(cx)),
-            "menu": menu.map(|(trigger, rows)| json!({
-                "kind": format!("{:?}", trigger.kind),
-                "query": trigger.query,
-                "active": self.menu.active,
-                "rows": rows.iter().map(|r| format!("{}{}", r.sigil, r.value)).collect::<Vec<_>>(),
-            })),
+            "menu": menu.map(|(trigger, rows)| {
+                let mut m = json!({
+                    "kind": format!("{:?}", trigger.kind),
+                    "query": trigger.query,
+                    "active": self.menu.active,
+                    "rows": rows.iter().map(|r| {
+                        let shown = match &r.kind {
+                            super::complete::SuggestionKind::Agent { name, .. } => name.as_str(),
+                            _ => r.value.as_str(),
+                        };
+                        format!("{}{}", r.sigil, shown)
+                    }).collect::<Vec<_>>(),
+                });
+                if rows
+                    .iter()
+                    .any(|r| matches!(r.kind, super::complete::SuggestionKind::Agent { .. }))
+                    && let Some(obj) = m.as_object_mut()
+                {
+                    obj.insert(
+                        "details".into(),
+                        rows.iter()
+                            .map(|r| r.detail.as_str())
+                            .collect::<Vec<_>>()
+                            .into(),
+                    );
+                }
+                m
+            }),
             "notice": notice.as_ref().map(Notice::kind),
             "question": self.question.as_ref().map(|q| q.read(cx).dump(cx)),
             "handoff": self.handoff(cx).map(|b| b.dump()),
@@ -712,6 +861,30 @@ impl Composer {
                 })
             });
             fields.insert("docs".into(), docs.collect::<Vec<_>>().into());
+        }
+        let tokens = self.draft_tokens(cx);
+        if let (false, Some(fields)) = (tokens.is_empty(), dump.as_object_mut()) {
+            let chips: Vec<Value> = tokens
+                .iter()
+                .map(|t| {
+                    json!({
+                        "key": t.key,
+                        "name": t.name,
+                        "start": t.start,
+                        "end": t.end,
+                    })
+                })
+                .collect();
+            fields.insert("agentChips".into(), chips.into());
+        }
+        if let (Some(block), Some(fields)) = (self.agent_block(cx), dump.as_object_mut()) {
+            fields.insert(
+                "agentBlock".into(),
+                json!({
+                    "message": block.message,
+                    "removable": block.removable,
+                }),
+            );
         }
         dump
     }

@@ -8,6 +8,7 @@ use gpui::{
 };
 use gpui_component::popover::Popover;
 use hyprlayer_client::session::transcript::{Attachment, AttachmentKind};
+use hyprlayer_core::agents::claude_agent_name;
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_core::skills::SlashCommand;
 use hyprlayer_models::{Harness, Stage, WorktreeMode};
@@ -18,9 +19,10 @@ use hyprlayer_ui::theme::{Tokens, tokens};
 use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
-use super::super::complete::{self, Command, Suggestion, Trigger, TriggerKind};
+use super::super::complete::{self, Command, Suggestion, SuggestionKind, Trigger, TriggerKind};
 use super::super::tools::base_name;
 use super::{Composer, ComposerEvent};
+use crate::features::agents::model::short_description;
 use crate::format::{mode_purpose, stage_label};
 use crate::status_controls::default_harness;
 
@@ -131,6 +133,7 @@ fn menu_rows(
     cursor: Option<Stage>,
     locked: bool,
     library: bool,
+    offer_agents: bool,
     weak: &WeakEntity<Composer>,
     cx: &App,
 ) -> Vec<gpui::AnyElement> {
@@ -192,6 +195,45 @@ fn menu_rows(
                 .collect()
         }
         Popup::Attach => {
+            let add_agent = offer_agents.then(|| {
+                let weak = weak.clone();
+                tracked(
+                    "composer:attach:agent".to_string(),
+                    div()
+                        .id("composer:attach:agent")
+                        .relative()
+                        .h(zpx(30.))
+                        .rounded(zpx(3.))
+                        .flex()
+                        .items_center()
+                        .gap(zpx(8.))
+                        .px(zpx(10.))
+                        .cursor_pointer()
+                        .text_color(t.ink_dim)
+                        .hover(move |s| s.bg(t.panel_2))
+                        .child(
+                            div()
+                                .text_color(t.ink_dim)
+                                .child(icon(Key::Agents, Size::Sm)),
+                        )
+                        .child("Add agent…")
+                        .child(
+                            div()
+                                .ml_auto()
+                                .typed(Type::Meta)
+                                .text_color(t.ink_dim)
+                                .child("@"),
+                        ),
+                )
+                .on_click(move |_, window, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.open = Popup::None;
+                        this.insert_at_trigger(window, cx);
+                        cx.notify();
+                    });
+                })
+                .into_any_element()
+            });
             // `onBrowseDocs` is null for a folder project.
             let browse = library.then(|| {
                 let weak = weak.clone();
@@ -233,7 +275,7 @@ fn menu_rows(
                 })
                 .into_any_element()
             });
-            browse.into_iter().chain(files).collect()
+            add_agent.into_iter().chain(browse).chain(files).collect()
         }
     }
 }
@@ -249,6 +291,7 @@ pub(super) enum Popup {
 #[derive(Default)]
 pub(super) struct Menu {
     pub(super) active: usize,
+    pub(super) active_id: Option<String>,
     pub(super) scroll: ScrollHandle,
     /// The trigger key last rendered while open, so changing tokens resets active and scroll.
     pub(super) last_trigger: Option<String>,
@@ -264,6 +307,7 @@ impl Composer {
     /// The `@` search the open menu shows was read on the link that dropped.
     pub(super) fn reconnected(&mut self, cx: &mut Context<Self>) {
         self.menu.files_for = None;
+        self.agents.update(cx, |q, cx| q.invalidate(cx));
         self.search_files(cx);
     }
 
@@ -291,8 +335,9 @@ impl Composer {
             .or(self.harness)
             .or_else(|| {
                 let launch = self.launch.as_ref()?;
-                launch(self.stage, cx).map(|l| l.harness)
+                launch(self.stage, cx).map(|l| l.normal.harness)
             })
+            .or_else(|| self.active_agent(cx).and_then(|a| a.harness))
             .unwrap_or_else(|| match default_harness(self.settings.read(cx).last()) {
                 Harness::Antigravity if !self.connection.read(cx).antigravity_supported() => {
                     Harness::Claude
@@ -319,7 +364,13 @@ impl Composer {
             return None;
         }
         let state = self.input.read(cx);
-        complete::detect_trigger(&state.value(), state.cursor())
+        let caret = state.cursor();
+        let trigger = complete::detect_trigger(&state.value(), caret)?;
+        let inside_token = state
+            .tokens()
+            .iter()
+            .any(|s| s.range().start < caret && trigger.start < s.range().end);
+        (!inside_token).then_some(trigger)
     }
 
     fn suggestions(&self, trigger: &Trigger, cx: &App) -> Vec<Suggestion> {
@@ -339,22 +390,59 @@ impl Composer {
                         detail: c.description.clone(),
                         badge: c.prompt.then_some("prompt"),
                         sigil: if c.skill { sigil } else { "/" }.into(),
+                        kind: SuggestionKind::Command,
                     })
                     .collect()
             }
-            TriggerKind::File => self
-                .menu
-                .files
-                .iter()
-                .map(|path| Suggestion {
+            TriggerKind::File => {
+                let mut rows = Vec::new();
+                if self.can_offer_agents(cx) {
+                    let eligible = self.eligible_agents(cx);
+                    let colliding = Self::colliding_agent_names(&eligible);
+                    for agent in complete::filter_agents(&eligible, &trigger.query) {
+                        let key = self.agent_key_for(agent);
+                        let overlay = self.agent_overlay(agent, cx);
+                        let harness = overlay.harness.unwrap_or(Harness::Claude);
+                        let desc = short_description(&agent.description);
+                        let origin = colliding
+                            .contains(&agent.name.trim().to_lowercase())
+                            .then(|| Self::agent_origin(agent))
+                            .filter(|o| !o.is_empty());
+                        let detail = match origin {
+                            Some(origin) if desc.is_empty() => origin.to_string(),
+                            Some(origin) => format!("{origin} · {desc}"),
+                            None => desc,
+                        };
+                        rows.push(Suggestion {
+                            value: key.clone(),
+                            label: agent.name.clone(),
+                            detail,
+                            badge: None,
+                            sigil: "@".into(),
+                            kind: SuggestionKind::Agent {
+                                key,
+                                name: agent.name.clone(),
+                                claude_name: claude_agent_name(agent),
+                                harness,
+                            },
+                        });
+                    }
+                }
+                rows.extend(self.menu.files.iter().map(|path| Suggestion {
                     value: path.clone(),
                     label: base_name(path).to_string(),
                     detail: crate::format::dirname(path).to_string(),
                     badge: None,
                     sigil: "@".into(),
-                })
-                .collect(),
+                    kind: SuggestionKind::File,
+                }));
+                rows
+            }
         }
+    }
+
+    pub(super) fn files_loading(&self) -> bool {
+        self.menu.loading
     }
 
     pub(super) fn menu(&self, cx: &App) -> Option<(Trigger, Vec<Suggestion>)> {
@@ -363,8 +451,24 @@ impl Composer {
             return None;
         }
         let rows = self.suggestions(&trigger, cx);
-        let searching = trigger.kind == TriggerKind::File && self.menu.loading;
-        (!rows.is_empty() || searching).then_some((trigger, rows))
+        let empty_agents_menu = trigger.kind == TriggerKind::File
+            && trigger.query.is_empty()
+            && self.can_offer_agents(cx);
+        let searching = trigger.kind == TriggerKind::File
+            && (self.menu.loading || (self.can_offer_agents(cx) && self.agents_loading(cx)));
+        (!rows.is_empty() || searching || empty_agents_menu).then_some((trigger, rows))
+    }
+
+    pub(super) fn resolved_active(&self, rows: &[Suggestion]) -> usize {
+        if rows.is_empty() {
+            return 0;
+        }
+        if let Some(id) = self.menu.active_id.as_deref()
+            && let Some(idx) = rows.iter().position(|r| r.identity() == id)
+        {
+            return idx;
+        }
+        self.menu.active.min(rows.len().saturating_sub(1))
     }
 
     pub(super) fn search_files(&mut self, cx: &mut Context<Self>) {
@@ -386,9 +490,18 @@ impl Composer {
         if self.menu.files_for.as_deref() == Some(query.as_str()) {
             return;
         }
+        if self.menu.files_for.is_none() && self.can_offer_agents(cx) {
+            self.agents.update(cx, |q, cx| {
+                if q.settled() {
+                    q.invalidate(cx);
+                }
+            });
+        }
         self.menu.files_for = Some(query.clone());
         self.menu.loading = true;
-        self.reset_menu_scroll();
+        if self.menu.active_id.is_none() {
+            self.reset_menu_scroll();
+        }
         self._file_search = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(FILE_SEARCH_DEBOUNCE).await;
             let _ = this.update(cx, |this, cx| {
@@ -423,12 +536,17 @@ impl Composer {
     }
 
     pub(super) fn step_menu(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let n = self.menu(cx).map_or(0, |(_, r)| r.len());
+        let Some((_, rows)) = self.menu(cx) else {
+            return;
+        };
+        let n = rows.len();
         if n == 0 {
             return;
         }
-        let next = (self.menu.active as isize + delta).rem_euclid(n as isize) as usize;
+        let current = self.resolved_active(&rows);
+        let next = (current as isize + delta).rem_euclid(n as isize) as usize;
         self.menu.active = next;
+        self.menu.active_id = rows.get(next).map(Suggestion::identity);
         // Keep the top and bottom 4px list padding visible at the ends; scroll minimally elsewhere.
         if next == 0 {
             self.menu.scroll.set_offset(Point::default());
@@ -442,6 +560,7 @@ impl Composer {
 
     pub(super) fn reset_menu_scroll(&mut self) {
         self.menu.active = 0;
+        self.menu.active_id = None;
         self.menu.scroll.set_offset(Point::default());
     }
 
@@ -452,30 +571,98 @@ impl Composer {
         let Some(pick) = rows.get(index) else {
             return;
         };
+        self.apply_pick(trigger, pick, window, cx);
+    }
+
+    pub(super) fn apply_identity(
+        &mut self,
+        identity: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((trigger, rows)) = self.menu(cx) else {
+            return;
+        };
+        let Some(pick) = rows.iter().find(|r| r.identity() == identity) else {
+            return;
+        };
+        self.apply_pick(trigger, pick, window, cx);
+    }
+
+    fn apply_pick(
+        &mut self,
+        trigger: Trigger,
+        pick: &Suggestion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (text, caret) = (
             self.text(cx),
             self.input.read(cx).cursor().min(self.text(cx).len()),
         );
         self.menu.dismissed = None;
         self.reset_menu_scroll();
-        if trigger.kind == TriggerKind::File {
-            let mut end = caret;
-            if text[..trigger.start].ends_with(' ') && text[end..].starts_with(' ') {
-                end += 1;
+        match &pick.kind {
+            SuggestionKind::Agent { key, name, .. } => {
+                self.pick_agent_token(trigger.start..caret, key.clone(), name.clone(), window, cx);
+                return;
             }
-            let next = format!("{}{}", &text[..trigger.start], &text[end..]);
-            let root = self.workstream.worktree_path.trim_end_matches('/');
-            self.attachments.push(Attachment {
-                path: format!("{root}/{}", pick.value),
-                name: base_name(&pick.value).to_string(),
-                kind: AttachmentKind::File,
-            });
-            self.set_text(&next, trigger.start, window, cx);
-            return;
+            SuggestionKind::File => {
+                let mut end = caret;
+                if text[..trigger.start].ends_with(' ') && text[end..].starts_with(' ') {
+                    end += 1;
+                }
+                let next = format!("{}{}", &text[..trigger.start], &text[end..]);
+                let removed = end - trigger.start;
+                let kept_tokens: Vec<_> = self
+                    .draft_tokens(cx)
+                    .into_iter()
+                    .filter(|t| t.end <= trigger.start || t.start >= end)
+                    .map(|t| {
+                        if t.start >= end {
+                            super::super::drafts::DraftToken {
+                                start: t.start - removed,
+                                end: t.end - removed,
+                                ..t
+                            }
+                        } else {
+                            t
+                        }
+                    })
+                    .collect();
+                let root = self.workstream.worktree_path.trim_end_matches('/');
+                self.attachments.push(Attachment {
+                    path: format!("{root}/{}", pick.value),
+                    name: base_name(&pick.value).to_string(),
+                    kind: AttachmentKind::File,
+                });
+                let content = Self::content_from_draft(&next, &kept_tokens);
+                self.set_content(content, trigger.start.min(next.len()), window, cx);
+                return;
+            }
+            SuggestionKind::Command => {}
         }
         let insert = format!("{}{} ", pick.sigil, pick.value);
         let next = format!("{}{insert}{}", &text[..trigger.start], &text[caret..]);
-        self.set_text(&next, trigger.start + insert.len(), window, cx);
+        let delta = insert.len() as isize - (caret - trigger.start) as isize;
+        let kept_tokens: Vec<_> = self
+            .draft_tokens(cx)
+            .into_iter()
+            .filter(|t| t.end <= trigger.start || t.start >= caret)
+            .map(|t| {
+                if t.start >= caret {
+                    super::super::drafts::DraftToken {
+                        start: (t.start as isize + delta) as usize,
+                        end: (t.end as isize + delta) as usize,
+                        ..t
+                    }
+                } else {
+                    t
+                }
+            })
+            .collect();
+        let content = Self::content_from_draft(&next, &kept_tokens);
+        self.set_content(content, trigger.start + insert.len(), window, cx);
     }
 
     /// `MenuPanel`'s cursor over `MODES`.
@@ -523,6 +710,7 @@ impl Composer {
         let (weak, stage, cursor) = (cx.weak_entity(), self.stage, self.mode_cursor);
         let locked = self.session.is_some();
         let library = self.workstream.worktree_mode != WorktreeMode::Folder;
+        let offer_agents = self.can_offer_agents(cx);
         let close = weak.clone();
         let keys = weak.clone();
         // `MenuPanel`: the mode menu takes focus, so its keys walk it; Escape hands focus back.
@@ -572,7 +760,16 @@ impl Composer {
                                 }
                             })
                     })
-                    .children(menu_rows(which, stage, cursor, locked, library, &weak, cx))
+                    .children(menu_rows(
+                        which,
+                        stage,
+                        cursor,
+                        locked,
+                        library,
+                        offer_agents,
+                        &weak,
+                        cx,
+                    ))
             })
     }
 }

@@ -14,6 +14,7 @@ use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 use hyprlayer_ui::{fonts, markdown};
 
+use super::super::complete::{self, HelperSegment};
 use super::super::rows::{self, Body, Incoming, IncomingKind, IncomingLink, Row, StartedBy, User};
 use super::image_cache::Picture;
 use super::widgets::{
@@ -63,6 +64,99 @@ impl Transcript {
             .w_full()
             .min_w_0()
             .child(markdown::view(state, cx).typed(ty))
+            .into_any_element()
+    }
+
+    pub(super) fn inline_chips_body(
+        &self,
+        owner_id: &str,
+        leading_chip: Option<(&str, &str)>,
+        text: &str,
+        cx: &App,
+    ) -> AnyElement {
+        let t = tokens(cx);
+        let mut chip_index = 0usize;
+        let mut lines = Vec::new();
+        for (line_idx, line) in text.split('\n').enumerate() {
+            let line_leading = (line_idx == 0).then_some(leading_chip).flatten();
+            if line.is_empty() && line_leading.is_none() {
+                lines.push(div().h(zpx(16.)).into_any_element());
+                continue;
+            }
+            enum Piece<'a> {
+                Word(&'a str),
+                LeadingChip(&'a str, &'a str),
+                HelperChip(&'a str),
+            }
+            let mut pieces: Vec<(Piece<'_>, bool)> = Vec::new();
+            if let Some((tracker, name)) = line_leading {
+                pieces.push((Piece::LeadingChip(tracker, name), !line.is_empty()));
+            }
+            for seg in complete::parse_helper_mentions(line) {
+                match seg {
+                    HelperSegment::Text(chunk) => {
+                        if chunk.chars().next().is_some_and(char::is_whitespace)
+                            && let Some((_, space_after)) = pieces.last_mut()
+                        {
+                            *space_after = true;
+                        }
+                        let trailing_ws = chunk.chars().last().is_some_and(char::is_whitespace);
+                        let mut words = chunk.split_whitespace().peekable();
+                        while let Some(word) = words.next() {
+                            let space_after = words.peek().is_some() || trailing_ws;
+                            pieces.push((Piece::Word(word), space_after));
+                        }
+                    }
+                    HelperSegment::Agent { name, .. } => {
+                        pieces.push((Piece::HelperChip(name), false));
+                    }
+                }
+            }
+            if let Some((_, space_after)) = pieces.last_mut() {
+                *space_after = false;
+            }
+            let mut row = div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_y(zpx(2.))
+                .typed(Type::Body)
+                .text_color(t.ink);
+            for (piece, space_after) in pieces {
+                let child = match piece {
+                    Piece::Word(word) => div()
+                        .max_w_full()
+                        .when(space_after, |el| el.mr(zpx(4.)))
+                        .child(word.to_string())
+                        .into_any_element(),
+                    Piece::LeadingChip(tracker, name) => div()
+                        .max_w_full()
+                        .when(space_after, |el| el.mr(zpx(4.)))
+                        .child(agent_chip_el(tracker.to_string(), name.to_string(), cx))
+                        .into_any_element(),
+                    Piece::HelperChip(name) => {
+                        let tracker = format!("transcript:helper-chip:{owner_id}:{chip_index}");
+                        chip_index += 1;
+                        div()
+                            .max_w_full()
+                            .when(space_after, |el| el.mr(zpx(4.)))
+                            .child(agent_chip_el(tracker, name.to_string(), cx))
+                            .into_any_element()
+                    }
+                };
+                row = row.child(child);
+            }
+            lines.push(row.into_any_element());
+        }
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(zpx(2.))
+            .children(lines)
             .into_any_element()
     }
 
@@ -278,17 +372,42 @@ impl Transcript {
                     .child(stage.to_uppercase()),
             );
         }
+        let leading_agent = self
+            .agent_name
+            .as_ref()
+            .filter(|_| self.built.first_agent_message_id.as_deref() == Some(id))
+            .cloned();
         if !user.text.is_empty() {
-            let body = if let Some(incoming) = &user.incoming {
-                self.incoming(id, incoming, cx)
-            } else if let (Some(review), Some(_)) = (&user.review, &user.prompt) {
-                self.review(id, review, cx)
-            } else if let Some(name) = &user.prompt {
-                self.prompt_card(id, name, &user.text, cx)
+            let plain_body = user.incoming.is_none() && user.prompt.is_none();
+            if plain_body && (leading_agent.is_some() || complete::has_helper_mentions(&user.text))
+            {
+                let leading = leading_agent
+                    .as_deref()
+                    .map(|name| ("transcript:agent-chip", name));
+                let body = self.inline_chips_body(id, leading, &user.text, cx);
+                bubble = bubble.child(div().w_full().child(body));
             } else {
-                self.plain(id, Type::Body, cx)
-            };
-            bubble = bubble.child(div().w_full().child(body));
+                let body = if let Some(incoming) = &user.incoming {
+                    self.incoming(id, incoming, cx)
+                } else if let (Some(review), Some(_)) = (&user.review, &user.prompt) {
+                    self.review(id, review, cx)
+                } else if let Some(name) = &user.prompt {
+                    self.prompt_card(id, name, &user.text, cx)
+                } else {
+                    self.plain(id, Type::Body, cx)
+                };
+                if let Some(name) = leading_agent {
+                    let chip = agent_chip_el("transcript:agent-chip".into(), name, cx);
+                    bubble = bubble
+                        .child(div().mb(zpx(4.)).child(chip))
+                        .child(div().w_full().child(body));
+                } else {
+                    bubble = bubble.child(div().w_full().child(body));
+                }
+            }
+        } else if let Some(name) = leading_agent {
+            let chip = agent_chip_el("transcript:agent-chip".into(), name, cx);
+            bubble = bubble.child(chip);
         }
         let (images, files): (Vec<&Attachment>, Vec<&Attachment>) = user
             .attachments
@@ -957,4 +1076,35 @@ impl Transcript {
             .when_some(expanded, |el, body| el.child(body))
             .into_any_element()
     }
+}
+
+fn agent_chip_el(tracker: String, name: String, cx: &App) -> AnyElement {
+    let t = tokens(cx);
+    let tip_name = name.clone();
+    tracked(
+        tracker.clone(),
+        div()
+            .id(SharedString::from(tracker))
+            .relative()
+            .flex_shrink_0()
+            .h(zpx(20.))
+            .max_w(zpx(180.))
+            .px(zpx(6.))
+            .gap(zpx(4.))
+            .rounded(zpx(4.))
+            .bg(t.edge)
+            .flex()
+            .items_center()
+            .typed(Type::Ui)
+            .text_color(t.ink)
+            .tooltip(hyprlayer_ui::track::tip(tip_name))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(t.ink_dim)
+                    .child(icon(Key::Agents, Size::Xs)),
+            )
+            .child(div().min_w_0().truncate().child(name)),
+    )
+    .into_any_element()
 }

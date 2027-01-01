@@ -1451,16 +1451,36 @@ impl AgentLibrary {
     /// A row's menu; a managed agent has no Move or Delete.
     fn agent_menu(&self, agent: &AgentFile, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let editable = !is_managed(agent);
+        let can_start_chat = self.services.connection.read(cx).chat_agent_supported()
+            && !is_managed(agent)
+            && !agent.name.trim().is_empty();
         let delete = if agent.modified {
             "Restore shipped version"
         } else {
             "Delete agent"
         };
-        let actions: [MenuAction; 6] = [
+        let actions: [MenuAction; 7] = [
             ("open", "Open", false, true, |this, a, _, cx| {
                 this.menu = None;
                 this.open_agent(a.path, cx)
             }),
+            (
+                "start-chat",
+                "Start a chat",
+                false,
+                can_start_chat,
+                |this, a, _, cx| {
+                    this.close_menu(cx);
+                    let project = this.scope.project.clone();
+                    let key = overlay_key(&a, project.as_deref().map(Path::new));
+                    let target_project = (a.source == "project").then_some(project).flatten();
+                    cx.emit(WorkshopRequest::StartChat {
+                        key,
+                        name: a.name,
+                        project: target_project,
+                    });
+                },
+            ),
             ("duplicate", "Duplicate", false, true, |this, a, _, cx| {
                 this.close_menu(cx);
                 this.duplicate(a, cx)

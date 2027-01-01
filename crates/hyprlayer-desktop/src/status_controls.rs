@@ -183,6 +183,13 @@ pub fn of_window(tokens: u32, window: u32) -> String {
     format!("{} / {}", format_tokens(tokens), format_tokens(window))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatAgentBadge {
+    pub key: String,
+    pub name: String,
+    pub exists: Option<bool>,
+}
+
 /// `SessionControlsSnapshot`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Controls {
@@ -191,6 +198,7 @@ pub struct Controls {
     /// False once the session has ended, unless its start failed.
     pub interactive: bool,
     pub context: Option<ContextUse>,
+    pub agent: Option<ChatAgentBadge>,
     /// None on OpenCode, which has no mode menu.
     pub permission: Option<Permission>,
     /// `permissionChoices`: a terminal agent's relaunch toggle, whose pill is always live.
@@ -206,7 +214,7 @@ pub struct Controls {
 
 impl Controls {
     pub fn dump(&self) -> Value {
-        json!({
+        let mut dump = json!({
             "harness": self.harness.map(Harness::as_str),
             "interactive": self.interactive,
             "context": self.context.map(|c| match c {
@@ -229,7 +237,18 @@ impl Controls {
             "model": self.model.as_ref().map(|m| json!({ "label": m.label, "active": m.active })),
             "effort": self.effort.as_ref().map(|(c, _)| json!({ "label": c.label, "active": c.active })),
             "efforts": self.effort.as_ref().map(|(_, items)| items.iter().map(|i| &i.key).collect::<Vec<_>>()),
-        })
+        });
+        if let (Some(agent), Some(fields)) = (self.agent.as_ref(), dump.as_object_mut()) {
+            fields.insert(
+                "agent".into(),
+                json!({
+                    "key": agent.key,
+                    "name": agent.name,
+                    "exists": agent.exists,
+                }),
+            );
+        }
+        dump
     }
 }
 

@@ -82,6 +82,8 @@ pub struct TabUpdate {
     pub adopted: Option<bool>,
     /// The provider session its PTY agent reported.
     pub session: Option<String>,
+    pub default_agent_dismissed: Option<bool>,
+    pub seed_agent: Option<Option<crate::tabs::tree::SeedAgent>>,
 }
 
 /// What a kind's view asks of the tabs; applied in order on the shell's next render.

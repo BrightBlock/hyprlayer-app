@@ -10,12 +10,13 @@ use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_models::{GoalSource, LeadLaunch, LeadSend, Session, Stage, Workstream};
 use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
+use hyprlayer_ui::input::InputContent;
 
 use super::super::complete;
-use super::super::drafts;
+use super::super::drafts::{self, DraftToken};
 use super::super::history::{self, Nav, Recall, Shown};
 use super::super::store::{self, QueuedMessage, Timing};
-use super::{Composer, ComposerEvent, LEAD_OFF};
+use super::{Composer, ComposerEvent, ComposerLaunch, LEAD_OFF};
 use crate::features::goals::{Launch, StartRequest, Target as GoalTarget};
 
 const RETRY_DRAFT: Duration = Duration::from_secs(2);
@@ -23,6 +24,7 @@ const RETRY_DRAFT: Duration = Duration::from_secs(2);
 #[derive(Clone, PartialEq, Eq)]
 pub struct Draft {
     text: String,
+    tokens: Vec<DraftToken>,
     files: Vec<Attachment>,
 }
 
@@ -131,6 +133,15 @@ impl Composer {
 
     pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
         let text = self.text(cx);
+        let tokens = self.draft_tokens(cx);
+        if !self.suppress_typed_flag && !text.is_empty() && !self.default_agent_applied {
+            self.person_typed = true;
+        }
+        let has_chat_agent = self.session.is_none() && !tokens.is_empty();
+        if self.session.is_none() && self.had_chat_agent && !has_chat_agent {
+            self.mark_default_agent_dismissed(cx);
+        }
+        self.had_chat_agent = has_chat_agent;
         // Any other text ends the walk; a recall's own change events carry the recalled text.
         if self.walk.index.is_some() && self.recalled.as_deref() != Some(text.as_str()) {
             self.end_walk();
@@ -141,11 +152,29 @@ impl Composer {
         }
         self.attempt.take_if(|a| a.draft.text != text);
         let key = self.draft_key.clone();
-        self.drafts.update(cx, |d, _| d.set(&key, &text));
+        self.drafts
+            .update(cx, |d, _| d.set_with_tokens(&key, &text, tokens));
         self.settle_returned(cx);
         self.update_session(cx, |m, cx| m.note_composer_input(&text, cx));
         self.search_files(cx);
+        self.sync_agent_change(cx);
         cx.notify();
+    }
+
+    pub(super) fn set_content(
+        &mut self,
+        content: InputContent,
+        caret: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let len = content.text().len();
+        let caret = caret.min(len);
+        self.input.update(cx, |s, cx| {
+            s.set_value(content, window, cx);
+            s.set_selected_range(caret..caret, cx);
+        });
+        self.changed(cx);
     }
 
     pub(super) fn set_text(
@@ -155,11 +184,7 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.input.update(cx, |s, cx| {
-            s.set_value(text.to_string(), window, cx);
-            s.set_selected_range(caret..caret, cx);
-        });
-        self.changed(cx);
+        self.set_content(InputContent::new(text.to_string()), caret, window, cx);
     }
 
     /// Replaces the draft, caret at its end.
@@ -232,14 +257,75 @@ impl Composer {
         cx: &mut Context<Self>,
     ) {
         let current = self.text(cx);
-        let missing = (returned.iter().map(|m| m.text.as_str()))
-            .filter(|text| !(on_open && drafts::holds(&current, text)));
-        let text = drafts::ahead_of(missing, &current);
+        let current_tokens = self.draft_tokens(cx);
+        let current_wire = self.serialized_running_text(cx);
+        let missing = (returned.iter().map(|m| m.text.as_str())).filter(|text| {
+            !(on_open && (drafts::holds(&current, text) || drafts::holds(&current_wire, text)))
+        });
+        let mut prefix = String::new();
+        let mut prefix_tokens: Vec<DraftToken> = Vec::new();
+        for raw in missing {
+            let (restored, r_tokens) = self.restore_helper_mentions(raw, cx);
+            let trimmed = restored.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let lead = restored.len() - restored.trim_start().len();
+            if !prefix.is_empty() {
+                prefix.push_str("\n\n");
+            }
+            let base = prefix.len();
+            prefix.push_str(trimmed);
+            for mut tok in r_tokens {
+                if tok.start >= lead && tok.end <= lead + trimmed.len() {
+                    tok.start = tok.start - lead + base;
+                    tok.end = tok.end - lead + base;
+                    prefix_tokens.push(tok);
+                }
+            }
+        }
+        let current_trimmed = current.trim();
+        let (text, tokens) = if prefix.is_empty() {
+            let lead = current.len() - current.trim_start().len();
+            let shifted = current_tokens
+                .into_iter()
+                .filter_map(|mut tok| {
+                    tok.start = tok.start.checked_sub(lead)?;
+                    tok.end = tok.end.checked_sub(lead)?;
+                    tok.matches_text(current_trimmed).then_some(tok)
+                })
+                .collect();
+            (current_trimmed.to_string(), shifted)
+        } else if current_trimmed.is_empty() {
+            (prefix, prefix_tokens)
+        } else {
+            let lead = current.len() - current.trim_start().len();
+            let shift = prefix.len() + 2;
+            let joined = format!("{prefix}\n\n{current_trimmed}");
+            let mut combined = prefix_tokens;
+            for mut tok in current_tokens {
+                if tok.start >= lead && tok.end <= lead + current_trimmed.len() {
+                    tok.start = tok.start - lead + shift;
+                    tok.end = tok.end - lead + shift;
+                    if tok.matches_text(&joined) {
+                        combined.push(tok);
+                    }
+                }
+            }
+            (joined, combined)
+        };
+        let had_mentions = returned
+            .iter()
+            .any(|m| complete::has_helper_mentions(&m.text));
         for message in returned {
             self.attachments.extend(message.attachments);
         }
         let caret = text.len();
-        self.set_text(&text, caret, window, cx);
+        let content = Self::content_from_draft(&text, &tokens);
+        self.set_content(content, caret, window, cx);
+        if had_mentions {
+            self.agents.update(cx, |q, cx| q.invalidate(cx));
+        }
     }
 
     pub fn take_over(
@@ -299,20 +385,27 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = self.text(cx).trim().to_string();
+        if self.session.is_none() && self.agent_block(cx).is_some() {
+            return;
+        }
+        let sendable = self.has_sendable_content(cx);
+        let text = if self.session.is_none() {
+            self.effective_message_text(cx)
+        } else {
+            self.serialized_running_text(cx)
+        };
         if self.clearing {
-            let sends = !text.is_empty() || !self.attachments.is_empty();
-            self.after_clear = sends.then_some(timing);
+            self.after_clear = sendable.then_some(timing);
             self.error = None;
             self.sync_activity(cx);
             cx.notify();
             return;
         }
-        if timing == Timing::Now && text.is_empty() && self.attachments.is_empty() {
+        if timing == Timing::Now && self.text(cx).trim().is_empty() && self.attachments.is_empty() {
             self.update_session(cx, |m, cx| m.send_waiting_now(cx));
             return;
         }
-        if text.is_empty() && self.attachments.is_empty() {
+        if !sendable || (text.is_empty() && self.attachments.is_empty()) {
             return;
         }
         if self.question.is_some() || (guarded && self.sync_blocks(cx)) {
@@ -481,6 +574,7 @@ impl Composer {
         });
         Draft {
             text: self.text(cx),
+            tokens: self.draft_tokens(cx),
             files: chips.chain(self.attachments.iter().cloned()).collect(),
         }
     }
@@ -490,7 +584,7 @@ impl Composer {
     }
 
     pub fn holds_typed(&self, cx: &App) -> bool {
-        !self.text(cx).trim().is_empty() || self.has_attachments()
+        !self.effective_message_text(cx).trim().is_empty() || self.has_attachments()
     }
 
     pub fn holds_unsent(&self, cx: &App) -> bool {
@@ -527,10 +621,36 @@ impl Composer {
     }
 
     pub fn receive(&mut self, unsent: Unsent, window: &mut Window, cx: &mut Context<Self>) {
-        let Draft { text, files } = unsent.draft;
-        let text = match self.text(cx) {
-            own if own.trim().is_empty() => text,
-            own => drafts::ahead_of([text.as_str()], &own),
+        let Draft {
+            text,
+            tokens,
+            files,
+        } = unsent.draft;
+        let own = self.text(cx);
+        let own_tokens = self.draft_tokens(cx);
+        let (text, merged_tokens) = match own.trim().is_empty() {
+            true => (text, tokens),
+            false => {
+                let (joined, mut shifted_own) =
+                    drafts::ahead_of_with_tokens([text.as_str()], &own, &own_tokens);
+                let leading_trim = text.len() - text.trim_start().len();
+                let mut combined: Vec<DraftToken> = tokens
+                    .into_iter()
+                    .filter_map(|t| {
+                        let start = t.start.checked_sub(leading_trim)?;
+                        let end = t.end.checked_sub(leading_trim)?;
+                        let next = DraftToken {
+                            key: t.key,
+                            name: t.name,
+                            start,
+                            end,
+                        };
+                        next.matches_text(&joined).then_some(next)
+                    })
+                    .collect();
+                combined.append(&mut shifted_own);
+                (joined, combined)
+            }
         };
         for file in files {
             if !self.attachments.iter().any(|a| a.path == file.path) {
@@ -538,7 +658,8 @@ impl Composer {
             }
         }
         self.error = unsent.error.or(self.error.take());
-        self.set_draft(&text, window, cx);
+        let content = Self::content_from_draft(&text, &merged_tokens);
+        self.set_content(content, text.len(), window, cx);
         self.attempt = unsent.attempt.filter(|a| a.draft == self.draft(cx));
     }
 
@@ -550,6 +671,9 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.session.is_none() && self.agent_block(cx).is_some() {
+            return;
+        }
         let Some(client) = self.client(cx).filter(|_| !self.starting) else {
             return;
         };
@@ -566,6 +690,9 @@ impl Composer {
         self.starting = true;
         self.sync_activity(cx);
         let launch = self.launch.as_ref().and_then(|f| f(self.stage, cx));
+        let agent_key = (self.session.is_none() && self.panel.is_none())
+            .then(|| self.active_chat_token(cx).map(|(_, key, _)| key))
+            .flatten();
         let (workstream, stage) = (self.workstream.clone(), self.stage);
         let draft = self.draft(cx);
         let docs = draft.paths();
@@ -587,6 +714,7 @@ impl Composer {
             workstream,
             stage,
             launch,
+            agent_key,
             text,
             docs,
             prompt_name,
@@ -621,6 +749,9 @@ impl Composer {
                     }
                     Err(e) => {
                         this.attempt.take_if(|_| e.code == LEAD_OFF);
+                        if e.code.starts_with("chat_agent_") {
+                            this.agents.update(cx, |q, cx| q.invalidate(cx));
+                        }
                         this.error = Some(crate::error::UiError::from(e));
                         cx.emit(ComposerEvent::NotStarted);
                     }
@@ -646,7 +777,11 @@ impl Composer {
         if self.clearing || (self.panel.is_some() && self.session.is_none()) {
             return;
         }
-        let text = self.text(cx).trim().to_string();
+        let text = if self.session.is_none() {
+            self.effective_message_text(cx)
+        } else {
+            self.serialized_running_text(cx)
+        };
         let target = match &self.session {
             Some(model) => GoalTarget::Session {
                 id: model.read(cx).id().to_string(),
@@ -679,7 +814,8 @@ async fn start(
     client: Arc<RpcClient>,
     workstream: Workstream,
     stage: Stage,
-    launch: Option<Launch>,
+    launch: Option<ComposerLaunch>,
+    agent_key: Option<String>,
     input: String,
     attached_docs: Vec<String>,
     prompt_name: Option<String>,
@@ -693,34 +829,73 @@ async fn start(
             prompt_name: attempt.prompt_name,
             client_message_id: Some(attempt.id),
             launch: launch.as_ref().map(|launch| LeadLaunch {
-                harness: launch.harness,
-                model: launch.model.clone(),
-                effort: launch.effort.clone(),
-                permission_mode: launch.permission,
+                harness: launch.normal.harness,
+                model: launch.normal.model.clone(),
+                effort: launch.normal.effort.clone(),
+                permission_mode: launch.normal.permission,
             }),
         };
         return (send_to_lead(&client, &workstream, send).await).map(|row| (row, None));
     }
-    let launch = match launch {
-        Some(launch) => launch,
-        None => Launch::from_settings(
-            client.get_app_settings().await.ok().as_ref(),
-            client.server_features().antigravity_harness,
+    let (opts, fallback_model, fallback_permission) = match (agent_key, launch) {
+        (
+            Some(key),
+            Some(ComposerLaunch {
+                normal,
+                agent_overrides,
+            }),
+        ) => (
+            StreamStartOpts {
+                harness: agent_overrides.harness,
+                model: agent_overrides.model,
+                effort: agent_overrides.effort,
+                permission_mode: agent_overrides.permission,
+                prompt_name,
+                agent_key: Some(key),
+                ..StreamStartOpts::default()
+            },
+            normal.model,
+            normal.permission,
         ),
+        (Some(key), None) => (
+            StreamStartOpts {
+                prompt_name,
+                agent_key: Some(key),
+                ..StreamStartOpts::default()
+            },
+            None,
+            None,
+        ),
+        (None, launch) => {
+            let launch = match launch {
+                Some(launch) => launch.normal,
+                None => Launch::from_settings(
+                    client.get_app_settings().await.ok().as_ref(),
+                    client.server_features().antigravity_harness,
+                ),
+            };
+            let fallback_model = launch.model.clone();
+            let fallback_permission = launch.permission;
+            (
+                StreamStartOpts {
+                    harness: Some(launch.harness),
+                    model: launch.model,
+                    effort: launch.effort,
+                    permission_mode: launch.permission,
+                    prompt_name,
+                    ..StreamStartOpts::default()
+                },
+                fallback_model,
+                fallback_permission,
+            )
+        }
     };
     let request = StreamRequest::StartStageSession {
         workstream_id: workstream.id.clone(),
         stage,
         input,
         attached_docs,
-        opts: StreamStartOpts {
-            harness: Some(launch.harness),
-            model: launch.model.clone(),
-            effort: launch.effort,
-            permission_mode: launch.permission,
-            prompt_name,
-            ..StreamStartOpts::default()
-        },
+        opts,
         echo_user_messages: true,
         with_meta,
         all_partials: false,
@@ -740,12 +915,12 @@ async fn start(
         stream_id,
         events,
         harness: session.harness,
-        permission_mode: session.requested_permission_mode.or(launch.permission),
+        permission_mode: session.requested_permission_mode.or(fallback_permission),
     };
     Ok((
         ActiveSession {
             session: Session {
-                model: session.model.or(launch.model),
+                model: session.model.or(fallback_model),
                 ..session
             },
             workstream,

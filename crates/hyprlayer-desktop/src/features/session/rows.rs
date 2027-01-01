@@ -11,7 +11,7 @@ use hyprlayer_client::session::transcript::{
 };
 use hyprlayer_core::Stage;
 use hyprlayer_core::models::ActionCount;
-use hyprlayer_core::models::session::{CutBy, ExitOutcome};
+use hyprlayer_core::models::session::{ClientRef, CutBy, ExitOutcome};
 use hyprlayer_core::tool_actions::tally;
 use hyprlayer_models::{LeadMessage, LeadMessageReceipt, LeadMessageState};
 use regex::Regex;
@@ -547,6 +547,42 @@ pub struct Built {
     pub hidden_turns: usize,
     /// Where a page further down would end; `None` when that reaches the newest.
     pub next_page: Option<String>,
+    pub first_agent_message_id: Option<String>,
+}
+
+fn first_agent_message_id(top: &[&TranscriptItem], start: usize) -> Option<String> {
+    for (idx, item) in top.iter().enumerate() {
+        match &item.kind {
+            ItemKind::Rewound | ItemKind::Compact { .. } | ItemKind::Received { .. } => {
+                return None;
+            }
+            ItemKind::User {
+                text,
+                prompt_name,
+                author,
+                ..
+            } => {
+                if idx < start {
+                    return None;
+                }
+                if author.as_ref().is_some_and(ClientRef::is_agent) {
+                    return None;
+                }
+                if prompt_name.is_none() && parse_incoming(text).is_some() {
+                    return None;
+                }
+                if prompt_name
+                    .as_deref()
+                    .is_some_and(hyprlayer_core::pipeline::is_system_prompt)
+                {
+                    return None;
+                }
+                return Some(item.id.clone());
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 impl Built {
@@ -635,6 +671,7 @@ pub fn build(items: &[TranscriptItem], first: Option<&str>, last: Option<&str>, 
             .filter(|it| matches!(it.kind, ItemKind::User { .. }))
             .count(),
         next_page: top.get(end + EARLIER_ITEMS - 1).map(|it| it.id.clone()),
+        first_agent_message_id: first_agent_message_id(&top, start),
     }
 }
 
