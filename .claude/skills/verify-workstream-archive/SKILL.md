@@ -113,7 +113,7 @@ one goes in it (and in `Holder`) and in this table, with how archive confirms it
 | `MoveFails` | `move_worktree` returning an error other than "Permission denied", worktree/manager.rs:847 |
 | `Look`, `Prune` | `prune_listed`, `prune` and `hold`, worktree/manager.rs:682, 711 and 787; git only lists (`clean_ignored`, manager.rs:549), with the worktree's own folder held (`hold_root`, manager.rs:761) |
 | `Refuse` | `ensure_git_removes`, manager.rs:654 |
-| `TakeOut`, `Remove` | `take_out_links` (manager.rs:633), then `git worktree remove`: `WorktreeManager::remove` (manager.rs:421) and `remove_claude_layout` (hook.rs:303) |
+| `TakeOut`, `Remove` | `take_out_links` (manager.rs:633), then `git worktree remove`: `WorktreeManager::remove` (manager.rs:421) and `remove_claude_layout` (hook.rs:306) |
 | `StartAuto`, `ScriptDone`, `RecheckAndLock`, `EndHarness`, `CommitArchive` | `archive_auto` / `archive_inner` auto mode (`workstreams.rs`), `workstream_busy_for_sessions` and `check_checkout_local` (`archive_on_merge.rs`) |
 
 What the steps assume, where the names don't say it:
