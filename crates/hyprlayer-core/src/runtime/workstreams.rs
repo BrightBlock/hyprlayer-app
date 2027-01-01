@@ -2977,10 +2977,33 @@ impl WorkstreamService<'_> {
                 actionable: true,
             });
         }
+        let session_ids = {
+            let db = self.runtime.db.clone();
+            let id = item.id.clone();
+            blocking(move || {
+                Ok(db
+                    .list_sessions(&id)?
+                    .into_iter()
+                    .filter(|s| s.lead || s.agent_key.is_some())
+                    .map(|s| s.id)
+                    .collect::<Vec<_>>())
+            })
+            .await
+            .unwrap_or_default()
+        };
         if item.is_folder() {
             let db = self.runtime.db.clone();
             let id = item.id.clone();
-            return blocking(move || db.delete_workstream(&id)).await;
+            blocking(move || db.delete_workstream(&id)).await?;
+            let data = self.runtime.paths.app_data_dir.clone();
+            let _ = blocking(move || {
+                for sid in session_ids {
+                    super::lead_dirs::remove(&data, &sid);
+                }
+                Ok(())
+            })
+            .await;
+            return Ok(());
         }
 
         let git = self.runtime.binaries.require(BinaryKind::Git).await?;
@@ -2993,7 +3016,16 @@ impl WorkstreamService<'_> {
 
         let db = self.runtime.db.clone();
         let id = item.id.clone();
-        blocking(move || db.delete_workstream(&id)).await
+        blocking(move || db.delete_workstream(&id)).await?;
+        let data = self.runtime.paths.app_data_dir.clone();
+        let _ = blocking(move || {
+            for sid in session_ids {
+                super::lead_dirs::remove(&data, &sid);
+            }
+            Ok(())
+        })
+        .await;
+        Ok(())
     }
 
     /// A removed project's archives, purged as the expiry sweep does: never the remote, local branches only with `-d`.

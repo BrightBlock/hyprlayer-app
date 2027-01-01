@@ -523,15 +523,27 @@ pub struct Mention {
 }
 
 impl Db {
-    /// Leads that are archived, or that ended with no conversation to resume.
+    /// Leads and agent chats that are archived, or that ended with no conversation to resume.
     pub fn finished_lead_session_ids(&self) -> Result<Vec<String>> {
         self.with(|conn| {
             let mut statement = conn.prepare(
-                "SELECT id FROM sessions WHERE origin = 'lead' AND (archived_at IS NOT NULL
-                     OR (ended_at IS NOT NULL AND claude_session_id IS NULL))",
+                "SELECT id FROM sessions
+                 WHERE (origin = 'lead' OR agent_key IS NOT NULL)
+                   AND (archived_at IS NOT NULL
+                        OR (ended_at IS NOT NULL AND claude_session_id IS NULL))",
             )?;
 
             statement.query_map([], |row| row.get(0))?.collect()
+        })
+    }
+
+    pub fn session_exists(&self, id: &str) -> Result<bool> {
+        self.with(|conn| {
+            conn.query_row("SELECT 1 FROM sessions WHERE id = ?1", params![id], |_| {
+                Ok(true)
+            })
+            .optional()
+            .map(|row| row.unwrap_or(false))
         })
     }
 

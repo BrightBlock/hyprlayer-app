@@ -2084,11 +2084,46 @@ impl SessionService<'_> {
         session: &Session,
         missing_auth: impl FnOnce() -> CoreError,
     ) -> Result<(PathBuf, Option<CodexLeadAuth>)> {
+        let protected_agent = (!session.lead).then(|| {
+            session
+                .agent_name
+                .clone()
+                .unwrap_or_else(|| "agent".to_string())
+        });
+        if let Some(agent_name) = protected_agent.as_deref() {
+            let home = lead_dirs::codex_home(&self.runtime.paths.app_data_dir, &session.id);
+            let user_auth = self.runtime.paths.codex_home.join("auth.json");
+            let name = agent_name.to_string();
+            blocking(move || {
+                prepare_protected_codex_dir(&home, &user_auth).map_err(|e| {
+                    CoreError::ChatAgentSandboxUnavailable {
+                        name,
+                        harness: Harness::Codex,
+                        detail: format!("could not prepare the chat's Codex folder: {e}"),
+                    }
+                })
+            })
+            .await?;
+        }
         let LeadCodexHome {
             path: home,
             own_sign_in,
         } = self.place_lead_codex_home(session).await?;
         let own_auth = if own_sign_in {
+            if let Some(agent_name) = protected_agent.as_deref() {
+                let home_for_clean = home.clone();
+                let name = agent_name.to_string();
+                blocking(move || {
+                    sanitize_isolated_codex_home(&home_for_clean, true).map_err(|e| {
+                        CoreError::ChatAgentSandboxUnavailable {
+                            name,
+                            harness: Harness::Codex,
+                            detail: format!("could not sanitize the chat's Codex folder: {e}"),
+                        }
+                    })
+                })
+                .await?;
+            }
             self.sync_lead_codex_config(&home).await?;
             self.require_lead_codex_sign_in(&home).await?;
             let started_at = SystemTime::now();
@@ -2109,13 +2144,22 @@ impl SessionService<'_> {
         } else {
             let user_config = self.runtime.paths.codex_home.join("config.toml");
             let home_for_sync = home.clone();
+            let agent_name = protected_agent.clone();
             blocking(move || {
-                let _ = std::fs::remove_dir_all(home_for_sync.join("rules"));
-                let _ = std::fs::remove_file(home_for_sync.join("hooks.json"));
-                Ok(copy_codex_safe_config(
-                    &user_config,
-                    &home_for_sync.join("config.toml"),
-                )?)
+                let run = || -> std::io::Result<()> {
+                    if agent_name.is_some() {
+                        sanitize_isolated_codex_home(&home_for_sync, false)?;
+                    }
+                    sync_codex_safe_config(&user_config, &home_for_sync)
+                };
+                run().map_err(|e| match agent_name {
+                    Some(name) => CoreError::ChatAgentSandboxUnavailable {
+                        name,
+                        harness: Harness::Codex,
+                        detail: format!("could not prepare the chat's Codex folder: {e}"),
+                    },
+                    None => CoreError::Io(e),
+                })
             })
             .await?;
             if !home.join("auth.json").is_file() {
@@ -3700,7 +3744,7 @@ impl SessionService<'_> {
                     } else {
                         None
                     };
-                    let (writable, readable, mut read_only_subpaths, deny_read) =
+                    let (writable, readable, mut read_only_subpaths, mut deny_read) =
                         match &confined_paths {
                             Some(paths) => (
                                 paths.sandbox_write_roots(),
@@ -3710,8 +3754,17 @@ impl SessionService<'_> {
                             ),
                             None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
                         };
-                    read_only_subpaths.push(isolated_home);
-                    read_only_subpaths.push(self.runtime.paths.codex_home.clone());
+                    if chat_policy.confined {
+                        deny_read.push(isolated_home);
+                        deny_read.push(self.runtime.paths.codex_home.clone());
+                        let default_codex = self.runtime.environment.home_dir.join(".codex");
+                        if default_codex != self.runtime.paths.codex_home {
+                            deny_read.push(default_codex);
+                        }
+                    } else {
+                        read_only_subpaths.push(isolated_home);
+                        read_only_subpaths.push(self.runtime.paths.codex_home.clone());
+                    }
                     let (guard, launch_dir) = if !chat_policy.rules.is_empty() {
                         let ctl_endpoint = self
                             .runtime
@@ -4666,21 +4719,86 @@ fn safe_config_text(source: &Path) -> std::io::Result<Option<String>> {
         .transpose()
 }
 
-fn copy_codex_safe_config(source: &Path, destination: &Path) -> std::io::Result<()> {
-    match safe_config_text(source)? {
-        Some(text) => std::fs::write(destination, text),
-        None => Ok(()),
+fn is_codex_resume_state_file(name: &str) -> bool {
+    name == "history.jsonl"
+        || [
+            "state_",
+            "thread_history_",
+            "turn_metadata_",
+            "logs_",
+            "goals_",
+            "memories_",
+            "queue_",
+        ]
+        .iter()
+        .any(|prefix| {
+            name.starts_with(prefix)
+                && (name.ends_with(".sqlite")
+                    || name.ends_with(".sqlite-wal")
+                    || name.ends_with(".sqlite-shm"))
+        })
+}
+
+fn prepare_protected_codex_dir(home: &Path, user_auth: &Path) -> std::io::Result<()> {
+    let meta = match std::fs::symlink_metadata(home) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        lead_dirs::remove_path_force(home)?;
+        return Ok(());
     }
+    lead_dirs::ensure_dir_writable(home)?;
+    if home.join("own-sign-in").is_file() {
+        return Ok(());
+    }
+    let auth = home.join("auth.json");
+    if let Ok(auth_meta) = std::fs::symlink_metadata(&auth) {
+        let valid_link = auth_meta.file_type().is_symlink()
+            && (std::fs::read_link(&auth).is_ok_and(|target| target == user_auth)
+                || std::fs::canonicalize(&auth)
+                    .and_then(|a| Ok(a == std::fs::canonicalize(user_auth)?))
+                    .unwrap_or(false));
+        if !valid_link {
+            lead_dirs::remove_path_force(&auth)?;
+        }
+    }
+    Ok(())
+}
+
+fn sanitize_isolated_codex_home(home: &Path, own_sign_in: bool) -> std::io::Result<()> {
+    lead_dirs::ensure_dir_writable(home)?;
+    for entry in std::fs::read_dir(home)? {
+        let entry = entry?;
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path)?;
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            lead_dirs::remove_path_force(&path)?;
+            continue;
+        };
+        let keep = match name.as_str() {
+            "auth.json" => true,
+            "sessions" | "archived_sessions" => !meta.file_type().is_symlink() && meta.is_dir(),
+            "own-sign-in" | "last-launch" | "settled-press.json" => {
+                own_sign_in && !meta.file_type().is_symlink() && meta.is_file()
+            }
+            other if is_codex_resume_state_file(other) => {
+                !meta.file_type().is_symlink() && meta.is_file()
+            }
+            _ => false,
+        };
+        if !keep {
+            lead_dirs::remove_path_force(&path)?;
+        }
+    }
+    Ok(())
 }
 
 fn sync_codex_safe_config(source: &Path, home: &Path) -> std::io::Result<()> {
-    let _ = std::fs::remove_dir_all(home.join("rules"));
-    let _ = std::fs::remove_file(home.join("hooks.json"));
+    lead_dirs::ensure_dir_writable(home)?;
     let wanted = safe_config_text(source)?.unwrap_or_default();
     let config = home.join("config.toml");
-    if std::fs::read_to_string(&config).unwrap_or_default() == wanted {
-        return Ok(());
-    }
     let next = home.join(format!(".config-{}.toml", uuid::Uuid::new_v4()));
     let replaced = std::fs::write(&next, wanted).and_then(|()| std::fs::rename(&next, &config));
     if replaced.is_err() {
