@@ -230,17 +230,6 @@ impl AgyPosture {
         self.accept_edits && self.guard == AgyGuard::Lead
     }
 
-    pub fn reflects_logical_mode(&self, mode: PermissionMode) -> bool {
-        let expected = match mode {
-            PermissionMode::Default => "default",
-            PermissionMode::AcceptEdits => "accept-edits",
-            PermissionMode::Auto => "auto",
-            PermissionMode::Plan => "plan",
-            PermissionMode::DontAsk | PermissionMode::BypassPermissions => return false,
-        };
-        self.acp_mode == expected
-    }
-
     pub fn needs_hook(&self) -> bool {
         self.guard != AgyGuard::None || self.dont_ask
     }
@@ -306,6 +295,19 @@ pub type LeadAskCheck =
 
 const HOOK_TIMEOUT_SECS: u32 = 30;
 const LEAD_HOOK_TIMEOUT_SECS: u32 = 300;
+pub const LEAD_GUARD_WATCHDOG_SECS: u64 = 10;
+pub const LEAD_GUARD_TIMEOUT_REASON: &str =
+    "The Lead's guard timed out, so it refused this tool call.";
+
+pub fn lead_guard_timeout_deny_json() -> String {
+    format!(
+        "{}\n",
+        json!({
+            "decision": "deny",
+            "reason": LEAD_GUARD_TIMEOUT_REASON,
+        })
+    )
+}
 
 const VALIDATE_READ_ONLY_TOOLS: &[&str] = &[
     "read_file",

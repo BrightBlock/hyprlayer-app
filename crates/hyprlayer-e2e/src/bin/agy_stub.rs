@@ -1007,12 +1007,10 @@ impl AcpState {
             return;
         }
         if text.contains("E2E_MODE_FLIP") {
-            for mode in ["plan", self.mode.as_str()] {
-                self.emit_update(json!({
-                    "sessionUpdate": "current_mode_update",
-                    "currentModeId": mode,
-                }));
-            }
+            self.emit_update(json!({
+                "sessionUpdate": "current_mode_update",
+                "currentModeId": self.mode,
+            }));
         }
         if text.contains("E2E_STATE") {
             let reply = format!(

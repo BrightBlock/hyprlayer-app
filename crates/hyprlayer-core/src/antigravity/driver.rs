@@ -11,7 +11,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
-use super::guard::{AgyGuardPolicy, AgyPosture, ShellCheck};
+use super::guard::{self, AgyGuardPolicy, AgyPosture, ShellCheck};
 use super::protocol::{Incoming, RpcError, Translator, TranslatorConfig, decode_line};
 use super::stop_note::Debt;
 use crate::agent::{AskReply, AskTaken, KillFlag, OpenPrompt, OwedCut, UsageSoFar, echoed_id};
@@ -879,7 +879,7 @@ async fn read_and_wait(
                     }
                     continue;
                 };
-                route_incoming(incoming, &ctx).await;
+                route_incoming(incoming, &ctx);
             }
             Ok(None) => break,
             Err(e) => {
@@ -929,7 +929,7 @@ async fn read_and_wait(
     });
 }
 
-async fn route_incoming(incoming: Incoming, ctx: &ReaderContext) {
+fn route_incoming(incoming: Incoming, ctx: &ReaderContext) {
     match incoming {
         Incoming::Response { id, result } => {
             let handled_as_prompt = {
@@ -981,20 +981,59 @@ async fn route_incoming(incoming: Incoming, ctx: &ReaderContext) {
             }
         }
         Incoming::ServerRequest { id, method, params } => {
-            let lead_refusal = if method == "session/request_permission"
+            if method == "session/request_permission"
                 && let Some(eval) = &ctx.lead_ask
             {
-                let (raw_name, raw_input, cwd) = lock(&ctx.state).extract_permission_call(&params);
-                eval(raw_name, raw_input, cwd).await
-            } else {
-                None
-            };
+                let (raw_name, raw_input, cwd, turn_rpc_id) = {
+                    let mut s = lock(&ctx.state);
+                    let (raw_name, raw_input, cwd) = s.extract_permission_call(&params);
+                    let turn_rpc_id = s.active_prompts.front().map(|slot| slot.rpc_id);
+                    (raw_name, raw_input, cwd, turn_rpc_id)
+                };
+                let state = Arc::clone(&ctx.state);
+                let events = ctx.events.clone();
+                let stdin_tx = ctx.stdin_tx.clone();
+                let eval = Arc::clone(eval);
+                tokio::spawn(async move {
+                    let lead_refusal = match tokio::time::timeout(
+                        Duration::from_secs(guard::LEAD_GUARD_WATCHDOG_SECS),
+                        eval(raw_name, raw_input, cwd),
+                    )
+                    .await
+                    {
+                        Ok(refusal) => refusal,
+                        Err(_) => Some(guard::LEAD_GUARD_TIMEOUT_REASON.to_string()),
+                    };
+                    let mut s = lock(&state);
+                    if s.ended || !stdin_open(&stdin_tx) {
+                        return;
+                    }
+                    if let Some(pid) = turn_rpc_id
+                        && !s
+                            .active_prompts
+                            .iter()
+                            .any(|slot| slot.rpc_id == pid && !slot.stopped)
+                    {
+                        return;
+                    }
+                    let out = s.on_server_request_with_lead_refusal(
+                        &id,
+                        &method,
+                        &params,
+                        lead_refusal,
+                        stdin_open(&stdin_tx),
+                    );
+                    write_lines(&stdin_tx, out.replies);
+                    send_events(&events, out.events);
+                });
+                return;
+            }
             let mut s = lock(&ctx.state);
             let out = s.on_server_request_with_lead_refusal(
                 &id,
                 &method,
                 &params,
-                lead_refusal,
+                None,
                 stdin_open(&ctx.stdin_tx),
             );
             write_lines(&ctx.stdin_tx, out.replies);

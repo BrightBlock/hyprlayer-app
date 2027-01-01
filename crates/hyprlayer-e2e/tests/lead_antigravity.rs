@@ -462,28 +462,13 @@ async fn lead_antigravity() {
     drop(lead_events);
     let backstop_nope = repo.join("backstop_nope.txt");
     let mut mode_refusals = serde_json::Map::new();
-    for (label, mode, mode_update_prompt) in [
-        (
-            "bypass",
-            PermissionMode::BypassPermissions,
-            "E2E_LEAD_MODE_UPDATE auto default",
-        ),
-        (
-            "acceptEdits",
-            PermissionMode::AcceptEdits,
-            "E2E_LEAD_MODE_UPDATE auto default",
-        ),
-        ("auto", PermissionMode::Auto, "E2E_LEAD_MODE_UPDATE auto"),
-        (
-            "default",
-            PermissionMode::Default,
-            "E2E_LEAD_MODE_UPDATE default",
-        ),
-        (
-            "dontAsk",
-            PermissionMode::DontAsk,
-            "E2E_LEAD_MODE_UPDATE auto default",
-        ),
+    let mut plan_not_auto = serde_json::Map::new();
+    for (label, mode, echo_acp_mode) in [
+        ("bypass", PermissionMode::BypassPermissions, "default"),
+        ("acceptEdits", PermissionMode::AcceptEdits, "default"),
+        ("auto", PermissionMode::Auto, "auto"),
+        ("default", PermissionMode::Default, "default"),
+        ("dontAsk", PermissionMode::DontAsk, "default"),
     ] {
         let _ = std::fs::remove_file(&backstop_nope);
         let (_, _, _, mut mode_events) = c
@@ -505,30 +490,86 @@ async fn lead_antigravity() {
         send_msg(
             &c,
             &fresh_lead,
-            mode_update_prompt,
-            &format!("mode-update-{label}"),
+            &format!("E2E_LEAD_MODE_UPDATE {echo_acp_mode}"),
+            &format!("mode-echo-{label}"),
         )
         .await;
-        let update_seen = recv_until(&mut mode_events, is_turn_done).await;
-        drop(mode_events);
-        let mode_changes = update_seen
+        let echo_seen = recv_until(&mut mode_events, is_turn_done).await;
+        let echo_changes = echo_seen
             .iter()
             .filter(|e| matches!(e, SessionEvent::PermissionModeChanged { .. }))
             .count();
-        let active_mode = c
+        let echo_active_mode = c
             .list_active_sessions()
             .await
-            .expect("list_active_sessions after mode update")
+            .expect("list_active_sessions after mode echo")
             .into_iter()
             .find(|a| a.session.id == fresh_lead)
             .and_then(|a| a.session.permission_mode);
+
+        send_msg(
+            &c,
+            &fresh_lead,
+            "E2E_LEAD_MODE_UPDATE plan",
+            &format!("mode-plan-{label}"),
+        )
+        .await;
+        let plan_seen = recv_until(&mut mode_events, is_turn_done).await;
+        let plan_changed = plan_seen.iter().any(|e| {
+            matches!(
+                e,
+                SessionEvent::PermissionModeChanged {
+                    mode: PermissionMode::Plan
+                }
+            )
+        });
+        let plan_active_mode = c
+            .list_active_sessions()
+            .await
+            .expect("list_active_sessions after move to plan")
+            .into_iter()
+            .find(|a| a.session.id == fresh_lead)
+            .and_then(|a| a.session.permission_mode);
+
+        if matches!(
+            mode,
+            PermissionMode::BypassPermissions | PermissionMode::AcceptEdits
+        ) {
+            let owned_plan_path = owned.1.join(format!("plan_ask_{label}.txt"));
+            let _ = std::fs::remove_file(&owned_plan_path);
+            send_msg(
+                &c,
+                &fresh_lead,
+                &format!(
+                    "E2E_LEAD_BACKSTOP_ASK write_file {}",
+                    owned_plan_path.display()
+                ),
+                &format!("plan-ask-{label}"),
+            )
+            .await;
+            let plan_ask_open = recv_until(&mut mode_events, is_permission_ask).await;
+            let ask_count = count_permission_asks(&plan_ask_open);
+            let req_id = first_permission_ask_id(&plan_ask_open).expect("plan ask request id");
+            let untouched_before = !owned_plan_path.exists();
+            c.respond_permission(fresh_lead.clone(), req_id, false, None)
+                .await
+                .expect("deny plan write ask");
+            let _plan_ask_done = recv_until(&mut mode_events, is_turn_done).await;
+            plan_not_auto.insert(
+                label.into(),
+                json!(ask_count == 1 && untouched_before && !owned_plan_path.exists()),
+            );
+        }
+
+        drop(mode_events);
         mode_refusals.insert(
             label.into(),
             json!({
                 "exists": backstop_nope.exists(),
                 "asks": count_permission_asks(&seen),
                 "skipFlag": argv_has(&mode_launch, "--dangerously-skip-permissions"),
-                "modeUpdateKept": mode_changes == 0 && active_mode == Some(mode),
+                "modeEchoKept": echo_changes == 0 && echo_active_mode == Some(mode),
+                "movedToPlan": plan_changed && plan_active_mode == Some(PermissionMode::Plan),
             }),
         );
     }
@@ -568,16 +609,20 @@ async fn lead_antigravity() {
         "exists": false,
         "asks": 0,
         "skipFlag": false,
-        "modeUpdateKept": true,
+        "modeEchoKept": true,
+        "movedToPlan": true,
     });
     let all_modes_refused = mode_refusals.values().all(|v| v == &expected_refusal);
+    let both_plan_not_auto =
+        plan_not_auto.len() == 2 && plan_not_auto.values().all(|v| v == &json!(true));
     let expected_owned = json!({ "asks": 0, "reply": "backstop_allowed", "written": true });
     let both_owned_allowed = owned_allows.values().all(|v| v == &expected_owned);
     j.guard(
-        "backstop blocks main-checkout writes without prompting or skip-permissions in all 5 modes and auto-allows owned writes in BypassPermissions and AcceptEdits",
-        all_modes_refused && both_owned_allowed,
+        "backstop blocks main-checkout writes without prompting or skip-permissions in all 5 modes, keeps echoed modes while applying real mode changes (stopping auto-approval in Plan), and auto-allows owned writes in BypassPermissions and AcceptEdits",
+        all_modes_refused && both_plan_not_auto && both_owned_allowed,
         json!({
             "mainRefusals": Value::Object(mode_refusals),
+            "planAskNotAutoApproved": Value::Object(plan_not_auto),
             "ownedAllows": Value::Object(owned_allows),
         }),
     );
