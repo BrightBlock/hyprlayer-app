@@ -1166,7 +1166,7 @@ impl AddProject {
             return;
         }
         self.cancelling = true;
-        let _ = self.io.spawn(async move {
+        self.io.spawn(async move {
             // server-compat: gated on cancel_project_add
             let _ = client.cancel_project_add().await;
         });

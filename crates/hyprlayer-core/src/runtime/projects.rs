@@ -124,6 +124,15 @@ struct ThoughtsTarget<'a> {
     bootstrap_user: Option<&'a str>,
 }
 
+struct RegisterRepo<'a> {
+    git: &'a Path,
+    repo: &'a Path,
+    name: &'a str,
+    thoughts: ThoughtsTarget<'a>,
+    kind: ProjectSource,
+    owned: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectView {
     pub path: String,
@@ -419,15 +428,17 @@ impl Progress<'_> {
     }
 }
 
+type CancelWaiters = Arc<Mutex<Vec<(u64, watch::Sender<bool>)>>>;
+
 #[derive(Default)]
 pub(crate) struct ProjectAddCancels {
-    waiters: Arc<Mutex<Vec<(u64, watch::Sender<bool>)>>>,
+    waiters: CancelWaiters,
     next_id: std::sync::atomic::AtomicU64,
 }
 
 struct ProjectAddCancelGuard {
     id: u64,
-    waiters: Arc<Mutex<Vec<(u64, watch::Sender<bool>)>>>,
+    waiters: CancelWaiters,
 }
 
 impl Drop for ProjectAddCancelGuard {
@@ -773,14 +784,17 @@ impl ProjectService<'_> {
 
     async fn register_repo(
         &self,
-        git: &Path,
-        repo: &Path,
-        name: &str,
-        thoughts: ThoughtsTarget<'_>,
-        kind: ProjectSource,
-        owned: bool,
+        target: RegisterRepo<'_>,
         progress: Option<&Progress<'_>>,
     ) -> Result<ProjectView> {
+        let RegisterRepo {
+            git,
+            repo,
+            name,
+            thoughts,
+            kind,
+            owned,
+        } = target;
         let (_cancel_guard, mut cancel_rx) = self.runtime.project_add_cancels.register();
         let _cli_hold = match self
             .runtime
@@ -990,12 +1004,14 @@ impl ProjectService<'_> {
         let repo = dunce::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
         let name = project_name(directory_name, &repo.to_string_lossy(), &repo);
         self.register_repo(
-            git,
-            &repo,
-            &name,
-            thoughts,
-            ProjectSource::Disk,
-            false,
+            RegisterRepo {
+                git,
+                repo: &repo,
+                name: &name,
+                thoughts,
+                kind: ProjectSource::Disk,
+                owned: false,
+            },
             None,
         )
         .await
@@ -1153,8 +1169,18 @@ impl ProjectService<'_> {
 
         repos::clone_repo(git, source, &dest, &self.runtime.child_env().await).await?;
 
-        self.register_repo(git, &dest, name, thoughts, kind, true, None)
-            .await
+        self.register_repo(
+            RegisterRepo {
+                git,
+                repo: &dest,
+                name,
+                thoughts,
+                kind,
+                owned: true,
+            },
+            None,
+        )
+        .await
     }
 
     pub async fn clone(&self, req: CloneProjectRequest) -> Result<ProjectView> {
@@ -1425,12 +1451,14 @@ impl ProjectService<'_> {
         };
         let project = match self
             .register_repo(
-                &git,
-                &dest,
-                &name,
-                thoughts,
-                ProjectSource::Clone,
-                true,
+                RegisterRepo {
+                    git: &git,
+                    repo: &dest,
+                    name: &name,
+                    thoughts,
+                    kind: ProjectSource::Clone,
+                    owned: true,
+                },
                 Some(&progress),
             )
             .await
