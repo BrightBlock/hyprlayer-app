@@ -974,7 +974,7 @@ pub fn custom_claude_model(stored: Option<&str>, catalog: &[ModelOption]) -> Opt
 }
 
 pub fn effective_harness(overlay: &AgentOverlay) -> Harness {
-    overlay.harness.unwrap_or(Harness::Claude)
+    overlay.harness.unwrap_or_default()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
