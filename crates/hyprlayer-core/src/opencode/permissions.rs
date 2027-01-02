@@ -561,9 +561,11 @@ pub fn agent_permissions(
         _ => Vec::new(),
     };
     let tools_limited = agent.tools_explicit || !agent.tools.is_empty();
-    let allowed_actions = tools_limited
-        .then(|| dedup_strings(agent.tools.iter().filter_map(|t| action_for_tool(t))))
-        .unwrap_or_default();
+    let allowed_actions = if tools_limited {
+        dedup_strings(agent.tools.iter().filter_map(|t| action_for_tool(t)))
+    } else {
+        Vec::new()
+    };
     let disallowed = parse_disallowed_tools(&agent.disallowed_tools);
     let hard_denies: Vec<Value> = agent
         .disabled_mcp_servers
