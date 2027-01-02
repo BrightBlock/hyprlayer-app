@@ -22,6 +22,7 @@ pub struct Consts {
     max_restarts: u8,
     max_prompt_errors: u8,
     publish_before_relaunch_settles: bool,
+    pace_prompts: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -72,6 +73,7 @@ struct Prompt {
     covered: bool,
     carries: Debt,
     unread: bool,
+    acknowledged: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -251,6 +253,7 @@ pub enum Action {
     AgyRead {
         fails: bool,
     },
+    AgyReadLatePrompt,
     AgyRefuseAfterAnswer,
     AgyRefuseCancelling,
     AgyAsk,
@@ -510,6 +513,18 @@ impl AgyTurns {
         self.active.iter().any(|prompt| prompt.unread)
     }
 
+    fn can_send_prompt(&self, consts: &Consts) -> bool {
+        !self.ask_pending
+            && !self.has_unread_note()
+            && (!consts.pace_prompts
+                || self.active.is_empty()
+                || (self.active.len() == 1
+                    && self
+                        .active
+                        .first()
+                        .is_some_and(|head| head.acknowledged || head.stopped)))
+    }
+
     fn takes_nothing_more(&self) -> bool {
         self.driver_ended || (!self.alive && self.last_exit == Some(Exit::ServerStopped))
     }
@@ -571,16 +586,20 @@ impl AgyTurns {
             covered: false,
             carries,
             unread: noted,
+            acknowledged: false,
         });
         lines.push(ToAgy::Prompt { id, message, noted });
         self.next_id += 1;
     }
 
-    fn flush(&mut self, lines: &mut Lines) {
-        if !self.stdin_open && !self.has_unread_note() {
-            self.decline_held_back();
+    fn flush(&mut self, consts: &Consts, lines: &mut Lines) {
+        if !self.stdin_open {
+            if !self.has_unread_note() {
+                self.decline_held_back();
+            }
+            return;
         }
-        while !self.has_unread_note()
+        while self.can_send_prompt(consts)
             && let Some(message) = self.held_back.pop()
         {
             let idle = self.active.is_empty();
@@ -591,15 +610,15 @@ impl AgyTurns {
         }
     }
 
-    fn flush_when_clear(&mut self, lines: &mut Lines) {
-        if !self.ask_pending && !self.has_stopped_prompt() {
-            self.flush(lines);
+    fn flush_when_clear(&mut self, consts: &Consts, lines: &mut Lines) {
+        if !self.ask_pending && !self.held_back.is_empty() && !self.has_stopped_prompt() {
+            self.flush(consts, lines);
         }
     }
 
-    fn send(&mut self, message: Message, write: Write) -> Option<SendResult> {
+    fn send(&mut self, consts: &Consts, message: Message, write: Write) -> Option<SendResult> {
         let mut lines = Lines::default();
-        let holds_back = self.ask_pending || self.has_unread_note() || !self.held_back.is_empty();
+        let holds_back = !self.can_send_prompt(consts) || !self.held_back.is_empty();
         let result = if !self.live || self.takes_nothing_more() {
             SendResult::Gone
         } else if holds_back {
@@ -636,13 +655,13 @@ impl AgyTurns {
         }
     }
 
-    fn client_send(&mut self, message: Message, write: Write) -> Option<()> {
+    fn client_send(&mut self, consts: &Consts, message: Message, write: Write) -> Option<()> {
         let (chip, sends) = (self.chips[message.at()], self.sends[message.at()]);
         if !self.view_live || self.is_moving() || !self.may_send(message) {
             return None;
         }
         let steers = self.streaming && chip == Chip::None;
-        let result = self.send(message, write)?;
+        let result = self.send(consts, message, write)?;
         self.record(message, result);
         self.chips[message.at()] = match result {
             SendResult::Ok if steers => Chip::Delivered,
@@ -680,12 +699,12 @@ impl AgyTurns {
         })
     }
 
-    fn land(&mut self, message: Message, write: Write) -> Option<()> {
+    fn land(&mut self, consts: &Consts, message: Message, write: Write) -> Option<()> {
         if !self.in_flight.has(message) || self.is_moving() {
             return None;
         }
         self.in_flight.remove(message);
-        let result = self.send(message, write)?;
+        let result = self.send(consts, message, write)?;
         self.record(message, result);
         let chip = &mut self.chips[message.at()];
         *chip = match (result, *chip) {
@@ -708,14 +727,14 @@ impl AgyTurns {
         })
     }
 
-    fn agent_hold(&mut self, message: Message, write: Write) -> Option<()> {
+    fn agent_hold(&mut self, consts: &Consts, message: Message, write: Write) -> Option<()> {
         if !self.checking.has(message) {
             return None;
         }
         self.checking.remove(message);
         let checked = std::mem::take(&mut self.checked_procs[message.at()]);
         let same_proc = self.live && self.procs == checked;
-        let result = self.send(message, write)?;
+        let result = self.send(consts, message, write)?;
         match (result, same_proc) {
             (SendResult::Ok, _) => {
                 self.accepted.insert(message);
@@ -746,22 +765,22 @@ impl AgyTurns {
         }
     }
 
-    fn answer(&mut self, allow: bool, write: Write) -> Option<()> {
+    fn answer(&mut self, consts: &Consts, allow: bool, write: Write) -> Option<()> {
         let mut lines = Lines::default();
         self.ask_pending = false;
         self.bus.push(Event::AskResolved);
         lines.push(ToAgy::Answer { allow });
-        self.flush_when_clear(&mut lines);
+        self.flush_when_clear(consts, &mut lines);
         self.write(&lines, write)
     }
 
-    fn client_answer(&mut self, allow: bool, write: Write) -> Option<()> {
+    fn client_answer(&mut self, consts: &Consts, allow: bool, write: Write) -> Option<()> {
         if !self.ask_shown || self.ask_clicked || !self.driver_listens() {
             return None;
         }
         self.ask_clicked = true;
         if self.ask_pending {
-            self.answer(allow, write)
+            self.answer(consts, allow, write)
         } else {
             (allow && write == Write::Lands).then_some(())
         }
@@ -881,6 +900,33 @@ impl AgyTurns {
         (self.prompt_errors < consts.max_prompt_errors).then(|| self.prompt_errors += 1)
     }
 
+    fn agy_reads_late_prompt(&mut self) -> Option<()> {
+        match *self.pipe.as_slice() {
+            [
+                ToAgy::Prompt { .. },
+                ToAgy::Prompt { id, message, noted },
+                ..,
+            ] => {
+                self.pipe.remove(1);
+                if self.busy && self.ask_open {
+                    self.out.push(FromAgy::RefusedWhileAsking { id });
+                } else {
+                    if self.busy {
+                        self.out.push(FromAgy::PromptDone {
+                            id: self.current,
+                            how: Ended::Finished,
+                        });
+                    }
+                    self.busy = true;
+                    self.current = id;
+                    self.take_in(message, noted);
+                }
+                Some(())
+            }
+            _ => None,
+        }
+    }
+
     fn agy_refuses_after_answer(&mut self) -> Option<()> {
         match *self.pipe.as_slice() {
             [ToAgy::Answer { .. }, ToAgy::Prompt { id, .. }, ..] if self.busy && self.ask_open => {
@@ -974,9 +1020,8 @@ impl AgyTurns {
         });
     }
 
-    fn supersede(&mut self, prompt: &Prompt, mid_reply: bool) -> Option<()> {
-        self.settle(prompt, Ended::Finished);
-        match self.promote_head() {
+    fn deliver_echo(&mut self, echo: Option<Message>, mid_reply: bool) -> Option<()> {
+        match echo {
             Some(message) if mid_reply || !self.owed_echoes.is_empty() => {
                 self.owed_echoes.push(message);
             }
@@ -987,7 +1032,27 @@ impl AgyTurns {
         Some(())
     }
 
-    fn finish_turn(&mut self, lines: &mut Lines, prompt: &Prompt, how: Ended) {
+    fn supersede(
+        &mut self,
+        consts: &Consts,
+        lines: &mut Lines,
+        prompt: &Prompt,
+        is_front: bool,
+        mid_reply: bool,
+    ) -> Option<()> {
+        self.settle(prompt, Ended::Finished);
+        if is_front {
+            let echo = self.promote_head();
+            self.deliver_echo(echo, mid_reply)?;
+        } else {
+            let echo = (!prompt.echoed).then_some(prompt.message);
+            self.deliver_echo(echo, mid_reply)?;
+        }
+        self.flush_when_clear(consts, lines);
+        Some(())
+    }
+
+    fn finish_turn(&mut self, consts: &Consts, lines: &mut Lines, prompt: &Prompt, how: Ended) {
         let last = self.active.is_empty();
         let stopped = prompt.stopped || self.has_stopped_prompt();
         let how = match how {
@@ -1012,11 +1077,11 @@ impl AgyTurns {
             self.bus.push(Event::Echo(message));
         }
         if last && !stopped {
-            self.flush(lines);
+            self.flush(consts, lines);
         }
     }
 
-    fn refused(&mut self, lines: &mut Lines, prompt: &Prompt, was_asking: bool) {
+    fn refused(&mut self, consts: &Consts, lines: &mut Lines, prompt: &Prompt, was_asking: bool) {
         self.settle(prompt, Ended::Failed);
         let message = prompt.message;
         if !was_asking || prompt.stopped || self.has_stopped_prompt() {
@@ -1028,12 +1093,19 @@ impl AgyTurns {
         } else {
             self.bus.push(Event::Declined(message));
         }
-        self.flush_when_clear(lines);
+        self.flush_when_clear(consts, lines);
     }
 
-    fn note_was_read(&mut self) {
-        if let Some(head) = self.active.as_mut_slice().first_mut() {
+    fn mark_head_acknowledged(&mut self, consts: &Consts, lines: &mut Lines) {
+        if let Some(head) = self
+            .active
+            .as_mut_slice()
+            .first_mut()
+            .filter(|head| !head.acknowledged || head.unread)
+        {
+            head.acknowledged = true;
             head.unread = false;
+            self.flush_when_clear(consts, lines);
         }
     }
 
@@ -1055,7 +1127,7 @@ impl AgyTurns {
         Some((prompt, at == 0))
     }
 
-    fn driver_reads(&mut self, mid_reply: bool, write: Write) -> Option<()> {
+    fn driver_reads(&mut self, consts: &Consts, mid_reply: bool, write: Write) -> Option<()> {
         let line = self.out.pop()?;
         let mut lines = Lines::default();
         let answered = self.take_answered(line);
@@ -1072,32 +1144,29 @@ impl AgyTurns {
                     how: Ended::Finished,
                     ..
                 },
-                Some((prompt, true)),
-            ) if goes_on => {
-                self.supersede(&prompt, mid_reply)?;
+                Some((prompt, is_front)),
+            ) if goes_on && (is_front || consts.pace_prompts) => {
+                self.supersede(consts, &mut lines, &prompt, is_front, mid_reply)?;
                 return self.write(&lines, write);
             }
             (FromAgy::PromptDone { how, .. }, Some((prompt, _))) => {
-                self.finish_turn(&mut lines, &prompt, how);
+                self.finish_turn(consts, &mut lines, &prompt, how);
             }
             (refusal, Some((prompt, _))) if goes_on && !prompt.echoed => {
                 let was_asking = matches!(refusal, FromAgy::RefusedWhileAsking { .. });
-                self.refused(&mut lines, &prompt, was_asking);
+                self.refused(consts, &mut lines, &prompt, was_asking);
             }
-            (_, Some((prompt, _))) => self.finish_turn(&mut lines, &prompt, Ended::Failed),
+            (_, Some((prompt, _))) => self.finish_turn(consts, &mut lines, &prompt, Ended::Failed),
             (FromAgy::Asks, None) => {
                 self.ask_pending = true;
                 self.log_owed_echoes();
                 self.bus.push(Event::Ask);
-                self.note_was_read();
+                self.mark_head_acknowledged(consts, &mut lines);
             }
             (FromAgy::AskedToolResult, None) => self.bus.push(Event::AskedToolResult),
             (FromAgy::OtherToolResult, None) => {
                 self.bus.push(Event::OtherToolResult);
-                if self.active.first().is_some_and(|head| head.unread) {
-                    self.note_was_read();
-                    self.flush_when_clear(&mut lines);
-                }
+                self.mark_head_acknowledged(consts, &mut lines);
             }
             (FromAgy::Eof(how), None) => self.on_eof(how),
             (
@@ -1183,12 +1252,12 @@ impl AgyTurns {
         }
     }
 
-    fn relay_resend(&mut self, message: Message, write: Write) -> Option<()> {
+    fn relay_resend(&mut self, consts: &Consts, message: Message, write: Write) -> Option<()> {
         if !self.resend_due.has(message) {
             return None;
         }
         self.resend_due.remove(message);
-        if self.send(message, write)? != SendResult::Ok && self.told_if_lost.has(message) {
+        if self.send(consts, message, write)? != SendResult::Ok && self.told_if_lost.has(message) {
             self.keep_or_tell(message);
         }
         Some(())
@@ -1243,7 +1312,7 @@ impl AgyTurns {
         self.procs += 1;
 
         let mut lines = Lines::default();
-        self.flush(&mut lines);
+        self.flush(consts, &mut lines);
         self.write(&lines, Write::Lands)
     }
 
@@ -1321,6 +1390,12 @@ impl AgyTurns {
         if !self.pipe.is_empty() {
             out.extend([false, true].map(|fails| Action::AgyRead { fails }));
         }
+        if matches!(
+            *self.pipe.as_slice(),
+            [ToAgy::Prompt { .. }, ToAgy::Prompt { .. }, ..]
+        ) {
+            out.push(Action::AgyReadLatePrompt);
+        }
         if self.busy {
             out.extend([
                 Action::AgyAsk,
@@ -1365,16 +1440,16 @@ impl AgyTurns {
     fn take(&mut self, consts: &Consts, action: Action) -> Option<()> {
         let when = |guard: bool| guard.then_some(());
         match action {
-            Action::ClientSend(message, write) => self.client_send(message, write)?,
+            Action::ClientSend(message, write) => self.client_send(consts, message, write)?,
             Action::ClientQueue(message) => self.client_queue(message)?,
             Action::ClientFlushMoving(message) => self.client_flush_moving(message)?,
-            Action::Land(message, write) => self.land(message, write)?,
+            Action::Land(message, write) => self.land(consts, message, write)?,
             Action::AgentCheck(message) => self.agent_check(message)?,
-            Action::AgentHold(message, write) => self.agent_hold(message, write)?,
-            Action::ClientAnswer { allow, write } => self.client_answer(allow, write)?,
+            Action::AgentHold(message, write) => self.agent_hold(consts, message, write)?,
+            Action::ClientAnswer { allow, write } => self.client_answer(consts, allow, write)?,
             Action::AgentAnswer { allow, write } => {
                 when(self.ask_pending && self.driver_listens())?;
-                self.answer(allow, write)?;
+                self.answer(consts, allow, write)?;
             }
             Action::Interrupt {
                 from_this_desktop,
@@ -1386,6 +1461,10 @@ impl AgyTurns {
             Action::AgyRead { fails } => {
                 when(self.alive)?;
                 self.agy_reads(consts, fails)?;
+            }
+            Action::AgyReadLatePrompt => {
+                when(self.alive)?;
+                self.agy_reads_late_prompt()?;
             }
             Action::AgyRefuseAfterAnswer => {
                 when(self.alive)?;
@@ -1417,13 +1496,15 @@ impl AgyTurns {
                 self.end_run(Debt::None);
             }
             Action::AgyExit(how) => self.agy_exits(consts, how)?,
-            Action::DriverRead { mid_reply, write } => self.driver_reads(mid_reply, write)?,
+            Action::DriverRead { mid_reply, write } => {
+                self.driver_reads(consts, mid_reply, write)?
+            }
             Action::DriverStepEnds => {
                 when(!self.owed_echoes.is_empty())?;
                 self.log_owed_echoes();
             }
             Action::Relay => self.relay()?,
-            Action::RelayResend(message, write) => self.relay_resend(message, write)?,
+            Action::RelayResend(message, write) => self.relay_resend(consts, message, write)?,
             Action::ClientReload => {
                 when(self.view_live && self.live && !self.is_leaving())?;
                 self.attach_view();
@@ -1911,6 +1992,7 @@ impl Model for AgyTurns {
             } => "you press stop",
             Action::Interrupt { .. } => "someone else presses stop",
             Action::AgyRead { .. } => "agy reads a JSON-RPC request",
+            Action::AgyReadLatePrompt => "agy runs a later prompt ahead of an earlier one",
             Action::AgyRefuseAfterAnswer => {
                 "agy refuses a prompt written right after an ask answer as ask-open"
             }
@@ -2000,6 +2082,7 @@ pub fn checks() -> Vec<Box<dyn Check>> {
                 max_restarts: 1,
                 max_prompt_errors: 1,
                 publish_before_relaunch_settles: false,
+                pace_prompts: true,
             },
         ),
         config(
@@ -2016,6 +2099,7 @@ pub fn checks() -> Vec<Box<dyn Check>> {
                 max_restarts: 0,
                 max_prompt_errors: 1,
                 publish_before_relaunch_settles: false,
+                pace_prompts: true,
             },
         ),
         config(
@@ -2028,10 +2112,11 @@ pub fn checks() -> Vec<Box<dyn Check>> {
                 max_procs: 2,
                 max_exits: 1,
                 max_interrupts: 1,
-                max_other_tools: 0,
+                max_other_tools: 1,
                 max_restarts: 0,
                 max_prompt_errors: 0,
                 publish_before_relaunch_settles: false,
+                pace_prompts: true,
             },
         ),
         config(
@@ -2048,6 +2133,7 @@ pub fn checks() -> Vec<Box<dyn Check>> {
                 max_restarts: 0,
                 max_prompt_errors: 0,
                 publish_before_relaunch_settles: false,
+                pace_prompts: true,
             },
         ),
         config(
@@ -2064,6 +2150,7 @@ pub fn checks() -> Vec<Box<dyn Check>> {
                 max_restarts: 0,
                 max_prompt_errors: 0,
                 publish_before_relaunch_settles: false,
+                pace_prompts: true,
             },
         ),
         config(
@@ -2080,6 +2167,7 @@ pub fn checks() -> Vec<Box<dyn Check>> {
                 max_restarts: 0,
                 max_prompt_errors: 0,
                 publish_before_relaunch_settles: false,
+                pace_prompts: true,
             },
         ),
         config(
@@ -2096,6 +2184,7 @@ pub fn checks() -> Vec<Box<dyn Check>> {
                 max_restarts: 0,
                 max_prompt_errors: 0,
                 publish_before_relaunch_settles: false,
+                pace_prompts: true,
             },
         ),
         config(
@@ -2112,6 +2201,24 @@ pub fn checks() -> Vec<Box<dyn Check>> {
                 max_restarts: 0,
                 max_prompt_errors: 0,
                 publish_before_relaunch_settles: true,
+                pace_prompts: true,
+            },
+        ),
+        config(
+            "AgyTurns-unpaced",
+            Consts {
+                typed: &[Message::First, Message::Second],
+                from_agents: &[],
+                every_sender_known: false,
+                asks: false,
+                max_procs: 2,
+                max_exits: 1,
+                max_interrupts: 0,
+                max_other_tools: 0,
+                max_restarts: 0,
+                max_prompt_errors: 0,
+                publish_before_relaunch_settles: false,
+                pace_prompts: false,
             },
         ),
     ]

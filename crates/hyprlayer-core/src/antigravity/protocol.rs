@@ -101,6 +101,7 @@ pub struct PromptSlot {
     stop_covered: bool,
     carries: Debt,
     note_unread: bool,
+    acknowledged: bool,
 }
 
 #[derive(Debug)]
@@ -372,7 +373,7 @@ impl Translator {
         if self.ended {
             return Err("ended");
         }
-        if self.has_pending_asks() || self.has_unread_note() || !self.held_back.is_empty() {
+        if !self.can_send_prompt() || !self.held_back.is_empty() {
             self.held_back.push_back(QueuedPrompt {
                 text,
                 echo: Some(echo),
@@ -441,6 +442,7 @@ impl Translator {
             stop_covered: false,
             carries,
             note_unread: note.is_some(),
+            acknowledged: false,
         });
     }
 
@@ -472,10 +474,26 @@ impl Translator {
         self.active_prompts.iter().any(|slot| slot.note_unread)
     }
 
-    // WHY: agy can still refuse the prompt that carries the note, so the next one waits until agy
-    // answers for it, or it would run ahead of the note.
-    fn note_was_read(&mut self, stdin_open: bool, out: &mut TranslatorOut) {
-        if let Some(head) = self.active_prompts.front_mut().filter(|h| h.note_unread) {
+    fn can_send_prompt(&self) -> bool {
+        !self.has_pending_asks()
+            && !self.has_unread_note()
+            && (self.active_prompts.is_empty()
+                || (self.active_prompts.len() == 1
+                    && self
+                        .active_prompts
+                        .front()
+                        .is_some_and(|head| head.acknowledged || head.stopped)))
+    }
+
+    // WHY: agy handles `session/prompt` concurrently, so the next prompt waits until agy starts
+    // working on the head prompt (which also ensures any carried stop note has been accepted).
+    fn mark_head_acknowledged(&mut self, stdin_open: bool, out: &mut TranslatorOut) {
+        if let Some(head) = self
+            .active_prompts
+            .front_mut()
+            .filter(|h| !h.acknowledged || h.note_unread)
+        {
+            head.acknowledged = true;
             head.note_unread = false;
             self.flush_when_clear(stdin_open, out);
         }
@@ -578,7 +596,7 @@ impl Translator {
             "agent_thought_chunk" | "agent_message_chunk" | "tool_call"
         );
         if answers && !self.replaying {
-            self.note_was_read(stdin_open, &mut out);
+            self.mark_head_acknowledged(stdin_open, &mut out);
         }
         out
     }
@@ -620,7 +638,7 @@ impl Translator {
                 }));
             }
         }
-        self.note_was_read(stdin_open, &mut out);
+        self.mark_head_acknowledged(stdin_open, &mut out);
         out
     }
 
@@ -634,22 +652,28 @@ impl Translator {
         match result {
             Ok(res) => {
                 let stop_reason = res.get("stopReason").and_then(Value::as_str);
-                let superseded = stop_reason == Some("end_turn")
-                    && self.active_prompts.len() > 1
-                    && self
-                        .active_prompts
-                        .front()
-                        .is_some_and(|slot| slot.rpc_id == rpc_id);
-                if superseded {
-                    if let Some(slot) = self.remove_prompt_slot(rpc_id) {
-                        self.settle_debt(&slot, "completed");
+                let is_front = self
+                    .active_prompts
+                    .front()
+                    .is_some_and(|slot| slot.rpc_id == rpc_id);
+                if stop_reason == Some("end_turn") && self.active_prompts.len() > 1 {
+                    let slot = self.remove_prompt_slot(rpc_id);
+                    if let Some(slot) = &slot {
+                        self.settle_debt(slot, "completed");
                     }
                     let turn_tokens =
                         extract_response_usage(&res).unwrap_or(self.current_turn_tokens);
                     self.completed_thread_tokens =
                         self.completed_thread_tokens.saturating_add(turn_tokens);
                     self.current_turn_tokens = 0;
-                    self.take_in_head(&mut out.events);
+                    if is_front {
+                        self.take_in_head(&mut out.events);
+                    } else if let Some(slot) = slot
+                        && !slot.echoed
+                    {
+                        self.deliver_echo(slot.echo, &mut out.events);
+                    }
+                    self.flush_when_clear(stdin_open, &mut out);
                     return out;
                 }
                 self.flush_buffers(&mut out.events);
@@ -999,15 +1023,19 @@ impl Translator {
     }
 
     fn flush_queued_prompts(&mut self, stdin_open: bool, out: &mut TranslatorOut) {
-        while !self.has_unread_note()
+        if !stdin_open {
+            if !self.has_unread_note() {
+                for queued in self.held_back.drain(..) {
+                    if let Some(declined) = queued.echo.as_ref().and_then(declined_message) {
+                        out.events.push(declined);
+                    }
+                }
+            }
+            return;
+        }
+        while self.can_send_prompt()
             && let Some(queued) = self.held_back.pop_front()
         {
-            if !stdin_open {
-                if let Some(declined) = queued.echo.as_ref().and_then(declined_message) {
-                    out.events.push(declined);
-                }
-                continue;
-            }
             let echoed = self.active_prompts.is_empty();
             if echoed && let Some(echo) = &queued.echo {
                 out.events.push(echo.clone());
@@ -1030,9 +1058,7 @@ impl Translator {
         head.echo.clone()
     }
 
-    // WHY: agy takes a steer in at once but first finishes the message it is writing, under the same id.
-    fn take_in_head(&mut self, events: &mut Vec<SessionEvent>) {
-        let echo = self.promote_head();
+    fn deliver_echo(&mut self, echo: Option<SessionEvent>, events: &mut Vec<SessionEvent>) {
         let writing = !self.message_buf.is_empty() || !self.thought_buf.is_empty();
         match (&mut self.owed_echoes, &self.current_message_id) {
             (Some(owed), _) => owed.echoes.extend(echo),
@@ -1047,6 +1073,12 @@ impl Translator {
                 events.extend(echo);
             }
         }
+    }
+
+    // WHY: agy takes a steer in at once but first finishes the message it is writing, under the same id.
+    fn take_in_head(&mut self, events: &mut Vec<SessionEvent>) {
+        let echo = self.promote_head();
+        self.deliver_echo(echo, events);
     }
 
     // WHY: agy replays each block of one message as its own chunk.
@@ -1264,6 +1296,8 @@ impl Translator {
         let action = if self.posture.is_lead() {
             if let Some(reason) = lead_refusal {
                 AskAction::AutoDeny(reason)
+            } else if guard::is_hyprlayer_mcp_tool(raw_name, merged.raw_input.as_ref()) {
+                AskAction::AutoAllow
             } else if self.posture.dont_ask {
                 AskAction::AutoDeny("Permission denied in dontAsk mode".into())
             } else if self.posture.answers_asks()

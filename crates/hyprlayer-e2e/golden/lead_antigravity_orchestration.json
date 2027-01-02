@@ -162,6 +162,35 @@
         }
       ],
       "step": "Antigravity Lead write and spawn refusals match Claude"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agentInFlightSent": true,
+            "logCounts": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "otherDeviceStale": "stale_transcript",
+            "personAfterNotices": null,
+            "personDuringAgent": null,
+            "spuriousTurnDones": 0,
+            "takenCounts": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "takenMatchesLogOrder": true
+          },
+          "guard": "all four child reports land once in order with no spurious TurnDones, person sends succeed across agent turns and in-flight agent sends, and another device behind them is refused with stale_transcript",
+          "ok": true
+        }
+      ],
+      "step": "four children finish during one Antigravity Lead turn: all four reports appear once in order, and a person's send is never refused by agent turns while another device's stale send is refused"
     }
   ]
 }

@@ -327,23 +327,40 @@ const VALIDATE_READ_ONLY_TOOLS: &[&str] = &[
     "invoke_subagent",
 ];
 
-pub fn is_hyprlayer_read_mcp(tool_name: &str, args: Option<&Value>) -> bool {
-    if let Some(tool) = tool_name.strip_prefix("mcp__hyprlayer__") {
-        return inject::READ_TOOLS.contains(&tool);
+fn mcp_server_and_tool<'a>(
+    tool_name: &'a str,
+    args: Option<&'a Value>,
+) -> Option<(&'a str, &'a str)> {
+    if let Some(rest) = tool_name.strip_prefix("mcp__")
+        && let Some((server, tool)) = rest.split_once("__")
+        && !server.is_empty()
+        && !tool.is_empty()
+    {
+        return Some((server, tool));
     }
     if tool_name != "call_mcp_tool" {
-        return false;
+        return None;
     }
-    let Some(args) = args else {
-        return false;
-    };
+    let args = args?;
     let server = ["ServerName", "server_name", "serverName"]
         .iter()
-        .find_map(|key| args.get(key)?.as_str());
+        .find_map(|key| args.get(key)?.as_str())
+        .filter(|s| !s.is_empty())?;
     let tool = ["ToolName", "tool_name", "toolName"]
         .iter()
-        .find_map(|key| args.get(key)?.as_str());
-    server == Some("hyprlayer") && tool.is_some_and(|name| inject::READ_TOOLS.contains(&name))
+        .find_map(|key| args.get(key)?.as_str())
+        .filter(|s| !s.is_empty())?;
+    Some((server, tool))
+}
+
+pub fn is_hyprlayer_read_mcp(tool_name: &str, args: Option<&Value>) -> bool {
+    mcp_server_and_tool(tool_name, args)
+        .is_some_and(|(server, tool)| server == "hyprlayer" && inject::READ_TOOLS.contains(&tool))
+}
+
+pub fn is_hyprlayer_mcp_tool(tool_name: &str, args: Option<&Value>) -> bool {
+    mcp_server_and_tool(tool_name, args)
+        .is_some_and(|(server, tool)| server == "hyprlayer" && inject::is_mcp_tool(tool))
 }
 
 pub fn evaluate_non_shell_tool(
@@ -352,9 +369,6 @@ pub fn evaluate_non_shell_tool(
     args: Option<&Value>,
     cwd: &Path,
 ) -> GuardVerdict {
-    if is_hyprlayer_read_mcp(tool_name, args) {
-        return GuardVerdict::Allow;
-    }
     let targets = target_file_args(args);
     if !policy.protected_roots.is_empty() && !is_read_only_file_tool(tool_name) {
         if targets
@@ -396,7 +410,10 @@ pub fn evaluate_non_shell_tool(
                     );
                 }
             }
-            other if !VALIDATE_READ_ONLY_TOOLS.contains(&other) => {
+            other
+                if !VALIDATE_READ_ONLY_TOOLS.contains(&other)
+                    && !is_hyprlayer_mcp_tool(other, args) =>
+            {
                 return GuardVerdict::ForceAsk(
                     "Validate requires confirmation for tools outside the read-only allowlist"
                         .into(),
@@ -422,6 +439,9 @@ pub fn evaluate_non_shell_tool(
             RuleVerdict::Allow => GuardVerdict::Allow,
         };
     }
+    if is_hyprlayer_mcp_tool(tool_name, args) {
+        return GuardVerdict::Allow;
+    }
     if policy.dont_ask && is_mutating_tool(tool_name) {
         return GuardVerdict::ForceAsk(
             "dontAsk mode delegates permission evaluation to the driver".into(),
@@ -438,11 +458,10 @@ pub fn agent_tool_denied(
     if !policy.has_tool_restrictions() {
         return None;
     }
-    if is_hyprlayer_read_mcp(tool_name, args) {
-        return None;
-    }
     let category = agy_tool_category(tool_name);
-    let mcp_server = mcp_server_name(tool_name, args);
+    let mcp = mcp_server_and_tool(tool_name, args);
+    let mcp_full = mcp.map(|(server, tool)| format!("mcp__{server}__{tool}"));
+    let mcp_wildcard = mcp.map(|(server, _)| format!("mcp__{server}__*"));
     let matches_entry = |entry: &str| {
         if entry == tool_name {
             return true;
@@ -452,9 +471,12 @@ pub fn agent_tool_denied(
         {
             return true;
         }
-        if let Some(server) = mcp_server.as_deref()
-            && (entry == format!("mcp__{server}__*")
-                || entry.starts_with(&format!("mcp__{server}__")))
+        if let Some(full) = mcp_full.as_deref()
+            && (entry == full
+                || mcp_wildcard.as_deref() == Some(entry)
+                || entry
+                    .strip_suffix('*')
+                    .is_some_and(|prefix| full.starts_with(prefix)))
         {
             return true;
         }
@@ -469,7 +491,9 @@ pub fn agent_tool_denied(
             "Tool {tool_name} is disallowed by this agent's settings"
         ));
     }
-    if let Some(allowed) = &policy.allowed_tools {
+    if !is_hyprlayer_read_mcp(tool_name, args)
+        && let Some(allowed) = &policy.allowed_tools
+    {
         if allowed.is_empty() {
             return Some(format!(
                 "Tool {tool_name} is disabled by this agent's settings"
@@ -524,24 +548,6 @@ pub fn agent_tool_denied(
     None
 }
 
-fn mcp_server_name(tool_name: &str, args: Option<&Value>) -> Option<String> {
-    if let Some(rest) = tool_name.strip_prefix("mcp__")
-        && let Some((server, _)) = rest.split_once("__")
-        && !server.is_empty()
-    {
-        return Some(server.to_string());
-    }
-    if tool_name != "call_mcp_tool" {
-        return None;
-    }
-    let args = args?;
-    ["ServerName", "server_name", "serverName"]
-        .iter()
-        .find_map(|key| args.get(key)?.as_str())
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
 fn agy_tool_category(tool_name: &str) -> Option<&'static str> {
     match tool_name {
         "read_file" | "view_file" | "view_file_outline" | "view_code_item" | "list_dir"
@@ -564,9 +570,6 @@ pub fn evaluate_permission_ask(
     args: Option<&Value>,
     cwd: &Path,
 ) -> AskAction {
-    if is_hyprlayer_read_mcp(tool_name, args) {
-        return AskAction::AutoAllow;
-    }
     if let Some(reason) = agent_tool_denied(policy, tool_name, args) {
         return AskAction::AutoDeny(reason);
     }
@@ -582,6 +585,9 @@ pub fn evaluate_permission_ask(
             RuleVerdict::Ask(_) => AskAction::AskUser,
             RuleVerdict::Allow => AskAction::AutoAllow,
         };
+    }
+    if is_hyprlayer_mcp_tool(tool_name, args) {
+        return AskAction::AutoAllow;
     }
     if policy.dont_ask {
         return AskAction::AutoDeny("Permission denied in dontAsk mode".into());

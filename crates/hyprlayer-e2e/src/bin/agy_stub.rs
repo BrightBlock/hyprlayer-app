@@ -4,7 +4,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -139,7 +139,59 @@ fn run_acp(args: &[String]) {
     let mut state = AcpState::new(control, bypass, add_dirs);
     loop {
         match rx.recv_timeout(Duration::from_millis(25)) {
-            Ok(msg) => state.handle_message(msg),
+            Ok(msg) => {
+                if msg.get("method").and_then(Value::as_str) == Some("session/prompt") {
+                    let mut prompts = vec![msg];
+                    let mut trailing = Vec::new();
+                    let deadline = Instant::now() + Duration::from_millis(20);
+                    loop {
+                        let Some(remaining) = deadline.checked_duration_since(Instant::now())
+                        else {
+                            break;
+                        };
+                        if remaining.is_zero() {
+                            break;
+                        }
+                        match rx.recv_timeout(remaining) {
+                            Ok(next)
+                                if next.get("method").and_then(Value::as_str)
+                                    == Some("session/prompt") =>
+                            {
+                                prompts.push(next);
+                            }
+                            Ok(next) => {
+                                trailing.push(next);
+                                break;
+                            }
+                            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
+                                break;
+                            }
+                        }
+                    }
+                    if prompts.len() > 1 {
+                        prompts.rotate_right(1);
+                        if state.active_turn.is_none() {
+                            if let Some(last) = prompts.pop() {
+                                for prompt in prompts {
+                                    state.supersede_concurrent_prompt(prompt);
+                                }
+                                state.handle_message(last);
+                            }
+                        } else {
+                            for prompt in prompts {
+                                state.handle_message(prompt);
+                            }
+                        }
+                    } else if let Some(prompt) = prompts.pop() {
+                        state.handle_message(prompt);
+                    }
+                    for next in trailing {
+                        state.handle_message(next);
+                    }
+                } else {
+                    state.handle_message(msg);
+                }
+            }
             Err(RecvTimeoutError::Timeout) => state.finish_released(),
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -748,9 +800,32 @@ impl AcpState {
         }
     }
 
+    fn supersede_concurrent_prompt(&mut self, msg: Value) {
+        let Some(id) = msg.get("id").cloned() else {
+            return;
+        };
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        let blocks = prompt_blocks(&params);
+        let noted = blocks.len() > 1 && blocks[0].starts_with(STOP_NOTE_START);
+        let command = matches!(blocks.as_slice(), [only] if is_own_command(only));
+        let text = blocks.last().cloned().unwrap_or_default();
+        self.take_in(&text, noted, command);
+        reply_ok(&id, json!({ "stopReason": "end_turn" }));
+    }
+
     // WHY: as 1.6.4, a prompt cut before it finished stays open, and the next one the model reads carries it out
     // unless the note comes first as its own block, or the message itself asks to go on.
     fn take_in(&mut self, text: &str, noted: bool, command: bool) {
+        append_locked(
+            &self.control.join("prompts.jsonl"),
+            &json!({
+                "sessionId": self.session_id,
+                "text": text,
+                "noted": noted,
+                "command": command,
+            })
+            .to_string(),
+        );
         if noted {
             self.turns.push((STOP_NOTE_START.into(), String::new()));
         }
@@ -1240,11 +1315,17 @@ impl AcpState {
     }
 
     fn mode_requires_permission(&self, tool: &str) -> bool {
-        if self.bypass || self.mode == "auto" {
+        if self.bypass {
+            return false;
+        }
+        if tool == "call_mcp_tool" || tool.starts_with("mcp__") {
+            return true;
+        }
+        if self.mode == "auto" {
             return false;
         }
         match self.mode.as_str() {
-            "accept-edits" => matches!(tool, "run_command" | "call_mcp_tool"),
+            "accept-edits" => tool == "run_command",
             _ => matches!(
                 tool,
                 "edit_file"
@@ -1253,7 +1334,6 @@ impl AcpState {
                     | "replace_file_content"
                     | "multi_replace_file_content"
                     | "run_command"
-                    | "call_mcp_tool"
             ),
         }
     }
@@ -2026,6 +2106,7 @@ fn hook_tool_args(tool: &str, arg: &str) -> Value {
             let (server, name) = arg.split_once('/').unwrap_or(("other", arg));
             json!({ "ServerName": server, "ToolName": name, "Arguments": {} })
         }
+        t if t.starts_with("mcp__") => json!({}),
         _ => json!({ "arg": arg }),
     }
 }

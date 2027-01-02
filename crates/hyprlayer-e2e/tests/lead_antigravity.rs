@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use hyprlayer_core::agents::AgentOverlay;
+use hyprlayer_core::agents::{AgentOverlay, AgentRule, AgentRuleAction};
 use hyprlayer_core::antigravity::{AgyLeadGuardConfig, write_lead_guard_dir};
 use hyprlayer_core::models::{
     ActionKind, AgentControlLevel, PtyAgent, PtyAgentState, QuestionAnswers,
@@ -741,6 +741,143 @@ async fn lead_antigravity() {
                 "logClean": true,
             }),
         question_evidence,
+    );
+
+    j.step("hyprlayer MCP tools auto-allow across all 6 modes on Lead and child chat while unknown/other MCP tools still prompt and ask-mode message_lead still hits server review");
+    let (child_agy, _, _, mut child_agy_ev) = c
+        .start_stage_session_stream(
+            owned.0.clone(),
+            Stage::General,
+            "E2E_STATE".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Antigravity),
+                permission_mode: Some(PermissionMode::Default),
+                client_message_id: Some("child-agy-mcp-init".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start child Antigravity chat");
+    j.alias(&child_agy.id, "$CHILD_AGY_MCP");
+    c.launch_and_converse(child_agy.id.clone())
+        .await
+        .expect("launch child Antigravity chat");
+    let _ = recv_until(&mut child_agy_ev, is_turn_done).await;
+    drop(child_agy_ev);
+
+    let lead_mcp_matrix = probe_mcp_all_modes(&c, &fresh_lead, "lead").await;
+    let child_mcp_matrix = probe_mcp_all_modes(&c, &child_agy.id, "child").await;
+    let expected_mcp_matrix = expected_mcp_mode_matrix();
+    let _ = c.kill_session(child_agy.id.clone()).await;
+    stopped(&c, &child_agy.id).await;
+
+    let peer_repo = sandbox.fixture_repo("peer-repo", &[("README.md", "# peer\n")]);
+    let peer_proj = c
+        .import_project(
+            sandbox.as_given(&peer_repo).display().to_string(),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("import peer-repo");
+    let peer_path = peer_proj.path;
+    c.set_lead_harness(peer_path.clone(), Some(Harness::Claude))
+        .await
+        .expect("set peer-repo Lead harness");
+    let peer_lead = c
+        .message_lead(peer_path.clone(), "E2E_PEER_LEAD".into())
+        .await
+        .expect("start peer-repo Lead");
+    j.alias(&peer_lead, "$PEER_LEAD");
+    turns_done(&c, &peer_lead, 1).await;
+
+    let tok_before_default =
+        env_var(&agent_env(&sandbox, &fresh_lead), "HYPRLAYER_AGENT_TOKEN").to_string();
+    let (_, _, _, mut default_lead_ev) = c
+        .restart_session_stream(
+            fresh_lead.clone(),
+            None,
+            None,
+            Some(PermissionMode::Default),
+        )
+        .await
+        .expect("restart Lead in Default mode for cross-project check");
+    let ask_msg_prefixed = run_mcp_probe(
+        &c,
+        &fresh_lead,
+        &mut default_lead_ev,
+        "mcp__hyprlayer__message_lead {}",
+        "ask-mode-msg-lead-prefixed",
+    )
+    .await;
+    let ask_msg_call = run_mcp_probe(
+        &c,
+        &fresh_lead,
+        &mut default_lead_ev,
+        "call_mcp_tool hyprlayer/message_lead",
+        "ask-mode-msg-lead-call",
+    )
+    .await;
+    drop(default_lead_ev);
+
+    let mut default_mcp = lead_mcp_after(
+        &mut j,
+        &sandbox,
+        &fresh_lead,
+        "$AGY_DEFAULT_TOKEN",
+        &tok_before_default,
+    )
+    .await;
+    let ask_sent = parsed(
+        &default_mcp
+            .call(
+                "message_lead",
+                json!({
+                    "project": "peer-repo",
+                    "summary": "Check peer API schema.",
+                    "text": "Which fields does peer-repo expose?",
+                }),
+            )
+            .await,
+    );
+    let ask_msg_id = text(&ask_sent, "/id");
+    j.alias(&ask_msg_id, "$ASK_PEER_MSG");
+    let ask_in_reviews = c
+        .list_lead_reviews()
+        .await
+        .expect("list_lead_reviews")
+        .iter()
+        .any(|r| r.message.id == ask_msg_id && r.reason.as_str() == "modes");
+    drop(default_mcp);
+    let _ = c.kill_session(peer_lead.clone()).await;
+    stopped(&c, &peer_lead).await;
+    c.remove_project(peer_path, false)
+        .await
+        .expect("remove peer-repo");
+
+    let mcp_auto_evidence = json!({
+        "leadMatrix": lead_mcp_matrix,
+        "childMatrix": child_mcp_matrix,
+        "askModeMessageLeadPrefixed": ask_msg_prefixed,
+        "askModeMessageLeadCall": ask_msg_call,
+        "askModeServerState": ask_sent["state"],
+        "askModeServerReview": ask_sent["review"],
+        "askModeInReviews": ask_in_reviews,
+    });
+    j.guard(
+        "known hyprlayer MCP tools auto-allow in all 6 modes on Lead and child chat, unknown/other MCP tools ask (or deny in DontAsk), and Default-mode message_lead still waits in server review",
+        lead_mcp_matrix == expected_mcp_matrix
+            && child_mcp_matrix == expected_mcp_matrix
+            && ask_msg_prefixed == "allowed"
+            && ask_msg_call == "allowed"
+            && ask_sent["state"] == json!("waiting")
+            && ask_sent["review"] == json!("modes")
+            && ask_in_reviews,
+        mcp_auto_evidence,
     );
 
     j.step("pre-0.11 wire client sees compat filtering and preserves global Antigravity Lead; remote control is refused; switch back to Claude hands off cleanly");
@@ -2987,6 +3124,322 @@ async fn lead_antigravity_orchestration() {
         refusal_evidence,
     );
 
+    j.step(
+        "four children finish during one Antigravity Lead turn: all four reports appear once in order, and a person's send is never refused by agent turns while another device's stale send is refused",
+    );
+    let desktop_a = server.connect().await;
+    desktop_a
+        .announce_client(
+            "desktop-a".into(),
+            "device-a".into(),
+            TARGETED_EVENTS.map(str::to_string).to_vec(),
+        )
+        .await
+        .expect("announce desktop-a");
+    let desktop_b = server.connect().await;
+    desktop_b
+        .announce_client(
+            "desktop-b".into(),
+            "device-b".into(),
+            TARGETED_EVENTS.map(str::to_string).to_vec(),
+        )
+        .await
+        .expect("announce desktop-b");
+
+    let mut burst_ws = Vec::new();
+    for i in 1..=4 {
+        let ws = create_ws(&mut mcp, &format!("burst-{i}")).await;
+        j.alias(&ws.0, &format!("$WS_BURST_{i}"));
+        burst_ws.push(ws.0);
+    }
+
+    wait_idle(&c, &lead2).await;
+    let (_, _, _, mut lead2_events) = desktop_a
+        .resume_session_stream(lead2.clone(), None, None, None, None)
+        .await
+        .expect("attach desktop-a to lead2");
+    let log_len_before_burst = c
+        .get_session_log(lead2.clone())
+        .await
+        .expect("get_session_log")
+        .len();
+    let _ = j
+        .call(
+            &desktop_a,
+            Request::SendUserMessage {
+                session_id: lead2.clone(),
+                text: "E2E_WRITING".into(),
+                attached_docs: vec![],
+                prompt_name: None,
+                client_message_id: Some("cmid-burst-writing".into()),
+                base_rev: None,
+            },
+        )
+        .await
+        .expect("desktop-a starts E2E_WRITING on lead2");
+    let _ = recv_until(
+        &mut lead2_events,
+        |e| matches!(e, SessionEvent::PartialText { text, .. } if text.contains("One, tw")),
+    )
+    .await;
+    let rev_before_notices = desktop_a
+        .list_session_turns(lead2.clone(), LogCursor::Tail, 1)
+        .await
+        .expect("list_session_turns before notices")
+        .rev;
+
+    for (idx, ws_id) in burst_ws.iter().enumerate() {
+        let n = idx + 1;
+        let spawned = mcp
+            .call(
+                "spawn_agent",
+                json!({
+                    "prompt": format!("E2E_BURST_{n}"),
+                    "title": format!("BURST_REPORT_{n}"),
+                    "harness": "claude",
+                    "workstream_id": ws_id,
+                }),
+            )
+            .await;
+        let cid = text(&parsed(&spawned), "/sessionId");
+        j.alias(&cid, &format!("$BURST_CHILD_{n}"));
+        turns_done(&c, &cid, 1).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    agy_stub::release_writing(&sandbox);
+
+    let burst_labels = [
+        "BURST_REPORT_1",
+        "BURST_REPORT_2",
+        "BURST_REPORT_3",
+        "BURST_REPORT_4",
+    ];
+    let burst_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let log = c
+            .get_session_log(lead2.clone())
+            .await
+            .expect("get_session_log");
+        let after_burst = &log[log_len_before_burst..];
+        let all_seen = burst_labels.iter().all(|label| {
+            after_burst.iter().any(|row| {
+                matches!(&row.event, SessionEvent::UserMessage { text, .. } if text.contains(label))
+            })
+        });
+        let working = c
+            .list_active_sessions()
+            .await
+            .expect("list_active_sessions")
+            .into_iter()
+            .any(|a| a.session.id == lead2 && a.session.working);
+        if (all_seen && !working) || tokio::time::Instant::now() >= burst_deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(QUIET).await;
+
+    let log = c
+        .get_session_log(lead2.clone())
+        .await
+        .expect("get_session_log");
+    let after_burst = &log[log_len_before_burst..];
+    let log_counts: Vec<usize> = burst_labels
+        .iter()
+        .map(|label| {
+            after_burst
+                .iter()
+                .filter(|row| {
+                    matches!(
+                        &row.event,
+                        SessionEvent::UserMessage { text, .. } if text.contains(label)
+                    )
+                })
+                .count()
+        })
+        .collect();
+    let log_order: Vec<&str> = after_burst
+        .iter()
+        .filter_map(|row| match &row.event {
+            SessionEvent::UserMessage { text, .. } => burst_labels
+                .iter()
+                .copied()
+                .find(|label| text.contains(label)),
+            _ => None,
+        })
+        .collect();
+    let taken = agy_stub::taken_prompts(&sandbox);
+    let taken_counts: Vec<usize> = burst_labels
+        .iter()
+        .map(|label| taken.iter().filter(|p| p.contains(label)).count())
+        .collect();
+    let taken_order: Vec<&str> = taken
+        .iter()
+        .filter_map(|p| burst_labels.iter().copied().find(|label| p.contains(label)))
+        .collect();
+    let mut spurious_turn_dones = 0usize;
+    let mut saw_turn_content = false;
+    for row in after_burst {
+        match &row.event {
+            SessionEvent::UserMessage { .. } | SessionEvent::AssistantText { .. } => {
+                saw_turn_content = true;
+            }
+            SessionEvent::TurnDone { .. } => {
+                if !saw_turn_content {
+                    spurious_turn_dones += 1;
+                }
+                saw_turn_content = false;
+            }
+            _ => {}
+        }
+    }
+
+    let turns_before_person_after = turn_count(&c, &lead2).await;
+    let person_after_notices = j
+        .call(
+            &desktop_a,
+            Request::SendUserMessage {
+                session_id: lead2.clone(),
+                text: "E2E_PERSON_AFTER_NOTICES".into(),
+                attached_docs: vec![],
+                prompt_name: None,
+                client_message_id: Some("cmid-person-after".into()),
+                base_rev: Some(rev_before_notices),
+            },
+        )
+        .await;
+    let person_after_code = person_after_notices.as_ref().err().map(|e| e.code.clone());
+    if person_after_notices.is_ok() {
+        turns_done(&c, &lead2, turns_before_person_after + 1).await;
+    }
+    wait_idle(&c, &lead2).await;
+
+    while tokio::time::timeout(Duration::from_millis(20), lead2_events.recv())
+        .await
+        .is_ok()
+    {}
+    let _ = j
+        .call(
+            &desktop_a,
+            Request::SendUserMessage {
+                session_id: lead2.clone(),
+                text: "E2E_WRITING".into(),
+                attached_docs: vec![],
+                prompt_name: None,
+                client_message_id: Some("cmid-inflight-writing".into()),
+                base_rev: None,
+            },
+        )
+        .await
+        .expect("desktop-a starts second E2E_WRITING on lead2");
+    let _ = recv_until(
+        &mut lead2_events,
+        |e| matches!(e, SessionEvent::PartialText { text, .. } if text.contains("One, tw")),
+    )
+    .await;
+    let rev_during_writing = desktop_a
+        .list_session_turns(lead2.clone(), LogCursor::Tail, 1)
+        .await
+        .expect("list_session_turns during writing")
+        .rev;
+    let agent_inflight_reply = mcp
+        .call(
+            "message_agent",
+            json!({
+                "session_id": lead2,
+                "text": "AGENT_IN_FLIGHT_PING",
+            }),
+        )
+        .await;
+    let agent_inflight_sent = !tool_failed(&agent_inflight_reply);
+    let person_during_agent = j
+        .call(
+            &desktop_a,
+            Request::SendUserMessage {
+                session_id: lead2.clone(),
+                text: "E2E_PERSON_DURING_AGENT".into(),
+                attached_docs: vec![],
+                prompt_name: None,
+                client_message_id: Some("cmid-person-during-agent".into()),
+                base_rev: Some(rev_during_writing),
+            },
+        )
+        .await;
+    let person_during_agent_code = person_during_agent.as_ref().err().map(|e| e.code.clone());
+    agy_stub::release_writing(&sandbox);
+    if person_during_agent.is_ok() {
+        let inflight_deadline = tokio::time::Instant::now() + IO;
+        while tokio::time::Instant::now() < inflight_deadline {
+            let log = c
+                .get_session_log(lead2.clone())
+                .await
+                .expect("get_session_log");
+            let seen = log.iter().any(|row| {
+                matches!(
+                    &row.event,
+                    SessionEvent::UserMessage {
+                        client_message_id: Some(id),
+                        ..
+                    } if id == "cmid-person-during-agent"
+                )
+            });
+            let working = c
+                .list_active_sessions()
+                .await
+                .expect("list_active_sessions")
+                .into_iter()
+                .any(|a| a.session.id == lead2 && a.session.working);
+            if seen && !working {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    } else {
+        wait_idle(&c, &lead2).await;
+    }
+    drop(lead2_events);
+
+    let other_device_stale = j
+        .call(
+            &desktop_b,
+            Request::SendUserMessage {
+                session_id: lead2.clone(),
+                text: "E2E_OTHER_DEVICE_STALE".into(),
+                attached_docs: vec![],
+                prompt_name: None,
+                client_message_id: Some("cmid-other-device-stale".into()),
+                base_rev: Some(rev_before_notices),
+            },
+        )
+        .await;
+    let other_device_code = other_device_stale.as_ref().err().map(|e| e.code.clone());
+
+    let burst_evidence = json!({
+        "logCounts": log_counts,
+        "takenCounts": taken_counts,
+        "takenMatchesLogOrder": taken_order.len() == 4 && taken_order == log_order,
+        "spuriousTurnDones": spurious_turn_dones,
+        "personAfterNotices": person_after_code,
+        "agentInFlightSent": agent_inflight_sent,
+        "personDuringAgent": person_during_agent_code,
+        "otherDeviceStale": other_device_code,
+    });
+    j.guard(
+        "all four child reports land once in order with no spurious TurnDones, person sends succeed across agent turns and in-flight agent sends, and another device behind them is refused with stale_transcript",
+        burst_evidence
+            == json!({
+                "logCounts": [1, 1, 1, 1],
+                "takenCounts": [1, 1, 1, 1],
+                "takenMatchesLogOrder": true,
+                "spuriousTurnDones": 0,
+                "personAfterNotices": Value::Null,
+                "agentInFlightSent": true,
+                "personDuringAgent": Value::Null,
+                "otherDeviceStale": "stale_transcript",
+            }),
+        burst_evidence,
+    );
+
     drop(mcp);
     server.shutdown(&c).await;
     j.finish();
@@ -3360,8 +3813,312 @@ async fn antigravity_hooks_and_delegates() {
         delegate_verdicts,
     );
 
+    j.step(
+        "Workshop agent tool limits and user deny/ask rules override hyprlayer MCP auto-approval",
+    );
+    let no_spawn_agent = agents_dir.join("no-spawn.md");
+    std::fs::write(
+        &no_spawn_agent,
+        "---\nname: no-spawn\ndescription: Disallows spawn_agent\ndisallowedTools: mcp__hyprlayer__spawn_agent\n---\nYou cannot spawn agents.\n",
+    )
+    .expect("write no-spawn.md");
+    let read_only_agent = agents_dir.join("read-only-agent.md");
+    std::fs::write(
+        &read_only_agent,
+        "---\nname: read-only-agent\ndescription: Read tools only\ntools: Read\n---\nYou may only read.\n",
+    )
+    .expect("write read-only-agent.md");
+    let mcp_rules_agent = agents_dir.join("mcp-rules.md");
+    std::fs::write(
+        &mcp_rules_agent,
+        "---\nname: mcp-rules\ndescription: MCP deny and ask rules\n---\nFollow MCP rules.\n",
+    )
+    .expect("write mcp-rules.md");
+    let no_spawn_key = no_spawn_agent.to_string_lossy().into_owned();
+    let read_only_key = read_only_agent.to_string_lossy().into_owned();
+    let mcp_rules_key = mcp_rules_agent.to_string_lossy().into_owned();
+
+    update_settings(&mut j, &c, {
+        let mcp_rules_key = mcp_rules_key.clone();
+        move |s| {
+            s.agents.overlays.insert(
+                mcp_rules_key.clone(),
+                AgentOverlay {
+                    rules: vec![
+                        AgentRule {
+                            id: "deny-create-ws".into(),
+                            action: AgentRuleAction::Deny,
+                            pattern: "mcp__hyprlayer__create_workstream".into(),
+                        },
+                        AgentRule {
+                            id: "ask-message-agent".into(),
+                            action: AgentRuleAction::Ask,
+                            pattern: "mcp__hyprlayer__message_agent".into(),
+                        },
+                    ],
+                    ..AgentOverlay::default()
+                },
+            );
+        }
+    })
+    .await;
+
+    let (no_spawn_sess, _, _, mut no_spawn_ev) = c
+        .start_stage_session_stream(
+            ws_id.clone(),
+            Stage::General,
+            "E2E_STATE".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Antigravity),
+                permission_mode: Some(PermissionMode::Auto),
+                agent_key: Some(no_spawn_key),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start no-spawn chat");
+    j.alias(&no_spawn_sess.id, "$NO_SPAWN_CHAT");
+    c.launch_and_converse(no_spawn_sess.id.clone())
+        .await
+        .expect("launch no-spawn chat");
+    let _ = recv_until(&mut no_spawn_ev, is_turn_done).await;
+    let no_spawn_policy =
+        find_agy_policy_path(&agy_stub::launches(&sandbox).pop().expect("no-spawn launch"))
+            .expect("no-spawn policy.json");
+    let no_spawn_verdicts = json!({
+        "hookSpawnPrefixed": run_agy_stage_guard(&no_spawn_policy, "mcp__hyprlayer__spawn_agent", json!({})).await,
+        "hookSpawnCall": run_agy_stage_guard(&no_spawn_policy, "call_mcp_tool", json!({ "ServerName": "hyprlayer", "ToolName": "spawn_agent", "Arguments": {} })).await,
+        "hookMessageCall": run_agy_stage_guard(&no_spawn_policy, "call_mcp_tool", json!({ "ServerName": "hyprlayer", "ToolName": "message_agent", "Arguments": {} })).await,
+        "chatSpawnPrefixed": run_mcp_probe(&c, &no_spawn_sess.id, &mut no_spawn_ev, "mcp__hyprlayer__spawn_agent {}", "ns-spawn-p").await,
+        "chatSpawnCall": run_mcp_probe(&c, &no_spawn_sess.id, &mut no_spawn_ev, "call_mcp_tool hyprlayer/spawn_agent", "ns-spawn-c").await,
+        "chatMessageCall": run_mcp_probe(&c, &no_spawn_sess.id, &mut no_spawn_ev, "call_mcp_tool hyprlayer/message_agent", "ns-msg-c").await,
+    });
+    drop(no_spawn_ev);
+    let _ = c.kill_session(no_spawn_sess.id.clone()).await;
+    stopped(&c, &no_spawn_sess.id).await;
+
+    let (read_only_sess, _, _, mut read_only_ev) = c
+        .start_stage_session_stream(
+            ws_id.clone(),
+            Stage::General,
+            "E2E_STATE".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Antigravity),
+                permission_mode: Some(PermissionMode::Auto),
+                agent_key: Some(read_only_key),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start read-only chat");
+    j.alias(&read_only_sess.id, "$READ_ONLY_CHAT");
+    c.launch_and_converse(read_only_sess.id.clone())
+        .await
+        .expect("launch read-only chat");
+    let _ = recv_until(&mut read_only_ev, is_turn_done).await;
+    let read_only_policy = find_agy_policy_path(
+        &agy_stub::launches(&sandbox)
+            .pop()
+            .expect("read-only launch"),
+    )
+    .expect("read-only policy.json");
+    let read_only_verdicts = json!({
+        "hookSpawnCall": run_agy_stage_guard(&read_only_policy, "call_mcp_tool", json!({ "ServerName": "hyprlayer", "ToolName": "spawn_agent", "Arguments": {} })).await,
+        "hookListWsCall": run_agy_stage_guard(&read_only_policy, "call_mcp_tool", json!({ "ServerName": "hyprlayer", "ToolName": "list_workstreams", "Arguments": {} })).await,
+        "chatSpawnCall": run_mcp_probe(&c, &read_only_sess.id, &mut read_only_ev, "call_mcp_tool hyprlayer/spawn_agent", "ro-spawn-c").await,
+        "chatListWsCall": run_mcp_probe(&c, &read_only_sess.id, &mut read_only_ev, "call_mcp_tool hyprlayer/list_workstreams", "ro-list-c").await,
+    });
+    drop(read_only_ev);
+    let _ = c.kill_session(read_only_sess.id.clone()).await;
+    stopped(&c, &read_only_sess.id).await;
+
+    let (rules_sess, _, _, mut rules_ev) = c
+        .start_stage_session_stream(
+            ws_id.clone(),
+            Stage::General,
+            "E2E_STATE".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Antigravity),
+                permission_mode: Some(PermissionMode::Auto),
+                agent_key: Some(mcp_rules_key),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start mcp-rules chat");
+    j.alias(&rules_sess.id, "$MCP_RULES_CHAT");
+    c.launch_and_converse(rules_sess.id.clone())
+        .await
+        .expect("launch mcp-rules chat");
+    let _ = recv_until(&mut rules_ev, is_turn_done).await;
+    let rules_policy = find_agy_policy_path(
+        &agy_stub::launches(&sandbox)
+            .pop()
+            .expect("mcp-rules launch"),
+    )
+    .expect("mcp-rules policy.json");
+    let rules_verdicts = json!({
+        "hookDenyPrefixed": run_agy_stage_guard(&rules_policy, "mcp__hyprlayer__create_workstream", json!({})).await,
+        "hookDenyCall": run_agy_stage_guard(&rules_policy, "call_mcp_tool", json!({ "ServerName": "hyprlayer", "ToolName": "create_workstream", "Arguments": {} })).await,
+        "hookAskPrefixed": run_agy_stage_guard(&rules_policy, "mcp__hyprlayer__message_agent", json!({})).await,
+        "hookAskCall": run_agy_stage_guard(&rules_policy, "call_mcp_tool", json!({ "ServerName": "hyprlayer", "ToolName": "message_agent", "Arguments": {} })).await,
+        "hookAllowPrefixed": run_agy_stage_guard(&rules_policy, "mcp__hyprlayer__list_agents", json!({})).await,
+        "hookAllowCall": run_agy_stage_guard(&rules_policy, "call_mcp_tool", json!({ "ServerName": "hyprlayer", "ToolName": "queue_add", "Arguments": {} })).await,
+        "chatDenyPrefixed": run_mcp_probe(&c, &rules_sess.id, &mut rules_ev, "mcp__hyprlayer__create_workstream {}", "mr-deny-p").await,
+        "chatDenyCall": run_mcp_probe(&c, &rules_sess.id, &mut rules_ev, "call_mcp_tool hyprlayer/create_workstream", "mr-deny-c").await,
+        "chatAskPrefixed": run_mcp_probe(&c, &rules_sess.id, &mut rules_ev, "mcp__hyprlayer__message_agent {}", "mr-ask-p").await,
+        "chatAskCall": run_mcp_probe(&c, &rules_sess.id, &mut rules_ev, "call_mcp_tool hyprlayer/message_agent", "mr-ask-c").await,
+        "chatAllowPrefixed": run_mcp_probe(&c, &rules_sess.id, &mut rules_ev, "mcp__hyprlayer__list_agents {}", "mr-allow-p").await,
+        "chatAllowCall": run_mcp_probe(&c, &rules_sess.id, &mut rules_ev, "call_mcp_tool hyprlayer/queue_add", "mr-allow-c").await,
+    });
+    drop(rules_ev);
+    let _ = c.kill_session(rules_sess.id.clone()).await;
+    stopped(&c, &rules_sess.id).await;
+
+    let workshop_mcp_evidence = json!({
+        "disallowed": no_spawn_verdicts,
+        "allowed": read_only_verdicts,
+        "rules": rules_verdicts,
+    });
+    j.guard(
+        "disallowed_tools matches exact hyprlayer tools without blocking the server, allowed_tools keeps read exemption while denying other hyprlayer tools, and deny/ask rules override MCP auto-approval",
+        no_spawn_verdicts
+            == json!({
+                "hookSpawnPrefixed": "deny",
+                "hookSpawnCall": "deny",
+                "hookMessageCall": "allow",
+                "chatSpawnPrefixed": "denied",
+                "chatSpawnCall": "denied",
+                "chatMessageCall": "allowed",
+            })
+            && read_only_verdicts
+                == json!({
+                    "hookSpawnCall": "deny",
+                    "hookListWsCall": "allow",
+                    "chatSpawnCall": "denied",
+                    "chatListWsCall": "allowed",
+                })
+            && rules_verdicts
+                == json!({
+                    "hookDenyPrefixed": "deny",
+                    "hookDenyCall": "deny",
+                    "hookAskPrefixed": "force_ask",
+                    "hookAskCall": "force_ask",
+                    "hookAllowPrefixed": "allow",
+                    "hookAllowCall": "allow",
+                    "chatDenyPrefixed": "denied",
+                    "chatDenyCall": "denied",
+                    "chatAskPrefixed": "asked",
+                    "chatAskCall": "asked",
+                    "chatAllowPrefixed": "allowed",
+                    "chatAllowCall": "allowed",
+                }),
+        workshop_mcp_evidence,
+    );
+
     server.shutdown(&c).await;
     j.finish();
+}
+
+async fn run_mcp_probe(
+    c: &RpcClient,
+    session_id: &str,
+    events: &mut EventStream<SessionEvent>,
+    tool_spec: &str,
+    cmid: &str,
+) -> &'static str {
+    send_msg(c, session_id, &format!("E2E_HOOK_TEST {tool_spec}"), cmid).await;
+    let mut seen = recv_until(events, |e| is_permission_ask(e) || is_turn_done(e)).await;
+    if let Some(req_id) = first_permission_ask_id(&seen) {
+        c.respond_permission(session_id.to_string(), req_id, false, None)
+            .await
+            .expect("deny probed permission ask");
+        seen.extend(recv_until(events, is_turn_done).await);
+        return "asked";
+    }
+    let reply = last_assistant_text(&seen).unwrap_or_default();
+    if reply == "hook-allowed" || reply == "ask-result: allow" {
+        "allowed"
+    } else if reply.starts_with("hook-denied:")
+        || reply == "ask-result: deny"
+        || reply.starts_with("echo: Hyprlayer denied the previous tool call:")
+    {
+        "denied"
+    } else {
+        "unexpected"
+    }
+}
+
+async fn probe_mcp_all_modes(c: &RpcClient, session_id: &str, tag: &str) -> Value {
+    let mut modes = serde_json::Map::new();
+    for (mode_label, mode) in [
+        ("default", PermissionMode::Default),
+        ("acceptEdits", PermissionMode::AcceptEdits),
+        ("auto", PermissionMode::Auto),
+        ("plan", PermissionMode::Plan),
+        ("dontAsk", PermissionMode::DontAsk),
+        ("bypass", PermissionMode::BypassPermissions),
+    ] {
+        let (_, _, _, mut mode_ev) = c
+            .restart_session_stream(session_id.to_string(), None, None, Some(mode))
+            .await
+            .expect("restart session for MCP mode matrix");
+        let mut results = serde_json::Map::new();
+        for (case, spec) in [
+            ("hlReadPrefixed", "mcp__hyprlayer__whoami {}"),
+            ("hlReadCall", "call_mcp_tool hyprlayer/whoami"),
+            ("hlActionPrefixed", "mcp__hyprlayer__create_workstream {}"),
+            ("hlActionCall", "call_mcp_tool hyprlayer/message_agent"),
+            ("hlBogusPrefixed", "mcp__hyprlayer__bogus_tool {}"),
+            ("hlBogusCall", "call_mcp_tool hyprlayer/bogus_tool"),
+            ("otherPrefixed", "mcp__other__create_workstream {}"),
+            ("otherCall", "call_mcp_tool other/create_workstream"),
+        ] {
+            let outcome = run_mcp_probe(
+                c,
+                session_id,
+                &mut mode_ev,
+                spec,
+                &format!("mcp-{tag}-{mode_label}-{case}"),
+            )
+            .await;
+            results.insert(case.into(), outcome.into());
+        }
+        drop(mode_ev);
+        modes.insert(mode_label.into(), Value::Object(results));
+    }
+    Value::Object(modes)
+}
+
+fn expected_mcp_mode_matrix() -> Value {
+    let mut modes = serde_json::Map::new();
+    for (mode_label, non_hl) in [
+        ("default", "asked"),
+        ("acceptEdits", "asked"),
+        ("auto", "asked"),
+        ("plan", "asked"),
+        ("dontAsk", "denied"),
+        ("bypass", "allowed"),
+    ] {
+        let mut results = serde_json::Map::new();
+        for (case, expected) in [
+            ("hlReadPrefixed", "allowed"),
+            ("hlReadCall", "allowed"),
+            ("hlActionPrefixed", "allowed"),
+            ("hlActionCall", "allowed"),
+            ("hlBogusPrefixed", non_hl),
+            ("hlBogusCall", non_hl),
+            ("otherPrefixed", non_hl),
+            ("otherCall", non_hl),
+        ] {
+            results.insert(case.into(), expected.into());
+        }
+        modes.insert(mode_label.into(), Value::Object(results));
+    }
+    Value::Object(modes)
 }
 
 async fn wait_pty_agent(

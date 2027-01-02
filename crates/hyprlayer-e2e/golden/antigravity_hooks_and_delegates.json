@@ -68,6 +68,45 @@
         }
       ],
       "step": "Antigravity chat enforces Workshop agent delegate limits through stage-guard"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "allowed": {
+              "chatListWsCall": "allowed",
+              "chatSpawnCall": "denied",
+              "hookListWsCall": "allow",
+              "hookSpawnCall": "deny"
+            },
+            "disallowed": {
+              "chatMessageCall": "allowed",
+              "chatSpawnCall": "denied",
+              "chatSpawnPrefixed": "denied",
+              "hookMessageCall": "allow",
+              "hookSpawnCall": "deny",
+              "hookSpawnPrefixed": "deny"
+            },
+            "rules": {
+              "chatAllowCall": "allowed",
+              "chatAllowPrefixed": "allowed",
+              "chatAskCall": "asked",
+              "chatAskPrefixed": "asked",
+              "chatDenyCall": "denied",
+              "chatDenyPrefixed": "denied",
+              "hookAllowCall": "allow",
+              "hookAllowPrefixed": "allow",
+              "hookAskCall": "force_ask",
+              "hookAskPrefixed": "force_ask",
+              "hookDenyCall": "deny",
+              "hookDenyPrefixed": "deny"
+            }
+          },
+          "guard": "disallowed_tools matches exact hyprlayer tools without blocking the server, allowed_tools keeps read exemption while denying other hyprlayer tools, and deny/ask rules override MCP auto-approval",
+          "ok": true
+        }
+      ],
+      "step": "Workshop agent tool limits and user deny/ask rules override hyprlayer MCP auto-approval"
     }
   ]
 }

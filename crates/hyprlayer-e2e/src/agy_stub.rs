@@ -65,6 +65,13 @@ pub fn prompts(sandbox: &Sandbox) -> Vec<String> {
         .collect()
 }
 
+pub fn taken_prompts(sandbox: &Sandbox) -> Vec<String> {
+    read_jsonl(&control_dir(sandbox).join("prompts.jsonl"))
+        .into_iter()
+        .filter_map(|row| row["text"].as_str().map(str::to_string))
+        .collect()
+}
+
 pub fn carried_out(sandbox: &Sandbox) -> Vec<Value> {
     read_jsonl(&control_dir(sandbox).join("carried-out.jsonl"))
 }
