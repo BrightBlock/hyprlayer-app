@@ -588,6 +588,29 @@
         }
       ],
       "step": "an older server went on with a chat whose rewind it never finished"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": {
+              "agentRewound": true,
+              "inPlace": false,
+              "refused": null
+            },
+            "remembers": [
+              "ALPHA"
+            ],
+            "reviewers": [
+              "thread/start:user",
+              "thread/fork:user"
+            ]
+          },
+          "guard": "codex auto start and rewind fork both get user reviewer",
+          "ok": true
+        }
+      ],
+      "step": "codex in auto keeps user reviewer across start and rewind fork"
     }
   ]
 }

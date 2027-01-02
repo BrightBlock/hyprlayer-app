@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use hyprlayer_core::models::{CutBy, LogCursor};
-use hyprlayer_core::{Harness, SessionEvent, Stage};
+use hyprlayer_core::{Harness, PermissionMode, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::mid_turn::{
     Heard, background_pending, cut_or_join, enter, hear, hear_stop, is_writing, wait_for,
@@ -954,6 +954,35 @@ async fn quiet(events: &mut EventStream<SessionEvent>) -> Vec<SessionEvent> {
     seen
 }
 
+async fn kill_and_wait_ended(
+    client: &RpcClient,
+    events: &mut EventStream<SessionEvent>,
+    session_id: &str,
+) {
+    client
+        .kill_session(session_id.to_string())
+        .await
+        .expect("kill_session");
+    let _ = recv_until(events, |e| matches!(e, SessionEvent::Exited { .. })).await;
+}
+
+async fn wait_for_ask_or_done(
+    events: &mut EventStream<SessionEvent>,
+) -> (Vec<SessionEvent>, Option<String>) {
+    let seen = recv_until(events, |e| {
+        matches!(
+            e,
+            SessionEvent::PermissionAsk { .. } | SessionEvent::TurnDone { .. }
+        )
+    })
+    .await;
+    let req_id = seen.iter().find_map(|e| match e {
+        SessionEvent::PermissionAsk { request_id, .. } => Some(request_id.clone()),
+        _ => None,
+    });
+    (seen, req_id)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_auto_review_chat() {
     let sandbox = Sandbox::new();
@@ -978,15 +1007,298 @@ async fn codex_auto_review_chat() {
     let view = create_workstream(&mut j, &client, &project, "Codex chat auto review").await;
     let ws = text(&view, "/item/id");
 
-    j.step("codex chat: auto-reviewed approval settled by codex never asks");
+    j.step("codex chat in Auto asks the person on start, resume, mode switch, and old auto_review rollout");
+    let (auto_session, _prompt, _stream_id, mut auto_events) = client
+        .start_stage_session_stream(
+            ws.clone(),
+            Stage::General,
+            "E2E_REVIEWER_ASK".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Codex),
+                permission_mode: Some(PermissionMode::Auto),
+                client_message_id: Some("auto-start-ask".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start codex auto");
+    j.alias(&auto_session.id, "$CODEX_AUTO");
+    j.call(
+        &client,
+        Request::LaunchAndConverse {
+            session_id: auto_session.id.clone(),
+        },
+    )
+    .await
+    .expect("launch codex auto");
+    let (_seen, start_req) = wait_for_ask_or_done(&mut auto_events).await;
+    let start_done = if let Some(req) = &start_req {
+        j.call(
+            &client,
+            Request::RespondPermission {
+                session_id: auto_session.id.clone(),
+                request_id: req.clone(),
+                allow: true,
+                message: None,
+            },
+        )
+        .await
+        .expect("approve auto start");
+        recv_until(&mut auto_events, is_turn_done)
+            .await
+            .iter()
+            .any(is_turn_done)
+    } else {
+        false
+    };
+
+    kill_and_wait_ended(&client, &mut auto_events, &auto_session.id).await;
+    drop(auto_events);
+    let (_, _, _, mut resumed_events) = client
+        .resume_session_stream(
+            auto_session.id.clone(),
+            None,
+            None,
+            Some(PermissionMode::Auto),
+            None,
+        )
+        .await
+        .expect("resume auto session");
+    send(
+        &mut j,
+        &client,
+        &auto_session.id,
+        "E2E_REVIEWER_ASK",
+        "auto-resume-ask",
+    )
+    .await;
+    let (_seen, resume_req) = wait_for_ask_or_done(&mut resumed_events).await;
+    let resume_done = if let Some(req) = &resume_req {
+        j.call(
+            &client,
+            Request::RespondPermission {
+                session_id: auto_session.id.clone(),
+                request_id: req.clone(),
+                allow: true,
+                message: None,
+            },
+        )
+        .await
+        .expect("approve auto resume");
+        recv_until(&mut resumed_events, is_turn_done)
+            .await
+            .iter()
+            .any(is_turn_done)
+    } else {
+        false
+    };
+
+    drop(resumed_events);
+    let _ = client
+        .restart_session_stream(
+            auto_session.id.clone(),
+            None,
+            None,
+            Some(PermissionMode::AcceptEdits),
+        )
+        .await
+        .expect("restart to acceptEdits");
+    let (_, _, _, mut switched_events) = client
+        .restart_session_stream(
+            auto_session.id.clone(),
+            None,
+            None,
+            Some(PermissionMode::Auto),
+        )
+        .await
+        .expect("restart back to auto");
+    send(
+        &mut j,
+        &client,
+        &auto_session.id,
+        "E2E_REVIEWER_ASK",
+        "auto-switch-ask",
+    )
+    .await;
+    let (_seen, switch_req) = wait_for_ask_or_done(&mut switched_events).await;
+    let switch_done = if let Some(req) = &switch_req {
+        j.call(
+            &client,
+            Request::RespondPermission {
+                session_id: auto_session.id.clone(),
+                request_id: req.clone(),
+                allow: true,
+                message: None,
+            },
+        )
+        .await
+        .expect("approve auto switch");
+        recv_until(&mut switched_events, is_turn_done)
+            .await
+            .iter()
+            .any(is_turn_done)
+    } else {
+        false
+    };
+
+    kill_and_wait_ended(&client, &mut switched_events, &auto_session.id).await;
+    drop(switched_events);
+    codex_lead_stub::write_control(&sandbox, "saved-reviewer", "auto_review");
+    let (_, _, _, mut legacy_events) = client
+        .resume_session_stream(
+            auto_session.id.clone(),
+            None,
+            None,
+            Some(PermissionMode::Auto),
+            None,
+        )
+        .await
+        .expect("resume old auto_review rollout");
+    codex_lead_stub::clear_control(&sandbox, "saved-reviewer");
+    send(
+        &mut j,
+        &client,
+        &auto_session.id,
+        "E2E_REVIEWER_ASK",
+        "auto-legacy-ask",
+    )
+    .await;
+    let (_seen, legacy_req) = wait_for_ask_or_done(&mut legacy_events).await;
+    let legacy_done = if let Some(req) = &legacy_req {
+        j.call(
+            &client,
+            Request::RespondPermission {
+                session_id: auto_session.id.clone(),
+                request_id: req.clone(),
+                allow: true,
+                message: None,
+            },
+        )
+        .await
+        .expect("approve legacy resume");
+        recv_until(&mut legacy_events, is_turn_done)
+            .await
+            .iter()
+            .any(is_turn_done)
+    } else {
+        false
+    };
+    kill_and_wait_ended(&client, &mut legacy_events, &auto_session.id).await;
+    drop(legacy_events);
+    j.guard(
+        "Auto chat asks the person on start, resume, mid-chat mode switch, and resumed auto_review rollout",
+        start_req.is_some()
+            && start_done
+            && resume_req.is_some()
+            && resume_done
+            && switch_req.is_some()
+            && switch_done
+            && legacy_req.is_some()
+            && legacy_done,
+        json!({
+            "startAsked": start_req.is_some(),
+            "startDone": start_done,
+            "resumeAsked": resume_req.is_some(),
+            "resumeDone": resume_done,
+            "switchAsked": switch_req.is_some(),
+            "switchDone": switch_done,
+            "legacyAsked": legacy_req.is_some(),
+            "legacyDone": legacy_done,
+        }),
+    );
+
+    j.step("codex chat: older codex rejecting approvalsReviewer still starts cleanly");
+    codex_lead_stub::set_control(&sandbox, "reject-approvals-reviewer");
+    let (old_session, _, _, mut old_events) = client
+        .start_stage_session_stream(
+            ws.clone(),
+            Stage::General,
+            "hello older codex".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Codex),
+                permission_mode: Some(PermissionMode::Auto),
+                client_message_id: Some("old-codex-turn".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start old codex");
+    j.alias(&old_session.id, "$CODEX_OLD");
+    j.call(
+        &client,
+        Request::LaunchAndConverse {
+            session_id: old_session.id.clone(),
+        },
+    )
+    .await
+    .expect("launch old codex");
+    let old_turn = recv_until(&mut old_events, is_turn_done).await;
+    kill_and_wait_ended(&client, &mut old_events, &old_session.id).await;
+    drop(old_events);
+    codex_lead_stub::clear_control(&sandbox, "reject-approvals-reviewer");
+    j.guard(
+        "codex that rejects approvalsReviewer starts and completes its turn",
+        old_turn.iter().any(is_turn_done),
+        json!({ "events": shape(&old_turn) }),
+    );
+
+    j.step("codex chat: managed auto-review requirement still wins");
+    codex_lead_stub::set_control(&sandbox, "auto-review-required");
+    let (req_session, _, _, mut req_events) = client
+        .start_stage_session_stream(
+            ws.clone(),
+            Stage::General,
+            "E2E_REVIEWER_ASK".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Codex),
+                permission_mode: Some(PermissionMode::Auto),
+                client_message_id: Some("managed-req-turn".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start managed req chat");
+    j.alias(&req_session.id, "$CODEX_MANAGED");
+    j.call(
+        &client,
+        Request::LaunchAndConverse {
+            session_id: req_session.id.clone(),
+        },
+    )
+    .await
+    .expect("launch managed req chat");
+    let req_turn = recv_until(&mut req_events, is_turn_done).await;
+    kill_and_wait_ended(&client, &mut req_events, &req_session.id).await;
+    drop(req_events);
+    codex_lead_stub::clear_control(&sandbox, "auto-review-required");
+    let req_saw_ask = req_turn
+        .iter()
+        .any(|e| matches!(e, SessionEvent::PermissionAsk { .. }));
+    j.guard(
+        "managed requirement keeps auto_review without raising PermissionAsk",
+        !req_saw_ask && req_turn.iter().any(is_turn_done),
+        json!({ "sawAsk": req_saw_ask, "events": shape(&req_turn) }),
+    );
+
+    let codex_config = sandbox.home.join(".codex").join("config.toml");
+    std::fs::create_dir_all(codex_config.parent().expect("codex home")).expect("codex home");
+    std::fs::write(&codex_config, "approvals_reviewer = \"auto_review\"\n")
+        .expect("write user codex config");
+
+    j.step("codex chat: user config auto_review wins and settled ask never asks");
+    let _ = std::iter::from_fn(|| runtime_events.try_recv().ok()).count();
     let (session, _prompt, _stream_id, mut events) = client
         .start_stage_session_stream(
             ws.clone(),
             Stage::General,
-            "E2E_AUTO_REVIEW".into(),
+            "E2E_REVIEWER_ASK".into(),
             vec![],
             StreamStartOpts {
                 harness: Some(Harness::Codex),
+                permission_mode: Some(PermissionMode::Auto),
                 client_message_id: Some("auto-review-turn".into()),
                 ..Default::default()
             },

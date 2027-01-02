@@ -5,6 +5,23 @@
       "guards": [
         {
           "evidence": {
+            "noTuiReviewerFlag": true,
+            "ready": true,
+            "states": [
+              "working",
+              "awaiting_permission"
+            ]
+          },
+          "guard": "remote codex switches unconfigured 0.180.0 default to user reviewer without passing approvals_reviewer to TUI",
+          "ok": true
+        }
+      ],
+      "step": "remote codex: unconfigured 0.180.0 default switches to user reviewer without TUI -c"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "controllable": true,
             "lastReply": "done: remote-auto",
             "states": [
