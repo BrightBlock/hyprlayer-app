@@ -549,7 +549,13 @@ impl QuickSettings {
             let _ = this.update(cx, |q, cx| q.save(move |a| patch(a), cx));
         };
         let harness = default_harness(&s);
-        let choices = default_harnesses(self.connection.read(cx).antigravity_supported())
+        let features = self
+            .connection
+            .read(cx)
+            .client()
+            .map(|c| c.server_features())
+            .unwrap_or_default();
+        let choices = default_harnesses(&features)
             .map(|(key, label)| Choice::new(key, label))
             .collect();
         let picked = {

@@ -18,7 +18,8 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::Onboarding;
-use super::view::{Shell, brand_for, button, cta, error_note, skip_button, spinner};
+use super::view::{Shell, button, cta, error_note, skip_button, spinner};
+use crate::format::harness_brand;
 
 fn bare_version(version: Option<&str>) -> String {
     version
@@ -271,7 +272,7 @@ impl Onboarding {
                     div()
                         .flex_none()
                         .text_color(t.ink)
-                        .child(mark(brand_for(harness), IconSize::Sm)),
+                        .child(mark(harness_brand(harness.as_str()), IconSize::Sm)),
                 )
                 .child(
                     div()
@@ -306,7 +307,7 @@ impl Onboarding {
                 div()
                     .flex_none()
                     .text_color(t.ink_dim)
-                    .child(mark(brand_for(harness), IconSize::Sm)),
+                    .child(mark(harness_brand(harness.as_str()), IconSize::Sm)),
             )
             .child(
                 div()
@@ -395,7 +396,7 @@ impl Onboarding {
                         div()
                             .flex_none()
                             .text_color(t.ink_dim)
-                            .child(mark(brand_for(harness), IconSize::Sm)),
+                            .child(mark(harness_brand(harness.as_str()), IconSize::Sm)),
                     )
                     .child(
                         div()

@@ -7,10 +7,8 @@ use gpui::{
 use gpui_component::TitleBar;
 use hyprlayer_client::hosts::Target;
 use hyprlayer_client::setup::{SetupStep, is_last_step, show_back, step_done};
-use hyprlayer_core::Harness;
 use hyprlayer_ui::art;
 use hyprlayer_ui::blank::{self, Blank, Drawing};
-use hyprlayer_ui::brand::Brand;
 use hyprlayer_ui::button::{self as ui_button, ButtonFrame};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
@@ -31,15 +29,6 @@ pub(super) struct Shell {
     pub(super) next: Option<(bool, &'static str)>,
     pub(super) footer: Option<AnyElement>,
     pub(super) show_hint: bool,
-}
-
-pub(super) fn brand_for(harness: Harness) -> Brand {
-    match harness {
-        Harness::Claude => Brand::Claude,
-        Harness::Codex => Brand::OpenAi,
-        Harness::Antigravity => Brand::Antigravity,
-        Harness::Opencode => Brand::OpenCode,
-    }
 }
 
 const PAGE_WIDTH: f32 = 592.0;

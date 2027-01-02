@@ -238,17 +238,8 @@ fn browse_start(raw: &str) -> Option<String> {
     Some(parent.to_string())
 }
 
-fn locate_title(kind: BinaryKind) -> &'static str {
-    match kind {
-        BinaryKind::Hyprlayer => "Locate hyprlayer",
-        BinaryKind::Git => "Locate git",
-        BinaryKind::Claude => "Locate claude",
-        BinaryKind::Codex => "Locate codex",
-        BinaryKind::Antigravity => "Locate agy",
-        BinaryKind::OpenCode => "Locate opencode",
-        BinaryKind::Gh => "Locate gh",
-        BinaryKind::Ollama => "Locate ollama",
-    }
+fn locate_title(kind: BinaryKind) -> String {
+    format!("Locate {}", kind.command_name())
 }
 
 fn parse_edited_from_message(message: &str) -> Vec<String> {

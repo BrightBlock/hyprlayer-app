@@ -551,23 +551,23 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
-    open_kind(PickKind::Folder, title, start, nav, pick, window, cx);
+    open_kind(PickKind::Folder, title.into(), start, nav, pick, window, cx);
 }
 
 pub fn open_file(
-    title: &'static str,
+    title: impl Into<SharedString>,
     start: Option<String>,
     nav: Entity<Navigation>,
     pick: Pick,
     window: &mut Window,
     cx: &mut App,
 ) {
-    open_kind(PickKind::File, title, start, nav, pick, window, cx);
+    open_kind(PickKind::File, title.into(), start, nav, pick, window, cx);
 }
 
 fn open_kind(
     kind: PickKind,
-    title: &'static str,
+    title: SharedString,
     start: Option<String>,
     nav: Entity<Navigation>,
     pick: Pick,
@@ -692,7 +692,7 @@ fn open_kind(
             .pb(zpx(12.0))
             .title(tracked(
                 "browse-title",
-                hyprlayer_ui::dialog::title(title).relative(),
+                hyprlayer_ui::dialog::title(title.clone()).relative(),
             ))
             .child(picker.clone())
             .footer(
