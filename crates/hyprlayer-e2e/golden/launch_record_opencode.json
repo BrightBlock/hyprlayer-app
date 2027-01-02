@@ -590,7 +590,7 @@
                         "resource": "*"
                       },
                       {
-                        "action": "task",
+                        "action": "subagent",
                         "effect": "deny",
                         "resource": "*"
                       },
@@ -647,7 +647,7 @@
                         "resource": "*"
                       },
                       {
-                        "action": "task",
+                        "action": "subagent",
                         "effect": "deny",
                         "resource": "*"
                       },
@@ -720,7 +720,7 @@
                         "resource": "*"
                       },
                       {
-                        "action": "task",
+                        "action": "subagent",
                         "effect": "deny",
                         "resource": "*"
                       },
@@ -730,7 +730,7 @@
                         "resource": "*"
                       },
                       {
-                        "action": "task",
+                        "action": "subagent",
                         "effect": "deny",
                         "resource": "*"
                       }
