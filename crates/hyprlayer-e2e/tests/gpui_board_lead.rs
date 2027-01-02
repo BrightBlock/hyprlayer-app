@@ -303,6 +303,15 @@ fn table_fit(shell: &mut Shell, keys: &[&str]) -> TableFit {
     }
 }
 
+fn failed_start_card_id(lead: &Value) -> Option<String> {
+    lead.pointer("/view/rows")?
+        .as_array()?
+        .iter()
+        .find(|r| r["kind"] == "exit" && r["auth"] == json!(true))
+        .and_then(|r| r["id"].as_str())
+        .map(str::to_string)
+}
+
 #[test]
 fn gpui_board_lead() {
     let io = Io::start();
@@ -1286,9 +1295,10 @@ fn gpui_board_lead() {
     });
     shell.type_text("E2E_CODEX_REFUSE");
     shell.key("enter");
-    let (codex_refused, _) = shell.wait(LEAD_START, |d| {
-        lead(d)["sending"] == json!(false) && !lead(d)["error"].is_null()
+    let (codex_refused, d_refused) = shell.wait(LEAD_START, |d| {
+        lead(d)["sending"] == json!(false) && failed_start_card_id(lead(d)).is_some()
     });
+    let retry_card = failed_start_card_id(lead(&d_refused)).unwrap_or_default();
     let tools_lead_ws = io
         .handle()
         .block_on(client.list_leads())
@@ -1305,12 +1315,7 @@ fn gpui_board_lead() {
         .block_on(client.set_lead_harness(tools.clone(), Some(Harness::Claude)))
         .expect("set claude lead on tools");
     shell.wait(SETTLE, |d| lead(d)["harness"] == json!("claude"));
-    shell.nav(|n, window, cx| {
-        if let Some(a) = n.lead_ask(cx) {
-            a.read(cx).input.read(cx).focus_handle(cx).focus(window, cx);
-        }
-    });
-    shell.key("enter");
+    shell.click(&format!("auth:{retry_card}:retry"));
     let (claude_answered, d_after_handoff) = shell.wait(LEAD_START, |d| {
         lead(d)["harness"] == json!("claude")
             && text(lead(d), "/reply").contains("counter is 1")
