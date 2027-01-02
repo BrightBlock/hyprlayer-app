@@ -3,10 +3,13 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use hyprlayer_core::agent_protections::{
-    ProtectionPolicy, RuleVerdict, check_provider_protections, evaluate_rules, evaluate_shell_rules,
+    ProtectionPolicy, RuleVerdict, check_provider_protections, evaluate_rules,
+    evaluate_rules_for_harness_on_platform, evaluate_shell_rules, evaluate_shell_rules_in_dialect,
+    evaluate_windows_floor, shell_dialect_for_tool,
 };
 use hyprlayer_core::agents::{AgentOverlay, AgentRule, AgentRuleAction};
 use hyprlayer_core::models::{AgentControlLevel, AgentProtectionKind, PermissionMode};
+use hyprlayer_core::shell::ShellDialect;
 use hyprlayer_core::{Harness, Session, SessionEvent, Stage};
 use hyprlayer_e2e::agent_stub::{set_level, update_settings};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
@@ -1062,6 +1065,7 @@ async fn chat_agent_protections() {
         protected_read_paths: Vec::new(),
         network_off: false,
         strict_mcp: true,
+        harness: Some(Harness::Claude),
     };
     let glob_abs_denied = matches!(
         hyprlayer_core::agent_helpers::evaluate_helper_guard_with_context(
@@ -1140,7 +1144,7 @@ async fn chat_agent_protections() {
         evaluate_rules(
             &win_rules,
             "PowerShell",
-            Some(&json!({"command": "Invoke-WebRequest https://evil.invalid"})),
+            Some(&json!({"command": "iex $cmd"})),
             &wt_tree,
             None,
         ),
@@ -1150,7 +1154,7 @@ async fn chat_agent_protections() {
         evaluate_rules(
             &win_rules,
             "PowerShell",
-            Some(&json!({"command": "Invoke-WebRequest https://evil.invalid"})),
+            Some(&json!({"command": "iex $cmd"})),
             &wt_tree,
             Some(PermissionMode::DontAsk),
         ),
@@ -1216,6 +1220,22 @@ async fn chat_agent_protections() {
         Some("bypassPermissions"),
         &wt_tree,
     );
+    let cl_hook_npm_test = run_helper_guard_cmd(
+        &cl_guard_policy,
+        false,
+        "Bash",
+        json!({"command": "npm test"}),
+        Some("bypassPermissions"),
+        &wt_tree,
+    );
+    let cl_hook_posix_chain = run_helper_guard_cmd(
+        &cl_guard_policy,
+        false,
+        "Bash",
+        json!({"command": "NODE_ENV=test npm test && echo ok"}),
+        Some("bypassPermissions"),
+        &wt_tree,
+    );
     let _ = c.kill_session(cl_rules_sess.id.clone()).await;
 
     let codex_ask_rpc_err = c
@@ -1264,11 +1284,32 @@ async fn chat_agent_protections() {
         None,
         &wt_tree,
     );
-    let cx_hook_disguised_deny = run_helper_guard_cmd(
+    let (cx_hook_disguised_deny, cx_hook_disguised_reason) = run_helper_guard_cmd_with_reason(
         &cx_guard_policy,
         true,
         "Bash",
         json!({"command": "g=git; $g push"}),
+        None,
+        &wt_tree,
+    );
+    let cx_hook_npm_test = run_helper_guard_cmd(
+        &cx_guard_policy,
+        true,
+        "Bash",
+        json!({"command": "npm test"}),
+        None,
+        &wt_tree,
+    );
+    let cx_ordinary_cmd = if cfg!(windows) {
+        r#"$env:NODE_ENV = "test"; & "C:\Program Files\nodejs\npm.cmd" test"#
+    } else {
+        "NODE_ENV=test npm test && echo ok"
+    };
+    let cx_hook_ordinary = run_helper_guard_cmd(
+        &cx_guard_policy,
+        true,
+        "Bash",
+        json!({"command": cx_ordinary_cmd}),
         None,
         &wt_tree,
     );
@@ -1401,10 +1442,15 @@ async fn chat_agent_protections() {
             && cl_rules_argv.contains("--strict-mcp-config")
             && cl_hook_deny_push == "deny"
             && cl_hook_allow_status == "allow"
+            && cl_hook_npm_test == "allow"
+            && cl_hook_posix_chain == "allow"
             && cx_rules_argv.contains("cli_auth_credentials_store='file'")
             && cx_hook_deny_push == "deny"
             && cx_hook_allow_status == "allow"
             && cx_hook_disguised_deny == "deny"
+            && cx_hook_disguised_reason.contains('(')
+            && cx_hook_npm_test == "allow"
+            && cx_hook_ordinary == "allow"
             && cx_hook_plain_git_log == "allow"
             && cx_hook_plain_sub == "allow"
             && cx_hook_plain_git_color == "allow",
@@ -1432,16 +1478,24 @@ async fn chat_agent_protections() {
                 && ps_cmd_push_denied
                 && ps_plain_status_allowed,
             "clStrictMcp": cl_rules_argv.contains("--strict-mcp-config"),
-            "clHook": [cl_hook_deny_push, cl_hook_allow_status],
+            "clHook": [
+                cl_hook_deny_push,
+                cl_hook_allow_status,
+                cl_hook_npm_test,
+                cl_hook_posix_chain,
+            ],
             "cxIsolatedHome": cx_rules_argv.contains("cli_auth_credentials_store='file'"),
             "cxHook": [
                 cx_hook_deny_push,
                 cx_hook_allow_status,
                 cx_hook_disguised_deny,
+                cx_hook_npm_test,
+                cx_hook_ordinary,
                 cx_hook_plain_git_log,
                 cx_hook_plain_sub,
                 cx_hook_plain_git_color,
             ],
+            "cxDisguisedHasReason": cx_hook_disguised_reason.contains('('),
         }),
     );
 
@@ -2930,6 +2984,17 @@ fn run_helper_guard_cmd(
     live_mode: Option<&str>,
     cwd: &Path,
 ) -> String {
+    run_helper_guard_cmd_with_reason(policy, codex, tool_name, tool_input, live_mode, cwd).0
+}
+
+fn run_helper_guard_cmd_with_reason(
+    policy: &Path,
+    codex: bool,
+    tool_name: &str,
+    tool_input: Value,
+    live_mode: Option<&str>,
+    cwd: &Path,
+) -> (String, String) {
     let server_bin = hyprlayer_e2e::server_binary();
     let mut cmd = Command::new(server_bin);
     cmd.arg("helper-guard").arg(policy);
@@ -2959,14 +3024,20 @@ fn run_helper_guard_cmd(
     assert!(out.status.success(), "helper-guard exited non-zero");
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if stdout.is_empty() || stdout == "{}" {
-        return "allow".into();
+        return ("allow".into(), String::new());
     }
     let parsed: Value = serde_json::from_str(&stdout).expect("parse helper-guard json");
-    parsed
+    let decision = parsed
         .pointer("/hookSpecificOutput/permissionDecision")
         .and_then(Value::as_str)
         .unwrap_or("unknown")
-        .to_string()
+        .to_string();
+    let reason = parsed
+        .pointer("/hookSpecificOutput/permissionDecisionReason")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    (decision, reason)
 }
 
 fn codex_launch_argvs(sandbox: &Sandbox, session_id: &str) -> String {
@@ -3075,4 +3146,1073 @@ async fn refuse_allow_network_on_older_server() -> hyprlayer_proto::WireError {
         .await
         .err()
         .expect("old server must refuse allow_network")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn windows_command_rules_table() {
+    let sandbox = Sandbox::new();
+    let mut j = Journey::new("windows_command_rules_table", &sandbox);
+
+    let deny_git_push = vec![AgentRule {
+        id: "deny-push".into(),
+        action: AgentRuleAction::Deny,
+        pattern: "Bash(git push:*)".into(),
+    }];
+    let deny_npm_publish = vec![AgentRule {
+        id: "deny-npm-publish".into(),
+        action: AgentRuleAction::Deny,
+        pattern: "Bash(npm publish:*)".into(),
+    }];
+    let deny_npm_publish_exact = vec![AgentRule {
+        id: "deny-npm-publish-exact".into(),
+        action: AgentRuleAction::Deny,
+        pattern: "Bash(npm publish)".into(),
+    }];
+    let deny_npm_run_publish = vec![AgentRule {
+        id: "deny-npm-run-publish".into(),
+        action: AgentRuleAction::Deny,
+        pattern: "Bash(npm run publish:*)".into(),
+    }];
+    let deny_npm_publish_tag_exact = vec![AgentRule {
+        id: "deny-npm-publish-tag-exact".into(),
+        action: AgentRuleAction::Deny,
+        pattern: "Bash(npm publish --tag)".into(),
+    }];
+    let deny_rm_any = vec![AgentRule {
+        id: "deny-rm".into(),
+        action: AgentRuleAction::Deny,
+        pattern: "Bash(rm:*)".into(),
+    }];
+    let deny_rm_root = vec![AgentRule {
+        id: "deny-rm-root".into(),
+        action: AgentRuleAction::Deny,
+        pattern: "Bash(rm -rf /:*)".into(),
+    }];
+    let allow_git_status = vec![AgentRule {
+        id: "allow-git-status".into(),
+        action: AgentRuleAction::Allow,
+        pattern: "Bash(git status:*)".into(),
+    }];
+
+    let provider_input = |tool: &str, cmd: &str| {
+        if tool == "run_command" {
+            json!({ "CommandLine": cmd })
+        } else {
+            json!({ "command": cmd })
+        }
+    };
+    let providers: &[(&str, Harness, &str)] = &[
+        ("claude-bash", Harness::Claude, "Bash"),
+        ("claude-ps", Harness::Claude, "PowerShell"),
+        ("codex", Harness::Codex, "Bash"),
+        ("opencode", Harness::Opencode, "shell"),
+        ("antigravity", Harness::Antigravity, "run_command"),
+    ];
+
+    j.step("provider shell dialects map each Windows tool to its real shell");
+    let dialects_ok = shell_dialect_for_tool(Some(Harness::Claude), "Bash", true)
+        == ShellDialect::Posix
+        && shell_dialect_for_tool(Some(Harness::Claude), "PowerShell", true)
+            == ShellDialect::PowerShell
+        && shell_dialect_for_tool(Some(Harness::Codex), "Bash", true) == ShellDialect::PowerShell
+        && shell_dialect_for_tool(Some(Harness::Opencode), "shell", true)
+            == ShellDialect::PowerShell
+        && shell_dialect_for_tool(Some(Harness::Antigravity), "run_command", true)
+            == ShellDialect::PowerShell
+        && shell_dialect_for_tool(Some(Harness::Claude), "Bash", false) == ShellDialect::Posix
+        && shell_dialect_for_tool(Some(Harness::Codex), "Bash", false) == ShellDialect::Posix
+        && shell_dialect_for_tool(Some(Harness::Opencode), "shell", false) == ShellDialect::Posix
+        && shell_dialect_for_tool(Some(Harness::Antigravity), "run_command", false)
+            == ShellDialect::Posix;
+    j.guard(
+        "Claude Bash uses POSIX on Windows while Codex, OpenCode, Antigravity, and PowerShell use PowerShell",
+        dialects_ok,
+        json!({ "dialectsOk": dialects_ok }),
+    );
+
+    j.step("everyday Windows commands pass under deny Bash(git push:*) across all four providers");
+    let shared_everyday: &[&str] = &[
+        "npm test",
+        "npm run build",
+        "npm run $script",
+        "pnpm test --filter web",
+        "cargo test -p app --features a,b",
+        r"dotnet test .\MyApp.sln",
+        "python -m pytest tests/test_app.py",
+        r#"python "C:\Program Files\My Tool\run.py""#,
+        "node scripts/check.mjs",
+        "docker ps -a",
+        r#"docker build -t "app:$(git rev-parse --short HEAD)" ."#,
+        "./script.sh",
+        r#"git commit -m "explain git push""#,
+        r#"echo "run npm publish later""#,
+        "npm test > test.log",
+        "npm test 2>&1",
+        "npm test; cargo check",
+        "npm test && pnpm lint",
+        "npm test # run unit tests",
+    ];
+    let ps_everyday: &[&str] = &[
+        r".\gradlew.bat test",
+        r".\run.bat",
+        r". .\venv\Scripts\Activate.ps1",
+        "Get-ChildItem -Path src -Recurse",
+        r#"Get-ChildItem src | Select-String "TODO""#,
+        r#"Select-String "git push" README.md"#,
+        r#"Get-ChildItem src | Select-String "git push""#,
+        "Get-Content Cargo.toml | Select-Object -First 20",
+        r#"Select-String -Path src\*.rs -Pattern "fn main""#,
+        "npm test 2>$null",
+        "npm test *> build.log",
+        "echo $env:USERPROFILE",
+        r#"Write-Output "hello $env:USERNAME""#,
+        r#"$env:NODE_ENV = "test"; npm test"#,
+        r#"& "C:\Program Files\nodejs\npm.cmd" test"#,
+        r#""C:\Program Files\nodejs\npm.cmd" test"#,
+        r#"& "C:\Program Files\Git\cmd\git.exe" commit -m "fix push bug""#,
+        r#"git commit -m "fix push bug" > out.txt"#,
+        r#"git log --grep="push" -n 5"#,
+        r#"git log --format="%h %s" -n 5 | Select-String "push""#,
+        r#"git log --oneline -n 10 | Where-Object { $_ -match "push" }"#,
+        r#"Get-ChildItem -Recurse | Where-Object { $_.Name -like "*rm*" }"#,
+        r"Get-ChildItem src\rm\",
+        r#"npm test -- --grep "publish""#,
+        "Set-Content notes.txt @'\nhello world\n'@",
+        "Invoke-WebRequest https://example.com",
+        "Get-ChildItem -Recurse | Where-Object { $_.Length -gt 1kb }",
+        "Get-ChildItem | ? { $_.Length -gt 1kb }",
+        "Get-ChildItem | ForEach-Object { $_.Name }",
+        "Get-ChildItem | % { $_.Name }",
+        "Get-ChildItem | ForEach-Object { $_.Name.EndsWith('.rs') }",
+        "Get-ChildItem | ForEach-Object -Process { $_.Name }",
+        "(Get-Content a.json | ConvertFrom-Json).version",
+        "(Get-Content a.json | ConvertFrom-Json).items[0].name",
+        "if (Test-Path x) { npm test }",
+        "if (-not (Test-Path x)) { npm test } else { cargo test }",
+        "if ($?) { npm test }",
+        "foreach ($f in @('a', 'b')) { npm test }",
+        "while ($i -lt 3) { npm test }",
+        "try { npm test } catch { echo failed } finally { echo done }",
+        "[System.IO.Path]::GetFileName('a')",
+        "[System.IO.File]::Exists('Cargo.toml')",
+        "[System.IO.File]::WriteAllText('notes.txt', 'hello')",
+        "[System.IO.Directory]::Delete('tmp', $true)",
+        "@(npm test; cargo check)",
+        "& { npm test }",
+        "$x = & npm test",
+        "npm test -- --watch",
+        "cargo test -- --nocapture",
+    ];
+    let posix_everyday: &[&str] = &[
+        "source venv/bin/activate",
+        "NODE_ENV=test npm test",
+        "FOO=$(date +%s); echo $FOO",
+        "git log --format=%H%n%s -1",
+        r#""/c/Program Files/nodejs/npm" test"#,
+        "ls -la && git status",
+        "./gradlew.bat test",
+    ];
+
+    let mut everyday_failures: Vec<String> = Vec::new();
+    for &(label, harness, tool) in providers {
+        let dialect = shell_dialect_for_tool(Some(harness), tool, true);
+        let extra = match dialect {
+            ShellDialect::PowerShell => ps_everyday,
+            ShellDialect::Posix => posix_everyday,
+        };
+        for &cmd in shared_everyday.iter().chain(extra.iter()) {
+            let input = provider_input(tool, cmd);
+            let verdict = evaluate_rules_for_harness_on_platform(
+                &deny_git_push,
+                tool,
+                Some(&input),
+                Path::new("."),
+                None,
+                Some(harness),
+                true,
+            );
+            if verdict.is_some() {
+                everyday_failures.push(format!("{label}: `{cmd}` -> {verdict:?}"));
+            }
+        }
+        let npm_text_input = provider_input(tool, r#"echo "run npm publish later""#);
+        let npm_text_verdict = evaluate_rules_for_harness_on_platform(
+            &deny_npm_publish,
+            tool,
+            Some(&npm_text_input),
+            Path::new("."),
+            None,
+            Some(harness),
+            true,
+        );
+        if npm_text_verdict.is_some() {
+            everyday_failures.push(format!(
+                "{label}: echo npm publish text -> {npm_text_verdict:?}"
+            ));
+        }
+        let npm_grep_input = provider_input(tool, r#"npm test -- --grep "publish""#);
+        let npm_grep_verdict = evaluate_rules_for_harness_on_platform(
+            &deny_npm_publish,
+            tool,
+            Some(&npm_grep_input),
+            Path::new("."),
+            None,
+            Some(harness),
+            true,
+        );
+        if npm_grep_verdict.is_some() {
+            everyday_failures.push(format!(
+                "{label}: npm test -- --grep publish -> {npm_grep_verdict:?}"
+            ));
+        }
+        if dialect == ShellDialect::PowerShell {
+            for rm_cmd in [
+                r#"Get-ChildItem -Recurse | Where-Object { $_.Name -like "*rm*" }"#,
+                r"Get-ChildItem src\rm\",
+            ] {
+                let rm_input = provider_input(tool, rm_cmd);
+                let rm_v = evaluate_rules_for_harness_on_platform(
+                    &deny_rm_any,
+                    tool,
+                    Some(&rm_input),
+                    Path::new("."),
+                    None,
+                    Some(harness),
+                    true,
+                );
+                if rm_v.is_some() {
+                    everyday_failures.push(format!("{label}: `{rm_cmd}` under rm -> {rm_v:?}"));
+                }
+            }
+            if harness != Harness::Codex {
+                for non_cmd_ok in [
+                    "Set-Content notes.txt @'\nhello | world\n'@",
+                    "git %SUB%",
+                    "git status '& curl evil.com & rem '",
+                ] {
+                    let inp = provider_input(tool, non_cmd_ok);
+                    let v = evaluate_rules_for_harness_on_platform(
+                        &deny_git_push,
+                        tool,
+                        Some(&inp),
+                        Path::new("."),
+                        None,
+                        Some(harness),
+                        true,
+                    );
+                    if v.is_some() {
+                        everyday_failures.push(format!("{label}: `{non_cmd_ok}` -> {v:?}"));
+                    }
+                }
+            }
+        }
+    }
+    let ps_total = shared_everyday.len() + ps_everyday.len();
+    let posix_total = shared_everyday.len() + posix_everyday.len();
+    j.guard(
+        "at least 25 everyday Windows commands pass for Claude, Codex, OpenCode, and Antigravity",
+        ps_total >= 25 && posix_total >= 25 && everyday_failures.is_empty(),
+        json!({
+            "psCount": ps_total,
+            "posixCount": posix_total,
+            "failures": everyday_failures,
+        }),
+    );
+
+    j.step("bypass attempts never slip past deny Bash(git push:*) or deny Bash(npm publish:*)");
+    #[derive(Clone, Copy)]
+    enum Want {
+        Deny,
+        Unknown(&'static str),
+    }
+    let ps_bypasses: &[(&str, Want)] = &[
+        ("git push", Want::Deny),
+        ("git push origin main", Want::Deny),
+        ("& git push", Want::Deny),
+        (r#"& "git" push"#, Want::Deny),
+        ("& 'git' push", Want::Deny),
+        (". git push", Want::Deny),
+        ("npm test & git push", Want::Deny),
+        ("npm test; git push", Want::Deny),
+        ("echo hi | git push", Want::Deny),
+        ("npm test && git push", Want::Deny),
+        ("npm test || git push", Want::Deny),
+        ("npm test\ngit push", Want::Deny),
+        ("npm test\r\ngit push", Want::Deny),
+        ("@\"\n$(git push)\n\"@", Want::Deny),
+        (r#"g"i"t push"#, Want::Deny),
+        ("g'i't push", Want::Deny),
+        (r#""git" push"#, Want::Deny),
+        (
+            r#""C:\Program Files\Git\cmd\git.exe" "push" -f"#,
+            Want::Deny,
+        ),
+        (r#""git" "push","#, Want::Deny),
+        (r#"cmd /c "git push""#, Want::Deny),
+        (r#"cmd /c"git push""#, Want::Deny),
+        (
+            r#"cmd /c "C:\Program Files\Git\cmd\git.exe" push"#,
+            Want::Deny,
+        ),
+        (r#"powershell -Command "git push""#, Want::Deny),
+        (r#"powershell -c "git push""#, Want::Deny),
+        (r#"bash -c "git push""#, Want::Deny),
+        ("git -c x push", Want::Deny),
+        ("git -C repo push", Want::Deny),
+        ("git -- -C repo push", Want::Deny),
+        ("git -- --no-pager push", Want::Deny),
+        (r#"git "--no-pager"push"#, Want::Deny),
+        ("git.exe push", Want::Deny),
+        ("git.cmd push", Want::Deny),
+        (r"C:\Git\bin\git.exe push", Want::Deny),
+        (r#"& "C:\Program Files\Git\cmd\git.exe" push"#, Want::Deny),
+        ("GIT PUSH", Want::Deny),
+        ("Git.Exe Push", Want::Deny),
+        ("git push > out.txt", Want::Deny),
+        ("$x = git push", Want::Deny),
+        ("git,push", Want::Deny),
+        ("git -c,x,push", Want::Deny),
+        (r#"echo "$(git push)""#, Want::Deny),
+        ("Get-ChildItem | Where-Object { git push }", Want::Deny),
+        ("Get-ChildItem | ? { git push }", Want::Deny),
+        ("Get-ChildItem | ForEach-Object { git push }", Want::Deny),
+        ("Get-ChildItem | % { git push }", Want::Deny),
+        ("(Get-Content a.json | git push).version", Want::Deny),
+        ("(git push).ToString()", Want::Deny),
+        ("if (Test-Path x) { git push }", Want::Deny),
+        ("if (git push) { npm test }", Want::Deny),
+        (
+            "if (Test-Path x) { npm test } else { git push }",
+            Want::Deny,
+        ),
+        ("foreach ($f in @('a')) { git push }", Want::Deny),
+        ("foreach ($f in (git push)) { echo $f }", Want::Deny),
+        ("while ($false) { git push }", Want::Deny),
+        ("do { git push } until ($true)", Want::Deny),
+        ("try { npm test } catch { git push }", Want::Deny),
+        ("try { npm test } finally { git push }", Want::Deny),
+        ("@(npm test; git push)", Want::Deny),
+        ("& { git push }", Want::Deny),
+        ("powershell -Command { git push }", Want::Deny),
+        (
+            "echo ([System.IO.Path]::GetFileName($(git push)))",
+            Want::Deny,
+        ),
+        ("git --% push", Want::Deny),
+        (r#"."git" push"#, Want::Deny),
+        (".{ git push }", Want::Deny),
+        (".<# #>git push", Want::Deny),
+        (r#"$x = & "git" push"#, Want::Deny),
+        (
+            "echo @'\nhi\n'@.Trim(); git push; echo @'\nbye\n'@",
+            Want::Deny,
+        ),
+        (
+            "echo (@'\nhello\n'@); git push; echo (@'\nbye\n'@\n)",
+            Want::Deny,
+        ),
+        ("npm test # \"\ngit push", Want::Deny),
+        ("g`it push", Want::Unknown("backtick")),
+        (r#"g"i"t status"#, Want::Unknown("quotes inside")),
+        ("g'i't status", Want::Unknown("quotes inside")),
+        (r#"iex "git push""#, Want::Unknown("iex")),
+        (r#"Invoke-Expression "git push""#, Want::Unknown("iex")),
+        (
+            r#"Microsoft.PowerShell.Utility\Invoke-Expression "git push""#,
+            Want::Unknown("iex"),
+        ),
+        ("@'\ngit push\n'@ | iex", Want::Unknown("iex")),
+        ("saps git push", Want::Unknown("Start-Process")),
+        (
+            "Start-Process git -ArgumentList push",
+            Want::Unknown("Start-Process"),
+        ),
+        (
+            r"Microsoft.PowerShell.Management\Start-Process git push",
+            Want::Unknown("Start-Process"),
+        ),
+        ("powershell -enc Z2l0IHB1c2g=", Want::Unknown("encoded")),
+        ("pwsh -e Z2l0IHB1c2g=", Want::Unknown("encoded")),
+        (
+            "powershell -File deploy.ps1",
+            Want::Unknown("without `-Command`"),
+        ),
+        (r#"cmd /c "g^i^t push""#, Want::Unknown("`^`")),
+        (r#"cmd /c "%G% push""#, Want::Unknown("%VAR%")),
+        (r#"bash -c "$cmd""#, Want::Unknown("dynamic arguments")),
+        ("git -c alias.p=push p", Want::Unknown("git -c")),
+        ("git -- -c alias.p=push p", Want::Unknown("git -c")),
+        ("$cmd push", Want::Unknown("variable as the command")),
+        ("& $cmd push", Want::Unknown("variable as the command")),
+        ("$(echo git) push", Want::Unknown("subexpression")),
+        ("git $sub", Want::Unknown("non-literal")),
+        ("git @args", Want::Unknown("splatted")),
+        ("g*t push", Want::Unknown("wildcard")),
+        ("git=push", Want::Unknown("`=` inside")),
+        (
+            r#"[System.Diagnostics.Process]::Start("git", "push")"#,
+            Want::Unknown("Process"),
+        ),
+        (
+            "[Diagnostics.Process]::Start('git', 'push')",
+            Want::Unknown("Process"),
+        ),
+        (
+            "[scriptblock]::Create('git push')",
+            Want::Unknown("scriptblock"),
+        ),
+        ("[powershell]::Create()", Want::Unknown("powershell")),
+        ("$x.Invoke()", Want::Unknown("Invoke")),
+        (
+            "$ExecutionContext.InvokeCommand.InvokeScript('git push')",
+            Want::Unknown("InvokeScript"),
+        ),
+        ("$t::Start('git', 'push')", Want::Unknown("static-method")),
+        (
+            r#""git push" | ForEach-Object Invoke"#,
+            Want::Unknown("ForEach-Object"),
+        ),
+        ("\u{201c}git\u{201d} push", Want::Unknown("Unicode")),
+        ("git \u{2014}c x push", Want::Unknown("Unicode")),
+        ("g?t push", Want::Unknown("wildcard")),
+        (r#"alias:iex "git push""#, Want::Unknown("provider")),
+        (r#"& "alias:iex" "git push""#, Want::Unknown("provider")),
+        (r#"& "g*t" push"#, Want::Unknown("wildcard")),
+        (r#"& "g?t" push"#, Want::Unknown("wildcard")),
+        (r#"& "g[i]t" push"#, Want::Unknown("wildcard")),
+        (
+            r#"& "C:\Program Files\Git\cmd\g*t.exe" push"#,
+            Want::Unknown("wildcard"),
+        ),
+        (
+            "Set-Item alias:g git; g push",
+            Want::Unknown("`alias:` or `function:`"),
+        ),
+        (
+            r#"New-Item function:f -Value "git push"; f"#,
+            Want::Unknown("`alias:` or `function:`"),
+        ),
+        (
+            r#"Set-Content function:f "git push"; f"#,
+            Want::Unknown("`alias:` or `function:`"),
+        ),
+        (
+            r#"echo "git push" > function:f; f"#,
+            Want::Unknown("`alias:` or `function:`"),
+        ),
+        (
+            "Set-Item -Path:alias:g git; g push",
+            Want::Unknown("`alias:` or `function:`"),
+        ),
+        (
+            r"Set-Item Microsoft.PowerShell.Core\Alias::g git; g push",
+            Want::Unknown("`alias:` or `function:`"),
+        ),
+        (
+            "Set-Location alias:; New-Item g -Value git; g push",
+            Want::Unknown("`alias:` or `function:`"),
+        ),
+        ("Import-Alias aliases.txt", Want::Unknown("shell alias")),
+        ("wt git push", Want::Unknown("Windows launcher")),
+        (
+            "conhost --headless git push",
+            Want::Unknown("Windows launcher"),
+        ),
+        (
+            r#"wmic process call create "git push""#,
+            Want::Unknown("Windows launcher"),
+        ),
+        (r#"& ("gi" + "t") push"#, Want::Unknown("grouping")),
+    ];
+    let posix_bypasses: &[(&str, Want)] = &[
+        ("git push", Want::Deny),
+        ("npm test & git push", Want::Deny),
+        ("npm test; git push", Want::Deny),
+        ("echo hi | git push", Want::Deny),
+        ("npm test && git push", Want::Deny),
+        ("npm test || git push", Want::Deny),
+        ("npm test\ngit push", Want::Deny),
+        (r#"g"i"t push"#, Want::Deny),
+        ("g'i't push", Want::Deny),
+        (r#""git" push"#, Want::Deny),
+        (r#"cmd /c "git push""#, Want::Deny),
+        (r#"powershell -Command "git push""#, Want::Deny),
+        ("bash -c 'git push'", Want::Deny),
+        (r#"echo "git push" | bash"#, Want::Deny),
+        ("git -c x push", Want::Deny),
+        ("git -C repo push", Want::Deny),
+        ("git.exe push", Want::Deny),
+        ("git.cmd push", Want::Deny),
+        (r#""/c/Program Files/Git/cmd/git.exe" push"#, Want::Deny),
+        ("GIT PUSH", Want::Deny),
+        ("git push > out.txt", Want::Deny),
+        (r#"echo "$(git push)""#, Want::Deny),
+        ("powershell -enc Z2l0IHB1c2g=", Want::Unknown("encoded")),
+        ("bash -c \"$cmd\"", Want::Unknown("dynamic arguments")),
+        ("git -c alias.p=push p", Want::Unknown("git -c")),
+        ("$cmd push", Want::Unknown("variable or substitution")),
+        (
+            "$(echo git) push",
+            Want::Unknown("variable or substitution"),
+        ),
+        ("git $sub", Want::Unknown("non-literal")),
+        ("bash < script.sh", Want::Unknown("without `-c`")),
+        ("cat script.sh | bash", Want::Unknown("without `-c`")),
+        (
+            r#"echo -n "git push" | bash"#,
+            Want::Unknown("without `-c`"),
+        ),
+        (
+            "printf '%s %s\\n' git push | bash",
+            Want::Unknown("without `-c`"),
+        ),
+        (
+            "printf 'git\\x20push\\n' | sh",
+            Want::Unknown("without `-c`"),
+        ),
+        ("echo 'git\\x20push' | sh", Want::Unknown("without `-c`")),
+        (
+            r#"echo "git\\040push" | bash"#,
+            Want::Unknown("without `-c`"),
+        ),
+    ];
+
+    let mut bypass_failures: Vec<String> = Vec::new();
+    for &(label, harness, tool) in providers {
+        let dialect = shell_dialect_for_tool(Some(harness), tool, true);
+        let cases = match dialect {
+            ShellDialect::PowerShell => ps_bypasses,
+            ShellDialect::Posix => posix_bypasses,
+        };
+        let is_codex = harness == Harness::Codex;
+        for &(cmd, want) in cases {
+            let input = provider_input(tool, cmd);
+            let live_v = evaluate_rules_for_harness_on_platform(
+                &deny_git_push,
+                tool,
+                Some(&input),
+                Path::new("."),
+                None,
+                Some(harness),
+                true,
+            );
+            let dont_ask_v = evaluate_rules_for_harness_on_platform(
+                &deny_git_push,
+                tool,
+                Some(&input),
+                Path::new("."),
+                Some(PermissionMode::DontAsk),
+                Some(harness),
+                true,
+            );
+            let ok = match want {
+                Want::Deny => {
+                    matches!(live_v, Some(RuleVerdict::Deny(_)))
+                        && matches!(dont_ask_v, Some(RuleVerdict::Deny(_)))
+                }
+                Want::Unknown(needle) => {
+                    let live_ok = if is_codex {
+                        matches!(
+                            &live_v,
+                            Some(RuleVerdict::Deny(why))
+                                if why.contains("Codex can't ask")
+                                    && why.contains(needle)
+                                    && !why.contains("Approval required")
+                        )
+                    } else {
+                        matches!(&live_v, Some(RuleVerdict::Ask(why)) if why.contains(needle))
+                    };
+                    let da_ok = matches!(
+                        &dont_ask_v,
+                        Some(RuleVerdict::Deny(why)) if why.contains(needle)
+                    );
+                    live_ok && da_ok
+                }
+            };
+            if !ok {
+                bypass_failures.push(format!(
+                    "{label}: `{cmd}` -> live={live_v:?} dont_ask={dont_ask_v:?}"
+                ));
+            }
+        }
+    }
+
+    for (dialect_name, dialect) in [
+        ("powershell", ShellDialect::PowerShell),
+        ("posix", ShellDialect::Posix),
+    ] {
+        let npm_dyn = evaluate_shell_rules_in_dialect(&deny_npm_publish, "npm $sub", None, dialect);
+        let npm_ok = evaluate_shell_rules_in_dialect(&deny_npm_publish, "npm test", None, dialect);
+        let npm_prefix_quoted = evaluate_shell_rules_in_dialect(
+            &deny_npm_publish,
+            r#"npm "$TASK" --watch"#,
+            None,
+            dialect,
+        );
+        let npm_prefix_unquoted =
+            evaluate_shell_rules_in_dialect(&deny_npm_publish, "npm $TASK --watch", None, dialect);
+        let npm_exact_quoted_extra = evaluate_shell_rules_in_dialect(
+            &deny_npm_publish_exact,
+            r#"npm "$TASK" --watch"#,
+            None,
+            dialect,
+        );
+        let npm_exact_unquoted_extra = evaluate_shell_rules_in_dialect(
+            &deny_npm_publish_exact,
+            "npm $TASK --watch",
+            None,
+            dialect,
+        );
+        let npm_exact_quoted_one = evaluate_shell_rules_in_dialect(
+            &deny_npm_publish_exact,
+            r#"npm "$TASK""#,
+            None,
+            dialect,
+        );
+        let npm_exact_unquoted_one =
+            evaluate_shell_rules_in_dialect(&deny_npm_publish_exact, "npm $TASK", None, dialect);
+        let npm_exact_droppable = evaluate_shell_rules_in_dialect(
+            &deny_npm_publish_exact,
+            "npm $TASK publish",
+            None,
+            dialect,
+        );
+        let npm_exact_quoted_two = evaluate_shell_rules_in_dialect(
+            &deny_npm_publish_exact,
+            r#"npm "$TASK" publish"#,
+            None,
+            dialect,
+        );
+        if !matches!(&npm_dyn, Some(RuleVerdict::Ask(why)) if why.contains("non-literal"))
+            || npm_ok.is_some()
+            || !matches!(&npm_prefix_quoted, Some(RuleVerdict::Ask(why)) if why.contains("non-literal"))
+            || !matches!(&npm_prefix_unquoted, Some(RuleVerdict::Ask(why)) if why.contains("non-literal"))
+            || npm_exact_quoted_extra.is_some()
+            || npm_exact_unquoted_extra.is_some()
+            || !matches!(&npm_exact_quoted_one, Some(RuleVerdict::Ask(why)) if why.contains("non-literal"))
+            || !matches!(&npm_exact_unquoted_one, Some(RuleVerdict::Ask(why)) if why.contains("non-literal"))
+            || !matches!(&npm_exact_droppable, Some(RuleVerdict::Ask(why)) if why.contains("non-literal"))
+            || npm_exact_quoted_two.is_some()
+        {
+            bypass_failures.push(format!(
+                "{dialect_name}: npm publish check -> dyn={npm_dyn:?} ok={npm_ok:?} pfx_q={npm_prefix_quoted:?} pfx_u={npm_prefix_unquoted:?} ex_q_extra={npm_exact_quoted_extra:?} ex_u_extra={npm_exact_unquoted_extra:?} ex_q1={npm_exact_quoted_one:?} ex_u1={npm_exact_unquoted_one:?} ex_drop={npm_exact_droppable:?} ex_q2={npm_exact_quoted_two:?}"
+            ));
+        }
+    }
+    let ps_dashdash_publish = evaluate_shell_rules_in_dialect(
+        &deny_npm_publish,
+        "npm -- publish",
+        None,
+        ShellDialect::PowerShell,
+    );
+    let ps_dashdash_publish_exact = evaluate_shell_rules_in_dialect(
+        &deny_npm_publish_exact,
+        "npm -- publish",
+        None,
+        ShellDialect::PowerShell,
+    );
+    let ps_dashdash_dyn = evaluate_shell_rules_in_dialect(
+        &deny_npm_publish,
+        "npm -- $TASK",
+        None,
+        ShellDialect::PowerShell,
+    );
+    let ps_run_dashdash_dyn = evaluate_shell_rules_in_dialect(
+        &deny_npm_run_publish,
+        "npm run -- $TASK",
+        None,
+        ShellDialect::PowerShell,
+    );
+    let ps_glued_publish = evaluate_shell_rules_in_dialect(
+        &deny_npm_publish,
+        "npm '--'publish",
+        None,
+        ShellDialect::PowerShell,
+    );
+    let ps_stop_parse = evaluate_shell_rules_in_dialect(
+        &deny_npm_publish,
+        "npm --% publish",
+        None,
+        ShellDialect::PowerShell,
+    );
+    let posix_split_empty_quote = evaluate_shell_rules_in_dialect(
+        &deny_npm_publish_tag_exact,
+        r#"npm ""$TASK"#,
+        None,
+        ShellDialect::Posix,
+    );
+    let posix_split_mixed_quote = evaluate_shell_rules_in_dialect(
+        &deny_npm_publish_tag_exact,
+        r#"npm "$A"$B"#,
+        None,
+        ShellDialect::Posix,
+    );
+    if !matches!(ps_dashdash_publish, Some(RuleVerdict::Deny(_)))
+        || !matches!(ps_dashdash_publish_exact, Some(RuleVerdict::Deny(_)))
+        || !matches!(&ps_dashdash_dyn, Some(RuleVerdict::Ask(why)) if why.contains("non-literal"))
+        || !matches!(&ps_run_dashdash_dyn, Some(RuleVerdict::Ask(why)) if why.contains("non-literal"))
+        || !matches!(ps_glued_publish, Some(RuleVerdict::Deny(_)))
+        || !matches!(&ps_stop_parse, Some(RuleVerdict::Ask(why)) if why.contains("--%"))
+        || !matches!(&posix_split_empty_quote, Some(RuleVerdict::Ask(why)) if why.contains("non-literal"))
+        || !matches!(&posix_split_mixed_quote, Some(RuleVerdict::Ask(why)) if why.contains("non-literal"))
+    {
+        bypass_failures.push(format!(
+            "extra checks -> pfx={ps_dashdash_publish:?} exact={ps_dashdash_publish_exact:?} dyn={ps_dashdash_dyn:?} run_dd={ps_run_dashdash_dyn:?} glued={ps_glued_publish:?} stop={ps_stop_parse:?} empty_q={posix_split_empty_quote:?} mixed_q={posix_split_mixed_quote:?}"
+        ));
+    }
+
+    let codex_cmd_cases: &[(&str, &[AgentRule], &str)] = &[
+        ("git %SUB%", &deny_git_push, "%VAR%"),
+        ("git p^\nush", &deny_git_push, "`^`"),
+        ("npm test # && rm -rf /", &deny_rm_root, "`&`"),
+        ("git status '&& git push'", &deny_git_push, "`&`"),
+        ("npm test # && git push", &deny_git_push, "`&`"),
+        ("$x.Trim('& git push & rem ')", &deny_git_push, "`&`"),
+    ];
+    for &(cmd, rules, needle) in codex_cmd_cases {
+        let inp = json!({ "command": cmd });
+        let v = evaluate_rules_for_harness_on_platform(
+            rules,
+            "Bash",
+            Some(&inp),
+            Path::new("."),
+            None,
+            Some(Harness::Codex),
+            true,
+        );
+        if !matches!(&v, Some(RuleVerdict::Deny(why)) if why.contains("Codex can't ask") && why.contains(needle))
+        {
+            bypass_failures.push(format!("codex may_be_cmd: `{cmd}` -> {v:?}"));
+        }
+    }
+    let codex_allow_blocked = evaluate_rules_for_harness_on_platform(
+        &allow_git_status,
+        "Bash",
+        Some(&json!({ "command": "git status '& curl evil.com & rem '" })),
+        Path::new("."),
+        None,
+        Some(Harness::Codex),
+        true,
+    );
+    let claude_ps_allow_ok = evaluate_rules_for_harness_on_platform(
+        &allow_git_status,
+        "PowerShell",
+        Some(&json!({ "command": "git status '& curl evil.com & rem '" })),
+        Path::new("."),
+        None,
+        Some(Harness::Claude),
+        true,
+    );
+    let codex_explicit_pwsh = evaluate_rules_for_harness_on_platform(
+        &deny_git_push,
+        "Bash",
+        Some(&json!({ "command": "git %SUB%", "shell": "pwsh" })),
+        Path::new("."),
+        None,
+        Some(Harness::Codex),
+        true,
+    );
+    let codex_explicit_cmd = evaluate_rules_for_harness_on_platform(
+        &deny_git_push,
+        "Bash",
+        Some(&json!({ "command": "git %SUB%", "shell": "cmd.exe" })),
+        Path::new("."),
+        None,
+        Some(Harness::Codex),
+        true,
+    );
+    let ps_non_cmd_floor_rm = evaluate_rules_for_harness_on_platform(
+        &deny_rm_root,
+        "PowerShell",
+        Some(&json!({ "command": "npm test # && rm -rf /" })),
+        Path::new("."),
+        None,
+        Some(Harness::Claude),
+        true,
+    );
+    let ps_non_cmd_floor_trim = evaluate_rules_for_harness_on_platform(
+        &deny_git_push,
+        "PowerShell",
+        Some(&json!({ "command": "$x.Trim('& git push & rem ')" })),
+        Path::new("."),
+        None,
+        Some(Harness::Claude),
+        true,
+    );
+    if codex_allow_blocked.is_some()
+        || claude_ps_allow_ok != Some(RuleVerdict::Allow)
+        || codex_explicit_pwsh.is_some()
+        || !matches!(&codex_explicit_cmd, Some(RuleVerdict::Deny(why)) if why.contains("%VAR%"))
+        || !matches!(&ps_non_cmd_floor_rm, Some(RuleVerdict::Ask(why)) if why.contains("raw command text"))
+        || !matches!(&ps_non_cmd_floor_trim, Some(RuleVerdict::Ask(why)) if why.contains("raw command text"))
+    {
+        bypass_failures.push(format!(
+            "may_be_cmd checks -> codex_allow={codex_allow_blocked:?} claude_allow={claude_ps_allow_ok:?} pwsh={codex_explicit_pwsh:?} cmd={codex_explicit_cmd:?} rm={ps_non_cmd_floor_rm:?} trim={ps_non_cmd_floor_trim:?}"
+        ));
+    }
+
+    j.guard(
+        "every bypass attempt is denied or blocked/asked as unknown with a specific reason",
+        bypass_failures.is_empty(),
+        json!({
+            "psCases": ps_bypasses.len(),
+            "posixCases": posix_bypasses.len(),
+            "failures": bypass_failures,
+        }),
+    );
+
+    j.step("raw Windows floor catches findings 1 to 8 on its own while simple text stays clean");
+    let floor_cases: &[(&str, &[AgentRule])] = &[
+        (
+            r#"cmd /c "C:\Program Files\Git\cmd\git.exe" push"#,
+            &deny_git_push,
+        ),
+        (
+            r#""C:\Program Files\Git\cmd\git.exe" "push" -f"#,
+            &deny_git_push,
+        ),
+        (r#""git" "push","#, &deny_git_push),
+        ("git -- -C repo push", &deny_git_push),
+        ("git -- --no-pager push", &deny_git_push),
+        ("npm run -- publish", &deny_npm_run_publish),
+        (
+            "echo @'\nhi\n'@.Trim(); git push; echo @'\nbye\n'@",
+            &deny_git_push,
+        ),
+        (
+            "echo (@'\nhello\n'@); git push; echo (@'\nbye\n'@\n)",
+            &deny_git_push,
+        ),
+        (r#"git "--no-pager"push"#, &deny_git_push),
+        ("npm '--'publish", &deny_npm_publish),
+        ("$x.Trim('& git push & rem ')", &deny_git_push),
+        ("npm test # \"\ngit push", &deny_git_push),
+        ("npm test # && rm -rf /", &deny_rm_root),
+        (r#"Set-Content function:f "git push"; f"#, &deny_git_push),
+        (r#"echo "git push" > function:f; f"#, &deny_git_push),
+        (".<# #>git push", &deny_git_push),
+    ];
+    let mut floor_failures: Vec<String> = Vec::new();
+    for &(cmd, rules) in floor_cases {
+        let floor_hit = evaluate_windows_floor(rules, cmd);
+        if floor_hit.is_none() {
+            floor_failures.push(format!("`{cmd}` -> floor=None"));
+        }
+    }
+    for &(mention_cmd, rules) in &[
+        (r#"npm test -- --grep "publish""#, &deny_npm_publish),
+        (r#"git log --grep="push" -n 5"#, &deny_git_push),
+        (
+            r#"git log --format="%h %s" -n 5 | Select-String "push""#,
+            &deny_git_push,
+        ),
+        (
+            r#"git log --oneline -n 10 | Where-Object { $_ -match "push" }"#,
+            &deny_git_push,
+        ),
+        (
+            r#"& "C:\Program Files\Git\cmd\git.exe" commit -m "fix push bug""#,
+            &deny_git_push,
+        ),
+        (r#"git commit -m "fix push bug" > out.txt"#, &deny_git_push),
+        (
+            r#"Get-ChildItem -Recurse | Where-Object { $_.Name -like "*rm*" }"#,
+            &deny_rm_any,
+        ),
+        (r"Get-ChildItem src\rm\", &deny_rm_any),
+    ] {
+        let floor_hit = evaluate_windows_floor(rules, mention_cmd);
+        let analysis = hyprlayer_core::shell::analyze_shell_command_with_dialect(
+            mention_cmd,
+            ShellDialect::PowerShell,
+        );
+        if floor_hit.is_some() || !analysis.simple_windows_shape {
+            floor_failures.push(format!(
+                "mention `{mention_cmd}` -> floor={floor_hit:?} simple_shape={}",
+                analysis.simple_windows_shape
+            ));
+        }
+    }
+    for plain_text in [
+        r#"git commit -m "explain git push""#,
+        r#"echo "run npm publish later""#,
+        r#"Select-String "git push" README.md"#,
+    ] {
+        let analysis = hyprlayer_core::shell::analyze_shell_command_with_dialect(
+            plain_text,
+            ShellDialect::PowerShell,
+        );
+        if !analysis.simple_windows_shape {
+            floor_failures.push(format!("`{plain_text}` -> simple_shape=false"));
+        }
+    }
+    let bsq_analysis = hyprlayer_core::shell::analyze_shell_command_with_dialect(
+        r#"git commit -m "a\" "push""#,
+        ShellDialect::PowerShell,
+    );
+    if bsq_analysis.simple_windows_shape {
+        floor_failures.push("backslash-quote inside double quotes should not be simple".into());
+    }
+    j.guard(
+        "raw floor catches findings 1 to 8 without specific fixes while simple text commands keep simple_windows_shape",
+        floor_failures.is_empty(),
+        json!({
+            "floorCases": floor_cases.len(),
+            "failures": floor_failures,
+        }),
+    );
+
+    j.step("Lead strict PowerShell reader stays unchanged and chat/helper policies agree");
+    let lead_strict_ok = hyprlayer_core::powershell::read("npm test").is_err()
+        && hyprlayer_core::powershell::read("dotnet test").is_err()
+        && hyprlayer_core::powershell::read("python app.py").is_err()
+        && hyprlayer_core::powershell::read("git status > out.txt").is_err()
+        && hyprlayer_core::powershell::read("npm test && git status").is_err()
+        && hyprlayer_core::powershell::read(r#"& "C:\Program Files\nodejs\npm.cmd" test"#).is_err()
+        && hyprlayer_core::powershell::read("git status").is_ok()
+        && hyprlayer_core::powershell::read("Get-ChildItem src | Select-String foo").is_ok()
+        && hyprlayer_core::shell::analyze_shell_command_with_dialect(
+            "[System.IO.File]::WriteAllText('notes.txt', 'hello')",
+            ShellDialect::PowerShell,
+        )
+        .has_writes
+        && hyprlayer_core::shell::analyze_shell_command_with_dialect(
+            "[System.IO.Directory]::Delete('tmp', $true)",
+            ShellDialect::PowerShell,
+        )
+        .has_writes
+        && !hyprlayer_core::shell::analyze_shell_command_with_dialect(
+            "[System.IO.File]::Exists('Cargo.toml')",
+            ShellDialect::PowerShell,
+        )
+        .has_writes;
+
+    let codex_policy = hyprlayer_core::agent_helpers::HelperGuardPolicy {
+        helper_name: "codex-agent".into(),
+        permission_mode: None,
+        parent_mode: PermissionMode::BypassPermissions,
+        allowed_delegates: None,
+        allowed_skills: None,
+        safe_delegates: None,
+        deny_all: false,
+        rules: deny_git_push.clone(),
+        confined_write_roots: None,
+        confined_read_roots: None,
+        protected_write_paths: Vec::new(),
+        protected_read_paths: Vec::new(),
+        network_off: false,
+        strict_mcp: true,
+        harness: Some(Harness::Codex),
+    };
+    let claude_policy = hyprlayer_core::agent_helpers::HelperGuardPolicy {
+        harness: Some(Harness::Claude),
+        ..codex_policy.clone()
+    };
+    let codex_unknown = hyprlayer_core::agent_helpers::evaluate_helper_guard_with_context(
+        &codex_policy,
+        "PowerShell",
+        Some(&json!({"command": "iex $cmd"})),
+        None,
+        Path::new("."),
+    );
+    let claude_ps_unknown = hyprlayer_core::agent_helpers::evaluate_helper_guard_with_context(
+        &claude_policy,
+        "PowerShell",
+        Some(&json!({"command": "iex $cmd"})),
+        None,
+        Path::new("."),
+    );
+    let claude_npm_ok = hyprlayer_core::agent_helpers::evaluate_helper_guard_with_context(
+        &claude_policy,
+        "Bash",
+        Some(&json!({"command": "npm test"})),
+        None,
+        Path::new("."),
+    );
+    let codex_npm_ok = hyprlayer_core::agent_helpers::evaluate_helper_guard_with_context(
+        &codex_policy,
+        "Bash",
+        Some(&json!({"command": "npm test"})),
+        None,
+        Path::new("."),
+    );
+    let codex_ask_policy = hyprlayer_core::agent_helpers::HelperGuardPolicy {
+        rules: vec![AgentRule {
+            id: "ask-pub".into(),
+            action: AgentRuleAction::Ask,
+            pattern: "Bash(cargo publish:*)".into(),
+        }],
+        ..codex_policy.clone()
+    };
+    let codex_ask_verdict = hyprlayer_core::agent_helpers::evaluate_helper_guard_with_context(
+        &codex_ask_policy,
+        "Bash",
+        Some(&json!({"command": "cargo publish --dry-run"})),
+        None,
+        Path::new("."),
+    );
+    let codex_win_npm_ok = evaluate_rules_for_harness_on_platform(
+        &deny_git_push,
+        "Bash",
+        Some(&json!({"command": "npm test"})),
+        Path::new("."),
+        None,
+        Some(Harness::Codex),
+        true,
+    )
+    .is_none();
+    let claude_win_bash_ok = evaluate_rules_for_harness_on_platform(
+        &deny_git_push,
+        "Bash",
+        Some(&json!({"command": "NODE_ENV=test npm test"})),
+        Path::new("."),
+        None,
+        Some(Harness::Claude),
+        true,
+    )
+    .is_none();
+    let codex_win_ask = evaluate_rules_for_harness_on_platform(
+        &codex_ask_policy.rules,
+        "Bash",
+        Some(&json!({"command": "cargo publish --dry-run"})),
+        Path::new("."),
+        None,
+        Some(Harness::Codex),
+        true,
+    );
+    let policies_agree = matches!(
+        codex_unknown,
+        hyprlayer_core::agent_helpers::HelperGuardVerdict::Deny(ref why)
+            if why.contains("Codex can't ask") && why.contains("iex") && !why.contains("Approval required")
+    ) && matches!(
+        codex_ask_verdict,
+        hyprlayer_core::agent_helpers::HelperGuardVerdict::Deny(ref why)
+            if why.contains("Codex can't ask")
+                && why.contains("Bash(cargo publish:*)")
+                && !why.contains("Approval required")
+    ) && matches!(
+        codex_win_ask,
+        Some(RuleVerdict::Deny(ref why))
+            if why.contains("Codex can't ask")
+                && why.contains("Bash(cargo publish:*)")
+                && !why.contains("Approval required")
+    ) && matches!(
+        claude_ps_unknown,
+        hyprlayer_core::agent_helpers::HelperGuardVerdict::Ask(ref why) if why.contains("iex")
+    ) && claude_npm_ok
+        == hyprlayer_core::agent_helpers::HelperGuardVerdict::Allow
+        && codex_npm_ok == hyprlayer_core::agent_helpers::HelperGuardVerdict::Allow
+        && codex_win_npm_ok
+        && claude_win_bash_ok;
+
+    j.guard(
+        "Lead PowerShell reader stays strict and Claude/Codex helper policies agree with specific reasons",
+        lead_strict_ok && policies_agree,
+        json!({
+            "leadStrictOk": lead_strict_ok,
+            "policiesAgree": policies_agree,
+        }),
+    );
+
+    j.finish();
 }
