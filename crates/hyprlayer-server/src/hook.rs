@@ -5,10 +5,7 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
 
-use hyprlayer_core::agent::{
-    self, LeadGuardConfig, LeadGuardContext, eval_lead_guard, format_lead_guard_output,
-    lead_guard_watchdog,
-};
+use hyprlayer_core::agent::{self, LeadGuardConfig, LeadGuardContext, StructuredLeadGuard};
 use hyprlayer_core::antigravity::guard::{
     AgyGuardPolicy, AgyStageGuard, GuardVerdict, command_line, denied_command,
     evaluate_non_shell_tool,
@@ -1007,10 +1004,27 @@ const HOOK_BUDGET: Duration = Duration::from_secs(4);
 /// commands, redirects, substitutions and paths through symlinks. Code run by an interpreter
 /// (`python -c`, `node -e`, `perl -e`) is not read, so the Lead's prompt rules that out.
 pub async fn run_lead_guard(checkout: &str, harness: Harness) -> i32 {
-    if format_lead_guard_output(harness, None).is_some() {
-        return run_structured_lead_guard(checkout, harness).await;
+    if let Some(structured) = agent::lead_guard(harness) {
+        return run_structured_lead_guard(checkout, structured).await;
     }
-    let codex = harness == Harness::Codex;
+    let codex = match harness {
+        Harness::Claude => false,
+        Harness::Codex => true,
+        other => {
+            let reason = unconfigured_lead_guard_reason(other);
+            let answer = serde_json::json!({
+                "decision": "deny",
+                "reason": reason,
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": reason,
+                }
+            });
+            let _ = writeln!(std::io::stdout(), "{answer}");
+            return 2;
+        }
+    };
     let started = std::time::Instant::now();
     let env = |name: &str| std::env::var(name).ok();
     let checkout = Path::new(checkout);
@@ -1045,8 +1059,18 @@ pub async fn run_lead_guard(checkout: &str, harness: Harness) -> i32 {
     0
 }
 
-async fn run_structured_lead_guard(config_path: &str, harness: Harness) -> i32 {
-    if let Some((wait, timeout_deny)) = lead_guard_watchdog(harness) {
+fn unconfigured_lead_guard_reason(harness: Harness) -> String {
+    format!(
+        "The Lead's guard is not configured for {}, so it refused this tool call.",
+        harness.display_name()
+    )
+}
+
+async fn run_structured_lead_guard(
+    config_path: &str,
+    structured: &'static dyn StructuredLeadGuard,
+) -> i32 {
+    if let Some((wait, timeout_deny)) = structured.watchdog() {
         std::thread::spawn(move || {
             std::thread::sleep(wait);
             let mut out = std::io::stdout();
@@ -1063,7 +1087,7 @@ async fn run_structured_lead_guard(config_path: &str, harness: Harness) -> i32 {
         Some(config) => config,
         None => {
             return emit_structured_lead_guard(
-                harness,
+                structured,
                 Some(
                     "The Lead's guard could not read its configuration, so it refused this tool call.",
                 ),
@@ -1072,12 +1096,12 @@ async fn run_structured_lead_guard(config_path: &str, harness: Harness) -> i32 {
     };
     let raw = read_stdin().unwrap_or_default();
     let Ok(payload) = serde_json::from_slice::<Value>(&raw) else {
-        return emit_structured_lead_guard(harness, Some(UNREADABLE));
+        return emit_structured_lead_guard(structured, Some(UNREADABLE));
     };
     let env = |name: &str| std::env::var(name).ok();
     let strict = Guard::new(&config.checkout, None, started, false, &env)
         .with_protected(&config.protected_roots);
-    let reason = match eval_lead_guard(harness, &strict, &payload) {
+    let reason = match structured.evaluate(&strict, &payload) {
         None => None,
         Some(_) => {
             let budget = SCOPE_BUDGET.min(HOOK_BUDGET.saturating_sub(started.elapsed()));
@@ -1087,26 +1111,31 @@ async fn run_structured_lead_guard(config_path: &str, harness: Harness) -> i32 {
                 .flatten();
             let scoped = Guard::new(&config.checkout, scope.as_ref(), started, true, &env)
                 .with_protected(&config.protected_roots);
-            eval_lead_guard(harness, &scoped, &payload)
+            structured.evaluate(&scoped, &payload)
         }
     };
-    emit_structured_lead_guard(harness, reason.as_deref())
+    emit_structured_lead_guard(structured, reason.as_deref())
 }
 
-fn emit_structured_lead_guard(harness: Harness, reason: Option<&str>) -> i32 {
-    if let Some(answer) = format_lead_guard_output(harness, reason) {
-        let _ = writeln!(std::io::stdout(), "{answer}");
-    }
+fn emit_structured_lead_guard(
+    structured: &'static dyn StructuredLeadGuard,
+    reason: Option<&str>,
+) -> i32 {
+    let _ = writeln!(std::io::stdout(), "{}", structured.answer(reason));
     0
 }
 
 pub fn check_lead_ask(
+    harness: Harness,
     config: &LeadGuardConfig,
     scope: Option<&LeadWriteScope>,
     tool_name: &str,
     args: Option<&Value>,
     cwd: &Path,
 ) -> Option<String> {
+    let Some(structured) = agent::lead_guard(harness) else {
+        return Some(unconfigured_lead_guard_reason(harness));
+    };
     let env = |name: &str| std::env::var(name).ok();
     let payload = serde_json::json!({
         "toolCall": {
@@ -1123,10 +1152,7 @@ pub fn check_lead_ask(
         &env,
     )
     .with_protected(&config.protected_roots);
-    let harness = Harness::lead_harnesses()
-        .find(|h| agent::format_lead_guard_output(*h, None).is_some())
-        .unwrap_or_default();
-    eval_lead_guard(harness, &guard, &payload)
+    structured.evaluate(&guard, &payload)
 }
 
 pub fn run_stage_guard(policy_path: &Path) -> i32 {
@@ -1284,7 +1310,9 @@ fn stage_guard_command(policy: &AgyGuardPolicy, command: &str) -> GuardVerdict {
         return GuardVerdict::Deny(reason);
     }
     if policy.stage_guard != AgyStageGuard::None {
-        if let Some(reason) = denied_shell(policy, command) {
+        if let Some(reason) = denied_shell(command, &mut |program, args| {
+            denied_command(policy, program, args)
+        }) {
             return GuardVerdict::Deny(reason);
         }
         if let Some(verdict) = hyprlayer_core::agent_protections::evaluate_shell_rules(
@@ -1331,10 +1359,11 @@ fn stage_guard_command(policy: &AgyGuardPolicy, command: &str) -> GuardVerdict {
     GuardVerdict::Allow
 }
 
-pub fn denied_shell(policy: &AgyGuardPolicy, command: &str) -> Option<String> {
-    shell::walk_commands(command, &mut |program, args| {
-        denied_command(policy, program, args)
-    })
+pub fn denied_shell(
+    command: &str,
+    check: &mut dyn FnMut(&str, &[&str]) -> Option<String>,
+) -> Option<String> {
+    shell::walk_commands(command, &mut |program, args| check(program, args))
 }
 
 /// The hook runs in the agent's environment, which its shell tool shares, so `env` stands in for

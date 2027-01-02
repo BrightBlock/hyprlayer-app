@@ -1,15 +1,16 @@
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use tokio::sync::broadcast;
 
-use hyprlayer_models::ContextBreakdown;
 pub use hyprlayer_models::agent::Harness;
 use hyprlayer_models::agent::Stage;
 use hyprlayer_models::session::{ClientRef, PriorTurns, QuestionAnswers, WITHDRAWN};
+use hyprlayer_models::{ContextBreakdown, LeadWriteScope};
+use serde::{Deserialize, Serialize};
 
 use crate::antigravity::{AgyDriver, AgyPosture};
-pub use crate::antigravity::{AgyLeadGuardConfig as LeadGuardConfig, LeadAskCheck, ShellCheck};
 use crate::claude::{ClaudeDriver, ExitOutcome, PermissionMode, SessionEvent};
 use crate::codex::{CodexDriver, CollabMode};
 use crate::error::{CoreError, Result};
@@ -665,6 +666,25 @@ pub struct LeadSupport {
     pub has_dynamic_models: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeadGuardConfig {
+    pub checkout: PathBuf,
+    #[serde(default)]
+    pub protected_roots: Vec<PathBuf>,
+}
+
+pub type ShellCheck = fn(&str, &mut dyn FnMut(&str, &[&str]) -> Option<String>) -> Option<String>;
+
+pub type LeadAskCheck = fn(
+    Harness,
+    &LeadGuardConfig,
+    Option<&LeadWriteScope>,
+    &str,
+    Option<&serde_json::Value>,
+    &Path,
+) -> Option<String>;
+
 pub trait LeadGuardContext {
     fn checkout(&self) -> &std::path::Path;
     fn names_protected_root(&self, command: &str) -> bool;
@@ -678,6 +698,12 @@ pub trait LeadGuardContext {
     fn shell_refusal(&self, cwd: &std::path::Path, command: &str) -> Option<String>;
     fn format_refusal(&self, what: &str) -> String;
     fn unreadable_reason(&self) -> &'static str;
+}
+
+pub trait StructuredLeadGuard: Sync {
+    fn evaluate(&self, ctx: &dyn LeadGuardContext, payload: &serde_json::Value) -> Option<String>;
+    fn answer(&self, refusal: Option<&str>) -> String;
+    fn watchdog(&self) -> Option<(std::time::Duration, String)>;
 }
 
 pub const fn lead_support(harness: Harness) -> LeadSupport {
@@ -728,31 +754,9 @@ pub fn provider_model_defaults(
     }
 }
 
-pub fn lead_guard_watchdog(harness: Harness) -> Option<(std::time::Duration, String)> {
+pub fn lead_guard(harness: Harness) -> Option<&'static dyn StructuredLeadGuard> {
     match harness {
-        Harness::Claude => crate::claude::lead::lead_guard_watchdog(),
-        Harness::Codex => crate::codex::lead::lead_guard_watchdog(),
-        Harness::Antigravity => crate::antigravity::lead::lead_guard_watchdog(),
-        Harness::Opencode => crate::opencode::lead::lead_guard_watchdog(),
-    }
-}
-
-pub fn format_lead_guard_output(harness: Harness, refusal: Option<&str>) -> Option<String> {
-    match harness {
-        Harness::Claude => crate::claude::lead::format_lead_guard_output(refusal),
-        Harness::Codex => crate::codex::lead::format_lead_guard_output(refusal),
-        Harness::Antigravity => crate::antigravity::lead::format_lead_guard_output(refusal),
-        Harness::Opencode => crate::opencode::lead::format_lead_guard_output(refusal),
-    }
-}
-
-pub fn eval_lead_guard(
-    harness: Harness,
-    ctx: &dyn LeadGuardContext,
-    payload: &serde_json::Value,
-) -> Option<String> {
-    match harness {
-        Harness::Antigravity => crate::antigravity::lead_guard::eval_lead_guard(ctx, payload),
+        Harness::Antigravity => Some(crate::antigravity::lead_guard::GUARD),
         Harness::Claude | Harness::Codex | Harness::Opencode => None,
     }
 }

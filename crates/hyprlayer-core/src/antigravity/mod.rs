@@ -10,8 +10,8 @@ pub mod stop_note;
 
 pub use driver::{AgyDriver, LeadAskEvaluator, LeadAskFuture, SpawnConfig};
 pub use guard::{
-    AgyGuard, AgyGuardPolicy, AgyLeadGuardConfig, AgyPosture, AgyStageGuard, AskAction,
-    GuardVerdict, LeadAskCheck, ShellCheck, write_lead_guard_dir,
+    AgyGuard, AgyGuardPolicy, AgyPosture, AgyStageGuard, AskAction, GuardVerdict,
+    write_lead_guard_dir,
 };
 pub use probe::{AntigravityModel, AntigravityProbe};
 pub use stop_note::Debt;

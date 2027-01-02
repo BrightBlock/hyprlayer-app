@@ -161,14 +161,7 @@ pub fn parse_lead_harness(raw: &str, features: &Features) -> Option<Harness> {
     Harness::parse_strict(raw).filter(|h| server_supports_lead(*h, features))
 }
 
-pub fn harness_kind(harness: Harness) -> BinaryKind {
-    match harness {
-        Harness::Claude => BinaryKind::Claude,
-        Harness::Codex => BinaryKind::Codex,
-        Harness::Antigravity => BinaryKind::Antigravity,
-        Harness::Opencode => BinaryKind::OpenCode,
-    }
-}
+pub use hyprlayer_core::agent::binary_kind as harness_kind;
 
 pub fn tool_name(kind: BinaryKind) -> &'static str {
     match kind {

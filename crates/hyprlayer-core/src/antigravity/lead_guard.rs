@@ -3,24 +3,35 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::agent::LeadGuardContext;
+use crate::agent::{LeadGuardContext, StructuredLeadGuard};
 
 use super::guard::{
     LEAD_GUARD_WATCHDOG_SECS, command_line, is_lead_file_edit_tool, lead_guard_timeout_deny_json,
 };
 
-pub fn watchdog() -> Option<(Duration, String)> {
-    Some((
-        Duration::from_secs(LEAD_GUARD_WATCHDOG_SECS),
-        lead_guard_timeout_deny_json(),
-    ))
-}
+pub struct AntigravityLeadGuard;
 
-pub fn format_output(refusal: Option<&str>) -> Option<String> {
-    Some(match refusal {
-        None => json!({ "decision": "allow" }).to_string(),
-        Some(reason) => json!({ "decision": "deny", "reason": reason }).to_string(),
-    })
+pub static GUARD: &AntigravityLeadGuard = &AntigravityLeadGuard;
+
+impl StructuredLeadGuard for AntigravityLeadGuard {
+    fn evaluate(&self, ctx: &dyn LeadGuardContext, payload: &Value) -> Option<String> {
+        eval_lead_guard(ctx, payload)
+    }
+
+    fn answer(&self, refusal: Option<&str>) -> String {
+        match refusal {
+            None => json!({ "decision": "allow" }).to_string(),
+            Some(reason) => json!({ "decision": "deny", "reason": reason }).to_string(),
+        }
+    }
+
+    fn watchdog(&self) -> Option<(Duration, String)> {
+        // WHY: agy lets the call through when its hook times out, so the watchdog must answer deny well before 300 s.
+        Some((
+            Duration::from_secs(LEAD_GUARD_WATCHDOG_SECS),
+            lead_guard_timeout_deny_json(),
+        ))
+    }
 }
 
 enum AgyToolCall<'a> {
