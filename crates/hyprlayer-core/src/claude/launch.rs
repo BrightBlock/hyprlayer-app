@@ -9,7 +9,7 @@ use crate::agent_protections::{AgentLimitConfig, ProtectionPolicy, resolve_confi
 use crate::contract::driver::AgentDriver;
 use crate::contract::launch::{ControlLink, Conversation, Started};
 use crate::error::{CoreError, Result};
-use crate::mcp_tools::{AGENT_ENV, MCP_SERVER, all_mcp_tools};
+use crate::mcp_tools::mcp_allow_rules;
 use crate::pipeline::{self, SessionAgent};
 use crate::process::{sh_quote, sh_quoted_ctl};
 
@@ -19,6 +19,7 @@ use super::history::{self, Aside, Start};
 use super::lead::{AUTO_COMPACT_WINDOW, MIN_LEAD_VERSION};
 use super::limits;
 use super::settings_check::check_claude_sandbox_settings;
+use super::terminal::claude_mcp_config;
 
 const LEAD_GUARD_TIMEOUT_SECS: u32 = 5;
 
@@ -180,25 +181,6 @@ fn lead_guard_hooks(ctl: &Path, checkout: &str) -> Value {
     }] })
 }
 
-fn mcp_allow_rules() -> impl Iterator<Item = String> {
-    all_mcp_tools().map(|tool| format!("mcp__{MCP_SERVER}__{tool}"))
-}
-
-fn mcp_config_json(ctl: &Path, identity_env: &[(String, String)]) -> String {
-    let env: Map<String, Value> = identity_env
-        .iter()
-        .filter(|(k, _)| k != AGENT_ENV[0])
-        .map(|(k, v)| (k.clone(), v.clone().into()))
-        .collect();
-    json!({ "mcpServers": { MCP_SERVER: {
-        "type": "stdio",
-        "command": ctl.to_string_lossy(),
-        "args": ["mcp"],
-        "env": env,
-    } } })
-    .to_string()
-}
-
 pub fn limits(inputs: LimitInputs<'_>) -> Result<CheckedLimits> {
     let confined_paths = match inputs.chat_agent.as_ref().filter(|a| a.policy.confined) {
         Some(agent) => Some(resolve_confined_paths(
@@ -215,7 +197,7 @@ pub fn limits(inputs: LimitInputs<'_>) -> Result<CheckedLimits> {
 
     let base_mcp = inputs
         .link
-        .map(|link| mcp_config_json(&link.ctl, &link.identity_env));
+        .map(|link| claude_mcp_config(&link.ctl, &link.identity_env).to_string());
     let mcp_config = match &inputs.chat_agent {
         Some(agent) => {
             limits::merged_mcp_config(agent.policy, agent.mcp_servers, base_mcp.as_deref())
