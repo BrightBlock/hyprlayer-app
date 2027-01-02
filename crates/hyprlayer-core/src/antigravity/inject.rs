@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::mcp_tools::{AGENT_CTL_ENV, MCP_SERVER, all_mcp_tools};
 use crate::process::sh_quote;
@@ -208,6 +208,79 @@ pub fn antigravity_settings(
     serde_json::Value::Object(obj)
 }
 
+pub struct PtyLaunchFile {
+    pub rel_path: PathBuf,
+    pub bytes: Vec<u8>,
+}
+
+pub struct PtyLaunchDirPlan {
+    pub required_files: Vec<PtyLaunchFile>,
+    pub optional_files: Vec<PtyLaunchFile>,
+    pub worktree_alias_rel: &'static str,
+    pub config_dir_rel: &'static str,
+}
+
+pub fn pty_launch_dir_plan(
+    ctl: &Path,
+    include_pre_tool_use: bool,
+    identity_env: &[(String, String)],
+    plugin_skill: Option<&[u8]>,
+) -> PtyLaunchDirPlan {
+    let required_files = vec![
+        PtyLaunchFile {
+            rel_path: PathBuf::from("agy/.agents/hooks.json"),
+            bytes: antigravity_hooks(ctl, include_pre_tool_use)
+                .to_string()
+                .into_bytes(),
+        },
+        PtyLaunchFile {
+            rel_path: PathBuf::from("agy/.agents/mcp_config.json"),
+            bytes: antigravity_mcp_config(ctl, identity_env)
+                .to_string()
+                .into_bytes(),
+        },
+    ];
+    let optional_files = match plugin_skill {
+        Some(skill) => vec![
+            PtyLaunchFile {
+                rel_path: PathBuf::from("agy/.agents/plugins/hyprlayer/plugin.json"),
+                bytes: br#"{"name":"hyprlayer"}"#.to_vec(),
+            },
+            PtyLaunchFile {
+                rel_path: PathBuf::from(
+                    "agy/.agents/plugins/hyprlayer/skills/orchestrate/SKILL.md",
+                ),
+                bytes: skill.to_vec(),
+            },
+        ],
+        None => Vec::new(),
+    };
+    // WHY: agy works in the lexically first of its cwd and `--add-dir`s, whatever their order,
+    // so the worktree alias (`agent-worktree`) must sort ahead of the config dir (`agy`).
+    PtyLaunchDirPlan {
+        required_files,
+        optional_files,
+        worktree_alias_rel: "agent-worktree",
+        config_dir_rel: "agy",
+    }
+}
+
+pub fn pty_launch_args(settings_path: &Path, add_dirs: Option<(&Path, &Path)>) -> Vec<String> {
+    let mut args = vec![
+        "--settings".to_string(),
+        settings_path.to_string_lossy().into_owned(),
+    ];
+    if let Some((alias, config_dir)) = add_dirs {
+        args.extend(
+            [alias, config_dir]
+                .into_iter()
+                .flat_map(|dir| ["--add-dir".to_string(), dir.to_string_lossy().into_owned()]),
+        );
+    }
+    args
+}
+
+// WHY: agy runs hook and statusLine commands through sh -c on Unix and cmd /c on Windows.
 fn quoted_antigravity_ctl(ctl: &Path) -> String {
     let ctl = ctl.to_string_lossy();
     if cfg!(windows) {

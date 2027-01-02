@@ -3815,13 +3815,12 @@ impl SessionService<'_> {
         harness: Harness,
         session_id: &str,
         project_path: &str,
-    ) -> Option<crate::antigravity::launch::LeadAskFactory> {
-        let ep = self.runtime.agent_control_endpoint.as_ref()?;
+        check: crate::agent::LeadAskCheck,
+    ) -> crate::antigravity::launch::LeadAskFactory {
         let rt = self.runtime.handle.clone();
         let sid = session_id.to_string();
         let project = project_path.to_string();
-        let check = ep.lead_ask_check;
-        Some(Box::new(move |config| {
+        Box::new(move |config| {
             Arc::new(move |tool_name, args, cwd| {
                 let rt = rt.clone();
                 let sid = sid.clone();
@@ -3851,7 +3850,7 @@ impl SessionService<'_> {
                     }
                 })
             })
-        }))
+        })
     }
 
     fn session_title_callback(&self, session: &Session) -> Arc<dyn Fn(String) + Send + Sync> {
@@ -4749,12 +4748,7 @@ impl SessionService<'_> {
                 env.extend(identity_env);
 
                 let plugin_dir = endpoint.and_then(|e| e.plugin_dir.clone());
-                let ctl_bin = self
-                    .runtime
-                    .agent_control_endpoint
-                    .as_ref()
-                    .map(|e| e.ctl.clone());
-                let (lead_scratch, lead_ask_factory, lead_system_prompt) = if session.lead {
+                let kind = if session.lead {
                     self.require_lead_version(session.harness).await?;
                     let scratch = self
                         .runtime
@@ -4762,34 +4756,63 @@ impl SessionService<'_> {
                         .write_scope_of(&session.id, project_path)
                         .await?
                         .scratch;
-                    let factory =
-                        self.build_lead_ask_factory(session.harness, &session.id, project_path);
-                    let prompt = match lead_prompt {
+                    let ep = self
+                        .runtime
+                        .agent_control_endpoint
+                        .as_ref()
+                        .ok_or_else(crate::antigravity::launch::missing_lead_guard_ctl)?;
+                    let ask = self.build_lead_ask_factory(
+                        session.harness,
+                        &session.id,
+                        project_path,
+                        ep.lead_ask_check,
+                    );
+                    let system_prompt = match lead_prompt {
                         Some(prompt) => Some(
                             self.lead_instructions(session.harness, prompt, project_path)
                                 .await,
                         ),
                         None => None,
                     };
-                    (
-                        Some((lead::LEAD_SCRATCH_ENV.into(), scratch)),
-                        factory,
-                        prompt,
-                    )
+                    crate::antigravity::launch::LaunchKind::Lead {
+                        ctl: ep.ctl.clone(),
+                        scratch: (lead::LEAD_SCRATCH_ENV.into(), scratch),
+                        ask,
+                        system_prompt,
+                    }
                 } else {
-                    (None, None, None)
+                    let (allowed_tools, disallowed_tools) = chat_agent
+                        .map(ChatAgentSnapshot::agy_tool_restrictions)
+                        .unwrap_or((None, Vec::new()));
+                    let base_prompt = review_notes
+                        .then(|| pipeline::review_notes_instruction(&session.workstream_id));
+                    let agent_prompt =
+                        chat_agent.and_then(|snap| snap.system_prompt_appendix(false));
+                    let ep = self.runtime.agent_control_endpoint.as_ref();
+                    crate::antigravity::launch::LaunchKind::Chat {
+                        base_posture: posture,
+                        report_only: *report_only,
+                        thoughts_roots,
+                        ctl: ep.map(|e| e.ctl.clone()),
+                        shell_check: ep.map(|e| e.stage_shell_check),
+                        allowed_tools,
+                        disallowed_tools,
+                        rules: chat_agent
+                            .map(|snap| snap.rules.clone())
+                            .unwrap_or_default(),
+                        allowed_delegates: chat_agent
+                            .and_then(|snap| snap.resolved_delegates.clone()),
+                        denied_delegates: chat_agent
+                            .map(|snap| snap.denied_delegates.clone())
+                            .unwrap_or_default(),
+                        append_system_prompt: combine_prompt_sections(base_prompt, agent_prompt),
+                    }
                 };
-                let (allowed_tools, disallowed_tools) = chat_agent
-                    .map(ChatAgentSnapshot::agy_tool_restrictions)
-                    .unwrap_or((None, Vec::new()));
-                let base_prompt = review_notes
-                    .then(|| pipeline::review_notes_instruction(&session.workstream_id));
-                let agent_prompt = chat_agent.and_then(|snap| snap.system_prompt_appendix(false));
 
                 let resume_session = resumed_id;
                 if resume && !starts_over && resume_session.is_none() {
                     tracing::warn!(
-                        "session {} has no recorded conversation id; starting a new one",
+                        "antigravity session {} has no recorded conversation id; starting a new one",
                         session.id
                     );
                 }
@@ -4808,7 +4831,6 @@ impl SessionService<'_> {
                 };
                 let on_title = self.session_title_callback(session);
 
-                let pty_agents = self.runtime.pty_agents.clone();
                 let spawn_config = crate::antigravity::launch::build_spawn_config(
                     crate::antigravity::launch::LaunchInputs {
                         agy_bin: bin,
@@ -4818,31 +4840,10 @@ impl SessionService<'_> {
                         home_dir: self.runtime.environment.home_dir.clone(),
                         stage: session.stage,
                         permission_mode,
-                        base_posture: posture,
-                        lead: session.lead,
-                        report_only: *report_only,
-                        thoughts_roots,
                         add_dirs,
                         env,
-                        ctl_bin,
                         plugin_dir,
-                        make_launch_dir: Box::new(move || pty_agents.chat_launch_dir()),
-                        lead_scratch,
-                        lead_ask_factory,
-                        shell_check: (self.runtime.agent_control_endpoint.as_ref())
-                            .map(|endpoint| endpoint.stage_shell_check),
-                        allowed_tools,
-                        disallowed_tools,
-                        rules: chat_agent
-                            .map(|snap| snap.rules.clone())
-                            .unwrap_or_default(),
-                        allowed_delegates: chat_agent
-                            .and_then(|snap| snap.resolved_delegates.clone()),
-                        denied_delegates: chat_agent
-                            .map(|snap| snap.denied_delegates.clone())
-                            .unwrap_or_default(),
-                        append_system_prompt: combine_prompt_sections(base_prompt, agent_prompt),
-                        lead_system_prompt,
+                        launch_dir: self.runtime.pty_agents.chat_launch_dir(),
                         mcp_servers,
                         resume: resume_session,
                         prior_thread_tokens,
@@ -4851,6 +4852,7 @@ impl SessionService<'_> {
                         model,
                         effort,
                         on_title: Some(on_title),
+                        kind,
                     },
                 )?;
                 let (driver, rx) = AgyDriver::spawn(spawn_config).await?;
