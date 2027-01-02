@@ -594,7 +594,6 @@ impl ProjectSettings {
         cx.notify();
     }
 
-    /// The project's own harness choice; `None` follows the global one.
     fn set_harness(
         &mut self,
         harness: Option<Harness>,
@@ -1147,7 +1146,6 @@ impl ProjectSettings {
             .unwrap_or_default()
     }
 
-    /// The harness set for this project alone; `None` when it follows the global one.
     fn own_harness(&self, cx: &App) -> Option<Harness> {
         self.lead_settings(cx)
             .project_harnesses

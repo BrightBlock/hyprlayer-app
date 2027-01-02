@@ -586,7 +586,6 @@ pub fn send_waiting_now(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
     effects
 }
 
-/// A send came back refused.
 fn direct_send_failure(message: QueuedMessage, stale: bool, error: WireError) -> Vec<Effect> {
     std::iter::once(Effect::Returned(vec![message]))
         .chain((!stale).then_some(Effect::Failed(error)))

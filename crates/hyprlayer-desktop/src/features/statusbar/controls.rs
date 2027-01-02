@@ -592,7 +592,7 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
     };
     let agent_overrides = AgentOverrides {
         harness: picks.harness,
-        model: if harness == Harness::default() {
+        model: if harness == Harness::Claude {
             picks.model(harness).map(|k| {
                 model_option(k, &catalog)
                     .flag
@@ -652,7 +652,7 @@ pub fn lead_picks(picks: &Picks, lead: &LeadSettings, project: &str, sources: So
     let providers = (sources.settings).map_or_else(Default::default, |s| s.providers.clone());
     let harness = resolve_lead_choice(Some(lead.harness(project)), &sources.features).shown;
     let chosen = lead.launch_model(harness, &providers);
-    let default_model = if harness == Harness::default() {
+    let default_model = if harness == Harness::Claude {
         chosen.model.map(|m| claude_model_key(&m, sources.claude))
     } else {
         chosen.model
@@ -686,7 +686,7 @@ pub fn carried_picks(picks: &Picks, facts: Facts, sources: Sources) -> Picks {
             false => (picks.permission, from_chat),
         };
     let row_model = row.and_then(|r| r.model.as_deref()).map(|m| {
-        if harness == Harness::default() {
+        if harness == Harness::Claude {
             claude_model_key(m, &resolved.catalog)
         } else {
             m.to_string()
@@ -706,7 +706,6 @@ pub fn carried_picks(picks: &Picks, facts: Facts, sources: Sources) -> Picks {
     .with_model_pick(harness, model, effort)
 }
 
-/// A status-bar pick.
 /// The app's own confirm, before a pick that interrupts a running turn.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Confirm {
@@ -766,7 +765,6 @@ fn permission_in_place(
 }
 
 impl Resolved {
-    /// `onPickModel`, `handlePermissionModeChange` and the effort handlers; `None` changes nothing.
     pub fn plan(&self, picks: &Picks, facts: Facts, pick: Pick) -> Option<Plan> {
         let started = facts.started;
         let live = facts.entry.is_some_and(live);
@@ -790,12 +788,11 @@ impl Resolved {
                         permission: Some(mode),
                         ..picks.clone()
                     },
-                    // A session that isn't live takes the mode to its next launch.
                     op: started.then_some(Op::Permission { mode, in_place }),
                 })
             }
             Pick::Effort(key) => {
-                let op = if harness == Harness::default() {
+                let op = if harness == Harness::Claude {
                     let clamped = effective_effort(Some(&key), &self.model).map(|e| e.key);
                     (started && self.row_takes_claude).then_some(Op::Effort(clamped))
                 } else {
@@ -817,7 +814,7 @@ impl Resolved {
                     harness: Some(picked),
                     ..picks.clone()
                 };
-                if picked == Harness::default() {
+                if picked == Harness::Claude {
                     Some(self.claude_model(picks, id, started, busy))
                 } else {
                     Some(Plan {
@@ -830,7 +827,6 @@ impl Resolved {
         }
     }
 
-    /// `applyClaudeModel`.
     fn claude_model(&self, picks: Picks, key: &str, started: bool, busy: bool) -> Plan {
         let next = model_option(key, &self.catalog);
         if key == self.model.key || next.disabled {
@@ -855,7 +851,7 @@ impl Resolved {
                 effort,
                 mode: self.requested,
             }),
-            picks: picks.with_model(Harness::default(), Some(key.into())),
+            picks: picks.with_model(Harness::Claude, Some(key.into())),
         }
     }
 }

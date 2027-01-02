@@ -1102,7 +1102,6 @@ impl LeadDockView {
         ]
     }
 
-    /// `RemoteControl`: Open in Claude and Copy link while a link exists, then the toggle.
     fn remote_control(
         &self,
         lead: &LeadView,
@@ -1352,7 +1351,6 @@ impl LeadDockView {
         )
     }
 
-    /// The docked dock: its header, the Lead's question, and the ask bar.
     fn render_dock(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let project = self.props.project.as_deref()?;
         let lead = self.lead_for(project, cx)?;

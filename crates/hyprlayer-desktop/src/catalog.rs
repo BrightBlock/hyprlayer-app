@@ -831,7 +831,11 @@ impl LeadProbes {
         (choices, tiers)
     }
 
-    pub fn loaded(&self, harness: Harness, cx: &App) -> bool {
+    pub fn static_models_loaded(&self, cx: &App) -> bool {
+        self.claude.read(cx).last().is_some()
+    }
+
+    fn loaded(&self, harness: Harness, cx: &App) -> bool {
         match harness {
             Harness::Claude => self.claude.read(cx).last().is_some(),
             Harness::Codex => self

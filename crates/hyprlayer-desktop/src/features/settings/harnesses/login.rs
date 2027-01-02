@@ -176,7 +176,6 @@ impl Render for Login {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         div()
-            // The focused terminal takes Escape, which closes the web dialog before xterm sees it.
             .capture_key_down(|e, window, cx| {
                 if e.keystroke.key == "escape" {
                     window.close_dialog(cx);

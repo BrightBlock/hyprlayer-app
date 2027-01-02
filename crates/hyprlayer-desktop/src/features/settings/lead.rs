@@ -12,7 +12,7 @@ use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_core::settings::{
     GuardrailRule, LeadModelSettings, LeadPermissionMode, LeadSettings, ProviderSettings,
 };
-use hyprlayer_models::{Harness, PermissionMode};
+use hyprlayer_models::PermissionMode;
 use hyprlayer_proto::Features;
 use hyprlayer_ui::button::{Variant, button};
 use hyprlayer_ui::icon::Key;
@@ -675,33 +675,39 @@ impl Tab for Lead {
                 })).collect::<Vec<_>>(),
             })
         });
-        let mut out = serde_json::Map::from_iter([
-            ("lead".into(), json!(lead)),
-            (
-                "fields".into(),
-                json!({ LIVE: self.live.read(cx).dump(cx) }),
-            ),
-            (
-                "modelsLoaded".into(),
-                json!(self.probes.loaded(Harness::default(), cx)),
-            ),
-            (
-                "draft".into(),
-                json!(self.draft.as_ref().map(|d| {
-                    let (title, text) = d.values(cx);
-                    json!({ "title": title, "text": text })
-                })),
-            ),
-            ("adding".into(), json!(self.adding)),
-            ("saving".into(), json!(store.pending() > 0)),
-            (
-                "error".into(),
-                json!(store.error.as_ref().map(|e| &e.message)),
-            ),
-        ]);
-        for (key, loaded) in self.probes.dynamic_loaded(cx) {
-            out.insert(key, json!(loaded));
-        }
-        Value::Object(out)
+        Value::Object(
+            [
+                ("lead".into(), json!(lead)),
+                (
+                    "fields".into(),
+                    json!({ LIVE: self.live.read(cx).dump(cx) }),
+                ),
+                (
+                    "modelsLoaded".into(),
+                    json!(self.probes.static_models_loaded(cx)),
+                ),
+                (
+                    "draft".into(),
+                    json!(self.draft.as_ref().map(|d| {
+                        let (title, text) = d.values(cx);
+                        json!({ "title": title, "text": text })
+                    })),
+                ),
+                ("adding".into(), json!(self.adding)),
+                ("saving".into(), json!(store.pending() > 0)),
+                (
+                    "error".into(),
+                    json!(store.error.as_ref().map(|e| &e.message)),
+                ),
+            ]
+            .into_iter()
+            .chain(
+                self.probes
+                    .dynamic_loaded(cx)
+                    .into_iter()
+                    .map(|(key, loaded)| (key, json!(loaded))),
+            )
+            .collect(),
+        )
     }
 }
