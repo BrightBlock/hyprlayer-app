@@ -11,6 +11,7 @@ pub mod protocol;
 pub mod slash;
 pub mod stop_note;
 pub mod support;
+pub mod terminal;
 pub mod transcript;
 
 pub use driver::{AgyDriver, LeadAskEvaluator, LeadAskFuture, SpawnConfig};

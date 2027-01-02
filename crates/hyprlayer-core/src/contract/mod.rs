@@ -4,6 +4,7 @@ pub mod hooks;
 pub mod launch;
 pub mod rules;
 pub mod support;
+pub mod terminal;
 pub mod turns;
 
 pub use driver::{
@@ -18,4 +19,8 @@ pub use support::{
     AgentLimit, LeadAskCheck, LeadGuardConfig, LeadGuardContext, LeadRemoteControl, LeadSignIn,
     LeadSupport, LimitSupport, OrphanCheck, ShellCheck, ShellReading, SlashCommands, StagePrompts,
     StructuredLeadGuard, Support,
+};
+pub use terminal::{
+    MidTurnWait, SessionMode, TerminalHookInputs, TerminalHooks, TerminalLaunchFs, TerminalPaths,
+    TerminalSessionSpec, TerminalSupport,
 };

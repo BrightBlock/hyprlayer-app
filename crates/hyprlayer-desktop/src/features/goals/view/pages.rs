@@ -148,13 +148,6 @@ impl GoalView {
         let Some(form) = &self.form else {
             return div().into_any_element();
         };
-        let settings = self.services.app_settings(cx);
-        let antigravity_supported = self.services.connection.read(cx).antigravity_supported();
-        let harness = match form.harness {
-            Harness::Antigravity if !antigravity_supported => Harness::Claude,
-            harness => harness,
-        };
-        let choices = model_choices(settings.as_ref(), harness);
         let mut col = div().flex().flex_col().gap(zpx(8.0));
         let can_use_this = matches!(
             self.start().map(|s| &s.target),
@@ -196,58 +189,79 @@ impl GoalView {
             );
             col = col.child(div().typed(Type::Ui).text_color(t.ink_2).child(line));
         } else {
-            let harness_segments: Vec<_> = harnesses(antigravity_supported)
-                .into_iter()
-                .map(|h| {
-                    segment(
-                        format!("goal-harness:{}", h.as_str()),
-                        harness_label(h),
-                        harness == h,
-                        Ground::Surface,
-                        cx,
-                    )
-                    .typed(Type::Body)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let settings = this.services.app_settings(cx);
-                        this.edit_form(cx, |f| {
-                            f.harness = h;
-                            f.model = sheet::default_model(settings.as_ref(), h);
-                        })
-                    }))
-                })
-                .collect();
-            let model = form.model.clone();
-            let mut models = vec![
+            col = self.append_new_session_controls(col, form, cx);
+        }
+        self.section("Run in", col, cx)
+    }
+
+    fn append_new_session_controls(
+        &self,
+        col: gpui::Div,
+        form: &sheet::GoalForm,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let settings = self.services.app_settings(cx);
+        let features = self
+            .services
+            .connection
+            .read(cx)
+            .client()
+            .map(|c| c.server_features())
+            .unwrap_or_default();
+        let harness = Harness::parse(features.or_claude(form.harness.as_str()));
+        let choices = model_choices(settings.as_ref(), harness);
+        let harness_segments: Vec<_> = harnesses(&features)
+            .into_iter()
+            .map(|h| {
                 segment(
-                    "goal-model:default",
-                    "Default model",
-                    model.is_none(),
+                    format!("goal-harness:{}", h.as_str()),
+                    harness_label(h),
+                    harness == h,
                     Ground::Surface,
                     cx,
                 )
                 .typed(Type::Body)
-                .on_click(cx.listener(|this, _, _, cx| this.edit_form(cx, |f| f.model = None))),
-            ];
-            for id in choices {
-                let on = model.as_deref() == Some(id.as_str());
-                let pick = id.clone();
-                models.push(
-                    segment(format!("goal-model:{id}"), id, on, Ground::Surface, cx)
-                        .typed(Type::Body)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let pick = pick.clone();
-                            this.edit_form(cx, |f| f.model = Some(pick))
-                        })),
-                );
-            }
-            col = col
-                .child(div().flex().child(segmented(harness_segments, cx)))
-                .child(div().flex().flex_wrap().child(segmented(models, cx)));
-            if harness != Harness::Opencode {
-                let shown = form
-                    .permission
-                    .unwrap_or_else(|| stage_permission(self.stage(cx)));
-                let modes = PERMISSIONS.map(|m| {
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let settings = this.services.app_settings(cx);
+                    this.edit_form(cx, |f| {
+                        f.harness = h;
+                        f.model = sheet::default_model(settings.as_ref(), h);
+                    })
+                }))
+            })
+            .collect();
+        let model = form.model.clone();
+        let models: Vec<_> = std::iter::once(
+            segment(
+                "goal-model:default",
+                "Default model",
+                model.is_none(),
+                Ground::Surface,
+                cx,
+            )
+            .typed(Type::Body)
+            .on_click(cx.listener(|this, _, _, cx| this.edit_form(cx, |f| f.model = None))),
+        )
+        .chain(choices.into_iter().map(|id| {
+            let on = model.as_deref() == Some(id.as_str());
+            let pick = id.clone();
+            segment(format!("goal-model:{id}"), id, on, Ground::Surface, cx)
+                .typed(Type::Body)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let pick = pick.clone();
+                    this.edit_form(cx, |f| f.model = Some(pick))
+                }))
+        }))
+        .collect();
+        let col = col
+            .child(div().flex().child(segmented(harness_segments, cx)))
+            .child(div().flex().flex_wrap().child(segmented(models, cx)));
+        if harness.takes_permission_mode() {
+            let shown = form
+                .permission
+                .unwrap_or_else(|| stage_permission(self.stage(cx)));
+            let modes =
+                PERMISSIONS.map(|m| {
                     segment(
                         format!("goal-permission:{}", m.as_str()),
                         permission_label(m),
@@ -260,10 +274,10 @@ impl GoalView {
                         this.edit_form(cx, |f| f.permission = Some(m))
                     }))
                 });
-                col = col.child(div().flex().flex_wrap().child(segmented(modes, cx)));
-            }
+            col.child(div().flex().flex_wrap().child(segmented(modes, cx)))
+        } else {
+            col
         }
-        self.section("Run in", col, cx)
     }
 
     pub(super) fn render_other_page(

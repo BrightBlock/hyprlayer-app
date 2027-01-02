@@ -13,6 +13,7 @@ pub mod settings_check;
 pub mod slash;
 pub mod support;
 pub mod task_log;
+pub mod terminal;
 pub mod workflow;
 
 pub use driver::{ClaudeDriver, SpawnConfig};
