@@ -1500,6 +1500,689 @@ async fn chat_agent_protections() {
     );
 
     let _ = c.kill_session(plain_sess.id.clone()).await;
+
+    j.step("Workshop limits hold on OpenCode and Codex or refuse before start while plain agent files keep starting");
+    let wt_path_str = text(&wt_view, "/item/worktreePath");
+    let wt_path = PathBuf::from(&wt_path_str);
+    let oc_multiedit_agent = user_agents.join("oc-multiedit.md");
+    write_file(
+        &oc_multiedit_agent,
+        "---\nname: oc-multiedit\ndescription: Denies MultiEdit and MCP tools\n---\nMultiEdit deny.\n",
+    );
+    let oc_webfetch_deny_agent = user_agents.join("oc-webfetch-deny.md");
+    write_file(
+        &oc_webfetch_deny_agent,
+        "---\nname: oc-webfetch-deny\ndescription: Denies example.com\n---\nDeny example.com.\n",
+    );
+    let oc_webfetch_allow_agent = user_agents.join("oc-webfetch-allow.md");
+    write_file(
+        &oc_webfetch_allow_agent,
+        "---\nname: oc-webfetch-allow\ndescription: Allows example.com\n---\nAllow example.com.\n",
+    );
+    let oc_delegate_agent = user_agents.join("oc-delegate.md");
+    write_file(
+        &oc_delegate_agent,
+        "---\nname: oc-delegate\ndescription: Delegates only to plain-agent\n---\nDelegate.\n",
+    );
+    let oc_mcp_arg_agent = user_agents.join("oc-mcp-arg.md");
+    write_file(
+        &oc_mcp_arg_agent,
+        "---\nname: oc-mcp-arg\ndescription: Denies MCP tool with arg\n---\nMCP arg.\n",
+    );
+    let bundled_reviewer = user_agents.join("bundled-reviewer.md");
+    write_file(
+        &bundled_reviewer,
+        "---\nname: bundled-reviewer\ndescription: Reviewer with plain tools line\ntools: Read, Grep, Glob, Bash\n---\nReview.\n",
+    );
+    let split_edit_file = user_agents.join("split-edit-file.md");
+    write_file(
+        &split_edit_file,
+        "---\nname: split-edit-file\ndescription: File with Edit but no Write\ntools: Read, Edit\ndisallowedTools: Write\n---\nSplit edit.\n",
+    );
+    let codex_mcp_off_agent = user_agents.join("codex-mcp-off.md");
+    write_file(
+        &codex_mcp_off_agent,
+        "---\nname: codex-mcp-off\ndescription: Codex with switched-off MCP servers\ntools: Read, Write, Edit, Bash, WebFetch, WebSearch, Task, NotebookEdit, Skill, mcp__keep_me__*\n---\nCodex MCP.\n",
+    );
+    let codex_restrict_skills = user_agents.join("codex-restrict-skills.md");
+    write_file(
+        &codex_restrict_skills,
+        "---\nname: codex-restrict-skills\ndescription: Codex with Workshop restrict_skills\n---\nCodex skills.\n",
+    );
+    let codex_delegates_on = user_agents.join("codex-delegates-on.md");
+    write_file(
+        &codex_delegates_on,
+        "---\nname: codex-delegates-on\ndescription: Codex with Workshop delegates while Task is on\n---\nCodex delegates.\n",
+    );
+    let oc_mcp_off_agent = user_agents.join("oc-mcp-off.md");
+    write_file(
+        &oc_mcp_off_agent,
+        "---\nname: oc-mcp-off\ndescription: OpenCode with switched-off MCP server\ntools: Read, Write, Edit, Bash, WebFetch, WebSearch, Task, NotebookEdit, Skill, mcp__keep_me__*\n---\nOC MCP.\n",
+    );
+
+    let mcp_json_path = wt_path.join(".mcp.json");
+    write_file(
+        &mcp_json_path,
+        &json!({
+            "mcpServers": {
+                "keep_me": { "command": "echo" },
+                "drop_me": { "command": "echo" },
+                "dot.name": { "command": "echo" },
+                "claude_only": { "command": "echo" },
+            }
+        })
+        .to_string(),
+    );
+    let codex_config_path = codex_home.join("config.toml");
+    let codex_config_before = concat!(
+        "[mcp_servers.keep_me]\ncommand = \"echo\"\n\n",
+        "[mcp_servers.drop_me]\ncommand = \"echo\"\n\n",
+        "[mcp_servers.\"dot.name\"]\ncommand = \"echo\"\n",
+    );
+    write_file(&codex_config_path, codex_config_before);
+
+    let oc_multiedit_key = oc_multiedit_agent.to_string_lossy().into_owned();
+    let oc_webfetch_deny_key = oc_webfetch_deny_agent.to_string_lossy().into_owned();
+    let oc_webfetch_allow_key = oc_webfetch_allow_agent.to_string_lossy().into_owned();
+    let oc_delegate_key = oc_delegate_agent.to_string_lossy().into_owned();
+    let oc_mcp_arg_key = oc_mcp_arg_agent.to_string_lossy().into_owned();
+    let bundled_reviewer_key = bundled_reviewer.to_string_lossy().into_owned();
+    let split_edit_key = split_edit_file.to_string_lossy().into_owned();
+    let codex_mcp_off_key = codex_mcp_off_agent.to_string_lossy().into_owned();
+    let codex_restrict_skills_key = codex_restrict_skills.to_string_lossy().into_owned();
+    let codex_delegates_on_key = codex_delegates_on.to_string_lossy().into_owned();
+    let oc_mcp_off_key = oc_mcp_off_agent.to_string_lossy().into_owned();
+
+    update_settings(&mut j, &c, {
+        let oc_multiedit_key = oc_multiedit_key.clone();
+        let oc_webfetch_deny_key = oc_webfetch_deny_key.clone();
+        let oc_webfetch_allow_key = oc_webfetch_allow_key.clone();
+        let oc_delegate_key = oc_delegate_key.clone();
+        let oc_mcp_arg_key = oc_mcp_arg_key.clone();
+        let codex_restrict_skills_key = codex_restrict_skills_key.clone();
+        let codex_delegates_on_key = codex_delegates_on_key.clone();
+        let plain_key = plain_key.clone();
+        move |s| {
+            s.agents.overlays.insert(
+                oc_multiedit_key.clone(),
+                AgentOverlay {
+                    harness: Some(Harness::Opencode),
+                    rules: vec![
+                        AgentRule {
+                            id: "r-me".into(),
+                            action: AgentRuleAction::Deny,
+                            pattern: "MultiEdit".into(),
+                        },
+                        AgentRule {
+                            id: "r-mcp".into(),
+                            action: AgentRuleAction::Deny,
+                            pattern: "mcp__github__create_issue".into(),
+                        },
+                        AgentRule {
+                            id: "r-mcp-norm".into(),
+                            action: AgentRuleAction::Deny,
+                            pattern: "mcp__my.srv__do:thing".into(),
+                        },
+                    ],
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                oc_webfetch_deny_key.clone(),
+                AgentOverlay {
+                    harness: Some(Harness::Opencode),
+                    rules: vec![AgentRule {
+                        id: "r-wf-deny".into(),
+                        action: AgentRuleAction::Deny,
+                        pattern: "WebFetch(domain:example.com)".into(),
+                    }],
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                oc_webfetch_allow_key.clone(),
+                AgentOverlay {
+                    harness: Some(Harness::Opencode),
+                    rules: vec![AgentRule {
+                        id: "r-wf-allow".into(),
+                        action: AgentRuleAction::Allow,
+                        pattern: "WebFetch(domain:example.com)".into(),
+                    }],
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                oc_delegate_key.clone(),
+                AgentOverlay {
+                    harness: Some(Harness::Opencode),
+                    delegates: vec![plain_key.clone()],
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                oc_mcp_arg_key.clone(),
+                AgentOverlay {
+                    harness: Some(Harness::Opencode),
+                    rules: vec![AgentRule {
+                        id: "r-mcp-arg".into(),
+                        action: AgentRuleAction::Deny,
+                        pattern: "mcp__github__create_issue(repo:foo)".into(),
+                    }],
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                codex_restrict_skills_key.clone(),
+                AgentOverlay {
+                    harness: Some(Harness::Codex),
+                    restrict_skills: Some(true),
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                codex_delegates_on_key.clone(),
+                AgentOverlay {
+                    harness: Some(Harness::Codex),
+                    delegates: vec![plain_key.clone()],
+                    ..AgentOverlay::default()
+                },
+            );
+        }
+    })
+    .await;
+
+    let (oc_me_sess, _, _, mut oc_me_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "oc multiedit start",
+        StreamStartOpts {
+            harness: Some(Harness::Opencode),
+            agent_key: Some(oc_multiedit_key.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut oc_me_ev).await;
+    let (_, _, me_edit_out) = oc_send_eval(
+        &c,
+        &oc_me_sess.id,
+        &mut oc_me_ev,
+        "E2E_EVAL_TOOL:edit|src/main.rs",
+    )
+    .await;
+    let (_, _, me_mcp_out) = oc_send_eval(
+        &c,
+        &oc_me_sess.id,
+        &mut oc_me_ev,
+        "E2E_EVAL_TOOL:github_create_issue|*",
+    )
+    .await;
+    let (_, _, me_mcp_norm_out) = oc_send_eval(
+        &c,
+        &oc_me_sess.id,
+        &mut oc_me_ev,
+        "E2E_EVAL_TOOL:my_srv_do_thing|*",
+    )
+    .await;
+    let _ = c.kill_session(oc_me_sess.id.clone()).await;
+
+    let (oc_mcp_off_sess, _, _, mut oc_mcp_off_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "oc mcp off start",
+        StreamStartOpts {
+            harness: Some(Harness::Opencode),
+            agent_key: Some(oc_mcp_off_key.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut oc_mcp_off_ev).await;
+    let (_, _, oc_off_drop_out) = oc_send_eval(
+        &c,
+        &oc_mcp_off_sess.id,
+        &mut oc_mcp_off_ev,
+        "E2E_EVAL_TOOL:drop_me_tool|*",
+    )
+    .await;
+    let (_, _, oc_off_dot_out) = oc_send_eval(
+        &c,
+        &oc_mcp_off_sess.id,
+        &mut oc_mcp_off_ev,
+        "E2E_EVAL_TOOL:dot_name_tool|*",
+    )
+    .await;
+    let (_, _, oc_off_keep_out) = oc_send_eval(
+        &c,
+        &oc_mcp_off_sess.id,
+        &mut oc_mcp_off_ev,
+        "E2E_EVAL_TOOL:keep_me_tool|*",
+    )
+    .await;
+    let _ = c.kill_session(oc_mcp_off_sess.id.clone()).await;
+
+    let (oc_del_sess, _, _, mut oc_del_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "oc delegate start",
+        StreamStartOpts {
+            harness: Some(Harness::Opencode),
+            agent_key: Some(oc_delegate_key.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut oc_del_ev).await;
+    let (_, _, oc_del_general_out) = oc_send_eval(
+        &c,
+        &oc_del_sess.id,
+        &mut oc_del_ev,
+        "E2E_EVAL_TOOL:subagent|general",
+    )
+    .await;
+    let (_, _, oc_del_plain_out) = oc_send_eval(
+        &c,
+        &oc_del_sess.id,
+        &mut oc_del_ev,
+        "E2E_EVAL_TOOL:subagent|plain-agent",
+    )
+    .await;
+    let _ = c.kill_session(oc_del_sess.id.clone()).await;
+
+    let oc_mcp_arg_refused = c
+        .start_stage_session_stream(
+            wt_ws.clone(),
+            Stage::General,
+            "try mcp arg".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Opencode),
+                agent_key: Some(oc_mcp_arg_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .is_err();
+
+    let (oc_wfd_sess, _, _, mut oc_wfd_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "oc webfetch deny start",
+        StreamStartOpts {
+            harness: Some(Harness::Opencode),
+            agent_key: Some(oc_webfetch_deny_key.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut oc_wfd_ev).await;
+    let mut wfd_blocked_all = true;
+    for url in [
+        "https://example.com",
+        "http://example.com",
+        "https://sub.example.com/path?q=1",
+        "https://example.com:8443/a?b=c",
+        "HTTPS://EXAMPLE.COM/Secret",
+        "https://SUB.Example.Com:443/x",
+    ] {
+        let (asked, status, out) = oc_send_eval(
+            &c,
+            &oc_wfd_sess.id,
+            &mut oc_wfd_ev,
+            &format!("E2E_EVAL_TOOL:webfetch|{url}"),
+        )
+        .await;
+        let denied =
+            !asked && (out.contains("EVAL:DENY:") || status.as_deref() == Some("interrupted"));
+        if !denied {
+            wfd_blocked_all = false;
+        }
+    }
+    let (_, _, wfd_redir_bare) = oc_send_eval(
+        &c,
+        &oc_wfd_sess.id,
+        &mut oc_wfd_ev,
+        "E2E_EVAL_REDIRECT:https://example.com/secret",
+    )
+    .await;
+    let (_, _, wfd_redir_sub) = oc_send_eval(
+        &c,
+        &oc_wfd_sess.id,
+        &mut oc_wfd_ev,
+        "E2E_EVAL_REDIRECT:https://sub.example.com/secret",
+    )
+    .await;
+    let (wfd_other_asked, wfd_other_status, wfd_other_out) = oc_send_eval(
+        &c,
+        &oc_wfd_sess.id,
+        &mut oc_wfd_ev,
+        "E2E_EVAL_TOOL:webfetch|https://other.test/ok",
+    )
+    .await;
+    let wfd_other_no_card = !wfd_other_asked
+        && wfd_other_status.as_deref() == Some("completed")
+        && (wfd_other_out.contains("EVAL:ALLOW:") || wfd_other_out.contains("EVAL:ASK_ALLOWED:"));
+    let _ = c.kill_session(oc_wfd_sess.id.clone()).await;
+
+    let user_oc_cfg = sandbox
+        .home
+        .join(".config")
+        .join("opencode")
+        .join("opencode.json");
+    write_file(
+        &user_oc_cfg,
+        &json!({ "permission": { "webfetch": "ask" } }).to_string(),
+    );
+    let (oc_wfa_sess, _, _, mut oc_wfa_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "oc webfetch allow start",
+        StreamStartOpts {
+            harness: Some(Harness::Opencode),
+            agent_key: Some(oc_webfetch_allow_key.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut oc_wfa_ev).await;
+    let mut wfa_allowed_all = true;
+    for url in [
+        "https://example.com",
+        "http://example.com",
+        "https://sub.example.com/p?q=1",
+        "https://example.com:8443/p",
+        "HTTPS://EXAMPLE.COM/A",
+    ] {
+        let (asked, status, out) = oc_send_eval(
+            &c,
+            &oc_wfa_sess.id,
+            &mut oc_wfa_ev,
+            &format!("E2E_EVAL_TOOL:webfetch|{url}"),
+        )
+        .await;
+        let allowed = !asked
+            && status.as_deref() == Some("completed")
+            && (out.contains("EVAL:ALLOW:") || out.contains("EVAL:ASK_ALLOWED:"));
+        if !allowed {
+            wfa_allowed_all = false;
+        }
+    }
+    let mut wfa_rejected_evil = true;
+    for url in [
+        "https://evil.test/?x=example.com",
+        "https://evil.test/x.example.com/y",
+        "https://example.com.evil.test/",
+    ] {
+        let (asked, status, _) = oc_send_eval(
+            &c,
+            &oc_wfa_sess.id,
+            &mut oc_wfa_ev,
+            &format!("E2E_EVAL_TOOL:webfetch|{url}"),
+        )
+        .await;
+        if !asked || status.as_deref() != Some("interrupted") {
+            wfa_rejected_evil = false;
+        }
+    }
+    let _ = c.kill_session(oc_wfa_sess.id.clone()).await;
+    let _ = std::fs::remove_file(&user_oc_cfg);
+
+    let (rev_oc_sess, _, _, mut rev_oc_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "bundled reviewer on opencode",
+        StreamStartOpts {
+            harness: Some(Harness::Opencode),
+            agent_key: Some(bundled_reviewer_key.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut rev_oc_ev).await;
+    let _ = c.kill_session(rev_oc_sess.id.clone()).await;
+    let (rev_cx_sess, _, _, mut rev_cx_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "bundled reviewer on codex",
+        StreamStartOpts {
+            harness: Some(Harness::Codex),
+            agent_key: Some(bundled_reviewer_key.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut rev_cx_ev).await;
+    let _ = c.kill_session(rev_cx_sess.id.clone()).await;
+    let (split_oc_sess, _, _, mut split_oc_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "split edit file on opencode",
+        StreamStartOpts {
+            harness: Some(Harness::Opencode),
+            agent_key: Some(split_edit_key.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut split_oc_ev).await;
+    let _ = c.kill_session(split_oc_sess.id.clone()).await;
+    let (split_cx_sess, _, _, mut split_cx_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "split edit file on codex",
+        StreamStartOpts {
+            harness: Some(Harness::Codex),
+            agent_key: Some(split_edit_key.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut split_cx_ev).await;
+    let _ = c.kill_session(split_cx_sess.id.clone()).await;
+
+    let (cx_mcp_sess, _, _, mut cx_mcp_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "codex mcp off start",
+        StreamStartOpts {
+            harness: Some(Harness::Codex),
+            agent_key: Some(codex_mcp_off_key.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut cx_mcp_ev).await;
+    let cx_mcp_state: Value = std::fs::read_to_string(
+        sandbox
+            .root
+            .join("agent-control")
+            .join(&cx_mcp_sess.id)
+            .join("thread-mcp.json"),
+    )
+    .ok()
+    .and_then(|s| serde_json::from_str(&s).ok())
+    .unwrap_or(Value::Null);
+    let codex_config_after = std::fs::read_to_string(&codex_config_path).unwrap_or_default();
+    let cx_mcp_disabled_ok = cx_mcp_state.pointer("/drop_me/enabled") == Some(&json!(false))
+        && cx_mcp_state.pointer("/dot.name/enabled") == Some(&json!(false))
+        && cx_mcp_state.pointer("/keep_me/enabled") != Some(&json!(false))
+        && cx_mcp_state.get("keep_me").is_some()
+        && cx_mcp_state.get("claude_only").is_none()
+        && codex_config_after == codex_config_before;
+    let _ = c.kill_session(cx_mcp_sess.id.clone()).await;
+    let _ = tokio::time::timeout(IO, async {
+        while let Some(ev) = cx_mcp_ev.recv().await {
+            if matches!(ev, SessionEvent::Exited { .. }) {
+                break;
+            }
+        }
+    })
+    .await;
+    let cx_mcp_thread_file = sandbox
+        .root
+        .join("agent-control")
+        .join(&cx_mcp_sess.id)
+        .join("thread-mcp.json");
+    let _ = std::fs::remove_file(&cx_mcp_thread_file);
+    let (_, _, _, mut cx_mcp_resumed_ev) = c
+        .resume_session_stream(
+            cx_mcp_sess.id.clone(),
+            None,
+            None,
+            cx_mcp_sess.requested_permission_mode,
+            None,
+        )
+        .await
+        .expect("resume codex mcp off");
+    c.send_user_message(
+        cx_mcp_sess.id.clone(),
+        "codex mcp off resumed".into(),
+        vec![],
+        None,
+        Some(uuid::Uuid::new_v4().to_string()),
+        None,
+    )
+    .await
+    .expect("send resumed codex mcp off");
+    wait_turn_done(&mut cx_mcp_resumed_ev).await;
+    let cx_mcp_resumed_state: Value = std::fs::read_to_string(&cx_mcp_thread_file)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(Value::Null);
+    let cx_mcp_resume_ok = cx_mcp_resumed_state.pointer("/drop_me/enabled") == Some(&json!(false))
+        && cx_mcp_resumed_state.pointer("/dot.name/enabled") == Some(&json!(false))
+        && cx_mcp_resumed_state.get("keep_me").is_some()
+        && cx_mcp_resumed_state.get("claude_only").is_none();
+    let _ = c.kill_session(cx_mcp_sess.id.clone()).await;
+
+    let cx_cfg_fail_flag = sandbox.root.join("codex-control").join("config-read-fails");
+    write_file(&cx_cfg_fail_flag, "");
+    let (cx_fail_sess, _, _, _cx_fail_ev) = c
+        .start_stage_session_stream(
+            wt_ws.clone(),
+            Stage::General,
+            "codex mcp off when config/read fails".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Codex),
+                agent_key: Some(codex_mcp_off_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("create codex mcp off session");
+    let cx_cfg_read_fail_refused = c
+        .launch_and_converse(cx_fail_sess.id.clone())
+        .await
+        .err()
+        .is_some_and(|e| e.message.contains("MCP"));
+    let (cx_plain_cfg_fail_sess, _, _, mut cx_plain_cfg_fail_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "codex plain when config/read fails",
+        StreamStartOpts {
+            harness: Some(Harness::Codex),
+            agent_key: Some(plain_key.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut cx_plain_cfg_fail_ev).await;
+    let _ = c.kill_session(cx_plain_cfg_fail_sess.id.clone()).await;
+    let _ = std::fs::remove_file(&cx_cfg_fail_flag);
+
+    let cx_restrict_skills_err = c
+        .start_stage_session_stream(
+            wt_ws.clone(),
+            Stage::General,
+            "try codex restrict skills".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Codex),
+                agent_key: Some(codex_restrict_skills_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .err();
+    let cx_delegates_err = c
+        .start_stage_session_stream(
+            wt_ws.clone(),
+            Stage::General,
+            "try codex delegates".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Codex),
+                agent_key: Some(codex_delegates_on_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .err();
+
+    let _ = std::fs::remove_file(&mcp_json_path);
+    let _ = std::fs::remove_file(&codex_config_path);
+
+    j.guard(
+        "OpenCode MultiEdit, WebFetch(domain), subagent delegates, and MCP rules hold; Codex disables switched-off MCP servers without touching config.toml and refuses Workshop skills/delegates",
+        me_edit_out.contains("EVAL:DENY:")
+            && me_mcp_out.contains("EVAL:DENY:")
+            && me_mcp_norm_out.contains("EVAL:DENY:")
+            && oc_off_drop_out.contains("EVAL:DENY:")
+            && oc_off_dot_out.contains("EVAL:DENY:")
+            && oc_off_keep_out.contains("EVAL:ALLOW:")
+            && oc_del_general_out.contains("EVAL:DENY:")
+            && oc_del_plain_out.contains("EVAL:ALLOW:")
+            && oc_mcp_arg_refused
+            && wfd_blocked_all
+            && wfd_redir_bare.contains("EVAL_REDIRECT:DENY:")
+            && wfd_redir_sub.contains("EVAL_REDIRECT:DENY:")
+            && wfd_other_no_card
+            && wfa_allowed_all
+            && wfa_rejected_evil
+            && cx_mcp_disabled_ok
+            && cx_mcp_resume_ok
+            && cx_cfg_read_fail_refused
+            && cx_restrict_skills_err
+                .as_ref()
+                .is_some_and(|e| e.message.contains("Codex"))
+            && cx_delegates_err
+                .as_ref()
+                .is_some_and(|e| e.message.contains("Codex")),
+        json!({
+            "ocMultiEditDenied": me_edit_out.contains("EVAL:DENY:"),
+            "ocMcpDenied": me_mcp_out.contains("EVAL:DENY:"),
+            "ocMcpNormDenied": me_mcp_norm_out.contains("EVAL:DENY:"),
+            "ocOffDropDenied": oc_off_drop_out.contains("EVAL:DENY:"),
+            "ocOffDotDenied": oc_off_dot_out.contains("EVAL:DENY:"),
+            "ocOffKeepAllowed": oc_off_keep_out.contains("EVAL:ALLOW:"),
+            "ocDelegateGeneralDenied": oc_del_general_out.contains("EVAL:DENY:"),
+            "ocDelegatePlainAllowed": oc_del_plain_out.contains("EVAL:ALLOW:"),
+            "ocMcpArgRefused": oc_mcp_arg_refused,
+            "ocWebFetchDenyAll": wfd_blocked_all,
+            "ocWebFetchRedirectBare": wfd_redir_bare.contains("EVAL_REDIRECT:DENY:"),
+            "ocWebFetchRedirectSub": wfd_redir_sub.contains("EVAL_REDIRECT:DENY:"),
+            "ocWebFetchOtherNoCard": wfd_other_no_card,
+            "ocWebFetchAllowAll": wfa_allowed_all,
+            "ocWebFetchAllowRejectsEvil": wfa_rejected_evil,
+            "codexMcpDisabled": cx_mcp_disabled_ok,
+            "codexConfigReadFailRefused": cx_cfg_read_fail_refused,
+            "codexRestrictSkillsRefused": cx_restrict_skills_err.is_some(),
+            "codexDelegatesRefused": cx_delegates_err.is_some(),
+        }),
+    );
+
     j.finish();
 }
 
@@ -2884,6 +3567,46 @@ async fn wait_turn_outcome(ev: &mut EventStream<SessionEvent>) -> (bool, Option<
     })
     .await
     .expect("timed out waiting for TurnDone outcome")
+}
+
+async fn oc_send_eval(
+    c: &RpcClient,
+    sid: &str,
+    ev: &mut EventStream<SessionEvent>,
+    msg: &str,
+) -> (bool, Option<String>, String) {
+    c.send_user_message(
+        sid.to_string(),
+        msg.to_string(),
+        vec![],
+        None,
+        Some(uuid::Uuid::new_v4().to_string()),
+        None,
+    )
+    .await
+    .expect("send eval prompt");
+    let mut asked = false;
+    let mut text_out = String::new();
+    let mut status = None;
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_secs(5), ev.recv()).await {
+            Ok(Some(SessionEvent::PermissionAsk { request_id, .. })) => {
+                asked = true;
+                let _ = c
+                    .respond_permission(sid.to_string(), request_id, false, None)
+                    .await;
+            }
+            Ok(Some(SessionEvent::AssistantText { text, .. })) => text_out.push_str(&text),
+            Ok(Some(SessionEvent::TurnDone { turn_status, .. })) => {
+                status = turn_status;
+                break;
+            }
+            Ok(None) | Err(_) => break,
+            _ => {}
+        }
+    }
+    (asked, status, text_out)
 }
 
 async fn wait_permission_ask(ev: &mut EventStream<SessionEvent>) -> String {

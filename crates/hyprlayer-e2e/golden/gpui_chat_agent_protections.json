@@ -97,7 +97,9 @@
             "codexAskBlocked": true,
             "codexDefaultBlocked": true,
             "codexRuleBlocked": true,
-            "opencodeBlocked": true
+            "codexSkillsBlocked": true,
+            "opencodeBlocked": true,
+            "opencodeSupportedRulesUnblocked": true
           },
           "guard": "Workshop clears Blocked on supported Claude protections and shows warning on unsupported OpenCode and Codex rules",
           "ok": true

@@ -160,6 +160,36 @@
         }
       ],
       "step": "strict allow rules, find -exec/unknown-command checks, Glob pattern guard, Windows paths/PowerShell, and cross-platform rule hooks"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "codexConfigReadFailRefused": true,
+            "codexDelegatesRefused": true,
+            "codexMcpDisabled": true,
+            "codexRestrictSkillsRefused": true,
+            "ocDelegateGeneralDenied": true,
+            "ocDelegatePlainAllowed": true,
+            "ocMcpArgRefused": true,
+            "ocMcpDenied": true,
+            "ocMcpNormDenied": true,
+            "ocMultiEditDenied": true,
+            "ocOffDotDenied": true,
+            "ocOffDropDenied": true,
+            "ocOffKeepAllowed": true,
+            "ocWebFetchAllowAll": true,
+            "ocWebFetchAllowRejectsEvil": true,
+            "ocWebFetchDenyAll": true,
+            "ocWebFetchOtherNoCard": true,
+            "ocWebFetchRedirectBare": true,
+            "ocWebFetchRedirectSub": true
+          },
+          "guard": "OpenCode MultiEdit, WebFetch(domain), subagent delegates, and MCP rules hold; Codex disables switched-off MCP servers without touching config.toml and refuses Workshop skills/delegates",
+          "ok": true
+        }
+      ],
+      "step": "Workshop limits hold on OpenCode and Codex or refuse before start while plain agent files keep starting"
     }
   ]
 }

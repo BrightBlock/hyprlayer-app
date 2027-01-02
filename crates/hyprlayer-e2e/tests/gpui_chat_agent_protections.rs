@@ -71,6 +71,22 @@ description: Offline agent on Codex.
 Stay offline on Codex.
 ";
 
+const CODEX_SKILLS_MD: &str = "\
+---
+name: codex-skills
+description: Restricts skills on Codex.
+---
+Skills restricted on Codex.
+";
+
+const OC_SUPPORTED_RULES_MD: &str = "\
+---
+name: oc-supported-rules
+description: MultiEdit and WebFetch domain rules on OpenCode.
+---
+Supported rules on OpenCode.
+";
+
 fn composer(dump: &Value) -> Value {
     if let Some(c) = dump["session"]["composer"].as_object() {
         return Value::Object(c.clone());
@@ -137,6 +153,11 @@ fn gpui_chat_agent_protections() {
             (".claude/agents/codex-bad-rule.md", CODEX_BAD_RULE_MD),
             (".claude/agents/codex-ask-rule.md", CODEX_ASK_RULE_MD),
             (".claude/agents/codex-offline.md", CODEX_OFFLINE_MD),
+            (".claude/agents/codex-skills.md", CODEX_SKILLS_MD),
+            (
+                ".claude/agents/oc-supported-rules.md",
+                OC_SUPPORTED_RULES_MD,
+            ),
         ],
     );
 
@@ -242,6 +263,37 @@ fn gpui_chat_agent_protections() {
                         AgentOverlay {
                             harness: Some(Harness::Codex),
                             network: Some(false),
+                            ..Default::default()
+                        },
+                    );
+                }
+                "codex-skills" => {
+                    settings.agents.overlays.insert(
+                        key,
+                        AgentOverlay {
+                            harness: Some(Harness::Codex),
+                            restrict_skills: Some(true),
+                            ..Default::default()
+                        },
+                    );
+                }
+                "oc-supported-rules" => {
+                    settings.agents.overlays.insert(
+                        key,
+                        AgentOverlay {
+                            harness: Some(Harness::Opencode),
+                            rules: vec![
+                                AgentRule {
+                                    id: "r1".into(),
+                                    action: AgentRuleAction::Deny,
+                                    pattern: "MultiEdit".into(),
+                                },
+                                AgentRule {
+                                    id: "r2".into(),
+                                    action: AgentRuleAction::Deny,
+                                    pattern: "WebFetch(domain:example.com)".into(),
+                                },
+                            ],
                             ..Default::default()
                         },
                     );
@@ -553,12 +605,30 @@ fn gpui_chat_agent_protections() {
             .expect("codex-offline")
             .path
     );
+    let codex_skills_row = format!(
+        "agent-row:{}",
+        agents
+            .iter()
+            .find(|a| a.name == "codex-skills")
+            .expect("codex-skills")
+            .path
+    );
+    let oc_rules_row = format!(
+        "agent-row:{}",
+        agents
+            .iter()
+            .find(|a| a.name == "oc-supported-rules")
+            .expect("oc-supported-rules")
+            .path
+    );
     let (ws_open, _) = shell.wait(SETTLE, |d| {
         painted(d, &claude_locked_row)
             && painted(d, &offline_row)
             && painted(d, &codex_bad_row)
             && painted(d, &codex_ask_row)
             && painted(d, &codex_off_row)
+            && painted(d, &codex_skills_row)
+            && painted(d, &oc_rules_row)
     });
     assert!(ws_open, "Workshop agents listed");
 
@@ -628,6 +698,20 @@ fn gpui_chat_agent_protections() {
             && painted(d, "agent-helper-blocked") == claude_expected_blocked
     });
 
+    assert!(shell.click(&codex_skills_row));
+    let (cx_skills_blocked, _) = shell.wait(SETTLE, |d| {
+        editor_view(d)["name"] == "codex-skills"
+            && editor_view(d)["helperBlocked"] == true
+            && painted(d, "agent-helper-blocked")
+    });
+
+    assert!(shell.click(&oc_rules_row));
+    let (oc_rules_unblocked, _) = shell.wait(SETTLE, |d| {
+        editor_view(d)["name"] == "oc-supported-rules"
+            && editor_view(d)["helperBlocked"] == false
+            && !painted(d, "agent-helper-blocked")
+    });
+
     j.guard(
         "Workshop clears Blocked on supported Claude protections and shows warning on unsupported OpenCode and Codex rules",
         claude_ok
@@ -635,7 +719,9 @@ fn gpui_chat_agent_protections() {
             && codex_blocked_ok
             && codex_ask_ws_ok
             && cx_off_def_blocked
-            && cx_off_accept_cleared,
+            && cx_off_accept_cleared
+            && cx_skills_blocked
+            && oc_rules_unblocked,
         json!({
             "claudeMatchesPlatform": claude_ok,
             "opencodeBlocked": opencode_blocked_ok,
@@ -643,6 +729,8 @@ fn gpui_chat_agent_protections() {
             "codexAskBlocked": codex_ask_ws_ok,
             "codexDefaultBlocked": cx_off_def_blocked,
             "codexAcceptCleared": cx_off_accept_cleared,
+            "codexSkillsBlocked": cx_skills_blocked,
+            "opencodeSupportedRulesUnblocked": oc_rules_unblocked,
         }),
     );
 
