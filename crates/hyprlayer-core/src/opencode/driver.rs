@@ -231,6 +231,44 @@ impl Post {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum WebFetchDecision {
+    Allow,
+    Ask,
+    Reject,
+}
+
+fn webfetch_url_decision(
+    rules: &[crate::agents::AgentRule],
+    user_webfetch: &crate::opencode::permissions::UserWebFetchPolicy,
+    mode: Option<crate::models::PermissionMode>,
+    url: &str,
+) -> WebFetchDecision {
+    use crate::agent_protections::RuleVerdict;
+    use crate::opencode::permissions::WebFetchEffect;
+
+    let dont_ask = mode == Some(crate::models::PermissionMode::DontAsk);
+    let input = json!({ "url": url });
+    let verdict = crate::agent_protections::evaluate_rules_for_harness(
+        rules,
+        "WebFetch",
+        Some(&input),
+        std::path::Path::new("."),
+        mode,
+        Some(Harness::Opencode),
+    );
+    match (verdict, user_webfetch.effect_for(url)) {
+        (Some(RuleVerdict::Deny(_)), _) | (_, WebFetchEffect::Deny) => WebFetchDecision::Reject,
+        (Some(RuleVerdict::Ask(_)), _) | (None, WebFetchEffect::Ask) if dont_ask => {
+            WebFetchDecision::Reject
+        }
+        (Some(RuleVerdict::Ask(_)), _) | (None, WebFetchEffect::Ask) => WebFetchDecision::Ask,
+        (Some(RuleVerdict::Allow) | None, WebFetchEffect::Allow | WebFetchEffect::Ask) => {
+            WebFetchDecision::Allow
+        }
+    }
+}
+
 struct Core {
     root: String,
     // WHY: a session's events are numbered in order; up to this one, a read-back already holds their effect.
@@ -772,88 +810,30 @@ impl Core {
         {
             return false;
         }
-        let urls: Vec<&str> = data
+        let decision = data
             .get("resources")
             .and_then(Value::as_array)
-            .map(|r| r.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
-        if urls.is_empty() {
-            return false;
-        }
-        let dont_ask = self.permission_mode == Some(crate::models::PermissionMode::DontAsk);
-        let mut any_ask = false;
-        for url in &urls {
-            let input = json!({ "url": url });
-            let verdict = crate::agent_protections::evaluate_rules_for_harness(
-                &self.agent_rules,
-                "WebFetch",
-                Some(&input),
-                std::path::Path::new("."),
-                self.permission_mode,
-                Some(Harness::Opencode),
-            );
-            let user_effect = self.user_webfetch.effect_for(url);
-            match verdict {
-                Some(crate::agent_protections::RuleVerdict::Deny(_)) => {
-                    self.post(Post::PermissionReply {
-                        owner: owner.to_string(),
-                        id: id.to_string(),
-                        decision: "reject",
-                    });
-                    return true;
-                }
-                Some(crate::agent_protections::RuleVerdict::Ask(_)) => {
-                    if dont_ask {
-                        self.post(Post::PermissionReply {
-                            owner: owner.to_string(),
-                            id: id.to_string(),
-                            decision: "reject",
-                        });
-                        return true;
-                    }
-                    any_ask = true;
-                }
-                Some(crate::agent_protections::RuleVerdict::Allow) => {
-                    if user_effect == crate::opencode::permissions::WebFetchEffect::Deny {
-                        self.post(Post::PermissionReply {
-                            owner: owner.to_string(),
-                            id: id.to_string(),
-                            decision: "reject",
-                        });
-                        return true;
-                    }
-                }
-                None => match user_effect {
-                    crate::opencode::permissions::WebFetchEffect::Deny => {
-                        self.post(Post::PermissionReply {
-                            owner: owner.to_string(),
-                            id: id.to_string(),
-                            decision: "reject",
-                        });
-                        return true;
-                    }
-                    crate::opencode::permissions::WebFetchEffect::Ask => {
-                        if dont_ask {
-                            self.post(Post::PermissionReply {
-                                owner: owner.to_string(),
-                                id: id.to_string(),
-                                decision: "reject",
-                            });
-                            return true;
-                        }
-                        any_ask = true;
-                    }
-                    crate::opencode::permissions::WebFetchEffect::Allow => {}
-                },
-            }
-        }
-        if any_ask {
-            return false;
-        }
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|url| {
+                webfetch_url_decision(
+                    &self.agent_rules,
+                    &self.user_webfetch,
+                    self.permission_mode,
+                    url,
+                )
+            })
+            .max();
+        let reply = match decision {
+            Some(WebFetchDecision::Reject) => "reject",
+            Some(WebFetchDecision::Allow) => "once",
+            Some(WebFetchDecision::Ask) | None => return false,
+        };
         self.post(Post::PermissionReply {
             owner: owner.to_string(),
             id: id.to_string(),
-            decision: "once",
+            decision: reply,
         });
         true
     }

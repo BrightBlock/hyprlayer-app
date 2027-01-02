@@ -1,5 +1,6 @@
 pub mod driver;
 pub mod guard;
+pub mod limits;
 pub mod probe;
 pub mod protocol;
 pub mod stop_note;

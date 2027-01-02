@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use hyprlayer_core::agent_protections::{
-    ProtectionPolicy, WorkshopCapabilities, agent_limit_block,
+    AgentLimit, ProtectionPolicy, WorkshopCapabilities, agent_limit_block,
 };
 use hyprlayer_core::agents::{
     AgentFile, AgentOverlay, AgentRule, AgentRuleAction, AgentStatus, canonical_claude_model,
@@ -1006,34 +1006,20 @@ pub struct HarnessCaps {
 }
 
 pub fn harness_caps(harness: Harness) -> HarnessCaps {
-    match harness {
-        Harness::Claude => HarnessCaps::default(),
-        Harness::Codex => HarnessCaps {
-            tools: Some("Not on Codex"),
-            skills_preload: Some("Not on Codex"),
-            skills_restrict: Some("Not on Codex"),
-            delegates: Some("On/off only on Codex"),
-            memory: Some("Not on Codex"),
-            ..HarnessCaps::default()
-        },
-        Harness::Opencode => HarnessCaps {
-            skills_preload: Some("Not on OpenCode"),
-            memory: Some("Not on OpenCode"),
-            auto_mode: Some("Not on OpenCode"),
-            network: Some("Not on OpenCode"),
-            outside_worktree: Some("Not on OpenCode"),
-            ..HarnessCaps::default()
-        },
-        Harness::Antigravity => HarnessCaps {
-            mcp: Some("Not on Antigravity"),
-            skills_preload: Some("Not on Antigravity"),
-            skills_restrict: Some("Not on Antigravity"),
-            delegates: Some("Not on Antigravity"),
-            memory: Some("Not on Antigravity"),
-            network: Some("Not on Antigravity"),
-            outside_worktree: Some("Not on Antigravity"),
-            ..HarnessCaps::default()
-        },
+    let cap = |limit| hyprlayer_core::agent::limit_support(harness, limit).ui_label();
+    HarnessCaps {
+        tools: cap(AgentLimit::Tools),
+        mcp: cap(AgentLimit::Mcp),
+        skills_preload: cap(AgentLimit::SkillsPreload),
+        skills_restrict: cap(AgentLimit::RestrictSkills),
+        delegates: cap(AgentLimit::Delegates),
+        memory: cap(AgentLimit::Memory),
+        auto_mode: cap(AgentLimit::AutoMode),
+        network: cap(AgentLimit::NetworkOff { is_windows: false }),
+        outside_worktree: cap(AgentLimit::OutsideWorktree {
+            is_windows: false,
+            network_off: true,
+        }),
     }
 }
 

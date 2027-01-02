@@ -1601,61 +1601,31 @@ impl Stub {
     }
 
     fn effective_permissions(&self, id: &str) -> Vec<Value> {
-        let mut rules = vec![
+        let defaults = [
             json!({ "action": "*", "resource": "*", "effect": "allow" }),
             json!({ "action": "read", "resource": "*.env", "effect": "ask" }),
             json!({ "action": "read", "resource": "*.env.*", "effect": "ask" }),
             json!({ "action": "read", "resource": "*.env.example", "effect": "allow" }),
         ];
-        let cfg_home = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-        if let Some(dir) = cfg_home {
-            for name in ["opencode.json", "opencode.jsonc"] {
-                let path = dir.join("opencode").join(name);
-                if let Ok(raw) = std::fs::read_to_string(&path)
-                    && let Ok(doc) = serde_json::from_str::<Value>(&raw)
-                {
-                    if let Some(perm) = doc.get("permission") {
-                        if let Some(eff) = perm.as_str() {
-                            rules.push(json!({ "action": "*", "resource": "*", "effect": eff }));
-                        } else if let Some(obj) = perm.as_object() {
-                            for (act, val) in obj {
-                                let act = if act == "bash" { "shell" } else { act.as_str() };
-                                if let Some(eff) = val.as_str() {
-                                    rules.push(
-                                        json!({ "action": act, "resource": "*", "effect": eff }),
-                                    );
-                                } else if let Some(pats) = val.as_object() {
-                                    for (res, eff) in pats {
-                                        if let Some(eff) = eff.as_str() {
-                                            rules.push(json!({ "action": act, "resource": res, "effect": eff }));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if let Some(arr) = doc.get("permissions").and_then(Value::as_array) {
-                        rules.extend(arr.iter().cloned());
-                    }
-                }
-            }
-        }
-        if let Some(session) = self.load(id) {
-            let active = session
-                .get("permissions")
-                .and_then(Value::as_array)
-                .or_else(|| {
-                    session
-                        .pointer("/createBody/permissions")
-                        .and_then(Value::as_array)
-                });
-            if let Some(list) = active {
-                rules.extend(list.iter().cloned());
-            }
-        }
-        rules
+        let session_rules = self
+            .load(id)
+            .and_then(|session| {
+                session
+                    .get("permissions")
+                    .and_then(Value::as_array)
+                    .or_else(|| {
+                        session
+                            .pointer("/createBody/permissions")
+                            .and_then(Value::as_array)
+                    })
+                    .cloned()
+            })
+            .unwrap_or_default();
+        defaults
+            .into_iter()
+            .chain(load_user_config_rules())
+            .chain(session_rules)
+            .collect()
     }
 
     fn eval_prompt_tool(
@@ -1990,4 +1960,63 @@ fn conflict(stream: TcpStream, tag: &str, id: &str) {
 fn not_found(stream: TcpStream, id: &str) {
     let body = json!({ "_tag": "SessionNotFoundError", "sessionID": id, "message": format!("Session not found: {id}") });
     respond(stream, 404, &body)
+}
+
+fn load_user_config_rules() -> Vec<Value> {
+    let Some(dir) = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    else {
+        return Vec::new();
+    };
+    ["opencode.json", "opencode.jsonc"]
+        .into_iter()
+        .filter_map(|name| std::fs::read_to_string(dir.join("opencode").join(name)).ok())
+        .filter_map(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .flat_map(parse_user_config_doc)
+        .collect()
+}
+
+fn parse_user_config_doc(doc: Value) -> Vec<Value> {
+    let from_permission = doc
+        .get("permission")
+        .map(parse_permission_block)
+        .unwrap_or_default();
+    let from_permissions = doc
+        .get("permissions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    from_permission
+        .into_iter()
+        .chain(from_permissions)
+        .collect()
+}
+
+fn parse_permission_block(perm: &Value) -> Vec<Value> {
+    if let Some(eff) = perm.as_str() {
+        return vec![json!({ "action": "*", "resource": "*", "effect": eff })];
+    }
+    perm.as_object()
+        .into_iter()
+        .flatten()
+        .flat_map(|(act, val)| {
+            let act = if act == "bash" { "shell" } else { act.as_str() };
+            parse_permission_entry(act, val)
+        })
+        .collect()
+}
+
+fn parse_permission_entry(act: &str, val: &Value) -> Vec<Value> {
+    if let Some(eff) = val.as_str() {
+        return vec![json!({ "action": act, "resource": "*", "effect": eff })];
+    }
+    val.as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(res, eff)| {
+            eff.as_str()
+                .map(|eff| json!({ "action": act, "resource": res, "effect": eff }))
+        })
+        .collect()
 }

@@ -131,6 +131,25 @@ pub struct SpawnConfig {
     pub extra_args: Vec<String>,
 }
 
+impl SpawnConfig {
+    pub fn with_agent_limits(
+        mut self,
+        limits: Option<&crate::agent_protections::AgentLimitConfig>,
+    ) -> Self {
+        let Some(limits) = limits.filter(|_| self.lead.is_none()) else {
+            return self;
+        };
+        self.disabled_mcp_servers = limits.disabled_mcp_servers.clone();
+        if self.agent_sandbox.is_none() {
+            self.extra_args
+                .extend(crate::codex::limits::disable_subagents_args(
+                    !limits.has_agent_tool,
+                ));
+        }
+        self
+    }
+}
+
 type RpcReply = std::result::Result<Value, String>;
 
 #[derive(Default)]
@@ -486,79 +505,22 @@ impl CodexDriver {
         }
 
         let (method, mut params) = thread_params(config);
-        let codex_config = if config.lead.is_none() {
-            match self
-                .request(
-                    "config/read",
-                    json!({ "cwd": config.cwd.to_string_lossy() }),
-                )
-                .await
-            {
-                Ok(cfg) => Some(cfg),
-                Err(err) if !config.disabled_mcp_servers.is_empty() => {
-                    return Err(CoreError::ChatAgentSandboxUnavailable {
-                        name: config
-                            .agent_sandbox
-                            .as_ref()
-                            .map_or_else(|| "this agent".into(), |s| s.agent_name.clone()),
-                        harness: Harness::Codex,
-                        detail: format!(
-                            "Codex couldn't read its MCP configuration while MCP servers are switched off ({err})."
-                        ),
-                    });
-                }
-                Err(_) => None,
-            }
-        } else {
-            None
-        };
+        let codex_config = self.read_codex_config(config).await?;
         if config.lead.is_none() && self.prefers_user_reviewer_with(codex_config.as_ref()).await {
             params["approvalsReviewer"] = json!("user");
         }
-        if !config.disabled_mcp_servers.is_empty()
-            && let Some(configured) = codex_config
-                .as_ref()
-                .and_then(|c| c.pointer("/config/mcp_servers"))
-                .and_then(Value::as_object)
-        {
-            let to_disable: Vec<&String> = config
-                .disabled_mcp_servers
-                .iter()
-                .filter(|name| configured.contains_key(name.as_str()))
-                .collect();
-            if !to_disable.is_empty() {
-                if !params.get("config").is_some_and(Value::is_object) {
-                    params["config"] = json!({});
-                }
-                let cfg_obj = params["config"].as_object_mut().expect("config object");
-                let mcp_entry = cfg_obj
-                    .entry("mcp_servers".to_string())
-                    .or_insert_with(|| json!({}));
-                if !mcp_entry.is_object() {
-                    *mcp_entry = json!({});
-                }
-                if let Some(mcp_obj) = mcp_entry.as_object_mut() {
-                    for name in to_disable {
-                        mcp_obj.insert(name.clone(), json!({ "enabled": false }));
-                    }
-                }
-            }
+        if let Some(patch) = crate::codex::limits::disabled_mcp_servers_config(
+            codex_config.as_ref(),
+            &config.disabled_mcp_servers,
+        ) {
+            merge_config_object(&mut params, patch);
         }
         if let Some(lead) = &config.lead {
             params["config"] = self.trust_lead_guard(lead, &config.cwd).await?;
         } else if let Some(sandbox) = &config.agent_sandbox
             && let Some(trust) = self.trust_agent_guard(sandbox, &config.cwd).await?
         {
-            match params.get_mut("config").and_then(Value::as_object_mut) {
-                Some(existing) => {
-                    if let Some(map) = trust.as_object() {
-                        for (k, v) in map {
-                            existing.insert(k.clone(), v.clone());
-                        }
-                    }
-                }
-                None => params["config"] = trust,
-            }
+            merge_config_object(&mut params, trust);
         }
 
         let cut = match (&config.resume, &config.owed_cut) {
@@ -714,6 +676,34 @@ impl CodexDriver {
                 turn,
                 kept: at,
             })
+    }
+
+    async fn read_codex_config(&self, config: &SpawnConfig) -> Result<Option<Value>> {
+        if config.lead.is_some() {
+            return Ok(None);
+        }
+        match self
+            .request(
+                "config/read",
+                json!({ "cwd": config.cwd.to_string_lossy() }),
+            )
+            .await
+        {
+            Ok(cfg) => Ok(Some(cfg)),
+            Err(err) if !config.disabled_mcp_servers.is_empty() => {
+                Err(CoreError::ChatAgentSandboxUnavailable {
+                    name: config
+                        .agent_sandbox
+                        .as_ref()
+                        .map_or_else(|| "this agent".into(), |s| s.agent_name.clone()),
+                    harness: Harness::Codex,
+                    detail: format!(
+                        "Codex couldn't read its MCP configuration while MCP servers are switched off ({err})."
+                    ),
+                })
+            }
+            Err(_) => Ok(None),
+        }
     }
 
     async fn prefers_user_reviewer_with(&self, config: Option<&Value>) -> bool {
@@ -1376,6 +1366,22 @@ fn thread_params(config: &SpawnConfig) -> (&'static str, Value) {
             ("thread/start", params)
         }
     }
+}
+
+fn merge_config_object(params: &mut Value, patch: Value) {
+    let Some(entries) = patch.as_object() else {
+        return;
+    };
+    let root = params.as_object_mut().expect("thread params object");
+    let cfg = root
+        .entry("config".to_string())
+        .or_insert_with(|| json!({}));
+    if !cfg.is_object() {
+        *cfg = json!({});
+    }
+    cfg.as_object_mut()
+        .expect("config object")
+        .extend(entries.iter().map(|(k, v)| (k.clone(), v.clone())));
 }
 
 fn rejects_approvals_reviewer(detail: &str) -> bool {

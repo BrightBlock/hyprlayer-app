@@ -4107,25 +4107,6 @@ impl SessionService<'_> {
                 } else {
                     None
                 };
-                let codex_disabled_mcp_servers = if lead.is_none() {
-                    chat_agent
-                        .map(|snap| snap.disabled_mcp_servers.clone())
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                if lead.is_none()
-                    && agent_sandbox.is_none()
-                    && let Some(snap) = chat_agent
-                    && snap.codex_disable_agents()
-                {
-                    extra_args.push("-c".into());
-                    extra_args.push("agents.enabled=false".into());
-                    extra_args.push("-c".into());
-                    extra_args.push("features.multi_agent=false".into());
-                    extra_args.push("-c".into());
-                    extra_args.push("features.multi_agent_v2=false".into());
-                }
                 let mut skill_roots = skills::skill_roots(
                     Some(Path::new(&session.cwd)),
                     &self.runtime.skills().skill_home(),
@@ -4165,26 +4146,29 @@ impl SessionService<'_> {
                     .as_ref()
                     .and_then(|lead| lead.own_auth.clone())
                     .or(protected_own_auth);
-                let (driver, rx) = CodexDriver::spawn(CodexSpawnConfig {
-                    codex_bin: bin,
-                    cwd: PathBuf::from(&session.cwd),
-                    posture,
-                    add_dirs,
-                    skill_roots,
-                    resume: resume_thread,
-                    prior_turns,
-                    owed_cut,
-                    model,
-                    effort,
-                    ephemeral: false,
-                    env,
-                    developer_instructions,
-                    lead: lead.map(|lead| lead.sandbox),
-                    agent_sandbox,
-                    mcp_servers: codex_mcp_servers,
-                    disabled_mcp_servers: codex_disabled_mcp_servers,
-                    extra_args,
-                })
+                let (driver, rx) = CodexDriver::spawn(
+                    CodexSpawnConfig {
+                        codex_bin: bin,
+                        cwd: PathBuf::from(&session.cwd),
+                        posture,
+                        add_dirs,
+                        skill_roots,
+                        resume: resume_thread,
+                        prior_turns,
+                        owed_cut,
+                        model,
+                        effort,
+                        ephemeral: false,
+                        env,
+                        developer_instructions,
+                        lead: lead.map(|lead| lead.sandbox),
+                        agent_sandbox,
+                        mcp_servers: codex_mcp_servers,
+                        disabled_mcp_servers: Vec::new(),
+                        extra_args,
+                    }
+                    .with_agent_limits(chat_agent.map(ChatAgentSnapshot::limit_config).as_ref()),
+                )
                 .await?;
                 if let Some(instructions) = instructions {
                     self.bring_instructions_current(&session.id, &driver, resumed, &instructions)

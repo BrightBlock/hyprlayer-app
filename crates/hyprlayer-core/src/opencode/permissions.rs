@@ -8,8 +8,35 @@ use serde::Deserialize;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde_json::{Value, json};
 
-use crate::agent_protections::{AgentLimitConfig, RuleTarget, validate_and_normalize_rules};
+use crate::agent_protections::{
+    AgentLimit, AgentLimitConfig, LimitSupport, RuleTarget, validate_and_normalize_rules,
+};
 use crate::agents::AgentRuleAction;
+
+pub fn limit_support(limit: AgentLimit<'_>) -> LimitSupport {
+    match limit {
+        AgentLimit::SkillsPreload | AgentLimit::Memory | AgentLimit::AutoMode => {
+            LimitSupport::disabled("Not on OpenCode")
+        }
+        AgentLimit::NetworkOff { .. } => LimitSupport::disabled_and_refused(
+            "Not on OpenCode",
+            "OpenCode can't keep this agent offline",
+        ),
+        AgentLimit::OutsideWorktree { .. } => LimitSupport::disabled_and_refused(
+            "Not on OpenCode",
+            "OpenCode can't keep this agent in the worktree",
+        ),
+        AgentLimit::Rule { target, action } if translate_rule(target, action).is_none() => {
+            LimitSupport::UNSUPPORTED
+        }
+        AgentLimit::Tools
+        | AgentLimit::Mcp
+        | AgentLimit::RestrictSkills
+        | AgentLimit::Delegates
+        | AgentLimit::SandboxDefaultMode
+        | AgentLimit::Rule { .. } => LimitSupport::Supported,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RulePlan {
