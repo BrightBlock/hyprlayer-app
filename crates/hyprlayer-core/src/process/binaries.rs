@@ -22,7 +22,7 @@ const CLI_CONFIG_WAIT_ENV: &str = "HYPRLAYER_CLI_CONFIG_WAIT_SECS";
 const DEFAULT_CLI_SYNC_LOCK: Duration = Duration::from_secs(15);
 const CLI_SYNC_LOCK_ENV: &str = "HYPRLAYER_CLI_SYNC_LOCK_SECS";
 const CLI_CONFIG_LOCK_POLL: Duration = Duration::from_millis(100);
-pub const RECOMMENDED_CLI: (&str, [u64; 3]) = ("1.6.6", [1, 6, 6]);
+pub const RECOMMENDED_CLI: (&str, [u64; 3]) = ("1.6.7", [1, 6, 7]);
 
 pub type MachinePath = Arc<dyn Fn() -> Option<OsString> + Send + Sync>;
 

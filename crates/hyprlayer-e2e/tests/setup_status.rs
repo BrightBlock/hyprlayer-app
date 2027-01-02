@@ -17,6 +17,8 @@ const UPDATE: Duration = Duration::from_secs(30);
 const BEFORE_SETUP: &str = "1.6.5";
 const WITH_SETUP: &str = "1.6.6";
 const RELEASE_CANDIDATE: &str = "1.6.6-rc.1";
+const RECOMMENDED: &str = "1.6.7";
+const RECOMMENDED_RC: &str = "1.6.7-rc.1";
 const HARNESSES: [&str; 4] = ["claude", "codex", "opencode", "antigravity"];
 
 struct StandInCli {
@@ -1176,12 +1178,12 @@ async fn cli_update_offer() {
         .expect("write marker");
     };
     set_state("current_version.txt", Some(BEFORE_SETUP));
-    set_state("available_version.txt", Some(WITH_SETUP));
+    set_state("available_version.txt", Some(RECOMMENDED));
     set_marker("homebrew");
 
     let expected_required = symlinks_refused_here();
     let expected_during_auto = match expected_required {
-        true => json!({ "version": WITH_SETUP, "required": true }),
+        true => json!({ "version": RECOMMENDED, "required": true }),
         false => Value::Null,
     };
     let mut j = Journey::new("cli_update_offer", &sandbox);
@@ -1223,10 +1225,10 @@ async fn cli_update_offer() {
         .expect("get_setup_status");
     let required_matches = before["cli"]["update"]["required"] == json!(expected_required);
     j.guard(
-        "state stays ok, update recommends 1.6.6, and git has no update offer",
+        "state stays ok, update recommends 1.6.7, and git has no update offer",
         text(&before, "/cli/binary/state/state") == "ok"
             && text(&before, "/cli/binary/version") == BEFORE_SETUP
-            && text(&before, "/cli/update/version") == WITH_SETUP
+            && text(&before, "/cli/update/version") == RECOMMENDED
             && required_matches
             && before["git"]["update"].is_null(),
         json!({
@@ -1238,6 +1240,31 @@ async fn cli_update_offer() {
         }),
     );
 
+    j.step("CLI 1.6.6 recommends 1.6.7 as optional, never required");
+    set_state("current_version.txt", Some(WITH_SETUP));
+    j.call(&client, Request::RedetectBinaries {})
+        .await
+        .expect("redetect");
+    let on_166 = j
+        .call(&client, Request::GetSetupStatus {})
+        .await
+        .expect("get_setup_status");
+    j.guard(
+        "CLI 1.6.6 offers 1.6.7 with required false",
+        text(&on_166, "/cli/binary/state/state") == "ok"
+            && text(&on_166, "/cli/binary/version") == WITH_SETUP
+            && on_166["cli"]["update"] == json!({ "version": RECOMMENDED, "required": false }),
+        json!({
+            "state": text(&on_166, "/cli/binary/state/state"),
+            "version": text(&on_166, "/cli/binary/version"),
+            "update": on_166["cli"]["update"],
+        }),
+    );
+    set_state("current_version.txt", Some(BEFORE_SETUP));
+    j.call(&client, Request::RedetectBinaries {})
+        .await
+        .expect("redetect");
+
     j.step("manual self-update is not blocked by TooOld and clears the offer");
     let updated = j
         .call(&client, Request::UpdateHyprlayerCli {})
@@ -1248,9 +1275,9 @@ async fn cli_update_offer() {
         .await
         .expect("get_setup_status");
     j.guard(
-        "update_hyprlayer_cli runs on 1.6.5 and the offer clears at 1.6.6",
+        "update_hyprlayer_cli runs on 1.6.5 and the offer clears at 1.6.7",
         updated["ok"] == json!(true)
-            && text(&after, "/cli/binary/version") == WITH_SETUP
+            && text(&after, "/cli/binary/version") == RECOMMENDED
             && after["cli"]["update"].is_null(),
         json!({
             "ok": updated["ok"],
@@ -1258,7 +1285,7 @@ async fn cli_update_offer() {
             "update": after["cli"]["update"],
         }),
     );
-    set_state("current_version.txt", Some(RELEASE_CANDIDATE));
+    set_state("current_version.txt", Some(RECOMMENDED_RC));
     j.call(&client, Request::RedetectBinaries {})
         .await
         .expect("redetect");
@@ -1267,14 +1294,14 @@ async fn cli_update_offer() {
         .await
         .expect("get_setup_status");
     j.guard(
-        "1.6.6-rc.1 offers no update either",
+        "1.6.7-rc.1 offers no update either",
         rc["cli"]["update"].is_null(),
         json!({ "version": text(&rc, "/cli/binary/version"), "update": rc["cli"]["update"] }),
     );
 
     j.step("an in-flight auto-update suppresses the offer, and completion keeps it clear");
     set_state("current_version.txt", Some(BEFORE_SETUP));
-    set_state("available_version.txt", Some(WITH_SETUP));
+    set_state("available_version.txt", Some(RECOMMENDED));
     set_state("events.log", None);
     set_state("check_delay_ms.txt", Some("1200"));
     set_state("upgrade_delay_ms.txt", Some("2500"));
@@ -1310,8 +1337,8 @@ async fn cli_update_offer() {
         .expect("status after auto_update");
     let during_check_ok = during_check["cli"]["update"] == expected_during_auto;
     j.guard(
-        "offer hides during check unless required, upgrade reports cli_updating, and 1.6.6 keeps it cleared",
-        text(&pre, "/cli/update/version") == WITH_SETUP
+        "offer hides during check unless required, upgrade reports cli_updating, and 1.6.7 keeps it cleared",
+        text(&pre, "/cli/update/version") == RECOMMENDED
             && saw_check
             && during_check_ok
             && saw_upgrade
@@ -1319,10 +1346,10 @@ async fn cli_update_offer() {
             && outcome
                 == CliAutoUpdateOutcome::Updated {
                     from: Some(BEFORE_SETUP.into()),
-                    to: WITH_SETUP.into(),
+                    to: RECOMMENDED.into(),
                     origin: CliInstallOrigin::Homebrew,
                 }
-            && text(&after_auto, "/cli/binary/version") == WITH_SETUP
+            && text(&after_auto, "/cli/binary/version") == RECOMMENDED
             && after_auto["cli"]["update"].is_null(),
         json!({
             "before": text(&pre, "/cli/update/version"),
@@ -1335,7 +1362,7 @@ async fn cli_update_offer() {
 
     j.step("failed or skipped auto-update brings the offer back");
     set_state("current_version.txt", Some(BEFORE_SETUP));
-    set_state("available_version.txt", Some(WITH_SETUP));
+    set_state("available_version.txt", Some(RECOMMENDED));
     set_state("events.log", None);
     set_state("check_delay_ms.txt", Some("600"));
     set_state("upgrade_delay_ms.txt", None);
@@ -1373,18 +1400,18 @@ async fn cli_update_offer() {
         .expect("status after skipped auto_update");
     let during_fail_ok = during_fail["cli"]["update"] == expected_during_auto;
     j.guard(
-        "failed and skipped runs leave 1.6.5 offering 1.6.6 again",
+        "failed and skipped runs leave 1.6.5 offering 1.6.7 again",
         saw_fail_check
             && during_fail_ok
             && matches!(fail_outcome, CliAutoUpdateOutcome::Failed { .. })
-            && text(&after_fail, "/cli/update/version") == WITH_SETUP
+            && text(&after_fail, "/cli/update/version") == RECOMMENDED
             && skip_outcome
                 == CliAutoUpdateOutcome::Skipped {
                     skip: CliAutoUpdateSkip::UnsupportedOrigin {
                         origin: CliInstallOrigin::Scoop,
                     },
                 }
-            && text(&after_skip, "/cli/update/version") == WITH_SETUP,
+            && text(&after_skip, "/cli/update/version") == RECOMMENDED,
         json!({
             "duringFailMatchesPlatform": during_fail_ok,
             "afterFail": text(&after_fail, "/cli/update/version"),
@@ -1405,7 +1432,7 @@ async fn sandbox_cli_routes() {
     let real_cli = sandbox.write_script(
         &sandbox.root.join("real-hyprlayer"),
         &format!(
-            "#!/bin/sh\necho \"$*\" >> '{log_path}'\n[ \"$1\" = --version ] && echo 'hyprlayer {WITH_SETUP}'\n",
+            "#!/bin/sh\necho \"$*\" >> '{log_path}'\n[ \"$1\" = --version ] && echo 'hyprlayer {RECOMMENDED}'\n",
         ),
     );
     let wrapper = PathBuf::from(env!("CARGO_BIN_EXE_sandbox_cli"));
@@ -1415,7 +1442,7 @@ async fn sandbox_cli_routes() {
             .env_clear()
             .envs(sandbox.server_env())
             .env("APPDATA", &appdata)
-            .env("HYPRLAYER_E2E_CLI_VERSION", WITH_SETUP)
+            .env("HYPRLAYER_E2E_CLI_VERSION", RECOMMENDED)
             .env("HYPRLAYER_E2E_REAL_CLI", &real_cli)
             .output()
             .expect("run sandbox_cli")
@@ -1428,7 +1455,7 @@ async fn sandbox_cli_routes() {
     std::fs::create_dir_all(
         config_dir
             .join(hyprlayer_e2e::windows_cli::STORE_DIR)
-            .join(WITH_SETUP),
+            .join(RECOMMENDED),
     )
     .expect("seed e2e-agents");
     let read_only = run(&["ai", "status", "--json", "--read-only"]);
@@ -1466,7 +1493,7 @@ async fn sandbox_cli_routes() {
         run(&["ai", "reinstall"]),
         run(&["ai", "reinstall", "--force"]),
         run(&["ai", "reinstall", "--unpin"]),
-        run(&["ai", "reinstall", "--version", WITH_SETUP]),
+        run(&["ai", "reinstall", "--version", RECOMMENDED]),
     ];
     let after = run(&["ai", "status", "--json", "--read-only"]);
     let after_json: Value = serde_json::from_slice(&after.stdout).expect("parse after status");
@@ -1500,7 +1527,8 @@ async fn sandbox_cli_routes() {
         "disallowed calls never reach the real CLI, while --version does",
         refused.iter().all(|out| !out.status.success())
             && version.status.success()
-            && String::from_utf8_lossy(&version.stdout).trim() == format!("hyprlayer {WITH_SETUP}")
+            && String::from_utf8_lossy(&version.stdout).trim()
+                == format!("hyprlayer {RECOMMENDED}")
             && real_calls().trim() == "--version",
         json!({
             "allRefused": refused.iter().all(|out| !out.status.success()),

@@ -256,7 +256,8 @@ impl SetupService<'_> {
 
     async fn cli_update(&self, cli: &BinaryStatus) -> Option<ToolUpdate> {
         let version = cli.recommended_update()?;
-        let required = blocking(links::symlinks_are_refused).await.unwrap_or(false);
+        let required = !cli.is_at_least(SETUP_CLI)
+            && blocking(links::symlinks_are_refused).await.unwrap_or(false);
         if !required && self.runtime.cli_auto_update.is_running().await {
             return None;
         }

@@ -221,7 +221,7 @@ async fn cli_config_serialization() {
         .map(|p| p.path.clone())
         .unwrap_or_default();
     let mapped_during = is_mapped(&sandbox, &repo_during);
-    let bundle_kept = agents_installed_version(&sandbox).as_deref() == Some("1.6.6");
+    let bundle_kept = agents_installed_version(&sandbox).as_deref() == Some("1.6.7");
     let ws_after_during = if import_res.is_ok() {
         client
             .create_workstream(
@@ -838,18 +838,30 @@ fn write_empty_git_thoughts_config(sandbox: &Sandbox) {
     .expect("write cli config");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn real_cli_166_config_serialization() {
-    let sandbox = Sandbox::new();
+async fn run_real_cli_config_serialization(scenario: &'static str, cli_version: &str) {
+    let sandbox = Sandbox::with_cli_version(cli_version);
     write_empty_git_thoughts_config(&sandbox);
 
     let repo_a = sandbox.fixture_repo("real-during-a", &[("README.md", "# real-a\n")]);
     let repo_b = sandbox.fixture_repo("real-during-b", &[("README.md", "# real-b\n")]);
-    let mut j = Journey::new("real_cli_166_config_serialization", &sandbox);
+    let mut j = Journey::new(scenario, &sandbox);
     let server = Server::start(&sandbox).await;
     let client = server.client();
+    let boot = client.get_bootstrap().await.expect("get_bootstrap");
+    let detected = boot
+        .binaries
+        .iter()
+        .find(|b| b.kind == hyprlayer_core::process::binaries::BinaryKind::Hyprlayer)
+        .and_then(|b| b.version.as_deref());
+    assert_eq!(
+        detected,
+        Some(cli_version),
+        "sandbox should run real CLI {cli_version}"
+    );
 
-    j.step("real CLI 1.6.6 adds two projects concurrently on an empty notes folder alongside agent reinstall");
+    j.step(&format!(
+        "real CLI {cli_version} adds two projects concurrently on an empty notes folder alongside agent reinstall"
+    ));
     let (c_reinstall, c_import_a, c_import_b) = (server.client(), server.client(), server.client());
     let (reinstall_res, import_a, import_b) = tokio::join!(
         c_reinstall.update_agent_bundle(),
@@ -911,7 +923,9 @@ async fn real_cli_166_config_serialization() {
         false
     };
     j.guard(
-        "two concurrent first project adds on an empty notes folder alongside real CLI 1.6.6 ai reinstall both succeed, stay mapped, and start workstreams",
+        &format!(
+            "two concurrent first project adds on an empty notes folder alongside real CLI {cli_version} ai reinstall both succeed, stay mapped, and start workstreams"
+        ),
         reinstall_res.is_ok()
             && import_a.is_ok()
             && import_b.is_ok()
@@ -933,4 +947,14 @@ async fn real_cli_166_config_serialization() {
     let stopped = server.shutdown(&client).await;
     assert!(stopped.status.success(), "server stops cleanly");
     j.finish();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn real_cli_166_config_serialization() {
+    run_real_cli_config_serialization("real_cli_166_config_serialization", "1.6.6").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn real_cli_167_config_serialization() {
+    run_real_cli_config_serialization("real_cli_167_config_serialization", "1.6.7").await;
 }
