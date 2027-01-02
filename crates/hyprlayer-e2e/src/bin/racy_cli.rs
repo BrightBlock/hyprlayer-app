@@ -295,7 +295,7 @@ fn main() -> ExitCode {
             let mapped = cfg
                 .get("thoughts")
                 .and_then(|t| t.get("repoMappings"))
-                .and_then(|m| m.get(&cwd.display().to_string()))
+                .and_then(|m| m.get(cwd.display().to_string()))
                 .and_then(|v| v.as_str().or_else(|| v.get("repo").and_then(Value::as_str)))
                 .map(str::to_string);
             println!(
