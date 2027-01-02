@@ -125,6 +125,9 @@ pub enum RuntimeEvent {
         status: StepStatus,
         detail: Option<String>,
     },
+    ProjectAddWaiting {
+        activity: Option<String>,
+    },
     /// `reason` is the goal's last reason, or the tool or question of the ask while it waits.
     GoalChanged {
         goal_id: String,
