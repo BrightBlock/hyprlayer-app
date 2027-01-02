@@ -1831,6 +1831,36 @@ fn trusted_folders(worktree: &str) -> Vec<String> {
         .collect()
 }
 
+fn startup_prompt_blocked(rows: &[String], check_trust: bool) -> bool {
+    (check_trust && pty_controls::folder_trust(rows).is_some()) || pty_controls::codex_dialog(rows)
+}
+
+fn report_first_prompt_outcome(
+    terminal_id: &str,
+    sent: Option<Result<()>>,
+    launch: &PtySnapshot,
+    agents: &PtyAgents,
+) -> Option<String> {
+    match sent {
+        Some(Ok(())) => None,
+        Some(Err(e)) => {
+            tracing::warn!("terminal {terminal_id}: its first prompt was not written: {e}");
+            let gone = launch.session.exited().is_some() || agents.snapshot(terminal_id).is_none();
+            gone.then(|| {
+                let detail = exited_detail(launch.session.exited().flatten(), &launch.session);
+                format!("terminal {terminal_id}: {detail}")
+            })
+        }
+        None => {
+            let detail = exited_detail(launch.session.exited().flatten(), &launch.session);
+            tracing::warn!(
+                "terminal {terminal_id}: exited before its first prompt was sent: {detail}"
+            );
+            Some(format!("terminal {terminal_id}: {detail}"))
+        }
+    }
+}
+
 /// Waits for the TUI to be ready, however long a startup prompt holds it, then pastes under the
 /// input lock: hooked, idle with nothing over its input box; unhooked, a quiet spell. A
 /// folder-trust prompt naming one of `trust`, the launch's own worktree, gets one "Yes"; any other
@@ -1925,16 +1955,16 @@ async fn first_prompt(
                     break None;
                 }
                 let _input = launch.input.lock().await;
-                let blocked = screen.rows().is_some_and(|rows| {
-                    pty_controls::folder_trust(&rows).is_some() || pty_controls::codex_dialog(&rows)
-                });
+                let blocked = screen
+                    .rows()
+                    .is_some_and(|rows| startup_prompt_blocked(&rows, true));
                 if starting() && !blocked {
                     break Some(send().await);
                 }
                 continue;
             }
             let prompting = rows.is_some_and(|rows| match codex {
-                true => pty_controls::codex_dialog(&rows),
+                true => startup_prompt_blocked(&rows, false),
                 false => pty_controls::covered(&rows),
             });
             agents.startup_prompt(&terminal_id, prompting);
@@ -1959,25 +1989,7 @@ async fn first_prompt(
             }
         }
     };
-    match sent {
-        Some(Ok(())) => None,
-        Some(Err(e)) => {
-            tracing::warn!("terminal {terminal_id}: its first prompt was not written: {e}");
-            if launch.session.exited().is_some() || agents.snapshot(&terminal_id).is_none() {
-                let detail = exited_detail(launch.session.exited().flatten(), &launch.session);
-                Some(format!("terminal {terminal_id}: {detail}"))
-            } else {
-                None
-            }
-        }
-        None => {
-            let detail = exited_detail(launch.session.exited().flatten(), &launch.session);
-            tracing::warn!(
-                "terminal {terminal_id}: exited before its first prompt was sent: {detail}"
-            );
-            Some(format!("terminal {terminal_id}: {detail}"))
-        }
-    }
+    report_first_prompt_outcome(&terminal_id, sent, &launch, &agents)
 }
 
 fn handed_over(

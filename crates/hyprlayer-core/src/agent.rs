@@ -5,9 +5,10 @@ use tokio::sync::broadcast;
 
 use hyprlayer_models::ContextBreakdown;
 pub use hyprlayer_models::agent::Harness;
+use hyprlayer_models::agent::Stage;
 use hyprlayer_models::session::{ClientRef, PriorTurns, QuestionAnswers, WITHDRAWN};
 
-use crate::antigravity::AgyDriver;
+use crate::antigravity::{AgyDriver, AgyPosture};
 pub use crate::antigravity::{AgyLeadGuardConfig as LeadGuardConfig, LeadAskCheck, ShellCheck};
 use crate::claude::{ClaudeDriver, ExitOutcome, PermissionMode, SessionEvent};
 use crate::codex::{CodexDriver, CollabMode};
@@ -753,5 +754,47 @@ pub fn eval_lead_guard(
     match harness {
         Harness::Antigravity => crate::antigravity::lead_guard::eval_lead_guard(ctx, payload),
         Harness::Claude | Harness::Codex | Harness::Opencode => None,
+    }
+}
+
+pub const fn lead_too_old_code(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Codex => "lead_codex_guard",
+        Harness::Claude | Harness::Antigravity | Harness::Opencode => "binary_too_old",
+    }
+}
+
+pub fn check_lead_version(harness: Harness, found: Option<[u64; 3]>) -> Result<()> {
+    let Some(min) = lead_support(harness).min_version else {
+        return Ok(());
+    };
+    if found.is_some_and(|v| v >= min) {
+        return Ok(());
+    }
+    let dotted = |[major, minor, patch]: [u64; 3]| format!("{major}.{minor}.{patch}");
+    Err(CoreError::LeadTooOld {
+        harness,
+        found: found.map(dotted),
+        min: dotted(min),
+    })
+}
+
+pub fn permission_change_in_place(
+    harness: Harness,
+    is_lead: bool,
+    stage: Stage,
+    from: PermissionMode,
+    to: PermissionMode,
+) -> bool {
+    match harness {
+        Harness::Claude => true,
+        Harness::Antigravity => {
+            if is_lead {
+                !AgyPosture::for_lead(from).needs_relaunch(AgyPosture::for_lead(to))
+            } else {
+                !AgyPosture::for_stage(stage, from).needs_relaunch(AgyPosture::for_stage(stage, to))
+            }
+        }
+        Harness::Codex | Harness::Opencode => false,
     }
 }

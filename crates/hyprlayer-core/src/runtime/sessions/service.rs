@@ -347,6 +347,28 @@ pub(crate) struct AppTurn<'a> {
 /// Proof that the session's op lock is held.
 pub(crate) type OpGuard<'a> = tokio::sync::MutexGuard<'a, ()>;
 
+fn check_hook_failure_version(
+    harness: Harness,
+    session_lead: bool,
+    found: Option<[u64; 3]>,
+) -> Result<()> {
+    if session_lead {
+        return agent::check_lead_version(harness, found);
+    }
+    let Some(min) = agent::lead_support(harness).min_version else {
+        return Ok(());
+    };
+    if found.is_some_and(|version| version >= min) {
+        return Ok(());
+    }
+    let dotted = |[major, minor, patch]: [u64; 3]| format!("{major}.{minor}.{patch}");
+    Err(CoreError::BinaryTooOld {
+        name: harness.as_str().into(),
+        found: found.map_or_else(|| "unknown".into(), dotted),
+        min: dotted(min),
+    })
+}
+
 impl SessionService<'_> {
     pub(crate) async fn live_driver(&self, session_id: &str) -> Option<Arc<dyn AgentDriver>> {
         self.runtime.session_registry.get(session_id).await
@@ -2247,53 +2269,24 @@ impl SessionService<'_> {
     }
 
     async fn require_lead_version(&self, harness: Harness) -> Result<()> {
-        let Some(min) = agent::lead_support(harness).min_version else {
-            return Ok(());
-        };
         let status = self
             .runtime
             .binaries
             .status(agent::binary_kind(harness))
             .await;
         let version = status.version.as_deref().and_then(parse_semver);
-        if !version.is_some_and(|v| v >= min) {
-            return Err(CoreError::LeadTooOld {
-                harness,
-                found: version.map(|v| v.map(|part| part.to_string()).join(".")),
-                min: min.map(|part| part.to_string()).join("."),
-            });
-        }
-        Ok(())
+        agent::check_lead_version(harness, version)
     }
 
     pub(super) async fn require_lead_codex_version(&self) -> Result<()> {
-        let refused = |detail: &str| CoreError::LeadCodexGuard {
-            detail: detail.to_string(),
-        };
         let status = self.runtime.binaries.status(BinaryKind::Codex).await;
-        let [major, minor, patch] = inject::CODEX_LEAD_MIN;
-        let floor = format!("{major}.{minor}.{patch}");
-        match (status.path.as_deref(), status.version.as_deref()) {
-            (None, _) => return Err(refused("codex is not installed")),
-            (Some(_), None) => {
-                return Err(CoreError::LeadTooOld {
-                    harness: Harness::Codex,
-                    found: None,
-                    min: floor,
-                });
-            }
-            (Some(_), Some(found)) => {
-                let parsed = parse_semver(found);
-                if parsed.is_none_or(|version| version < inject::CODEX_LEAD_MIN) {
-                    return Err(CoreError::LeadTooOld {
-                        harness: Harness::Codex,
-                        found: parsed.map(|v| v.map(|part| part.to_string()).join(".")),
-                        min: floor,
-                    });
-                }
-            }
+        if status.path.is_none() {
+            return Err(CoreError::LeadCodexGuard {
+                detail: "codex is not installed".to_string(),
+            });
         }
-        Ok(())
+        let parsed = status.version.as_deref().and_then(parse_semver);
+        agent::check_lead_version(Harness::Codex, parsed)
     }
 
     async fn codex_lead(
@@ -4363,26 +4356,8 @@ impl SessionService<'_> {
                 let chat_policy = chat_agent
                     .map(ChatAgentSnapshot::protection_policy)
                     .unwrap_or_default();
-                if (session.lead || !chat_policy.is_empty())
-                    && !claude_version
-                        .is_some_and(|version| version >= inject::CLAUDE_HOOK_FAILURE_MIN)
-                {
-                    let min = inject::CLAUDE_HOOK_FAILURE_MIN
-                        .map(|part| part.to_string())
-                        .join(".");
-                    let found = claude_version.map(|v| v.map(|part| part.to_string()).join("."));
-                    if session.lead {
-                        return Err(CoreError::LeadTooOld {
-                            harness: Harness::Claude,
-                            found,
-                            min,
-                        });
-                    }
-                    return Err(CoreError::BinaryTooOld {
-                        name: "claude".into(),
-                        found: found.unwrap_or_else(|| "unknown".into()),
-                        min,
-                    });
+                if session.lead || !chat_policy.is_empty() {
+                    check_hook_failure_version(session.harness, session.lead, claude_version)?;
                 }
                 if chat_policy.has_sandbox() {
                     check_claude_sandbox_settings(

@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 
 use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_client::setup::resolve_lead_choice;
-use hyprlayer_core::antigravity::{AgyPosture, AntigravityModel};
+use hyprlayer_core::agent::permission_change_in_place;
+use hyprlayer_core::antigravity::AntigravityModel;
 use hyprlayer_core::codex::CodexModel;
 use hyprlayer_core::models::Session as Row;
 use hyprlayer_core::opencode::catalog::CatalogProvider;
@@ -740,30 +741,6 @@ pub struct Plan {
     pub op: Option<Op>,
 }
 
-fn permission_in_place(
-    harness: Harness,
-    current: PermissionMode,
-    mode: PermissionMode,
-    facts: Facts,
-) -> bool {
-    match harness {
-        Harness::Claude => true,
-        Harness::Antigravity => {
-            let is_lead = facts.lead_harness.is_some()
-                || facts.starts_lead
-                || facts.row.is_some_and(|r| r.lead);
-            if is_lead {
-                !AgyPosture::for_lead(current).needs_relaunch(AgyPosture::for_lead(mode))
-            } else {
-                let stage = facts.row.map_or(facts.stage, |r| r.stage);
-                !AgyPosture::for_stage(stage, current)
-                    .needs_relaunch(AgyPosture::for_stage(stage, mode))
-            }
-        }
-        Harness::Codex | Harness::Opencode => false,
-    }
-}
-
 impl Resolved {
     pub fn plan(&self, picks: &Picks, facts: Facts, pick: Pick) -> Option<Plan> {
         let started = facts.started;
@@ -773,7 +750,11 @@ impl Resolved {
         match pick {
             Pick::Permission(mode) => {
                 let current = self.controls.permission.map_or(mode, |p| p.mode);
-                let in_place = permission_in_place(harness, current, mode, facts);
+                let is_lead = facts.lead_harness.is_some()
+                    || facts.starts_lead
+                    || facts.row.is_some_and(|r| r.lead);
+                let stage = facts.row.map_or(facts.stage, |r| r.stage);
+                let in_place = permission_change_in_place(harness, is_lead, stage, current, mode);
                 let changes = facts.entry.and_then(|e| e.permission_mode) != Some(mode);
                 Some(Plan {
                     confirm: (busy && !in_place && changes).then(|| Confirm {

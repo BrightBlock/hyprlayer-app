@@ -836,22 +836,13 @@ fn fmt_start_crashes(
     }
 }
 
-fn lead_harness_label(harness: hyprlayer_models::Harness) -> &'static str {
-    match harness {
-        hyprlayer_models::Harness::Claude => "Claude",
-        hyprlayer_models::Harness::Codex => "Codex",
-        hyprlayer_models::Harness::Antigravity => "Antigravity",
-        hyprlayer_models::Harness::Opencode => "OpenCode",
-    }
-}
-
 fn fmt_lead_too_old(
     harness: &hyprlayer_models::Harness,
     found: &Option<String>,
     min: &str,
     f: &mut std::fmt::Formatter<'_>,
 ) -> std::fmt::Result {
-    let label = lead_harness_label(*harness);
+    let label = harness.display_name();
     match found
         .as_deref()
         .map(str::trim)
@@ -1096,7 +1087,7 @@ impl CoreError {
             ),
             CoreError::LeadTooOld { harness, min, .. } => Some(format!(
                 "Update {} to version {min} or later, or pick another engine in Settings → Lead Engineer.",
-                lead_harness_label(*harness)
+                harness.display_name()
             )),
             CoreError::LeadCodexSignIn { .. } => Some(
                 "A claude Lead works without it: choose claude in Settings → Lead Engineer.".into(),
@@ -1429,11 +1420,7 @@ impl CoreError {
             CoreError::LeadModeHigher => "lead_mode_higher",
             CoreError::LeadCommitBusy { .. } => "lead_commit_busy",
             CoreError::LeadCodexGuard { .. } => "lead_codex_guard",
-            CoreError::LeadTooOld {
-                harness: hyprlayer_models::Harness::Codex,
-                ..
-            } => "lead_codex_guard",
-            CoreError::LeadTooOld { .. } => "binary_too_old",
+            CoreError::LeadTooOld { harness, .. } => crate::agent::lead_too_old_code(*harness),
             CoreError::LeadCodexSignIn { .. } => "lead_codex_sign_in",
             CoreError::LeadCodexSignedOut => "lead_codex_signed_out",
             CoreError::LeadScriptUnconfined { .. } => "lead_script_unconfined",
