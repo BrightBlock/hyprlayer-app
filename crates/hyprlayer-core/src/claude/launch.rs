@@ -318,7 +318,7 @@ pub fn take_up(conversation: &Conversation, at: &TranscriptAt) -> Result<TakeUp>
     let leftover = if at.has_provider_session_id {
         Leftover::None
     } else {
-        claude_driver::leftover(&at.session_id, &at.claude_config_dir, &at.cwd)
+        history::leftover(&at.session_id, &at.claude_config_dir, &at.cwd)
     };
     let known = match leftover {
         Leftover::Read => true,

@@ -20,7 +20,6 @@ use crate::contract::driver::{
 };
 use crate::contract::rules::AgentRule;
 use crate::error::Result as CoreResult;
-use crate::models::Harness;
 use crate::models::session::{ClientRef, ExitOutcome, QuestionAnswers, SessionEvent};
 use crate::opencode::runtime::{OpenCodeServer, OpenCodeSessionOpts};
 use crate::opencode::translate::{
