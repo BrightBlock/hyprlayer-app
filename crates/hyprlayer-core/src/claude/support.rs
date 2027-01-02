@@ -51,15 +51,10 @@ pub static SUPPORT: Support = Support {
         needs_start_time: false,
     },
     prompts: StagePrompts {
-        implement_notes_in_prompt: false,
         commit_default: COMMIT_PROMPT_DEFAULT,
         pty_commit_default: COMMIT_PROMPT_DEFAULT,
         pty_keeps_slash_skill: true,
-        plan_suffix: None,
-        research_suffix: None,
-        commit_phase_two: None,
-        plan_phase_two: None,
-        research_phase_two: None,
+        ..StagePrompts::PLAIN
     },
     slash: super::slash::SLASH,
     effort: normalize_effort,

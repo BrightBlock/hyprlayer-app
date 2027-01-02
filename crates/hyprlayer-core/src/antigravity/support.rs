@@ -4,7 +4,6 @@ use hyprlayer_models::agent::{PermissionMode, Stage};
 
 use super::AgyPosture;
 use crate::contract::support::{OrphanCheck, StagePrompts, Support};
-use crate::pipeline::COMMIT_PROMPT_NO_ASK_TOOL;
 
 fn orphan_matches(cmdline: &str, _session_id: &str) -> bool {
     cmdline.split_whitespace().any(|token| {
@@ -52,17 +51,7 @@ pub static SUPPORT: Support = Support {
         matches: orphan_matches,
         needs_start_time: true,
     },
-    prompts: StagePrompts {
-        implement_notes_in_prompt: false,
-        commit_default: COMMIT_PROMPT_NO_ASK_TOOL,
-        pty_commit_default: COMMIT_PROMPT_NO_ASK_TOOL,
-        pty_keeps_slash_skill: false,
-        plan_suffix: None,
-        research_suffix: None,
-        commit_phase_two: None,
-        plan_phase_two: None,
-        research_phase_two: None,
-    },
+    prompts: StagePrompts::PLAIN,
     slash: super::slash::SLASH,
     effort: normalize_effort,
     mode_in_place,

@@ -148,15 +148,6 @@ impl Harness {
         }
     }
 
-    pub const fn terminal_name(self) -> &'static str {
-        match self {
-            Harness::Claude => "Claude Code",
-            Harness::Codex => "Codex",
-            Harness::Opencode => "OpenCode",
-            Harness::Antigravity => "Antigravity",
-        }
-    }
-
     pub const fn budget_unit(self) -> BudgetUnit {
         match self {
             Harness::Claude | Harness::Opencode => BudgetUnit::Usd,

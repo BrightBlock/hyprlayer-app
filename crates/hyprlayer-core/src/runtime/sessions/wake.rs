@@ -15,7 +15,6 @@ use crate::runtime::HyprlayerRuntime;
 use crate::runtime::agent_control::resume::resume_after_restart;
 use crate::runtime::goals::{GoalRunners, MAX_RESTART_RESUMES, OVERLAY_WAIT, resume_running};
 use crate::runtime::shutdown::TrackedTask;
-use crate::slash;
 use crate::store::{Session, SessionLogEntry, utc_date};
 
 use super::goal_loop::Watch;
@@ -367,7 +366,7 @@ fn last_words(text: &str) -> String {
 pub(crate) fn stop_stands(harness: Harness, log: &[SessionLogEntry]) -> bool {
     let instructed = log.iter().rposition(|entry| match &entry.event {
         SessionEvent::UserMessage { text, .. } => {
-            slash::instructs(&crate::agent::support(harness).slash, text)
+            crate::agent::support(harness).slash.instructs(text)
         }
         event => is_agents_message(event),
     });

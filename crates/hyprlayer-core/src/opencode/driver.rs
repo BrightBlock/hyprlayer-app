@@ -27,7 +27,7 @@ use crate::opencode::translate::{
     OcEvent, Outcome, Translator, failure_text, form_answer, form_ask, form_fields, permission_ask,
     permission_calls,
 };
-use crate::slash::{self, Protocol};
+use crate::slash::Protocol;
 
 const EVENT_CAP: usize = 1024;
 const RESYNC_MESSAGES: usize = 50;
@@ -1548,8 +1548,7 @@ impl OpenCodeDriver {
         let model = self.model.lock().ok().and_then(|model| model.clone());
         let prompt = json!({ "id": id, "text": text, "delivery": "steer" });
         if prompt_name.is_none()
-            && slash::protocol(&super::slash::SLASH, text).map(|(call, _)| call)
-                == Some(Protocol::Compact)
+            && super::slash::SLASH.protocol(text).map(|(call, _)| call) == Some(Protocol::Compact)
         {
             return Post::Compact {
                 id: id.to_string(),

@@ -391,7 +391,9 @@ pub fn offered<'a>(
 
 /// Names a custom prompt can't take: the harness's built-ins and the server's commands.
 pub fn taken(slash: &[SlashCommand], harness: Harness) -> Vec<SlashCommand> {
-    let builtins = slash::builtins(&hyprlayer_core::agent::support(harness).slash)
+    let builtins = hyprlayer_core::agent::support(harness)
+        .slash
+        .builtins
         .iter()
         .map(|b| SlashCommand {
             name: b.name.to_string(),
@@ -420,8 +422,9 @@ pub fn commands(
         prompt: true,
         skill: true,
     });
-    let builtins =
-        slash::builtins(&hyprlayer_core::agent::support(harness.unwrap_or_default()).slash);
+    let builtins = hyprlayer_core::agent::support(harness.unwrap_or_default())
+        .slash
+        .builtins;
     let own = slash
         .iter()
         .filter(|c| resolves_in_harness(c, harness))
@@ -474,10 +477,10 @@ pub fn typed(
         return Typed::Send;
     }
     let table = &hyprlayer_core::agent::support(harness).slash;
-    match slash::find(table, name).map(|b: &Builtin| b.action) {
+    match table.find(name).map(|b: &Builtin| b.action) {
         Some(Action::Passthrough | Action::Protocol(_)) => Typed::Send,
         Some(action) => Typed::App(action, args.to_string()),
-        None if slash::terminal_only(table, name) => Typed::TerminalOnly(name.to_string()),
+        None if table.terminal_only(name) => Typed::TerminalOnly(name.to_string()),
         None => Typed::Send,
     }
 }

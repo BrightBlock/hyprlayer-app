@@ -9,7 +9,6 @@
 use std::path::Path;
 
 use super::Identity;
-use crate::contract::support::OrphanCheck;
 
 struct Record {
     pid: u32,
@@ -243,9 +242,4 @@ pub fn alive(pid: u32) -> bool {
 #[cfg(not(unix))]
 pub fn alive(_pid: u32) -> bool {
     false
-}
-
-/// Whether a live command line is a harness the session left behind.
-pub fn harness_orphan_matches(cmdline: &str, check: OrphanCheck, session_id: &str) -> bool {
-    (check.matches)(cmdline, session_id)
 }

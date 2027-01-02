@@ -834,16 +834,6 @@ pub struct AntigravitySettings {
     pub selected_models: Vec<String>,
 }
 
-impl AntigravitySettings {
-    pub fn preferred_model(&self) -> Option<String> {
-        self.default_model
-            .iter()
-            .chain(&self.selected_models)
-            .find(|model| !model.is_empty())
-            .cloned()
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GitSettings {
@@ -855,17 +845,6 @@ pub struct GitSettings {
     pub archive_on_merge_since: Option<f64>,
     pub automerge: bool,
     pub prune_ignored_on_archive: bool,
-}
-
-impl CodexSettings {
-    /// The default model, else the first of the selected ones.
-    pub fn preferred_model(&self) -> Option<String> {
-        self.default_model
-            .iter()
-            .chain(&self.selected_models)
-            .find(|model| !model.is_empty())
-            .cloned()
-    }
 }
 
 pub const DEFAULT_BRANCH_PREFIX: &str = "hyprlayer/";

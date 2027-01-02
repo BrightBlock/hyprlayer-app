@@ -259,10 +259,6 @@ pub fn implement_notes_suffix(
         .then(|| format!("\n\n{}", review_notes_instruction(workstream_id)))
 }
 
-pub fn commit_prompt_default(prompts: &StagePrompts) -> &'static str {
-    prompts.commit_default
-}
-
 pub fn phase_two(
     prompts: &StagePrompts,
     stage: Stage,
@@ -349,10 +345,7 @@ pub fn compose_prompt(
         }
         Stage::Revise => action_prompt(REVISE_PROMPT, input),
         Stage::Commit => action_prompt(
-            bodies
-                .commit
-                .as_deref()
-                .unwrap_or_else(|| commit_prompt_default(prompts)),
+            bodies.commit.as_deref().unwrap_or(prompts.commit_default),
             input,
         ),
         Stage::Plan => {

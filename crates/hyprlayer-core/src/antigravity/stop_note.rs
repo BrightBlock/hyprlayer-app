@@ -33,7 +33,8 @@ pub fn is_own_command(text: &str) -> bool {
     text.starts_with('/')
         && !text.contains(['\n', '\r'])
         && slash::invocation(text).is_some_and(|(name, args)| {
-            slash::find(&super::slash::SLASH, name)
+            super::slash::SLASH
+                .find(name)
                 .is_some_and(|builtin| builtin.action == slash::Action::Passthrough)
                 && (args.is_empty() || name == "compact")
         })

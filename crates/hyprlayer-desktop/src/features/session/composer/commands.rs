@@ -2,7 +2,7 @@
 
 use gpui::{Context, Window};
 use hyprlayer_client::session::transcript::ItemKind;
-use hyprlayer_core::slash::{self, Action};
+use hyprlayer_core::slash::Action;
 use hyprlayer_models::PermissionMode;
 
 use super::super::complete::{self, Typed};
@@ -25,7 +25,7 @@ impl Composer {
             Typed::TerminalOnly(name) => {
                 self.error = Some(crate::error::UiError::local(format!(
                     "/{name} only works in the {} terminal UI.",
-                    slash::tui_name(harness)
+                    harness.full_name()
                 )));
                 cx.notify();
                 true

@@ -21,7 +21,7 @@ use crate::contract::driver::{
     declined_message, rewind_unsupported,
 };
 use crate::error::{CoreError, Result};
-use crate::slash::{self, Protocol};
+use crate::slash::Protocol;
 use hyprlayer_models::Harness;
 use hyprlayer_models::session::{ClientRef, ExitOutcome, QuestionAnswers, SessionEvent};
 
@@ -787,7 +787,7 @@ impl CodexDriver {
         };
         let command = prompt_name
             .is_none()
-            .then(|| slash::protocol(&super::slash::SLASH, text))
+            .then(|| super::slash::SLASH.protocol(text))
             .flatten();
         let mut state = self.link.state();
         let in_turn = state.in_turn();

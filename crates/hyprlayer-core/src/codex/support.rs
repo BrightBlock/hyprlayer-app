@@ -1,7 +1,6 @@
 use hyprlayer_models::agent::{PermissionMode, Stage};
 
 use crate::contract::support::{OrphanCheck, StagePrompts, Support};
-use crate::pipeline::COMMIT_PROMPT_NO_ASK_TOOL;
 
 const COMMIT_PROMPT_PLAN: &str = "/commit\n\nThis is a planning turn: do not \
 stage, commit, or modify anything — no `git add`, no `git commit`, no file writes. Review \
@@ -88,15 +87,13 @@ pub static SUPPORT: Support = Support {
         needs_start_time: true,
     },
     prompts: StagePrompts {
-        implement_notes_in_prompt: false,
         commit_default: COMMIT_PROMPT_PLAN,
-        pty_commit_default: COMMIT_PROMPT_NO_ASK_TOOL,
-        pty_keeps_slash_skill: false,
         plan_suffix: Some(PLAN_PROMPT_SUFFIX),
         research_suffix: Some(RESEARCH_PROMPT_SUFFIX),
         commit_phase_two: Some(COMMIT_PROMPT_EXECUTE),
         plan_phase_two: Some(PLAN_PROMPT_WRITE),
         research_phase_two: Some(RESEARCH_PROMPT_WRITE),
+        ..StagePrompts::PLAIN
     },
     slash: super::slash::SLASH,
     effort: normalize_effort,

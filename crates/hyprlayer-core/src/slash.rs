@@ -3,8 +3,6 @@
 //! runs its own equivalent. Commands only a terminal can show are listed so a send of one is
 //! refused rather than handed to the model as text.
 
-use hyprlayer_models::Harness;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     /// The harness reads the command from the message text.
@@ -96,25 +94,6 @@ impl SlashCommands {
     }
 }
 
-pub fn builtins(table: &SlashCommands) -> &'static [Builtin] {
-    table.builtins
-}
-
-/// The built-in a typed name or alias runs.
-pub fn find(table: &SlashCommands, name: &str) -> Option<&'static Builtin> {
-    table.find(name)
-}
-
-/// A command the harness's TUI has that only a terminal can show.
-pub fn terminal_only(table: &SlashCommands, name: &str) -> bool {
-    table.terminal_only(name)
-}
-
-/// The harness's own name for the product, for messages about its commands.
-pub fn tui_name(harness: Harness) -> &'static str {
-    harness.terminal_name()
-}
-
 /// A message that is one `/name` and its arguments.
 pub fn invocation(text: &str) -> Option<(&str, &str)> {
     let rest = text.trim().strip_prefix('/')?;
@@ -125,13 +104,4 @@ pub fn invocation(text: &str) -> Option<(&str, &str)> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
     valid.then(|| (name, rest[end..].trim()))
-}
-
-/// The protocol call a driver makes for a message, and the arguments typed after the command.
-pub fn protocol<'a>(table: &SlashCommands, text: &'a str) -> Option<(Protocol, &'a str)> {
-    table.protocol(text)
-}
-
-pub fn instructs(table: &SlashCommands, text: &str) -> bool {
-    table.instructs(text)
 }
