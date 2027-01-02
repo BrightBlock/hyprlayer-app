@@ -49,7 +49,7 @@ pub enum RulePlan {
     Direct {
         action: String,
         resource: String,
-        safe_for_allow: bool,
+        mcp_server: Option<String>,
     },
 }
 
@@ -113,29 +113,74 @@ pub fn translate_rule(target: &RuleTarget, action: AgentRuleAction) -> Option<Ru
     }
 }
 
-fn mcp_name_is_collision_free(name: &str) -> bool {
-    let Some((server, tool)) = name
-        .strip_prefix("mcp__")
-        .and_then(|rest| rest.split_once("__"))
-    else {
-        return false;
-    };
-    let clean = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-    clean(server) && clean(tool)
+fn mcp_allow_collides(rule_server: &str, oc_action: &str, known_servers: &[String]) -> bool {
+    if rule_server.contains(['*', '?']) {
+        return true;
+    }
+    known_servers.iter().any(|other| {
+        if other == rule_server {
+            return false;
+        }
+        let prefix = format!("{}_", mcp_segment(other, false));
+        oc_action.starts_with(&prefix) || opencode_wildcard_matches(&prefix, oc_action, false)
+    })
 }
 
 fn translate_mcp_rule(name: &str, arg: Option<&str>, action: AgentRuleAction) -> Option<RulePlan> {
     let rest = name.strip_prefix("mcp__")?;
-    let is_wildcard_allow =
-        action == AgentRuleAction::Allow && rest.split_once("__").map_or(rest, |(s, _)| s) == "*";
+    let server = rest.split_once("__").map_or(rest, |(s, _)| s);
+    let is_wildcard_allow = action == AgentRuleAction::Allow && server == "*";
     (arg.is_none() && !is_wildcard_allow)
         .then(|| action_for_tool(name))
         .flatten()
         .map(|oc_action| RulePlan::Direct {
             action: oc_action,
             resource: ANY.into(),
-            safe_for_allow: mcp_name_is_collision_free(name),
+            mcp_server: Some(server.to_string()),
         })
+}
+
+fn normalize_webfetch_raw_url(raw: &str) -> Option<String> {
+    let Some((scheme, after_scheme)) = raw.split_once("://") else {
+        let host_part = raw.split(['/', '?', '#']).next().unwrap_or(raw);
+        return host_part.is_ascii().then(|| raw.to_string());
+    };
+    let auth_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let (authority, tail) = after_scheme.split_at(auth_end);
+    let (userinfo, hostport) = match authority.rsplit_once('@') {
+        Some((user, rest)) => (format!("{user}@"), rest),
+        None => (String::new(), authority),
+    };
+    let (host_norm, port) = if let Some(rest) = hostport.strip_prefix('[') {
+        let (addr, after_bracket) = rest.split_once(']')?;
+        if !addr.is_ascii() {
+            return None;
+        }
+        let norm = addr.parse::<std::net::Ipv6Addr>().map_or_else(
+            |_| format!("[{}]", addr.to_ascii_lowercase()),
+            |ip| format!("[{ip}]"),
+        );
+        (norm, after_bracket)
+    } else if let Some((h, p)) = hostport.rsplit_once(':')
+        && p.chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '*' | '?'))
+    {
+        if !h.is_ascii() {
+            return None;
+        }
+        (h.to_ascii_lowercase(), &hostport[h.len()..])
+    } else {
+        if !hostport.is_ascii() {
+            return None;
+        }
+        (hostport.to_ascii_lowercase(), "")
+    };
+    Some(format!(
+        "{}://{userinfo}{host_norm}{port}{tail}",
+        scheme.to_ascii_lowercase()
+    ))
 }
 
 fn translate_webfetch_rule(arg: Option<&str>, action: AgentRuleAction) -> Option<RulePlan> {
@@ -143,23 +188,29 @@ fn translate_webfetch_rule(arg: Option<&str>, action: AgentRuleAction) -> Option
         return Some(RulePlan::Direct {
             action: WEBFETCH.into(),
             resource: ANY.into(),
-            safe_for_allow: true,
+            mcp_server: None,
         });
     };
     let Some(domain_pat) = arg.strip_prefix("domain:") else {
-        let deny_patterns = (action == AgentRuleAction::Deny)
-            .then(|| vec![arg.to_string()])
-            .unwrap_or_default();
+        let deny_patterns = if action == AgentRuleAction::Deny {
+            vec![normalize_webfetch_raw_url(arg)?]
+        } else {
+            Vec::new()
+        };
         return Some(RulePlan::WebFetch { deny_patterns });
     };
     let want = domain_pat.trim().trim_end_matches('.').to_ascii_lowercase();
+    if action != AgentRuleAction::Deny {
+        return (!want.is_empty()).then(|| RulePlan::WebFetch {
+            deny_patterns: Vec::new(),
+        });
+    }
+    if !want.is_ascii() {
+        return None;
+    }
     let patterns = webfetch_domain_deny_patterns(&want)?;
     Some(RulePlan::WebFetch {
-        deny_patterns: if action == AgentRuleAction::Deny {
-            patterns
-        } else {
-            Vec::new()
-        },
+        deny_patterns: patterns,
     })
 }
 
@@ -242,7 +293,7 @@ fn translate_direct_rule(name: &str, arg: Option<&str>) -> Option<RulePlan> {
     Some(RulePlan::Direct {
         action: oc_action,
         resource,
-        safe_for_allow: true,
+        mcp_server: None,
     })
 }
 
@@ -450,9 +501,14 @@ fn agent_rule_permissions(
         RulePlan::Direct {
             action,
             resource,
-            safe_for_allow,
-        } => direct_effect(*want, action, *safe_for_allow, mode, base_rules)
-            .map(|eff| oc_rule(action, resource, eff)),
+            mcp_server,
+        } => {
+            let safe_for_allow = mcp_server
+                .as_deref()
+                .is_none_or(|server| !mcp_allow_collides(server, action, &agent.known_mcp_servers));
+            direct_effect(*want, action, safe_for_allow, mode, base_rules)
+                .map(|eff| oc_rule(action, resource, eff))
+        }
         _ => None,
     });
     direct
@@ -553,6 +609,18 @@ pub fn agent_permissions(
                 .whole_actions
                 .iter()
                 .map(|action| oc_rule(action, ANY, "deny")),
+        )
+        .chain(
+            disallowed
+                .skills
+                .iter()
+                .map(|skill| oc_rule("skill", skill, "deny")),
+        )
+        .chain(
+            disallowed
+                .subagents
+                .iter()
+                .map(|sub| oc_rule("subagent", sub, "deny")),
         )
         .collect();
     let base_rules: Vec<Value> = mode_rules

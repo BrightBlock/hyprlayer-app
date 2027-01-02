@@ -66,6 +66,8 @@ pub struct ChatAgentSnapshot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_mcp_servers: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known_mcp_servers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub restrict_skills: bool,
@@ -176,6 +178,7 @@ impl ChatAgentSnapshot {
             tools_explicit: self.tools_explicit,
             disallowed_tools: self.disallowed_tools.clone(),
             disabled_mcp_servers: self.disabled_mcp_servers.clone(),
+            known_mcp_servers: self.known_mcp_servers.clone(),
             restrict_skills: self.restrict_skills,
             skills: self.skills.clone(),
             has_agent_tool: self.has_agent_tool(),
@@ -721,21 +724,13 @@ pub fn resolve_chat_agent(input: &ChatAgentResolveInput<'_>) -> Result<ChatAgent
             (None, Vec::new())
         };
 
-    let disabled_mcp_servers = if agent.tools_explicit {
-        agents::mcp_servers(Some(input.worktree), Some(input.home))
-            .into_iter()
-            .map(|s| s.name)
-            .filter(|name| {
-                name != "hyprlayer"
-                    && !agent
-                        .tools
-                        .iter()
-                        .any(|t| t.starts_with(&format!("mcp__{name}__")))
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let (known_mcp_servers, disabled_mcp_servers) = resolve_mcp_server_lists(
+        input.worktree,
+        input.home,
+        agent.tools_explicit,
+        &agent.tools,
+        mcp_servers.as_ref(),
+    );
 
     Ok(ChatAgentSnapshot {
         key: agents::overlay_key(agent, Some(input.project_root)),
@@ -752,6 +747,7 @@ pub fn resolve_chat_agent(input: &ChatAgentResolveInput<'_>) -> Result<ChatAgent
         tools_explicit: agent.tools_explicit,
         disallowed_tools: agent.disallowed_tools.clone(),
         disabled_mcp_servers,
+        known_mcp_servers,
         skills: agent.skills.clone(),
         restrict_skills,
         delegates: overlay.delegates.clone(),
@@ -872,6 +868,41 @@ fn load_preloaded_skills(
         });
     }
     out
+}
+
+fn resolve_mcp_server_lists(
+    worktree: &Path,
+    home: &Path,
+    tools_explicit: bool,
+    tools: &[String],
+    agent_mcp: Option<&Map<String, Value>>,
+) -> (Vec<String>, Vec<String>) {
+    let discovered: Vec<String> = agents::mcp_servers(Some(worktree), Some(home))
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    let disabled = if tools_explicit {
+        discovered
+            .iter()
+            .filter(|name| {
+                name.as_str() != "hyprlayer"
+                    && !tools
+                        .iter()
+                        .any(|t| t.starts_with(&format!("mcp__{name}__")))
+            })
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let known = discovered
+        .into_iter()
+        .chain(agent_mcp.into_iter().flat_map(|m| m.keys().cloned()))
+        .fold(Vec::new(), |mut acc, name| {
+            push_unique(&mut acc, name);
+            acc
+        });
+    (known, disabled)
 }
 
 pub fn agent_has_agent_tool(

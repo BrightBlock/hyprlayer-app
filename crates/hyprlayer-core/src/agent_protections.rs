@@ -187,6 +187,7 @@ pub struct AgentLimitConfig {
     pub tools_explicit: bool,
     pub disallowed_tools: Vec<String>,
     pub disabled_mcp_servers: Vec<String>,
+    pub known_mcp_servers: Vec<String>,
     pub restrict_skills: bool,
     pub skills: Vec<String>,
     pub has_agent_tool: bool,

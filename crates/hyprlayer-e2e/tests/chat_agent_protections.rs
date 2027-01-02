@@ -1562,35 +1562,54 @@ async fn chat_agent_protections() {
     let oc_mcp_prec_agent = user_agents.join("oc-mcp-prec.md");
     write_file(
         &oc_mcp_prec_agent,
-        "---\nname: oc-mcp-prec\ndescription: OpenCode switched-off MCP and disallowedTools beat rules\ntools: Read, Write, Edit, Bash, WebFetch, WebSearch, Task, NotebookEdit, Skill, mcp__keep_me__*\ndisallowedTools: mcp__keep_me__secret\n---\nOC MCP precedence.\n",
+        "---\nname: oc-mcp-prec\ndescription: OpenCode switched-off MCP and disallowedTools beat rules\ntools: Read, Write, Edit, Bash, WebFetch, WebSearch, Task, NotebookEdit, Skill, mcp__keep_me__*\ndisallowedTools: mcp__keep_me__secret, Task(plain-agent), Skill(secret-skill)\n---\nOC MCP precedence.\n",
     );
     let oc_mcp_collide_agent = user_agents.join("oc-mcp-collide.md");
     write_file(
         &oc_mcp_collide_agent,
         "---\nname: oc-mcp-collide\ndescription: OpenCode colliding normalized MCP names\n---\nOC MCP collide.\n",
     );
+    let oc_mcp_dot_alone_agent = user_agents.join("oc-mcp-dot-alone.md");
+    write_file(
+        &oc_mcp_dot_alone_agent,
+        "---\nname: oc-mcp-dot-alone\ndescription: OpenCode Allow on dotted server alone\n---\nOC MCP dot alone.\n",
+    );
     let oc_mcp_ask_agent = user_agents.join("oc-mcp-ask.md");
     write_file(
         &oc_mcp_ask_agent,
         "---\nname: oc-mcp-ask\ndescription: OpenCode Ask on MCP tool forces always_ask\n---\nOC MCP ask.\n",
     );
+    let oc_wf_idn_deny_agent = user_agents.join("oc-wf-idn-deny.md");
+    write_file(
+        &oc_wf_idn_deny_agent,
+        "---\nname: oc-wf-idn-deny\ndescription: OpenCode non-ASCII domain deny\n---\nOC IDN deny.\n",
+    );
+    let oc_wf_idn_url_deny_agent = user_agents.join("oc-wf-idn-url-deny.md");
+    write_file(
+        &oc_wf_idn_url_deny_agent,
+        "---\nname: oc-wf-idn-url-deny\ndescription: OpenCode non-ASCII URL deny\n---\nOC IDN URL deny.\n",
+    );
+    let oc_wf_idn_ask_agent = user_agents.join("oc-wf-idn-ask.md");
+    write_file(
+        &oc_wf_idn_ask_agent,
+        "---\nname: oc-wf-idn-ask\ndescription: OpenCode non-ASCII Ask and Allow\n---\nOC IDN ask.\n",
+    );
 
     let mcp_json_path = wt_path.join(".mcp.json");
-    write_file(
-        &mcp_json_path,
-        &json!({
-            "mcpServers": {
-                "keep_me": { "command": "echo" },
-                "drop_me": { "command": "echo" },
-                "dot.name": { "command": "echo" },
-                "claude_only": { "command": "echo" },
-                "docs": { "command": "echo" },
-                "docs.api": { "command": "echo" },
-                "docs_api": { "command": "echo" },
-            }
-        })
-        .to_string(),
-    );
+    let mcp_json_full = json!({
+        "mcpServers": {
+            "keep_me": { "command": "echo" },
+            "drop_me": { "command": "echo" },
+            "dot.name": { "command": "echo" },
+            "claude_only": { "command": "echo" },
+            "docs": { "command": "echo" },
+            "docs.api": { "command": "echo" },
+            "docs_api": { "command": "echo" },
+            "linear": { "command": "echo" },
+        }
+    })
+    .to_string();
+    write_file(&mcp_json_path, &mcp_json_full);
     let codex_config_path = codex_home.join("config.toml");
     let codex_config_before = concat!(
         "[mcp_servers.keep_me]\ncommand = \"echo\"\n\n",
@@ -1612,7 +1631,11 @@ async fn chat_agent_protections() {
     let oc_mcp_off_key = oc_mcp_off_agent.to_string_lossy().into_owned();
     let oc_mcp_prec_key = oc_mcp_prec_agent.to_string_lossy().into_owned();
     let oc_mcp_collide_key = oc_mcp_collide_agent.to_string_lossy().into_owned();
+    let oc_mcp_dot_alone_key = oc_mcp_dot_alone_agent.to_string_lossy().into_owned();
     let oc_mcp_ask_key = oc_mcp_ask_agent.to_string_lossy().into_owned();
+    let oc_wf_idn_deny_key = oc_wf_idn_deny_agent.to_string_lossy().into_owned();
+    let oc_wf_idn_url_deny_key = oc_wf_idn_url_deny_agent.to_string_lossy().into_owned();
+    let oc_wf_idn_ask_key = oc_wf_idn_ask_agent.to_string_lossy().into_owned();
 
     update_settings(&mut j, &c, {
         let oc_multiedit_key = oc_multiedit_key.clone();
@@ -1622,7 +1645,11 @@ async fn chat_agent_protections() {
         let oc_mcp_arg_key = oc_mcp_arg_key.clone();
         let oc_mcp_prec_key = oc_mcp_prec_key.clone();
         let oc_mcp_collide_key = oc_mcp_collide_key.clone();
+        let oc_mcp_dot_alone_key = oc_mcp_dot_alone_key.clone();
         let oc_mcp_ask_key = oc_mcp_ask_key.clone();
+        let oc_wf_idn_deny_key = oc_wf_idn_deny_key.clone();
+        let oc_wf_idn_url_deny_key = oc_wf_idn_url_deny_key.clone();
+        let oc_wf_idn_ask_key = oc_wf_idn_ask_key.clone();
         let codex_restrict_skills_key = codex_restrict_skills_key.clone();
         let codex_delegates_on_key = codex_delegates_on_key.clone();
         let plain_key = plain_key.clone();
@@ -1666,6 +1693,11 @@ async fn chat_agent_protections() {
                             action: AgentRuleAction::Deny,
                             pattern: "WebFetch(domain:[::1])".into(),
                         },
+                        AgentRule {
+                            id: "r-wf-deny-raw".into(),
+                            action: AgentRuleAction::Deny,
+                            pattern: "WebFetch(HTTPS://RAW.TEST/Private*)".into(),
+                        },
                     ],
                     ..AgentOverlay::default()
                 },
@@ -1700,6 +1732,16 @@ async fn chat_agent_protections() {
                             action: AgentRuleAction::Allow,
                             pattern: "mcp__docs.api__lookup".into(),
                         },
+                        AgentRule {
+                            id: "r-prec-agent-allow".into(),
+                            action: AgentRuleAction::Allow,
+                            pattern: "Agent(plain-agent)".into(),
+                        },
+                        AgentRule {
+                            id: "r-prec-skill-allow".into(),
+                            action: AgentRuleAction::Allow,
+                            pattern: "Skill(secret-skill)".into(),
+                        },
                     ],
                     ..AgentOverlay::default()
                 },
@@ -1724,7 +1766,24 @@ async fn chat_agent_protections() {
                             action: AgentRuleAction::Allow,
                             pattern: "mcp__clean__lookup".into(),
                         },
+                        AgentRule {
+                            id: "r-col-linear".into(),
+                            action: AgentRuleAction::Allow,
+                            pattern: "mcp__linear__get_issue".into(),
+                        },
                     ],
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                oc_mcp_dot_alone_key.clone(),
+                AgentOverlay {
+                    harness: Some(Harness::Opencode),
+                    rules: vec![AgentRule {
+                        id: "r-dot-alone".into(),
+                        action: AgentRuleAction::Allow,
+                        pattern: "mcp__docs.api__lookup".into(),
+                    }],
                     ..AgentOverlay::default()
                 },
             );
@@ -1737,6 +1796,49 @@ async fn chat_agent_protections() {
                         action: AgentRuleAction::Ask,
                         pattern: "mcp__docs__lookup".into(),
                     }],
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                oc_wf_idn_deny_key.clone(),
+                AgentOverlay {
+                    harness: Some(Harness::Opencode),
+                    rules: vec![AgentRule {
+                        id: "r-idn-dom".into(),
+                        action: AgentRuleAction::Deny,
+                        pattern: "WebFetch(domain:bücher.example)".into(),
+                    }],
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                oc_wf_idn_url_deny_key.clone(),
+                AgentOverlay {
+                    harness: Some(Harness::Opencode),
+                    rules: vec![AgentRule {
+                        id: "r-idn-url".into(),
+                        action: AgentRuleAction::Deny,
+                        pattern: "WebFetch(https://bücher.example/secret)".into(),
+                    }],
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                oc_wf_idn_ask_key.clone(),
+                AgentOverlay {
+                    harness: Some(Harness::Opencode),
+                    rules: vec![
+                        AgentRule {
+                            id: "r-idn-ask".into(),
+                            action: AgentRuleAction::Ask,
+                            pattern: "WebFetch(domain:bücher.example)".into(),
+                        },
+                        AgentRule {
+                            id: "r-idn-allow".into(),
+                            action: AgentRuleAction::Allow,
+                            pattern: "WebFetch(https://bücher.example/ok)".into(),
+                        },
+                    ],
                     ..AgentOverlay::default()
                 },
             );
@@ -1982,6 +2084,22 @@ async fn chat_agent_protections() {
             wfd_redir_extra_ok = false;
         }
     }
+    let (_, _, wfd_redir_raw_match) = oc_send_eval(
+        &c,
+        &oc_wfd_sess.id,
+        &mut oc_wfd_ev,
+        "E2E_EVAL_REDIRECT:https://raw.test/Private/secret",
+    )
+    .await;
+    let (_, _, wfd_redir_raw_case_kept) = oc_send_eval(
+        &c,
+        &oc_wfd_sess.id,
+        &mut oc_wfd_ev,
+        "E2E_EVAL_REDIRECT:https://raw.test/private/secret",
+    )
+    .await;
+    let wfd_raw_url_ok = wfd_redir_raw_match.contains("EVAL_REDIRECT:DENY:")
+        && wfd_redir_raw_case_kept.contains("EVAL_REDIRECT:PASS:");
     let (wfd_other_asked, wfd_other_status, wfd_other_out) = oc_send_eval(
         &c,
         &oc_wfd_sess.id,
@@ -2099,6 +2217,43 @@ async fn chat_agent_protections() {
         "E2E_EVAL_TOOL:docs_api_lookup|*",
     )
     .await;
+    let (_, _, oc_prec_scoped_task_off) = oc_send_eval(
+        &c,
+        &oc_prec_sess.id,
+        &mut oc_prec_ev,
+        "E2E_EVAL_TOOL:subagent|plain-agent",
+    )
+    .await;
+    let (_, _, oc_prec_scoped_skill_off) = oc_send_eval(
+        &c,
+        &oc_prec_sess.id,
+        &mut oc_prec_ev,
+        "E2E_EVAL_TOOL:skill|secret-skill",
+    )
+    .await;
+    let oc_scoped_task_direct_ok = {
+        use hyprlayer_core::agent_protections::AgentLimitConfig;
+        let perms = hyprlayer_core::opencode::permissions::agent_permissions(
+            &AgentLimitConfig {
+                name: "scoped-task".into(),
+                disallowed_tools: vec!["Task(helper)".into()],
+                has_agent_tool: true,
+                rules: vec![AgentRule {
+                    id: "r-allow-helper".into(),
+                    action: AgentRuleAction::Allow,
+                    pattern: "Agent(helper)".into(),
+                }],
+                ..Default::default()
+            },
+            Some(PermissionMode::Default),
+            &[],
+        );
+        perms
+            .iter()
+            .rev()
+            .find(|r| r["action"] == "subagent" && r["resource"] == "helper")
+            .is_some_and(|r| r["effect"] == "deny")
+    };
     let _ = c.kill_session(oc_prec_sess.id.clone()).await;
 
     write_file(
@@ -2107,6 +2262,7 @@ async fn chat_agent_protections() {
             "permission": {
                 "docs_api_lookup": "ask",
                 "clean_lookup": "ask",
+                "linear_get_issue": "ask",
                 "other_lookup": "ask",
             }
         })
@@ -2139,7 +2295,110 @@ async fn chat_agent_protections() {
         "E2E_EVAL_TOOL:clean_lookup|*",
     )
     .await;
+    let (oc_linear_asked, _, oc_linear_out) = oc_send_eval(
+        &c,
+        &oc_col_sess.id,
+        &mut oc_col_ev,
+        "E2E_EVAL_TOOL:linear_get_issue|*",
+    )
+    .await;
     let _ = c.kill_session(oc_col_sess.id.clone()).await;
+
+    write_file(
+        &mcp_json_path,
+        &json!({ "mcpServers": { "docs.api": { "command": "echo" } } }).to_string(),
+    );
+    let (oc_dot_alone_sess, _, _, mut oc_dot_alone_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "oc mcp dot alone start",
+        StreamStartOpts {
+            harness: Some(Harness::Opencode),
+            agent_key: Some(oc_mcp_dot_alone_key.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut oc_dot_alone_ev).await;
+    let (oc_dot_alone_asked, _, oc_dot_alone_out) = oc_send_eval(
+        &c,
+        &oc_dot_alone_sess.id,
+        &mut oc_dot_alone_ev,
+        "E2E_EVAL_TOOL:docs_api_lookup|*",
+    )
+    .await;
+    let _ = c.kill_session(oc_dot_alone_sess.id.clone()).await;
+    write_file(&mcp_json_path, &mcp_json_full);
+
+    let oc_wf_idn_dom_refused = c
+        .start_stage_session_stream(
+            wt_ws.clone(),
+            Stage::General,
+            "try non-ascii domain deny".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Opencode),
+                agent_key: Some(oc_wf_idn_deny_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .is_err();
+    let oc_wf_idn_url_refused = c
+        .start_stage_session_stream(
+            wt_ws.clone(),
+            Stage::General,
+            "try non-ascii url deny".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Opencode),
+                agent_key: Some(oc_wf_idn_url_deny_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .is_err();
+    let (oc_idn_ask_sess, _, _, mut oc_idn_ask_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "non-ascii ask/allow ok",
+        StreamStartOpts {
+            harness: Some(Harness::Opencode),
+            agent_key: Some(oc_wf_idn_ask_key.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut oc_idn_ask_ev).await;
+    let _ = c.kill_session(oc_idn_ask_sess.id.clone()).await;
+    let oc_wf_idn_support_ok = {
+        use hyprlayer_core::agent_protections::{AgentLimit, parse_rule_pattern};
+        let dom = parse_rule_pattern("WebFetch(domain:bücher.example)").expect("parse idn dom");
+        let url = parse_rule_pattern("WebFetch(https://bücher.example/x)").expect("parse idn url");
+        let sup = hyprlayer_core::opencode::permissions::limit_support;
+        !sup(AgentLimit::Rule {
+            target: &dom,
+            action: AgentRuleAction::Deny,
+        })
+        .is_supported()
+            && !sup(AgentLimit::Rule {
+                target: &url,
+                action: AgentRuleAction::Deny,
+            })
+            .is_supported()
+            && sup(AgentLimit::Rule {
+                target: &dom,
+                action: AgentRuleAction::Ask,
+            })
+            .is_supported()
+            && sup(AgentLimit::Rule {
+                target: &dom,
+                action: AgentRuleAction::Allow,
+            })
+            .is_supported()
+    };
 
     let (oc_ask_sess, _, _, mut oc_ask_ev) = start_and_launch(
         &c,
@@ -2444,9 +2703,19 @@ async fn chat_agent_protections() {
         && oc_prec_ask_off.contains("EVAL:DENY:")
         && oc_prec_disallowed.contains("EVAL:DENY:")
         && oc_prec_collide_off.contains("EVAL:DENY:");
-    let oc_mcp_collide_ok = oc_col_asked && !oc_clean_asked && oc_clean_out.contains("EVAL:ALLOW:");
+    let oc_scoped_disallowed_ok = oc_prec_scoped_task_off.contains("EVAL:DENY:")
+        && oc_prec_scoped_skill_off.contains("EVAL:DENY:")
+        && oc_scoped_task_direct_ok;
+    let oc_mcp_collide_ok = oc_col_asked
+        && !oc_clean_asked
+        && oc_clean_out.contains("EVAL:ALLOW:")
+        && !oc_linear_asked
+        && oc_linear_out.contains("EVAL:ALLOW:")
+        && !oc_dot_alone_asked
+        && oc_dot_alone_out.contains("EVAL:ALLOW:");
     let oc_mcp_always_ask_ok =
         oc_ask_docs_always == Some(true) && oc_ask_other_always == Some(false);
+    let oc_wf_idn_ok = oc_wf_idn_dom_refused && oc_wf_idn_url_refused && oc_wf_idn_support_ok;
 
     j.guard(
         "OpenCode MultiEdit, WebFetch(domain), subagent delegates, and MCP rules hold; Codex disables switched-off MCP servers without touching config.toml and refuses Workshop skills/delegates",
@@ -2463,12 +2732,15 @@ async fn chat_agent_protections() {
             && wfd_redir_bare.contains("EVAL_REDIRECT:DENY:")
             && wfd_redir_sub.contains("EVAL_REDIRECT:DENY:")
             && wfd_redir_extra_ok
+            && wfd_raw_url_ok
             && wfd_other_no_card
             && wfa_allowed_all
             && wfa_rejected_evil
             && oc_mcp_prec_ok
+            && oc_scoped_disallowed_ok
             && oc_mcp_collide_ok
             && oc_mcp_always_ask_ok
+            && oc_wf_idn_ok
             && cx_mcp_disabled_ok
             && cx_mcp_resume_ok
             && cx_cfg_read_fail_refused
@@ -2494,10 +2766,13 @@ async fn chat_agent_protections() {
             "ocWebFetchRedirectBare": wfd_redir_bare.contains("EVAL_REDIRECT:DENY:"),
             "ocWebFetchRedirectSub": wfd_redir_sub.contains("EVAL_REDIRECT:DENY:"),
             "ocWebFetchRedirectUserAndIpv6": wfd_redir_extra_ok,
+            "ocWebFetchRawUrlCase": wfd_raw_url_ok,
+            "ocWebFetchIdnRefused": oc_wf_idn_ok,
             "ocWebFetchOtherNoCard": wfd_other_no_card,
             "ocWebFetchAllowAll": wfa_allowed_all,
             "ocWebFetchAllowRejectsEvil": wfa_rejected_evil,
             "ocMcpOffBeatsRules": oc_mcp_prec_ok,
+            "ocScopedDisallowedBeatsAllow": oc_scoped_disallowed_ok,
             "ocMcpCollideAllowSafe": oc_mcp_collide_ok,
             "ocMcpAlwaysAsk": oc_mcp_always_ask_ok,
             "codexMcpDisabled": cx_mcp_disabled_ok,
