@@ -2,6 +2,7 @@ pub mod catalog;
 pub mod config;
 mod driver;
 pub mod hooks;
+pub mod launch;
 pub mod lead;
 pub mod permissions;
 pub mod runtime;

@@ -233,6 +233,7 @@
 "crates/hyprlayer-core/src/codex/protocol.rs" = ["lead_codex", "gpui_board_lead", "gpui_sign_in_focus", "mid_turn_messages", "gpui_mid_turn", "lead_codex_sign_in", "rewind_reaches_agent"]
 "crates/hyprlayer-core/src/antigravity/*" = ["antigravity_acp", "gpui_antigravity", "lead_antigravity", "lead_stage_spawn", "leads_across_projects", "settings_persistence", "gpui_settings", "rewind_reaches_agent", "chat_agent_settings", "chat_agent_protections"]
 "crates/hyprlayer-core/src/opencode/driver.rs" = ["opencode_key_edited_outside", "opencode_resume", "reload_mid_turn", "failed_start", "gpui_session", "rewind_reaches_agent", "chat_agent_settings", "chat_agent_protections"]
+"crates/hyprlayer-core/src/opencode/launch.rs" = ["chat_agent_protections", "chat_agent_settings", "failed_start", "gpui_chat_agent", "gpui_chat_agent_protections", "gpui_failed_start", "gpui_session", "hyprlayer_mcp_auto_approve", "opencode_key_edited_outside", "opencode_resume", "reload_mid_turn", "resume_keeps_model", "rewind_reaches_agent", "stop_then_resume"]
 "crates/hyprlayer-core/src/opencode/runtime.rs" = ["opencode_key_edited_outside", "opencode_resume", "reload_mid_turn", "gpui_session", "rewind_reaches_agent", "chat_agent_settings", "chat_agent_protections"]
 "crates/hyprlayer-core/src/opencode/translate.rs" = ["opencode_key_edited_outside", "opencode_resume", "reload_mid_turn", "failed_start", "gpui_session"]
 ".github/*" = []
