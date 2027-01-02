@@ -57,6 +57,52 @@ pub struct OpenCodeSessionOpts {
     pub user_webfetch: crate::opencode::permissions::UserWebFetchPolicy,
 }
 
+impl OpenCodeSessionOpts {
+    // WHY: plain-data launch boundary so opencode/ does not depend on runtime or chat_agent.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_agent_limits(
+        limits: &crate::agent_protections::AgentLimitConfig,
+        home_dir: &Path,
+        env_var: impl Fn(&str) -> Option<OsString>,
+        cwd: &Path,
+        stage: crate::pipeline::Stage,
+        permission_mode: crate::models::PermissionMode,
+        effort: Option<String>,
+        system_prompt: Option<String>,
+    ) -> Self {
+        let config_home = env_var("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home_dir.join(".config"));
+        let custom = env_var("OPENCODE_CONFIG").map(PathBuf::from);
+        let files = crate::opencode::permissions::config_files(&config_home, custom, cwd);
+        let inline =
+            env_var("OPENCODE_CONFIG_CONTENT").and_then(|v| v.to_str().map(str::to_string));
+        let user_webfetch =
+            crate::opencode::permissions::user_webfetch_policy(&files, inline.as_deref());
+        let limits_for_mode = limits.clone();
+        let build_permissions: OpenCodePermissionsForMode = Arc::new(move |mode| {
+            let base = crate::opencode::permissions::agent_permissions(
+                &limits_for_mode,
+                Some(mode),
+                &files,
+            );
+            let validate_deny = (stage == crate::pipeline::Stage::Validate)
+                .then(|| json!({ "action": "edit", "resource": "*", "effect": "deny" }));
+            base.into_iter().chain(validate_deny).collect()
+        });
+        Self {
+            effort,
+            permissions: build_permissions(permission_mode),
+            update_permissions: true,
+            permissions_for_mode: Some(build_permissions),
+            system_prompt,
+            agent_rules: limits.rules.clone(),
+            permission_mode: Some(permission_mode),
+            user_webfetch,
+        }
+    }
+}
+
 pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

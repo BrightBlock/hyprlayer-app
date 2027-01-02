@@ -3877,62 +3877,24 @@ impl SessionService<'_> {
                         session.id
                     );
                 }
-                let session_opts = match chat_agent {
-                    Some(snap) => {
-                        let config_home = self
-                            .runtime
-                            .environment
-                            .var("XDG_CONFIG_HOME")
-                            .map(PathBuf::from)
-                            .unwrap_or_else(|| self.runtime.environment.home_dir.join(".config"));
-                        let custom = self
-                            .runtime
-                            .environment
-                            .var("OPENCODE_CONFIG")
-                            .map(PathBuf::from);
-                        let files = crate::opencode::permissions::config_files(
-                            &config_home,
-                            custom,
+                let session_opts = chat_agent
+                    .map(|snap| {
+                        let limits = snap.limit_config();
+                        let normalized_effort = effort
+                            .as_deref()
+                            .and_then(|e| normalize_effort(e, session.harness, model.as_deref()));
+                        OpenCodeSessionOpts::from_agent_limits(
+                            &limits,
+                            &self.runtime.environment.home_dir,
+                            |key| self.runtime.environment.var(key).cloned(),
                             Path::new(&session.cwd),
-                        );
-                        let inline = self
-                            .runtime
-                            .environment
-                            .var("OPENCODE_CONFIG_CONTENT")
-                            .and_then(|v| v.to_str().map(str::to_string));
-                        let user_webfetch = crate::opencode::permissions::user_webfetch_policy(
-                            &files,
-                            inline.as_deref(),
-                        );
-                        let stage = session.stage;
-                        let snap_for_mode = snap.clone();
-                        let build_permissions = Arc::new(move |mode: PermissionMode| {
-                            let mut permissions =
-                                snap_for_mode.opencode_permissions(Some(mode), &files);
-                            if stage == Stage::Validate {
-                                permissions.push(serde_json::json!({
-                                    "action": "edit",
-                                    "resource": "*",
-                                    "effect": "deny",
-                                }));
-                            }
-                            permissions
-                        });
-                        OpenCodeSessionOpts {
-                            effort: effort.as_deref().and_then(|e| {
-                                normalize_effort(e, Harness::Opencode, model.as_deref())
-                            }),
-                            permissions: build_permissions(permission_mode),
-                            update_permissions: true,
-                            permissions_for_mode: Some(build_permissions),
-                            system_prompt: snap.system_prompt_appendix(false),
-                            agent_rules: snap.rules.clone(),
-                            permission_mode: Some(permission_mode),
-                            user_webfetch,
-                        }
-                    }
-                    None => OpenCodeSessionOpts::default(),
-                };
+                            session.stage,
+                            permission_mode,
+                            normalized_effort,
+                            snap.system_prompt_appendix(false),
+                        )
+                    })
+                    .unwrap_or_default();
                 let (driver, rx) = OpenCodeDriver::spawn(
                     server,
                     &session.cwd,
