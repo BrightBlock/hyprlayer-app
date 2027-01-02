@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use hyprlayer_models::goal::GoalEndReason;
 use hyprlayer_models::session::{CommandCause, QuestionAnswers};
@@ -11,45 +11,33 @@ use hyprlayer_models::{
 };
 use tokio::sync::{broadcast, mpsc, watch};
 
-use crate::AgentControlEndpoint;
-use crate::agent::{self, AgentDriver, Harness, LiveRewind, Message, OwedCut};
-use crate::agent_protections::{
-    check_agent_limits_for_mode, check_claude_sandbox_settings, resolve_confined_paths,
+use crate::agent::{
+    self, AgentDriver, CollabMode, EventWatch, Harness, LiveRewind, Message, Started,
 };
-use crate::antigravity::{AgyDriver, AgyPosture, Debt, stop_note::debt_after};
-use crate::capability::{LaunchPolicy, launch_policy};
+use crate::agent_protections::check_agent_limits_for_mode;
+use crate::capability::launch_policy;
 use crate::chat_agent::{
     ChatAgentResolveInput, ChatAgentSnapshot, agent_exists_in_list, is_linked_git_worktree,
     needed_git_vars_for_chat_agent, normalize_effort, resolve_chat_agent,
 };
 use crate::claude::driver::{self as claude_driver, Leftover};
-use crate::claude::history::{self, Aside, Start};
-use crate::claude::{ClaudeDriver, SpawnConfig, memory};
-use crate::codex::{
-    self, AgentSandbox, CodexDriver, CollabMode, LeadSandbox, PriorTurns,
-    SpawnConfig as CodexSpawnConfig, config_sets_developer_instructions,
-};
 use crate::error::{CoreError, Result};
 use crate::lead;
-use crate::opencode::runtime::{OpenCodeDriver, OpenCodeSessionOpts};
-use crate::opencode::support::opencode_model_is_supported;
 use crate::pipeline::{self, Stage};
 use crate::process::binaries::{BinaryKind, parse_semver};
 use crate::process::{Identity, orphan};
 use crate::review::sidecar;
 use crate::runtime::HyprlayerRuntime;
 use crate::runtime::agent_control::lead_post::ClearedLetter;
-use crate::runtime::agent_control::lead_sandbox::SANDBOX_CARGO_ENV;
 use crate::runtime::agent_control::leads::SeatClaim;
 use crate::runtime::agent_control::spawn::{lower, session_label};
-use crate::runtime::agent_control::{AgentIdentity, TokenGuard, inject, notices};
+use crate::runtime::agent_control::{AgentIdentity, TokenGuard, notices};
 use crate::runtime::doc_status;
 use crate::runtime::lead_dirs;
 use crate::runtime::reap_orphans;
-use crate::skills;
 use crate::store::{
-    AskedRewind, FirstTurnRecord, HeldMessage, LeadHandoff, LogCursor, NewSession, Rewinds,
-    Session, SessionLogEntry, SessionStart, Workstream,
+    AskedRewind, FirstTurnRecord, HeldMessage, LeadHandoff, LogCursor, NewSession, Session,
+    SessionLogEntry, SessionStart, Workstream,
 };
 use hyprlayer_models::{ClientRef, CutBy, RewindReach, RuntimeEvent, SessionRev, SessionTurns};
 use serde::{Deserialize, Serialize};
@@ -59,7 +47,7 @@ use super::SessionAttachment;
 use super::followup::{self, Followup, FollowupTurn};
 use super::forwarder::{Answers, Halt, Ingress};
 use super::goal_loop::is_idle;
-use super::lead_codex_home::{CodexLeadAuth, LeadCodexHome, auth_mtime, record_last_launch};
+use super::launch;
 use super::recap;
 use super::registry::{LeadLaunch, LiveState, MarkStopping, ResumeWaitGuard, StopWatch};
 use super::wake::{open_background_tasks, stop_stands, stopped_mid_turn};
@@ -344,28 +332,6 @@ pub(crate) struct AppTurn<'a> {
 
 /// Proof that the session's op lock is held.
 pub(crate) type OpGuard<'a> = tokio::sync::MutexGuard<'a, ()>;
-
-fn check_hook_failure_version(
-    harness: Harness,
-    session_lead: bool,
-    found: Option<[u64; 3]>,
-) -> Result<()> {
-    if session_lead {
-        return agent::check_lead_version(harness, found);
-    }
-    let Some(min) = agent::lead_support(harness).min_version else {
-        return Ok(());
-    };
-    if found.is_some_and(|version| version >= min) {
-        return Ok(());
-    }
-    let dotted = |[major, minor, patch]: [u64; 3]| format!("{major}.{minor}.{patch}");
-    Err(CoreError::BinaryTooOld {
-        name: harness.as_str().into(),
-        found: found.map_or_else(|| "unknown".into(), dotted),
-        min: dotted(min),
-    })
-}
 
 impl SessionService<'_> {
     pub(crate) async fn live_driver(&self, session_id: &str) -> Option<Arc<dyn AgentDriver>> {
@@ -1026,7 +992,7 @@ impl SessionService<'_> {
             let session = row.ok_or_else(|| CoreError::SessionNotFound {
                 session_id: session_id.to_string(),
             })?;
-            self.check_model(session.harness, model_id).await?;
+            launch::check_model(self.runtime, session.harness, model_id).await?;
         }
         // opencode and codex report a model only at spawn, so a relaunch reads the switch from the row.
         let (db, id, stored) = (
@@ -1044,23 +1010,6 @@ impl SessionService<'_> {
         .await?;
         if let Some(driver) = self.live_driver(session_id).await {
             driver.set_model(model);
-        }
-        Ok(())
-    }
-
-    async fn check_model(&self, harness: Harness, model_id: &str) -> Result<()> {
-        if harness != Harness::Opencode {
-            return Ok(());
-        }
-        if !opencode_model_is_supported(model_id) {
-            return Err(CoreError::OpencodeProviderUnsupported);
-        }
-        if let Some(server) = self.runtime.providers().opencode_server_if_running().await
-            && server.knows_model(model_id).await == Some(false)
-        {
-            return Err(CoreError::OpencodeModelUnavailable {
-                model: model_id.to_string(),
-            });
         }
         Ok(())
     }
@@ -1131,7 +1080,7 @@ impl SessionService<'_> {
             None => (model, effort, None),
         };
         if let Some(model_id) = model.as_deref() {
-            self.check_model(harness, model_id).await?;
+            launch::check_model(self.runtime, harness, model_id).await?;
         }
         let clear_agent_auto = !harness.takes_mode(PermissionMode::Auto)
             && row.as_ref().is_some_and(|s| {
@@ -2182,88 +2131,6 @@ impl SessionService<'_> {
             .collect())
     }
 
-    async fn memory_instructions(&self, workstream_id: &str) -> Option<String> {
-        let listing = self
-            .runtime
-            .workstreams()
-            .project_memory(workstream_id)
-            .await
-            .ok()?;
-        if listing.key_check == memory::MemoryKeyCheck::Mismatch {
-            return None;
-        }
-        let dir = PathBuf::from(listing.dir);
-        let codex_config = self.runtime.paths.codex_home.join("config.toml");
-        blocking(move || {
-            // A thread's developerInstructions replaces a configured
-            // developer_instructions rather than merging (observed on codex
-            // 0.154.0), so a user who keeps their own gets no memory instead
-            // of silently losing their rules.
-            let user_has_own = std::fs::read_to_string(&codex_config)
-                .is_ok_and(|text| config_sets_developer_instructions(&text));
-            if user_has_own {
-                return Ok(None);
-            }
-            Ok(memory::read_index(&dir).map(|index| memory::developer_instructions(&dir, &index)))
-        })
-        .await
-        .ok()
-        .flatten()
-    }
-
-    async fn lead_memory_index(&self, project_path: &str) -> Option<String> {
-        let paths = &self.runtime.paths;
-        let managed = paths.claude_managed_settings_files.clone();
-        let config = paths.claude_config_dir.clone();
-        let home = self.runtime.environment.home_dir.clone();
-        let project = PathBuf::from(project_path);
-        blocking(move || {
-            let (dir, _) = memory::resolve(&managed, &config, &home, &project, None);
-            Ok(memory::read_index(&dir))
-        })
-        .await
-        .ok()
-        .flatten()
-    }
-
-    async fn codex_lead_instructions(&self, prompt: &str, project_path: &str) -> String {
-        let memory = self
-            .lead_memory_index(project_path)
-            .await
-            .map_or_else(String::new, |index| {
-                format!("\n## Project memory\n\nThe index of what is saved:\n\n{index}\n")
-            });
-        format!("{prompt}\n{}{memory}", lead::CODEX_NOTES)
-    }
-
-    async fn lead_instructions(
-        &self,
-        harness: Harness,
-        prompt: &str,
-        project_path: &str,
-    ) -> String {
-        let notes = agent::lead_support(harness)
-            .prompt_notes
-            .unwrap_or_default();
-        let memory = self
-            .lead_memory_index(project_path)
-            .await
-            .map_or_else(String::new, |index| {
-                format!("\n## Project memory\n\nThe index of what is saved:\n\n{index}\n")
-            });
-        format!("{prompt}\n{notes}{memory}")
-    }
-
-    async fn require_lead_version(&self, harness: Harness) -> Result<()> {
-        let status = self
-            .runtime
-            .binaries
-            .status(agent::binary_kind(harness))
-            .await;
-        let version = status.version.as_deref().and_then(parse_semver);
-        agent::check_lead_version(harness, version)
-    }
-
     pub(super) async fn require_lead_codex_version(&self) -> Result<()> {
         let status = self.runtime.binaries.status(BinaryKind::Codex).await;
         if status.path.is_none() {
@@ -2275,178 +2142,10 @@ impl SessionService<'_> {
         agent::check_lead_version(Harness::Codex, parsed)
     }
 
-    async fn codex_lead(
-        &self,
-        session: &Session,
-        project_path: &str,
-        endpoint: Option<&AgentControlEndpoint>,
-        mode: PermissionMode,
-    ) -> Result<CodexLead> {
-        let refused = |detail: &str| CoreError::LeadCodexGuard {
-            detail: detail.to_string(),
-        };
-        self.require_lead_codex_version().await?;
-        let endpoint = endpoint.ok_or_else(|| refused("agent control is not available"))?;
-        let control = self.runtime.agent_control();
-        let scratch = control
-            .write_scope_of(&session.id, project_path)
-            .await?
-            .scratch;
-        let writable = control
-            .codex_sandbox_roots(&session.id, project_path, mode)
-            .await?;
-        // An app-owned home: the user's exec-policy rules would run commands outside the sandbox,
-        // and codex has no switch to ignore them. Only the sign-in is shared.
-        let (home, own_auth) = self
-            .prepare_isolated_codex_home(session, || {
-                refused(
-                    "the codex Lead needs file-based codex credentials (auth.json); sign in with file storage",
-                )
-            })
-            .await?;
-        let text = |path: &Path| path.to_string_lossy().into_owned();
-        Ok(CodexLead {
-            env: vec![
-                ("CODEX_HOME".into(), text(&home)),
-                (lead::LEAD_SCRATCH_ENV.into(), text(&scratch)),
-                ("TMPDIR".into(), text(&scratch)),
-            ],
-            args: [
-                format!(
-                    "projects.{}.trust_level='untrusted'",
-                    toml::Value::String(project_path.to_string())
-                ),
-                codex::FILE_SIGN_IN.to_string(),
-            ]
-            .into_iter()
-            .flat_map(|pair| ["-c".to_string(), pair])
-            .collect(),
-            sandbox: LeadSandbox {
-                guard: inject::codex_lead_guard_command(&endpoint.ctl, project_path),
-                writable,
-            },
-            own_auth,
-        })
-    }
-
-    async fn prepare_isolated_codex_home(
-        &self,
-        session: &Session,
-        missing_auth: impl FnOnce() -> CoreError,
-    ) -> Result<(PathBuf, Option<CodexLeadAuth>)> {
-        let protected_agent = (!session.lead).then(|| {
-            session
-                .agent_name
-                .clone()
-                .unwrap_or_else(|| "agent".to_string())
-        });
-        if let Some(agent_name) = protected_agent.as_deref() {
-            let home = lead_dirs::codex_home(&self.runtime.paths.app_data_dir, &session.id);
-            let user_auth = self.runtime.paths.codex_home.join("auth.json");
-            let name = agent_name.to_string();
-            blocking(move || {
-                prepare_protected_codex_dir(&home, &user_auth).map_err(|e| {
-                    CoreError::ChatAgentSandboxUnavailable {
-                        name,
-                        harness: Harness::Codex,
-                        detail: format!("could not prepare the chat's Codex folder: {e}"),
-                    }
-                })
-            })
-            .await?;
-        }
-        let LeadCodexHome {
-            path: home,
-            own_sign_in,
-        } = self.place_lead_codex_home(session).await?;
-        let own_auth = if own_sign_in {
-            if let Some(agent_name) = protected_agent.as_deref() {
-                let home_for_clean = home.clone();
-                let name = agent_name.to_string();
-                blocking(move || {
-                    sanitize_isolated_codex_home(&home_for_clean, true).map_err(|e| {
-                        CoreError::ChatAgentSandboxUnavailable {
-                            name,
-                            harness: Harness::Codex,
-                            detail: format!("could not sanitize the chat's Codex folder: {e}"),
-                        }
-                    })
-                })
-                .await?;
-            }
-            self.sync_lead_codex_config(&home).await?;
-            self.require_lead_codex_sign_in(&home).await?;
-            let started_at = SystemTime::now();
-            let launch_seq = self.runtime.lead_codex_sign_in.next_seq();
-            let auth_home = home.clone();
-            let lead_dir = lead_dirs::codex_home(&self.runtime.paths.app_data_dir, &session.id);
-            let auth_mtime = blocking(move || {
-                record_last_launch(&lead_dir, started_at);
-                Ok(auth_mtime(&auth_home))
-            })
-            .await?;
-            Some(CodexLeadAuth {
-                home: home.clone(),
-                started_at,
-                auth_mtime,
-                launch_seq,
-            })
-        } else {
-            let user_config = self.runtime.paths.codex_home.join("config.toml");
-            let home_for_sync = home.clone();
-            let agent_name = protected_agent.clone();
-            blocking(move || {
-                let run = || -> std::io::Result<()> {
-                    if agent_name.is_some() {
-                        sanitize_isolated_codex_home(&home_for_sync, false)?;
-                    }
-                    sync_codex_safe_config(&user_config, &home_for_sync)
-                };
-                run().map_err(|e| match agent_name {
-                    Some(name) => CoreError::ChatAgentSandboxUnavailable {
-                        name,
-                        harness: Harness::Codex,
-                        detail: format!("could not prepare the chat's Codex folder: {e}"),
-                    },
-                    None => CoreError::Io(e),
-                })
-            })
-            .await?;
-            if !home.join("auth.json").is_file() {
-                return Err(missing_auth());
-            }
-            None
-        };
-        Ok((home, own_auth))
-    }
-
     pub(super) async fn sync_lead_codex_config(&self, home: &Path) -> Result<()> {
         let user_config = self.runtime.paths.codex_home.join("config.toml");
         let home = home.to_path_buf();
         blocking(move || Ok(sync_codex_safe_config(&user_config, &home)?)).await
-    }
-
-    /// Review notes ride along only for Implement, and never over a user's own instructions.
-    async fn codex_developer_instructions(&self, session: &Session) -> Option<String> {
-        let memory = self.memory_instructions(&session.workstream_id).await;
-        if session.stage != Stage::Implement {
-            return memory;
-        }
-        let codex_config = self.runtime.paths.codex_home.join("config.toml");
-        let user_has_own = blocking(move || {
-            Ok(std::fs::read_to_string(&codex_config)
-                .is_ok_and(|text| config_sets_developer_instructions(&text)))
-        })
-        .await
-        .unwrap_or(true);
-        if user_has_own {
-            return memory;
-        }
-        let notes = pipeline::review_notes_instruction(&session.workstream_id);
-        Some(match memory {
-            Some(memory) => format!("{memory}\n\n{notes}"),
-            None => notes,
-        })
     }
 
     async fn prompt_vars_for(&self, ws: &Workstream, template: &str) -> pipeline::PromptVars {
@@ -3323,7 +3022,7 @@ impl SessionService<'_> {
         }
     }
 
-    async fn leftover(&self, session: &Session) -> Leftover {
+    pub(super) async fn leftover(&self, session: &Session) -> Leftover {
         if session.harness != Harness::Claude || session.provider_session_id.is_some() {
             return Leftover::None;
         }
@@ -3546,10 +3245,10 @@ impl SessionService<'_> {
             params.effort.as_deref().unwrap_or("default"),
         );
         let policy = launch_policy(session.harness, session.stage, params.permission_mode);
-        // opencode's one shared server has no per-session identity to attach a token to.
-        let identity = match session.harness {
-            Harness::Opencode => None,
-            Harness::Claude | Harness::Codex | Harness::Antigravity => {
+        // WHY: a shared server has no per-session identity to attach a token to.
+        let identity = match session.harness.has_own_process() {
+            false => None,
+            true => {
                 let control = self.runtime.agent_control();
                 let (parent, depth) = control.session_lineage(session).await;
                 control
@@ -3574,17 +3273,22 @@ impl SessionService<'_> {
             true => Some(self.lead_prompt(&params.project_path).await),
             false => None,
         };
-        let spawned = self
-            .spawn_driver(
-                &params,
-                &workstream,
-                policy,
-                identity_env.unwrap_or_default(),
-                lead_prompt.as_deref(),
-                chat_agent.as_ref(),
-            )
-            .await;
-        let (driver, rx, launched_mode, own_codex_sign_in) = match spawned {
+        let spawned = launch::start(
+            self,
+            &params,
+            &workstream,
+            policy,
+            identity_env.unwrap_or_default(),
+            lead_prompt.as_deref(),
+            chat_agent.as_ref(),
+        )
+        .await;
+        let Started {
+            driver,
+            events: rx,
+            mode: launched_mode,
+            watch: event_watch,
+        } = match spawned {
             Ok(spawned) => spawned,
             Err(e) => {
                 tracing::error!("session {session_id}: {described} failed to start: {e}");
@@ -3721,7 +3425,7 @@ impl SessionService<'_> {
             session.harness,
             Arc::downgrade(&driver),
             driver.tells_reads(),
-            own_codex_sign_in,
+            event_watch,
             token,
         );
         if resume {
@@ -3779,113 +3483,6 @@ impl SessionService<'_> {
             .session_registry
             .set_lead_launch(&session.id, launch)
             .await;
-    }
-
-    fn build_lead_ask_factory(
-        &self,
-        harness: Harness,
-        session_id: &str,
-        project_path: &str,
-        check: crate::agent::LeadAskCheck,
-    ) -> crate::antigravity::launch::LeadAskFactory {
-        let rt = self.runtime.handle.clone();
-        let sid = session_id.to_string();
-        let project = project_path.to_string();
-        Box::new(move |config| {
-            Arc::new(move |tool_name, args, cwd| {
-                let rt = rt.clone();
-                let sid = sid.clone();
-                let project = project.clone();
-                let config = config.clone();
-                Box::pin(async move {
-                    let scope = match rt.upgrade() {
-                        Some(rt) => rt.agent_control().write_scope_of(&sid, &project).await.ok(),
-                        None => None,
-                    };
-                    match tokio::task::spawn_blocking(move || {
-                        (check)(
-                            harness,
-                            &config,
-                            scope.as_ref(),
-                            &tool_name,
-                            args.as_ref(),
-                            &cwd,
-                        )
-                    })
-                    .await
-                    {
-                        Ok(refusal) => refusal,
-                        Err(_) => Some(
-                            "The Lead's guard could not run, so it refused this tool call.".into(),
-                        ),
-                    }
-                })
-            })
-        })
-    }
-
-    fn build_chat_launch(
-        &self,
-        session: &Session,
-        posture: AgyPosture,
-        report_only: bool,
-        review_notes: bool,
-        thoughts_roots: Vec<PathBuf>,
-        chat_agent: Option<&ChatAgentSnapshot>,
-    ) -> crate::antigravity::launch::ChatLaunch {
-        let (allowed_tools, disallowed_tools) = chat_agent
-            .map(ChatAgentSnapshot::agy_tool_restrictions)
-            .unwrap_or((None, Vec::new()));
-        let base_prompt =
-            review_notes.then(|| pipeline::review_notes_instruction(&session.workstream_id));
-        let agent_prompt = chat_agent.and_then(|snap| snap.system_prompt_appendix(false));
-        let ep = self.runtime.agent_control_endpoint.as_ref();
-        crate::antigravity::launch::ChatLaunch {
-            base_posture: posture,
-            report_only,
-            thoughts_roots,
-            ctl: ep.map(|e| e.ctl.clone()),
-            shell_check: ep.map(|e| e.stage_shell_check),
-            allowed_tools,
-            disallowed_tools,
-            rules: chat_agent
-                .map(|snap| snap.rules.clone())
-                .unwrap_or_default(),
-            allowed_delegates: chat_agent.and_then(|snap| snap.resolved_delegates.clone()),
-            denied_delegates: chat_agent
-                .map(|snap| snap.denied_delegates.clone())
-                .unwrap_or_default(),
-            append_system_prompt: combine_prompt_sections(base_prompt, agent_prompt),
-        }
-    }
-
-    fn session_title_callback(&self, session: &Session) -> Arc<dyn Fn(String) + Send + Sync> {
-        let db = self.runtime.db.clone();
-        let events = self.runtime.events.clone();
-        let session_id = session.id.clone();
-        let workstream_id = session.workstream_id.clone();
-        Arc::new(move |title: String| {
-            let db = db.clone();
-            let events = events.clone();
-            let session_id = session_id.clone();
-            let workstream_id = workstream_id.clone();
-            tokio::spawn(async move {
-                let written = blocking(move || {
-                    if !db.set_session_title_if_unset(&session_id, &title)? {
-                        return Ok(None);
-                    }
-                    db.get_session(&session_id)
-                })
-                .await;
-                if let Ok(Some(session)) = written {
-                    let _ = events.send(RuntimeEvent::SessionLifecycle {
-                        session_id: session.id,
-                        workstream_id,
-                        state: session.state,
-                    });
-                }
-            });
-        })
     }
 
     // WHY: every client resends its queue on each exit, or a crashing harness relaunches forever.
@@ -3958,879 +3555,6 @@ impl SessionService<'_> {
         Ok(())
     }
 
-    async fn spawn_driver(
-        &self,
-        params: &LaunchSessionParams,
-        workstream: &Workstream,
-        policy: LaunchPolicy,
-        identity_env: Vec<(String, String)>,
-        lead_prompt: Option<&str>,
-        chat_agent: Option<&ChatAgentSnapshot>,
-    ) -> Result<(
-        Arc<dyn AgentDriver>,
-        broadcast::Receiver<SessionEvent>,
-        Option<PermissionMode>,
-        Option<CodexLeadAuth>,
-    )> {
-        let LaunchSessionParams {
-            session,
-            project_path,
-            resume,
-            max_budget_usd,
-            extra_allowed_tools,
-            extra_disallowed_tools,
-            report_only,
-            ..
-        } = params;
-        let (model, effort, resume) = (params.model.clone(), params.effort.clone(), *resume);
-        let rewinds = match resume {
-            true => {
-                let (db, sid) = (self.runtime.db.clone(), session.id.clone());
-                blocking(move || db.session_rewinds(&sid)).await?
-            }
-            false => Rewinds::default(),
-        };
-        let owed_cut = (!rewinds.owed.is_empty()).then(|| OwedCut {
-            held: rewinds.owed.clone(),
-            kept: rewinds.kept.messages,
-        });
-        // WHY: with no message left there is nothing to go on from, and a new conversation holds none.
-        let starts_over = owed_cut.as_ref().is_some_and(|cut| cut.kept == 0);
-        let resumed_id = session
-            .provider_session_id
-            .clone()
-            .filter(|_| resume && !starts_over);
-        // Empty at `off`: no identity, so no MCP server either.
-        let endpoint = self
-            .runtime
-            .agent_control_endpoint
-            .as_ref()
-            .filter(|_| !identity_env.is_empty());
-        match session.harness {
-            Harness::Opencode => {
-                let LaunchPolicy::Opencode { permission_mode } = policy else {
-                    unreachable!("opencode harness yields an opencode launch policy")
-                };
-                if model
-                    .as_deref()
-                    .is_some_and(|model| !opencode_model_is_supported(model))
-                {
-                    return Err(CoreError::OpencodeProviderUnsupported);
-                }
-                let server = self.runtime.providers().opencode_server().await?;
-                if let Some(model) = model.as_deref()
-                    && server.knows_model(model).await == Some(false)
-                {
-                    return Err(CoreError::OpencodeModelUnavailable {
-                        model: model.to_string(),
-                    });
-                }
-                if resume && !starts_over && resumed_id.is_none() {
-                    tracing::warn!(
-                        "opencode session {} has no recorded OpenCode session; starting a new one",
-                        session.id
-                    );
-                }
-                let session_opts = chat_agent
-                    .map(|snap| {
-                        let limits = snap.limit_config();
-                        let normalized_effort = effort
-                            .as_deref()
-                            .and_then(|e| normalize_effort(e, session.harness, model.as_deref()));
-                        OpenCodeSessionOpts::from_agent_limits(
-                            crate::agent_protections::AgentLaunch {
-                                limits: &limits,
-                                home_dir: &self.runtime.environment.home_dir,
-                                cwd: Path::new(&session.cwd),
-                                stage: session.stage,
-                                permission_mode,
-                                effort: normalized_effort,
-                                system_prompt: snap.system_prompt_appendix(false),
-                            },
-                            |key| {
-                                self.runtime
-                                    .environment
-                                    .var(key)
-                                    .map(std::ffi::OsStr::to_os_string)
-                            },
-                        )
-                    })
-                    .unwrap_or_default();
-                let (driver, rx) = OpenCodeDriver::spawn(
-                    server,
-                    &session.cwd,
-                    model,
-                    resumed_id.as_deref(),
-                    owed_cut.as_ref(),
-                    session_opts,
-                    crate::skills::local_skill_names,
-                )
-                .await
-                .map_err(|detail| CoreError::Opencode { detail })?;
-                Ok((driver as Arc<dyn AgentDriver>, rx, None, None))
-            }
-            Harness::Codex => {
-                let bin = self.runtime.binaries.require(BinaryKind::Codex).await?;
-                let add_dirs = self.thoughts_add_dirs(project_path).await?;
-                let LaunchPolicy::Codex {
-                    permission_mode,
-                    posture,
-                } = policy
-                else {
-                    unreachable!("codex harness yields a codex launch policy")
-                };
-
-                let lead = match session.lead {
-                    true => Some(
-                        self.codex_lead(session, project_path, endpoint, permission_mode)
-                            .await?,
-                    ),
-                    false => None,
-                };
-                let mut extra_args = Vec::new();
-                if let Some(endpoint) = endpoint
-                    && (session.lead || self.codex_supports_mcp().await)
-                {
-                    let read_only =
-                        !session.lead && permission_mode != PermissionMode::BypassPermissions;
-                    match inject::codex_mcp_args(&endpoint.ctl, &identity_env, read_only) {
-                        Some(args) => extra_args = args,
-                        None if session.lead => {
-                            return Err(CoreError::LeadCodexGuard {
-                                detail: "the agent-control tools could not be configured".into(),
-                            });
-                        }
-                        None => tracing::info!(
-                            "codex session {} gets no MCP server: a value cannot be a TOML literal",
-                            session.id
-                        ),
-                    }
-                }
-                let mut env = self.runtime.child_env().await;
-                env.extend(identity_env);
-                if let Some(lead) = &lead {
-                    env.extend(lead.env.clone());
-                    extra_args.extend(lead.args.clone());
-                }
-                let chat_policy = chat_agent
-                    .map(ChatAgentSnapshot::protection_policy)
-                    .unwrap_or_default();
-                let mut protected_own_auth = None;
-                let agent_sandbox = if lead.is_none()
-                    && !chat_policy.is_empty()
-                    && let Some(snap) = chat_agent
-                {
-                    let (isolated_home, agent_own_auth) = self
-                        .prepare_isolated_codex_home(session, || {
-                            CoreError::ChatAgentSandboxUnavailable {
-                                name: snap.name.clone(),
-                                harness: Harness::Codex,
-                                detail: "protected Codex chats need file-based codex credentials (auth.json); sign in with file storage".into(),
-                            }
-                        })
-                        .await?;
-                    protected_own_auth = agent_own_auth;
-                    env.push((
-                        "CODEX_HOME".into(),
-                        isolated_home.to_string_lossy().into_owned(),
-                    ));
-                    let trust_key = |p: &str| {
-                        inject::toml_literal(p)
-                            .unwrap_or_else(|| toml::Value::String(p.to_string()).to_string())
-                    };
-                    extra_args.push("-c".into());
-                    extra_args.push(format!(
-                        "projects.{}.trust_level='untrusted'",
-                        trust_key(&session.cwd)
-                    ));
-                    if *project_path != session.cwd {
-                        extra_args.push("-c".into());
-                        extra_args.push(format!(
-                            "projects.{}.trust_level='untrusted'",
-                            trust_key(project_path)
-                        ));
-                    }
-                    extra_args.push("-c".into());
-                    extra_args.push(codex::FILE_SIGN_IN.to_string());
-                    let confined_paths = if chat_policy.confined {
-                        Some(resolve_confined_paths(
-                            Path::new(&session.cwd),
-                            Path::new(project_path),
-                            &add_dirs,
-                            &self.runtime.environment.home_dir,
-                            |k| {
-                                self.runtime
-                                    .environment
-                                    .var(k)
-                                    .map(|v| v.to_string_lossy().into_owned())
-                            },
-                            &snap.name,
-                            Harness::Codex,
-                        )?)
-                    } else {
-                        None
-                    };
-                    let (writable, readable, mut read_only_subpaths, mut deny_read) =
-                        match &confined_paths {
-                            Some(paths) => (
-                                paths.sandbox_write_roots(),
-                                paths.sandbox_read_roots(),
-                                paths.git_read_only_paths(),
-                                paths.secret_deny_read_paths(),
-                            ),
-                            None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
-                        };
-                    if chat_policy.confined {
-                        deny_read.push(isolated_home);
-                        deny_read.push(self.runtime.paths.codex_home.clone());
-                        let default_codex = self.runtime.environment.home_dir.join(".codex");
-                        if default_codex != self.runtime.paths.codex_home {
-                            deny_read.push(default_codex);
-                        }
-                    } else {
-                        read_only_subpaths.push(isolated_home);
-                        read_only_subpaths.push(self.runtime.paths.codex_home.clone());
-                    }
-                    let (guard, launch_dir) = if !chat_policy.rules.is_empty() {
-                        let ctl_endpoint = self
-                            .runtime
-                            .agent_control_endpoint
-                            .as_ref()
-                            .ok_or_else(|| CoreError::ChatAgentSandboxUnavailable {
-                                name: snap.name.clone(),
-                                harness: Harness::Codex,
-                                detail: "the rule guard hook binary is unavailable".into(),
-                            })?;
-                        let dir = self.runtime.pty_agents.chat_launch_dir();
-                        let guard_policy = crate::agent_helpers::HelperGuardPolicy {
-                            helper_name: snap.name.clone(),
-                            permission_mode: None,
-                            parent_mode: permission_mode,
-                            allowed_delegates: None,
-                            allowed_skills: None,
-                            safe_delegates: None,
-                            deny_all: false,
-                            rules: chat_policy.rules.clone(),
-                            confined_write_roots: None,
-                            confined_read_roots: None,
-                            protected_write_paths: Vec::new(),
-                            protected_read_paths: Vec::new(),
-                            network_off: false,
-                            strict_mcp: true,
-                            harness: Some(Harness::Codex),
-                        };
-                        let policy_json = serde_json::to_string(&guard_policy)
-                            .map_err(|e| CoreError::Io(std::io::Error::other(e)))?;
-                        let policy_path = write_private_launch_file(
-                            &dir,
-                            "codex-agent-guard.json",
-                            policy_json.as_bytes(),
-                        )?;
-                        let cmd =
-                            inject::codex_helper_guard_command(&ctl_endpoint.ctl, &policy_path);
-                        if cfg!(windows) && inject::toml_literal(&cmd).is_none() {
-                            return Err(CoreError::ChatAgentSandboxUnavailable {
-                                name: snap.name.clone(),
-                                harness: Harness::Codex,
-                                detail: "the rule guard hook path could not be quoted for Codex on Windows".into(),
-                            });
-                        }
-                        (Some(cmd), Some(dir))
-                    } else {
-                        (None, None)
-                    };
-                    Some(AgentSandbox {
-                        agent_name: snap.name.clone(),
-                        base_posture: posture,
-                        worktree: PathBuf::from(&session.cwd),
-                        add_dirs: add_dirs.clone(),
-                        network_off: chat_policy.network_off,
-                        confined: chat_policy.confined,
-                        writable,
-                        readable,
-                        read_only_subpaths,
-                        deny_read,
-                        guard,
-                        launch_dir,
-                    })
-                } else {
-                    None
-                };
-                if chat_policy.network_off {
-                    env.extend(
-                        SANDBOX_CARGO_ENV
-                            .into_iter()
-                            .map(|(k, v)| (k.to_string(), v.to_string())),
-                    );
-                }
-                let codex_mcp_servers = if lead.is_none() && chat_policy.is_empty() {
-                    chat_agent.and_then(ChatAgentSnapshot::codex_mcp_servers)
-                } else {
-                    None
-                };
-                let mut skill_roots = skills::skill_roots(
-                    Some(Path::new(&session.cwd)),
-                    &self.runtime.skills().skill_home(),
-                );
-                if let Some(plugin) = endpoint.and_then(|endpoint| endpoint.plugin_dir.as_ref()) {
-                    skill_roots.push(plugin.join("skills"));
-                }
-
-                let developer_instructions = match lead_prompt {
-                    Some(prompt) => Some(self.codex_lead_instructions(prompt, project_path).await),
-                    None => {
-                        let base = self.codex_developer_instructions(session).await;
-                        let agent_prompt =
-                            chat_agent.and_then(|snap| snap.system_prompt_appendix(false));
-                        combine_prompt_sections(base, agent_prompt)
-                    }
-                };
-
-                let resume_thread = resumed_id;
-                if resume && !starts_over && resume_thread.is_none() {
-                    tracing::warn!(
-                        "codex session {} has no recorded thread id; starting a new thread \
-                         (the model will not have the replayed history)",
-                        session.id
-                    );
-                }
-
-                let resumed = resume_thread.is_some();
-                let instructions = developer_instructions.clone();
-                let prior_turns = if resume_thread.is_some() {
-                    rewinds.kept
-                } else {
-                    PriorTurns::default()
-                };
-
-                let own_auth = lead
-                    .as_ref()
-                    .and_then(|lead| lead.own_auth.clone())
-                    .or(protected_own_auth);
-                let (driver, rx) = CodexDriver::spawn(
-                    CodexSpawnConfig {
-                        codex_bin: bin,
-                        cwd: PathBuf::from(&session.cwd),
-                        posture,
-                        add_dirs,
-                        skill_roots,
-                        resume: resume_thread,
-                        prior_turns,
-                        owed_cut,
-                        model,
-                        effort,
-                        ephemeral: false,
-                        env,
-                        developer_instructions,
-                        lead: lead.map(|lead| lead.sandbox),
-                        agent_sandbox,
-                        mcp_servers: codex_mcp_servers,
-                        disabled_mcp_servers: Vec::new(),
-                        extra_args,
-                    }
-                    .with_agent_limits(chat_agent.map(ChatAgentSnapshot::limit_config).as_ref()),
-                )
-                .await?;
-                if let Some(instructions) = instructions {
-                    self.bring_instructions_current(&session.id, &driver, resumed, &instructions)
-                        .await;
-                }
-                // codex 0.156+ resumes a thread in its saved plan mode, and a
-                // relaunch never runs phase two to leave it.
-                if driver.observed_collab_mode().as_deref() == Some("plan") {
-                    driver.set_collab_mode(Some(CollabMode::Default));
-                }
-                let driver: Arc<dyn AgentDriver> = Arc::new(driver);
-                Ok((driver, rx, Some(permission_mode), own_auth))
-            }
-            Harness::Claude => {
-                let claude = self.runtime.binaries.require(BinaryKind::Claude).await?;
-                let claude_version = self.claude_version().await;
-                let chat_policy = chat_agent
-                    .map(ChatAgentSnapshot::protection_policy)
-                    .unwrap_or_default();
-                if session.lead || !chat_policy.is_empty() {
-                    check_hook_failure_version(session.harness, session.lead, claude_version)?;
-                }
-                if chat_policy.has_sandbox() {
-                    check_claude_sandbox_settings(
-                        &self.runtime.paths.claude_config_dir,
-                        Path::new(&session.cwd),
-                        &chat_policy,
-                    )?;
-                }
-                let mut add_dirs = self.thoughts_add_dirs(project_path).await?;
-                let thoughts_for_helpers = add_dirs.clone();
-                let LaunchPolicy::Claude {
-                    permission_mode,
-                    mut allowed_tools,
-                    mut disallowed_tools,
-                    mut agent,
-                    review_notes,
-                } = policy
-                else {
-                    unreachable!("claude harness yields a claude launch policy")
-                };
-                let settings = self.runtime.settings.get().await;
-                if let Some(prompt) = lead_prompt {
-                    let mut lead_agent = lead::agent(prompt.to_string());
-                    lead_agent.hooks = self
-                        .runtime
-                        .agent_control_endpoint
-                        .as_ref()
-                        .map(|endpoint| inject::lead_guard_hooks(&endpoint.ctl, project_path));
-                    agent = Some(lead_agent);
-                }
-                let library = &settings.agents;
-                let helper_ctl = self
-                    .runtime
-                    .agent_control_endpoint
-                    .as_ref()
-                    .map(|ep| ep.ctl.clone());
-                let store_root = self
-                    .runtime
-                    .paths
-                    .hyprlayer_config_file
-                    .parent()
-                    .map(|dir| dir.join("agents"));
-                let worktree_path = PathBuf::from(&session.cwd);
-                let project_root = PathBuf::from(project_path);
-                let home_dir = self.runtime.environment.home_dir.clone();
-                let need_git = {
-                    let wt = worktree_path.clone();
-                    let pr = project_root.clone();
-                    let home = home_dir.clone();
-                    let store = store_root.clone();
-                    let lib = library.clone();
-                    blocking(move || {
-                        Ok(crate::agent_helpers::needed_git_vars(
-                            &wt,
-                            &pr,
-                            &home,
-                            store.as_deref(),
-                            &lib,
-                        ))
-                    })
-                    .await
-                    .unwrap_or_default()
-                };
-                let git_vars = if need_git.any() {
-                    let wt = worktree_path.clone();
-                    tokio::task::spawn_blocking(move || {
-                        crate::gitops::prompt_git_vars(
-                            &wt,
-                            need_git.changed_files,
-                            need_git.diff,
-                            need_git.last_commit,
-                        )
-                    })
-                    .await
-                    .unwrap_or_default()
-                } else {
-                    Default::default()
-                };
-                let prompt_vars = pipeline::PromptVars {
-                    branch: workstream.branch.clone(),
-                    base_branch: workstream.base_branch.trim_prefix("origin/").to_string(),
-                    changed_files: git_vars.changed_files,
-                    diff: git_vars.diff,
-                    last_commit: git_vars.last_commit,
-                };
-                let skill_home = self.runtime.skills().skill_home();
-                let reserved_name = agent.as_ref().map(|a| a.name);
-                let resolved_helpers = {
-                    let wt = worktree_path.clone();
-                    let pr = project_root;
-                    let home = home_dir.clone();
-                    let store = store_root;
-                    let lib = library.clone();
-                    let ctl = helper_ctl.clone();
-                    let parent_protections = (!chat_policy.is_empty()).then(|| chat_policy.clone());
-                    let thoughts = thoughts_for_helpers.clone();
-                    blocking(move || {
-                        Ok(crate::agent_helpers::resolve_claude_helpers(
-                            &crate::agent_helpers::HelperResolveInput {
-                                worktree: &wt,
-                                project_root: &pr,
-                                home: &home,
-                                skill_home: &skill_home,
-                                store_root: store.as_deref(),
-                                library: &lib,
-                                parent_mode: permission_mode,
-                                parent_protections: parent_protections.as_ref(),
-                                thoughts_dirs: &thoughts,
-                                prompt_vars: &prompt_vars,
-                                reserved_agent_name: reserved_name,
-                                ctl: ctl.as_deref(),
-                                claude_version,
-                            },
-                        ))
-                    })
-                    .await
-                    .unwrap_or_default()
-                };
-                for warning in &resolved_helpers.warnings {
-                    tracing::warn!("session {}: {warning}", session.id);
-                }
-                disallowed_tools.extend(resolved_helpers.disallowed_tools);
-                // The app owns goals: no native goal can be proposed in its sessions.
-                disallowed_tools.push("ProposeGoal".into());
-                if !*report_only {
-                    allowed_tools.extend(pipeline::thoughts_edit_rules(session.stage, &add_dirs));
-                }
-                allowed_tools.extend(extra_allowed_tools.iter().cloned());
-                disallowed_tools.extend(extra_disallowed_tools.iter().cloned());
-                let mut mcp_config = endpoint.map(|endpoint| {
-                    allowed_tools.extend(inject::mcp_allow_rules());
-                    inject::claude_mcp_config(&endpoint.ctl, &identity_env).to_string()
-                });
-                #[derive(Default)]
-                struct ClaudeChatConfig {
-                    tools: Option<Vec<String>>,
-                    hooks: Option<serde_json::Value>,
-                    guard_policy: Option<crate::agent_helpers::HelperGuardPolicy>,
-                    extra_settings: Option<serde_json::Map<String, serde_json::Value>>,
-                    strict_mcp_config: bool,
-                    prompt: Option<String>,
-                }
-                let confined_paths = if chat_policy.confined
-                    && let Some(snap) = chat_agent
-                {
-                    Some(resolve_confined_paths(
-                        &worktree_path,
-                        Path::new(project_path),
-                        &thoughts_for_helpers,
-                        &home_dir,
-                        |k| {
-                            self.runtime
-                                .environment
-                                .var(k)
-                                .map(|v| v.to_string_lossy().into_owned())
-                        },
-                        &snap.name,
-                        Harness::Claude,
-                    )?)
-                } else {
-                    None
-                };
-                let chat_cfg = match chat_agent {
-                    Some(snap) => {
-                        allowed_tools.extend(snap.claude_mcp_allowed_tools());
-                        disallowed_tools.extend(snap.claude_extra_disallowed_tools());
-                        if let Some(merged) = snap.claude_merged_mcp_config(mcp_config.as_deref()) {
-                            mcp_config = Some(merged);
-                        }
-                        let guard_policy = snap.claude_guard_policy(
-                            permission_mode,
-                            confined_paths.as_ref(),
-                            &self.runtime.paths.claude_config_dir,
-                            &worktree_path,
-                        );
-                        if !chat_policy.is_empty() && guard_policy.is_some() && helper_ctl.is_none()
-                        {
-                            return Err(CoreError::ChatAgentSandboxUnavailable {
-                                name: snap.name.clone(),
-                                harness: Harness::Claude,
-                                detail: "the guard hook binary is unavailable".into(),
-                            });
-                        }
-                        ClaudeChatConfig {
-                            tools: snap.claude_tools_flag(),
-                            hooks: snap.hooks.clone(),
-                            guard_policy,
-                            extra_settings: snap.claude_sandbox_settings(
-                                confined_paths.as_ref(),
-                                &self.runtime.paths.claude_config_dir,
-                                &worktree_path,
-                            ),
-                            strict_mcp_config: !chat_policy.is_empty(),
-                            prompt: snap.system_prompt_appendix(true),
-                        }
-                    }
-                    None => ClaudeChatConfig::default(),
-                };
-                let ClaudeChatConfig {
-                    tools: chat_tools,
-                    hooks: chat_hooks,
-                    guard_policy: chat_guard_policy,
-                    extra_settings: chat_extra_settings,
-                    strict_mcp_config,
-                    prompt: chat_prompt,
-                } = chat_cfg;
-
-                let path = self.runtime.binaries.augmented_path().await;
-                let mut env = vec![("PATH".to_string(), path.to_string_lossy().into_owned())];
-                let claude_cfg = settings.providers.claude;
-                env.extend(crate::runtime::providers::claude_auth_env(&claude_cfg));
-                // A daemonized server has no SSH_AUTH_SOCK of its own; without this an
-                // agent's own `git push` fails where a terminal's succeeds (ADR-0009 §7).
-                env.extend(self.runtime.environment.overlay_env());
-                env.extend(identity_env);
-                if chat_policy.network_off {
-                    env.extend(
-                        SANDBOX_CARGO_ENV
-                            .into_iter()
-                            .map(|(k, v)| (k.to_string(), v.to_string())),
-                    );
-                }
-                if session.lead {
-                    let scratch = self
-                        .runtime
-                        .agent_control()
-                        .write_scope_of(&session.id, project_path)
-                        .await?
-                        .scratch;
-                    env.push((
-                        lead::LEAD_SCRATCH_ENV.into(),
-                        scratch.to_string_lossy().into_owned(),
-                    ));
-                    add_dirs.push(scratch);
-                }
-
-                // WHY: claude refuses `--session-id` for an id that has a file, and `--resume` for
-                // a file with no whole message in it.
-                let known = match self.leftover(session).await {
-                    Leftover::Read => true,
-                    Leftover::None => session.provider_session_id.is_some(),
-                    Leftover::Unread(file) => {
-                        history::set_aside(&file, "unread")?;
-                        false
-                    }
-                };
-                let start = match resume {
-                    true => self.claude_start(session, rewinds).await,
-                    false => Start::Whole { agrees: true },
-                };
-                let aside = match start {
-                    Start::Fresh => Some(history::set_all_aside(
-                        &session.id,
-                        &self.runtime.paths.claude_config_dir,
-                        Path::new(&session.cwd),
-                    )?),
-                    _ => None,
-                };
-                let (known, resume_at, rewound) = match start {
-                    Start::Whole { agrees } => (known, None, agrees),
-                    Start::At(row) => (true, Some(row), true),
-                    Start::Fresh => (false, None, true),
-                };
-
-                let base_prompt = review_notes
-                    .then(|| pipeline::review_notes_instruction(&session.workstream_id));
-                let config = SpawnConfig {
-                    claude_bin: claude,
-                    cwd: PathBuf::from(&session.cwd),
-                    session_id: session.id.clone(),
-                    permission_mode,
-                    allowed_tools,
-                    disallowed_tools,
-                    tools: chat_tools,
-                    chat_hooks,
-                    chat_guard_policy,
-                    extra_settings: chat_extra_settings,
-                    strict_mcp_config,
-                    add_dirs,
-                    resume: (resume && known).then(|| session.id.clone()),
-                    resume_at,
-                    rewound,
-                    fork: false,
-                    max_budget_usd: *max_budget_usd,
-                    model,
-                    effort,
-                    chrome: claude_cfg.chrome_enabled,
-                    auto_compact_window: session.lead.then_some(lead::CLAUDE_AUTO_COMPACT_WINDOW),
-                    agent,
-                    helper_agents: resolved_helpers.entries,
-                    helper_ctl,
-                    append_system_prompt: combine_prompt_sections(base_prompt, chat_prompt),
-                    fresh_system_prompt: session.lead,
-                    env,
-                    claude_config_dir: Some(self.runtime.paths.claude_config_dir.clone()),
-                    claude_managed_settings_files: self
-                        .runtime
-                        .paths
-                        .claude_managed_settings_files
-                        .clone(),
-                    home_dir: Some(self.runtime.environment.home_dir.clone()),
-                    mcp_config,
-                    has_hyprlayer_mcp: endpoint.is_some(),
-                    plugin_dir: endpoint.and_then(|endpoint| endpoint.plugin_dir.clone()),
-                    launch_dir: self.runtime.pty_agents.chat_launch_dir(),
-                    claude_version,
-                };
-                let whole = config.resume_at.is_some().then(|| config.clone());
-                let (mut driver, mut rx) = match ClaudeDriver::spawn(config) {
-                    Ok(spawned) => spawned,
-                    Err(e) => {
-                        aside.into_iter().for_each(Aside::put_back);
-                        return Err(e);
-                    }
-                };
-                if let Some(whole) = whole
-                    && !driver
-                        .took_resume_point(permission_mode, self.resume_wait())
-                        .await?
-                {
-                    let told = SessionEvent::ProtocolError {
-                        detail:
-                            "Claude could not drop the removed turns, so it still remembers them"
-                                .into(),
-                        raw: driver.stderr_tail(),
-                    };
-                    self.runtime.session_actors.log(&session.id, told).await;
-                    (driver, rx) = ClaudeDriver::spawn(SpawnConfig {
-                        resume_at: None,
-                        rewound: false,
-                        launch_dir: self.runtime.pty_agents.chat_launch_dir(),
-                        ..whole
-                    })?;
-                }
-                let driver: Arc<dyn AgentDriver> = Arc::new(driver);
-                Ok((driver, rx, Some(permission_mode), None))
-            }
-            Harness::Antigravity => {
-                let bin = self
-                    .runtime
-                    .binaries
-                    .require(BinaryKind::Antigravity)
-                    .await?;
-                let add_dirs = self.thoughts_add_dirs(project_path).await?;
-                let thoughts_roots = add_dirs.clone();
-                let LaunchPolicy::Antigravity {
-                    permission_mode,
-                    posture,
-                    review_notes,
-                } = policy
-                else {
-                    unreachable!("antigravity harness yields an antigravity launch policy")
-                };
-
-                let mcp_servers = endpoint
-                    .map(|endpoint| {
-                        vec![crate::antigravity::inject::antigravity_acp_mcp_server(
-                            &endpoint.ctl,
-                            &identity_env,
-                        )]
-                    })
-                    .unwrap_or_default();
-
-                let mut env = self.runtime.child_env().await;
-                env.extend(identity_env);
-
-                let plugin_dir = endpoint.and_then(|e| e.plugin_dir.clone());
-                let kind = if session.lead {
-                    self.require_lead_version(session.harness).await?;
-                    let scratch = self
-                        .runtime
-                        .agent_control()
-                        .write_scope_of(&session.id, project_path)
-                        .await?
-                        .scratch;
-                    let ep = self
-                        .runtime
-                        .agent_control_endpoint
-                        .as_ref()
-                        .ok_or_else(crate::antigravity::launch::missing_lead_guard_ctl)?;
-                    let ask = self.build_lead_ask_factory(
-                        session.harness,
-                        &session.id,
-                        project_path,
-                        ep.lead_ask_check,
-                    );
-                    let system_prompt = match lead_prompt {
-                        Some(prompt) => Some(
-                            self.lead_instructions(session.harness, prompt, project_path)
-                                .await,
-                        ),
-                        None => None,
-                    };
-                    crate::antigravity::launch::LaunchKind::Lead(
-                        crate::antigravity::launch::LeadLaunch {
-                            ctl: ep.ctl.clone(),
-                            scratch: (lead::LEAD_SCRATCH_ENV.into(), scratch),
-                            ask,
-                            system_prompt,
-                        },
-                    )
-                } else {
-                    crate::antigravity::launch::LaunchKind::Chat(self.build_chat_launch(
-                        session,
-                        posture,
-                        *report_only,
-                        review_notes,
-                        thoughts_roots,
-                        chat_agent,
-                    ))
-                };
-
-                let resume_session = resumed_id;
-                if resume && !starts_over && resume_session.is_none() {
-                    tracing::warn!(
-                        "antigravity session {} has no recorded conversation id; starting a new one",
-                        session.id
-                    );
-                }
-                let prior_thread_tokens = if resume {
-                    let (db, sid) = (self.runtime.db.clone(), session.id.clone());
-                    blocking(move || db.session_last_thread_tokens(&sid))
-                        .await
-                        .unwrap_or(0)
-                } else {
-                    0
-                };
-
-                let owed = match &resume_session {
-                    Some(_) => self.owed_stop_note(&session.id).await,
-                    None => Debt::None,
-                };
-                let on_title = self.session_title_callback(session);
-
-                let spawn_config = crate::antigravity::launch::build_spawn_config(
-                    crate::antigravity::launch::LaunchInputs {
-                        agy_bin: bin,
-                        session_id: session.id.clone(),
-                        cwd: PathBuf::from(&session.cwd),
-                        project_path: PathBuf::from(project_path),
-                        home_dir: self.runtime.environment.home_dir.clone(),
-                        stage: session.stage,
-                        permission_mode,
-                        add_dirs,
-                        env,
-                        plugin_dir,
-                        launch_dir: self.runtime.pty_agents.chat_launch_dir(),
-                        mcp_servers,
-                        resume: resume_session,
-                        prior_thread_tokens,
-                        owed,
-                        owed_cut,
-                        model,
-                        effort,
-                        on_title: Some(on_title),
-                        kind,
-                    },
-                )?;
-                let (driver, rx) = AgyDriver::spawn(spawn_config).await?;
-                let driver: Arc<dyn AgentDriver> = Arc::new(driver);
-                Ok((driver, rx, Some(permission_mode), None))
-            }
-        }
-    }
-
-    fn resume_wait(&self) -> Duration {
-        (self.runtime.environment.var(RESUME_WAIT_ENV))
-            .and_then(|wait| wait.to_str()?.parse().ok())
-            .filter(|&ms| ms > 0)
-            .map_or(claude_driver::RESUME_WAIT, Duration::from_millis)
-    }
-
-    async fn claude_start(&self, session: &Session, rewinds: Rewinds) -> Start {
-        let config = self.runtime.paths.claude_config_dir.clone();
-        let (id, cwd) = (session.id.clone(), PathBuf::from(&session.cwd));
-        tokio::task::spawn_blocking(move || claude_driver::start(&id, &config, &cwd, &rewinds))
-            .await
-            .unwrap_or(Start::Whole { agrees: false })
-    }
-
     async fn stay_stopped(&self, session: &Session, driver: &dyn AgentDriver) {
         let settled = self.runtime.session_actors.settle_arrivals(&session.id);
         let settled = settled.await;
@@ -4846,77 +3570,6 @@ impl SessionService<'_> {
                 session.id
             );
         }
-    }
-
-    async fn owed_stop_note(&self, session_id: &str) -> Debt {
-        let settled = (self.runtime.session_actors)
-            .settle_arrivals(session_id)
-            .await;
-        let (db, id) = (self.runtime.db.clone(), session_id.to_string());
-        let read = blocking(move || {
-            Ok(debt_after(
-                db.session_turn_log(&id)?,
-                db.session_stops(&id)?,
-            ))
-        })
-        .await;
-        settled.and(read).unwrap_or_else(|e| {
-            tracing::warn!("session {session_id}: could not tell if a stopped turn is owed: {e}");
-            Debt::Stopped
-        })
-    }
-
-    /// A resumed codex thread keeps the developer instructions it started with, so ones that
-    /// changed since are appended to its history. A failure leaves the hash, to try again next launch.
-    async fn bring_instructions_current(
-        &self,
-        session_id: &str,
-        driver: &CodexDriver,
-        resumed: bool,
-        instructions: &str,
-    ) {
-        let hash = format!("{:x}", Sha256::digest(instructions.as_bytes()));
-        let (db, id) = (self.runtime.db.clone(), session_id.to_string());
-        let held = match blocking(move || db.session_instructions_hash(&id)).await {
-            Ok(held) => held,
-            Err(e) => {
-                tracing::warn!("session {session_id}: could not read its instructions hash: {e}");
-                return;
-            }
-        };
-        if held.as_deref() == Some(hash.as_str()) {
-            return;
-        }
-        if resumed {
-            if let Err(e) = driver.replace_developer_instructions(instructions).await {
-                tracing::warn!("session {session_id}: its thread keeps its old instructions: {e}");
-                return;
-            }
-            tracing::info!("session {session_id}: gave its resumed thread the new instructions");
-        }
-        let (db, id) = (self.runtime.db.clone(), session_id.to_string());
-        if let Err(e) = blocking(move || db.set_session_instructions_hash(&id, &hash)).await {
-            tracing::warn!("session {session_id}: could not record its instructions hash: {e}");
-        }
-    }
-
-    async fn claude_version(&self) -> Option<[u64; 3]> {
-        let status = self.runtime.binaries.status(BinaryKind::Claude).await;
-        status.version.as_deref().and_then(parse_semver)
-    }
-
-    /// The MCP `-c` keys were probed on 0.164; nothing proves older codex accepts them.
-    async fn codex_supports_mcp(&self) -> bool {
-        let status = self.runtime.binaries.status(BinaryKind::Codex).await;
-        let version = status.version.as_deref().and_then(parse_semver);
-        let supported = version.is_some_and(|v| v >= inject::CODEX_HOOKS_MIN);
-        if !supported {
-            tracing::info!(
-                "codex {} gets no MCP server: it predates 0.164",
-                status.version.as_deref().unwrap_or("of unknown version")
-            );
-        }
-        supported
     }
 
     pub async fn rewind(&self, request: RewindSessionRequest) -> Result<RewindSessionOutcome> {
@@ -5060,13 +3713,6 @@ impl SessionService<'_> {
     }
 }
 
-struct CodexLead {
-    env: Vec<(String, String)>,
-    args: Vec<String>,
-    sandbox: LeadSandbox,
-    own_auth: Option<CodexLeadAuth>,
-}
-
 const CODEX_MODEL_KEYS: [&str; 4] = [
     "model",
     "model_provider",
@@ -5093,84 +3739,7 @@ fn safe_config_text(source: &Path) -> std::io::Result<Option<String>> {
         .transpose()
 }
 
-fn is_codex_resume_state_file(name: &str) -> bool {
-    name == "history.jsonl"
-        || [
-            "state_",
-            "thread_history_",
-            "turn_metadata_",
-            "logs_",
-            "goals_",
-            "memories_",
-            "queue_",
-        ]
-        .iter()
-        .any(|prefix| {
-            name.starts_with(prefix)
-                && (name.ends_with(".sqlite")
-                    || name.ends_with(".sqlite-wal")
-                    || name.ends_with(".sqlite-shm")
-                    || name.ends_with(".sqlite-journal"))
-        })
-}
-
-fn prepare_protected_codex_dir(home: &Path, user_auth: &Path) -> std::io::Result<()> {
-    let meta = match std::fs::symlink_metadata(home) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        lead_dirs::remove_path_force(home)?;
-        return Ok(());
-    }
-    lead_dirs::ensure_dir_writable(home)?;
-    if home.join("own-sign-in").is_file() {
-        return Ok(());
-    }
-    let auth = home.join("auth.json");
-    if let Ok(auth_meta) = std::fs::symlink_metadata(&auth) {
-        let valid_link = auth_meta.file_type().is_symlink()
-            && (std::fs::read_link(&auth).is_ok_and(|target| target == user_auth)
-                || std::fs::canonicalize(&auth)
-                    .and_then(|a| Ok(a == std::fs::canonicalize(user_auth)?))
-                    .unwrap_or(false));
-        if !valid_link {
-            lead_dirs::remove_path_force(&auth)?;
-        }
-    }
-    Ok(())
-}
-
-fn sanitize_isolated_codex_home(home: &Path, own_sign_in: bool) -> std::io::Result<()> {
-    lead_dirs::ensure_dir_writable(home)?;
-    for entry in std::fs::read_dir(home)? {
-        let entry = entry?;
-        let path = entry.path();
-        let meta = std::fs::symlink_metadata(&path)?;
-        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
-            lead_dirs::remove_path_force(&path)?;
-            continue;
-        };
-        let keep = match name.as_str() {
-            "auth.json" => true,
-            "sessions" | "archived_sessions" => !meta.file_type().is_symlink() && meta.is_dir(),
-            "own-sign-in" | "last-launch" | "settled-press.json" => {
-                own_sign_in && !meta.file_type().is_symlink() && meta.is_file()
-            }
-            other if is_codex_resume_state_file(other) => {
-                !meta.file_type().is_symlink() && meta.is_file()
-            }
-            _ => false,
-        };
-        if !keep {
-            lead_dirs::remove_path_force(&path)?;
-        }
-    }
-    Ok(())
-}
-
-fn sync_codex_safe_config(source: &Path, home: &Path) -> std::io::Result<()> {
+pub(super) fn sync_codex_safe_config(source: &Path, home: &Path) -> std::io::Result<()> {
     lead_dirs::ensure_dir_writable(home)?;
     let wanted = safe_config_text(source)?.unwrap_or_default();
     let config = home.join("config.toml");
@@ -5234,7 +3803,7 @@ fn spawn_relay(
     harness: Harness,
     driver: Weak<dyn AgentDriver>,
     tells_reads: bool,
-    own_codex_sign_in: Option<CodexLeadAuth>,
+    event_watch: Option<EventWatch>,
     token: Option<TokenGuard>,
 ) {
     // The driver's broadcast drops what a slow reader misses, so it is drained at once
@@ -5297,20 +3866,8 @@ fn spawn_relay(
             }
             let turn_ended = matches!(event, SessionEvent::TurnDone { .. });
             if let Some(rt) = &rt {
-                if let Some(auth) = &own_codex_sign_in {
-                    match &event {
-                        SessionEvent::AssistantText {
-                            auth_required: true,
-                            ..
-                        } => rt.lead_codex_sign_in.mark_rejected(auth),
-                        SessionEvent::TurnDone {
-                            turn_status: Some(status),
-                            ..
-                        } if status == "completed" => {
-                            rt.lead_codex_sign_in.mark_working(&auth.home)
-                        }
-                        _ => {}
-                    }
+                if let Some(watch) = &event_watch {
+                    watch(&event);
                 }
                 // Keeps a resume asking for the new mode from relaunching.
                 if let SessionEvent::PermissionModeChanged { mode } = event {
@@ -5448,7 +4005,6 @@ async fn name_sender(rt: &HyprlayerRuntime, event: SessionEvent) -> SessionEvent
 }
 
 const START_CRASH_LIMIT: u32 = 3;
-const RESUME_WAIT_ENV: &str = "HYPRLAYER_CLAUDE_RESUME_WAIT_MS";
 const START_CRASH_PAUSE: Duration = Duration::from_secs(1);
 
 fn start_crash_error(harness: Harness, crashes: u32) -> CoreError {
@@ -5479,15 +4035,6 @@ fn plain_docs(docs: &[String]) -> Result<()> {
     match docs.iter().find(|doc| doc.chars().any(char::is_control)) {
         Some(doc) => Err(CoreError::InvalidPath { path: doc.clone() }),
         None => Ok(()),
-    }
-}
-
-fn combine_prompt_sections(first: Option<String>, second: Option<String>) -> Option<String> {
-    match (first, second) {
-        (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
     }
 }
 
@@ -5533,31 +4080,6 @@ fn owes_first_turn(log: &[SessionLogEntry]) -> bool {
         failed,
         Some(ExitOutcome::SpawnFailed | ExitOutcome::Crashed)
     )
-}
-
-fn write_private_launch_file(dir: &Path, name: &str, contents: &[u8]) -> Result<PathBuf> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    let path = dir.join(name);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-        builder.mode(0o700);
-        options.mode(0o600);
-        builder.create(dir)?;
-        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-        let mut file = options.open(&path)?;
-        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
-        std::io::Write::write_all(&mut file, contents)?;
-    }
-    #[cfg(not(unix))]
-    {
-        builder.create(dir)?;
-        std::io::Write::write_all(&mut options.open(&path)?, contents)?;
-    }
-    Ok(path)
 }
 
 fn check_snapshot_limits(

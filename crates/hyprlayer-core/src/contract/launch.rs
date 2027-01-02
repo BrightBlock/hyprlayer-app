@@ -22,6 +22,7 @@ impl Conversation {
         if !resume {
             return Self::New;
         }
+        // WHY: with no message left there is nothing to go on from, and a new conversation holds none.
         if !rewinds.owed.is_empty() && rewinds.kept.messages == 0 {
             return Self::StartOver(rewinds);
         }
