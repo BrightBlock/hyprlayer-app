@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use gpui::{
@@ -14,6 +15,7 @@ use hyprlayer_ui::track::tracked;
 use super::super::Ctx;
 use super::super::ui;
 use crate::connection::Connection;
+use crate::features::lead::harness::{LeadSignInStep, lead_sign_in_step};
 use crate::features::terminal::{Kind, SetupCommand, TerminalView};
 use crate::io::Io;
 
@@ -24,27 +26,31 @@ pub struct Spec {
     pub tail: &'static str,
 }
 
-pub const CLAUDE: Spec = Spec {
-    title: "Sign in to Claude Code",
-    command: "claude auth login",
-    tail: "in a terminal.",
-};
-
 pub const CODEX: Spec = Spec {
     title: "Sign in to Codex",
     command: "codex login",
     tail: "in a terminal; it opens a browser to finish signing in.",
 };
 
-pub const ANTIGRAVITY: Spec = Spec {
-    title: "Sign in to Antigravity",
-    command: "agy login",
-    tail: "in a terminal; it opens a browser to finish signing in.",
-};
+struct DialogSpec {
+    title: Cow<'static, str>,
+    command: &'static str,
+    tail: &'static str,
+}
+
+impl From<Spec> for DialogSpec {
+    fn from(spec: Spec) -> Self {
+        Self {
+            title: Cow::Borrowed(spec.title),
+            command: spec.command,
+            tail: spec.tail,
+        }
+    }
+}
 
 struct Login {
     view: Entity<TerminalView>,
-    spec: Spec,
+    spec: DialogSpec,
     settled: bool,
     _subs: Vec<Subscription>,
 }
@@ -61,7 +67,7 @@ pub fn open(
     show(
         &ctx.connection,
         &ctx.io,
-        spec,
+        spec.into(),
         command,
         signed_in,
         window,
@@ -77,7 +83,7 @@ pub(crate) fn open_lead_codex(
     cx: &mut App,
 ) {
     let command = SetupCommand::LeadCodexSignIn;
-    show(connection, io, CODEX, command, signed_in, window, cx);
+    show(connection, io, CODEX.into(), command, signed_in, window, cx);
 }
 
 pub(crate) fn open_lead(
@@ -88,41 +94,43 @@ pub(crate) fn open_lead(
     window: &mut Window,
     cx: &mut App,
 ) {
-    match harness {
-        Harness::Codex => open_lead_codex(connection, io, signed_in, window, cx),
-        Harness::Antigravity => show(
-            connection,
-            io,
-            ANTIGRAVITY,
-            SetupCommand::Shell(ANTIGRAVITY.command.into()),
-            signed_in,
-            window,
-            cx,
-        ),
-        Harness::Claude => show(
-            connection,
-            io,
-            CLAUDE,
-            SetupCommand::Shell(CLAUDE.command.into()),
-            signed_in,
-            window,
-            cx,
-        ),
-        Harness::Opencode => {}
+    let features = connection.read(cx).server_features();
+    match lead_sign_in_step(harness, features.as_ref()) {
+        LeadSignInStep::InAppFlow => open_lead_codex(connection, io, signed_in, window, cx),
+        LeadSignInStep::TerminalCommand(command) => {
+            let spec = DialogSpec {
+                title: Cow::Owned(format!(
+                    "Sign in to {}",
+                    crate::format::harness_name(harness)
+                )),
+                command,
+                tail: "in a terminal.",
+            };
+            show(
+                connection,
+                io,
+                spec,
+                SetupCommand::Shell(command.into()),
+                signed_in,
+                window,
+                cx,
+            );
+        }
+        LeadSignInStep::HarnessSettings => {}
     }
 }
 
 fn show(
     connection: &Entity<Connection>,
     io: &Io,
-    spec: Spec,
+    spec: DialogSpec,
     command: SetupCommand,
     signed_in: impl Fn(&mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
     let (connection, io) = (connection.clone(), io.clone());
-    let title = spec.title;
+    let title = spec.title.to_string();
     let signed_in = Rc::new(signed_in);
     let view = cx
         .new(|cx| TerminalView::new(Kind::Setup(command), None, None, connection, io, window, cx));
@@ -130,7 +138,7 @@ fn show(
     let focus = login.read(cx).view.read(cx).focus_handle(cx);
     hyprlayer_ui::dialog::open(window, cx, move |d, window, _| {
         sized(d, Size::X2, window)
-            .title(hyprlayer_ui::dialog::title(title))
+            .title(hyprlayer_ui::dialog::title(title.clone()))
             .child(login.clone())
     });
     window.defer(cx, move |window, cx| focus.focus(window, cx));
@@ -139,7 +147,7 @@ fn show(
 impl Login {
     fn new(
         view: Entity<TerminalView>,
-        spec: Spec,
+        spec: DialogSpec,
         signed_in: Rc<impl Fn(&mut App) + 'static>,
         window: &mut Window,
         cx: &mut Context<Self>,

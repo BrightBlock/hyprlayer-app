@@ -4,8 +4,8 @@ use gpui::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div,
 };
 use hyprlayer_client::setup::{
-    self, first_available_method, harness_kind, lead_harnesses, lead_need_for, lead_show_skip,
-    tool_link, tool_name,
+    self, first_available_method, harness_kind, lead_need_for, lead_show_skip,
+    supported_lead_harnesses, tool_link, tool_name,
 };
 use hyprlayer_core::Harness;
 use hyprlayer_core::process::binaries::BinaryState;
@@ -60,11 +60,10 @@ impl Onboarding {
             .cloned()
             .unwrap_or_default();
         let can_tools = self.can_install_tools(cx);
-        let agy_lead = self.antigravity_lead_supported(cx);
+        let features = self.server_features(cx);
 
-        let cards: Vec<AnyElement> = lead_harnesses(agy_lead)
-            .iter()
-            .copied()
+        let cards: Vec<AnyElement> = supported_lead_harnesses(&features)
+            .into_iter()
             .map(|harness| {
                 self.render_lead_card(
                     harness,
@@ -103,33 +102,13 @@ impl Onboarding {
             .map(|e| error_note(e, None, t));
 
         let can_next = self.can_continue(cx);
-        let show_skip = lead_show_skip(self.lead.selected, &status, agy_lead);
+        let show_skip = lead_show_skip(self.lead.selected, &status, &features);
         let back = self.back_visible();
         let next_label = self.lead_next_label();
         let busy = self.lead.saving || self.lead.installing.is_some();
 
-        let footer = show_skip.then(|| {
-            div()
-                .flex()
-                .items_center()
-                .gap(zpx(10.0))
-                .child(tracked(
-                    "setup-skip",
-                    skip_button("setup-skip", "Skip for now", !busy, t).when(!busy, |el| {
-                        el.on_click(cx.listener(|this, _, window, cx| this.skip(window, cx)))
-                    }),
-                ))
-                .child(tracked(
-                    "setup-next",
-                    cta("setup-next", can_next, cx)
-                        .when(can_next, |el| {
-                            el.on_click(cx.listener(|this, _, window, cx| this.next(window, cx)))
-                        })
-                        .child(next_label)
-                        .child(icon(Key::ArrowRight, IconSize::Sm)),
-                ))
-                .into_any_element()
-        });
+        let footer =
+            show_skip.then(|| self.render_lead_skip_footer(can_next, next_label, busy, t, cx));
 
         Shell {
             title: "Choose your Lead",
@@ -149,6 +128,102 @@ impl Onboarding {
         }
     }
 
+    fn render_lead_skip_footer(
+        &self,
+        can_next: bool,
+        next_label: &'static str,
+        busy: bool,
+        t: Tokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(zpx(10.0))
+            .child(tracked(
+                "setup-skip",
+                skip_button("setup-skip", "Skip for now", !busy, t).when(!busy, |el| {
+                    el.on_click(cx.listener(|this, _, window, cx| this.skip(window, cx)))
+                }),
+            ))
+            .child(tracked(
+                "setup-next",
+                cta("setup-next", can_next, cx)
+                    .when(can_next, |el| {
+                        el.on_click(cx.listener(|this, _, window, cx| this.next(window, cx)))
+                    })
+                    .child(next_label)
+                    .child(icon(Key::ArrowRight, IconSize::Sm)),
+            ))
+            .into_any_element()
+    }
+
+    fn render_missing_lead_action(
+        &self,
+        harness: Harness,
+        has_installer: bool,
+        t: Tokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let kind = harness_kind(harness);
+        if self.lead.installing == Some(harness) {
+            return div()
+                .flex()
+                .items_center()
+                .gap(zpx(6.0))
+                .typed(Type::Ui)
+                .text_color(t.ink_dim)
+                .child(spinner(t))
+                .child("Installing…")
+                .into_any_element();
+        }
+        if self.clis.methods_loading {
+            return div().into_any_element();
+        }
+        if has_installer {
+            let id = format!("setup-lead-install:{}", harness.as_str());
+            return tracked(
+                id.clone(),
+                button(
+                    SharedString::from(id),
+                    false,
+                    self.lead.installing.is_none(),
+                    Ground::Panel,
+                    t,
+                )
+                .h(zpx(26.0))
+                .px(zpx(10.0))
+                .py_0()
+                .typed(Type::Ui)
+                .bg(gpui::transparent_black())
+                .text_color(t.ink_2)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.install_lead_provider(harness, window, cx);
+                }))
+                .child("Install"),
+            )
+            .into_any_element();
+        }
+        let id = format!("setup-lead-get:{}", harness.as_str());
+        let url = tool_link(kind).url.to_string();
+        tracked(
+            id.clone(),
+            button(SharedString::from(id), false, true, Ground::Panel, t)
+                .h(zpx(26.0))
+                .px(zpx(10.0))
+                .py_0()
+                .typed(Type::Ui)
+                .bg(gpui::transparent_black())
+                .text_color(t.ink_2)
+                .on_click(move |_, _, cx| {
+                    crate::effects::open_link(url.clone(), cx);
+                })
+                .child("Get")
+                .child(icon(Key::External, IconSize::Xs)),
+        )
+        .into_any_element()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render_lead_card(
         &self,
@@ -164,7 +239,6 @@ impl Onboarding {
         let agent = status.agents.iter().find(|a| a.harness == harness);
         let found = agent.is_some_and(|a| a.binary.state != BinaryState::Missing);
         let selected = found && self.lead.selected == Some(harness);
-        let installing = self.lead.installing == Some(harness);
         let card_id = format!("setup-lead:{}", harness.as_str());
         let box_id = format!("setup-lead-card:{}", harness.as_str());
 
@@ -214,61 +288,7 @@ impl Onboarding {
 
         let has_installer =
             first_available_method(kind, cli_methods, tool_methods, can_tools).is_some();
-        let action: AnyElement = if installing {
-            div()
-                .flex()
-                .items_center()
-                .gap(zpx(6.0))
-                .typed(Type::Ui)
-                .text_color(t.ink_dim)
-                .child(spinner(t))
-                .child("Installing…")
-                .into_any_element()
-        } else if self.clis.methods_loading {
-            div().into_any_element()
-        } else if has_installer {
-            let id = format!("setup-lead-install:{}", harness.as_str());
-            tracked(
-                id.clone(),
-                button(
-                    SharedString::from(id),
-                    false,
-                    self.lead.installing.is_none(),
-                    Ground::Panel,
-                    t,
-                )
-                .h(zpx(26.0))
-                .px(zpx(10.0))
-                .py_0()
-                .typed(Type::Ui)
-                .bg(gpui::transparent_black())
-                .text_color(t.ink_2)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.install_lead_provider(harness, window, cx);
-                }))
-                .child("Install"),
-            )
-            .into_any_element()
-        } else {
-            let id = format!("setup-lead-get:{}", harness.as_str());
-            let url = tool_link(kind).url.to_string();
-            tracked(
-                id.clone(),
-                button(SharedString::from(id), false, true, Ground::Panel, t)
-                    .h(zpx(26.0))
-                    .px(zpx(10.0))
-                    .py_0()
-                    .typed(Type::Ui)
-                    .bg(gpui::transparent_black())
-                    .text_color(t.ink_2)
-                    .on_click(move |_, _, cx| {
-                        crate::effects::open_link(url.clone(), cx);
-                    })
-                    .child("Get")
-                    .child(icon(Key::External, IconSize::Xs)),
-            )
-            .into_any_element()
-        };
+        let action = self.render_missing_lead_action(harness, has_installer, t, cx);
 
         let missing_el = div()
             .w_full()

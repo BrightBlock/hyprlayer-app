@@ -610,7 +610,7 @@ impl ProjectSettings {
                 let features = c.server_features();
                 if !features.lead_harness
                     || (harness.is_none() && !features.lead_harness_default)
-                    || (harness == Some(Harness::Antigravity) && !features.antigravity_lead)
+                    || harness.is_some_and(|h| !features.supports_lead_harness(h.as_str()))
                 {
                     return Err(AppError::server_unavailable_with(
                         "This Hyprlayer server can't change the Lead's engine.",
@@ -1140,8 +1140,11 @@ impl ProjectSettings {
             .unwrap_or_default()
     }
 
-    pub(super) fn antigravity_lead_supported(&self, cx: &App) -> bool {
-        self.connection.read(cx).antigravity_lead_supported()
+    pub(super) fn server_features(&self, cx: &App) -> hyprlayer_proto::Features {
+        self.connection
+            .read(cx)
+            .server_features()
+            .unwrap_or_default()
     }
 
     /// The harness set for this project alone; `None` when it follows the global one.
@@ -1195,7 +1198,7 @@ impl ProjectSettings {
             "lead": {
                 "harness": self.own_harness(cx),
                 "globalHarness": self.global_harness(cx),
-                "remoteControl": self.lead_view(cx).map(|l| l.remote_control && l.harness == Harness::Claude),
+                "remoteControl": self.lead_view(cx).map(|l| crate::features::lead::harness::remote_control_setting(Some(&l)).on),
                 "followsRulesFile": self.follows_rules_file(cx),
                 "saving": self.lead.save.pending(),
                 "saveError": error(self.lead.save.error()),

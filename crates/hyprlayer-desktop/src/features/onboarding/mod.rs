@@ -284,6 +284,14 @@ fn first_folder(
     }
 }
 
+fn default_thoughts_placeholders(windows_server: bool) -> (&'static str, &'static str) {
+    if windows_server {
+        (r"~\thoughts", r"C:\path\to\your\repo")
+    } else {
+        ("~/thoughts", "/path/to/your/repo")
+    }
+}
+
 impl Onboarding {
     pub fn new(
         start: SetupStart,
@@ -302,16 +310,7 @@ impl Onboarding {
             .client()
             .and_then(|c| c.server_os().and_then(PathStyle::for_os))
             == Some(PathStyle::Windows);
-        let default_placeholder = if windows_server {
-            r"~\thoughts"
-        } else {
-            "~/thoughts"
-        };
-        let repo_placeholder = if windows_server {
-            r"C:\path\to\your\repo"
-        } else {
-            "/path/to/your/repo"
-        };
+        let (default_placeholder, repo_placeholder) = default_thoughts_placeholders(windows_server);
         let thoughts = ThoughtsState {
             probe: None,
             folder: None,
@@ -546,11 +545,12 @@ impl Onboarding {
             .is_some_and(|c| c.server_features().tool_install)
     }
 
-    pub(super) fn antigravity_lead_supported(&self, cx: &App) -> bool {
+    pub(super) fn server_features(&self, cx: &App) -> hyprlayer_proto::Features {
         self.services
             .connection
             .read(cx)
-            .antigravity_lead_supported()
+            .server_features()
+            .unwrap_or_default()
     }
 
     pub(super) fn is_windows_server(&self, cx: &App) -> bool {
@@ -775,14 +775,14 @@ impl Onboarding {
             self.clis.edited_paths.clear();
             self.clis.edited_changed = false;
         }
-        let agy_lead = self.antigravity_lead_supported(cx);
+        let features = self.server_features(cx);
         if !self.lead.picked_by_user
             || self
                 .lead
                 .selected
-                .is_some_and(|h| !setup::is_lead_harness(h, agy_lead))
+                .is_some_and(|h| !setup::server_supports_lead(h, &features))
         {
-            self.lead.selected = default_lead_selection(&status, agy_lead);
+            self.lead.selected = default_lead_selection(&status, &features);
         }
         if !self.step_resolved {
             self.step_resolved = true;
@@ -921,7 +921,7 @@ impl Onboarding {
                 self.lead.selected,
                 status,
                 self.lead.saving || self.lead.installing.is_some() || self.lead.signing_in,
-                self.antigravity_lead_supported(cx),
+                &self.server_features(cx),
             ),
             SetupStep::Thoughts => false,
         }
@@ -996,15 +996,15 @@ impl Onboarding {
         match step {
             SetupStep::Clis => self.maybe_auto_link(cx),
             SetupStep::Lead => {
-                let agy_lead = self.antigravity_lead_supported(cx);
+                let features = self.server_features(cx);
                 if (!self.lead.picked_by_user
                     || self
                         .lead
                         .selected
-                        .is_some_and(|h| !setup::is_lead_harness(h, agy_lead)))
+                        .is_some_and(|h| !setup::server_supports_lead(h, &features)))
                     && let Some(status) = &self.status
                 {
-                    self.lead.selected = default_lead_selection(status, agy_lead);
+                    self.lead.selected = default_lead_selection(status, &features);
                 }
             }
             SetupStep::Thoughts => self.enter_thoughts(cx),
@@ -2045,9 +2045,8 @@ impl Onboarding {
         let Some(status) = &self.status else {
             return;
         };
-        let available: Vec<Harness> = setup::lead_harnesses(self.antigravity_lead_supported(cx))
-            .iter()
-            .copied()
+        let available: Vec<Harness> = setup::supported_lead_harnesses(&self.server_features(cx))
+            .into_iter()
             .filter(|h| {
                 status
                     .agents
@@ -2081,20 +2080,26 @@ impl Onboarding {
         let weak_window = window.window_handle();
         let connection = self.services.connection.clone();
         let target = connection.read(cx).target().name();
+        let step = crate::features::lead::harness::lead_sign_in_step(
+            harness,
+            connection.read(cx).server_features().as_ref(),
+        );
         let io = self.services.io.clone();
         crate::features::settings::open_lead_login(
             harness,
             &connection,
             &io,
             move |cx| {
-                let signed = match harness {
-                    Harness::Codex => Some(crate::navigation::SignedIn::LeadCodex(target.clone())),
-                    Harness::Claude | Harness::Antigravity => {
+                let signed = match step {
+                    crate::features::lead::harness::LeadSignInStep::InAppFlow => {
+                        Some(crate::navigation::SignedIn::LeadCodex(target.clone()))
+                    }
+                    crate::features::lead::harness::LeadSignInStep::TerminalCommand(_) => {
                         Some(crate::navigation::SignedIn::Harness(
                             crate::navigation::HarnessTab::from(harness),
                         ))
                     }
-                    Harness::Opencode => None,
+                    crate::features::lead::harness::LeadSignInStep::HarnessSettings => None,
                 };
                 if let Some(signed) = signed {
                     cx.update_default_global::<crate::navigation::SignIns, _>(|s, _| {
@@ -2519,7 +2524,7 @@ impl Onboarding {
                 "signingIn": self.lead.signing_in,
                 "error": self.lead.save_error.as_ref().map(|e| &e.message).or(self.lead.install_error.as_ref().map(|(_, msg)| msg)),
                 "need": self.status.as_ref().and_then(|s| self.lead.selected.and_then(|h| setup::lead_need_for(h, s))),
-                "showSkip": self.status.as_ref().is_some_and(|s| setup::lead_show_skip(self.lead.selected, s, self.antigravity_lead_supported(cx))),
+                "showSkip": self.status.as_ref().is_some_and(|s| setup::lead_show_skip(self.lead.selected, s, &self.server_features(cx))),
             }),
             SetupStep::Thoughts => json!({
                 "probed": self.thoughts.probe.is_some(),

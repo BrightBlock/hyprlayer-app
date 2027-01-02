@@ -118,7 +118,7 @@ pub fn remote_control_setting(lead: Option<&LeadView>) -> RemoteControlSetting {
             copy: format!(
                 "Needs the {} harness. This Lead runs on {}.",
                 crate::format::harness_name(provider),
-                lead.harness.display_name()
+                crate::format::harness_name(lead.harness)
             ),
         },
     }

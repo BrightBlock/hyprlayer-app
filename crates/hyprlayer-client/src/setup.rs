@@ -435,12 +435,12 @@ pub fn lead_need_for(harness: Harness, status: &SetupStatus) -> Option<LeadNeed>
     })
 }
 
-pub fn default_lead_selection(status: &SetupStatus, antigravity_lead: bool) -> Option<Harness> {
-    if status.lead.harness == Some(Harness::Antigravity) && !antigravity_lead {
+pub fn default_lead_selection(status: &SetupStatus, features: &Features) -> Option<Harness> {
+    let choice = resolve_lead_choice(status.lead.harness, features);
+    if choice.unsupported.is_some() {
         return None;
     }
-    if let Some(harness) = status.lead.harness
-        && is_lead_harness(harness, antigravity_lead)
+    if let Some(harness) = choice.saved
         && status
             .agents
             .iter()
@@ -448,7 +448,7 @@ pub fn default_lead_selection(status: &SetupStatus, antigravity_lead: bool) -> O
     {
         return Some(harness);
     }
-    let harnesses = lead_harnesses(antigravity_lead);
+    let harnesses = supported_lead_harnesses(features);
     harnesses
         .iter()
         .copied()
@@ -467,21 +467,21 @@ pub fn lead_can_next(
     selected: Option<Harness>,
     status: &SetupStatus,
     busy: bool,
-    antigravity_lead: bool,
+    features: &Features,
 ) -> bool {
     !busy
         && selected.is_some_and(|h| {
-            is_lead_harness(h, antigravity_lead) && lead_need_for(h, status).is_none()
+            server_supports_lead(h, features) && lead_need_for(h, status).is_none()
         })
 }
 
 pub fn lead_show_skip(
     selected: Option<Harness>,
     status: &SetupStatus,
-    antigravity_lead: bool,
+    features: &Features,
 ) -> bool {
     selected
-        .is_none_or(|h| !is_lead_harness(h, antigravity_lead) || lead_need_for(h, status).is_some())
+        .is_none_or(|h| !server_supports_lead(h, features) || lead_need_for(h, status).is_some())
 }
 
 pub fn default_conflict_action(conflict: &AgentConflict) -> ConflictAction {

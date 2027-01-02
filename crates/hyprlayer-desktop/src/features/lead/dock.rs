@@ -20,7 +20,7 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_client::error::AppError;
 use hyprlayer_client::session::transcript::ItemKind;
 use hyprlayer_core::models::{RuntimeEvent, UiRequest};
-use hyprlayer_models::{Harness, HostStats, LeadQueueItem, LeadView};
+use hyprlayer_models::{HostStats, LeadQueueItem, LeadView};
 use hyprlayer_server::rpc::WorkstreamView;
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::scale::zpx;
@@ -1053,11 +1053,7 @@ impl LeadDockView {
             .pl(zpx(24.0))
             .child(title)
             .children((expanded && started).then(|| self.restart_button(cx)))
-            .when(
-                matches!(lead.harness, Harness::Claude | Harness::Antigravity)
-                    || (lead.harness == Harness::Codex && lead.remote_control),
-                |el| el.child(self.remote_control(lead, prefix, cx)),
-            )
+            .children(self.remote_control(lead, prefix, cx))
             .children(chevron);
         let header_id = if expanded {
             "lead-dock-panel-header"
@@ -1068,100 +1064,108 @@ impl LeadDockView {
     }
 
     /// `RemoteControl`: Open in Claude and Copy link while a link exists, then the toggle.
-    fn remote_control(&self, lead: &LeadView, prefix: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn remote_control(
+        &self,
+        lead: &LeadView,
+        prefix: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let t = tokens(cx);
-        let unsupported = lead.harness == Harness::Antigravity;
-        let on = lead.remote_control && !unsupported;
-        let link = lead
-            .remote_control_url
-            .clone()
-            .filter(|_| on && lead.session_harness == Some(Harness::Claude));
-        let link_shown = link.is_some();
-        let pending = self.dock.remote_pending && !unsupported;
-        let actions = link.map(|url| {
-            let (title, open_url, copy_url) = (url.clone(), url.clone(), url);
-            let open_id = format!("{prefix}-open");
-            let copy_id = format!("{prefix}-copy");
-            [
-                tracked(
-                    open_id.clone(),
-                    div()
-                        .id(SharedString::from(open_id))
-                        .relative()
-                        .flex_none()
-                        .typed(Type::Meta)
-                        .text_color(t.ink_dim)
-                        .cursor_pointer()
-                        .hover(move |s| s.text_color(t.ink).underline())
-                        .tooltip(tip(title))
-                        .on_click(move |_, _, cx| crate::effects::open_link(open_url.clone(), cx))
-                        .child("Open in Claude"),
-                )
-                .into_any_element(),
-                tracked(
-                    copy_id.clone(),
-                    icon_button(copy_id, false, Ground::Panel, cx)
-                        .tooltip(tip("Copy link"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.copy_remote_link(copy_url.clone(), cx)
-                        }))
-                        .child(icon(Key::Copy, Size::Xs)),
-                )
-                .into_any_element(),
-            ]
-        });
         let toggle_id = if prefix == "lead-dock-panel" {
             "lead-dock-panel-remote"
         } else {
             "lead-dock-remote"
         };
-        let button = if unsupported {
+        let (actions, button) = match harness::remote_control_dock(lead) {
+            harness::RemoteControlDock::Hidden => return None,
+            harness::RemoteControlDock::Unavailable { tooltip } => {
+                let button = div()
+                    .id(toggle_id)
+                    .relative()
+                    .size(zpx(24.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(zpx(3.0))
+                    .text_color(t.ink_dim)
+                    .opacity(0.4)
+                    .cursor_default()
+                    .tooltip(tip(tooltip))
+                    .child(icon(Key::LeadLocal, Size::Xs));
+                (None, button)
+            }
+            harness::RemoteControlDock::Toggle { on, url, .. } => {
+                let link = url.filter(|_| on);
+                let link_shown = link.is_some();
+                let pending = self.dock.remote_pending;
+                let actions = link.map(|url| {
+                    let (title, open_url, copy_url) = (url.clone(), url.clone(), url);
+                    let open_id = format!("{prefix}-open");
+                    let copy_id = format!("{prefix}-copy");
+                    [
+                        tracked(
+                            open_id.clone(),
+                            div()
+                                .id(SharedString::from(open_id))
+                                .relative()
+                                .flex_none()
+                                .typed(Type::Meta)
+                                .text_color(t.ink_dim)
+                                .cursor_pointer()
+                                .hover(move |s| s.text_color(t.ink).underline())
+                                .tooltip(tip(title))
+                                .on_click(move |_, _, cx| {
+                                    crate::effects::open_link(open_url.clone(), cx)
+                                })
+                                .child("Open in Claude"),
+                        )
+                        .into_any_element(),
+                        tracked(
+                            copy_id.clone(),
+                            icon_button(copy_id, false, Ground::Panel, cx)
+                                .tooltip(tip("Copy link"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.copy_remote_link(copy_url.clone(), cx)
+                                }))
+                                .child(icon(Key::Copy, Size::Xs)),
+                        )
+                        .into_any_element(),
+                    ]
+                });
+                let title = match (on, link_shown) {
+                    (false, _) => "Turn on Remote Control to reach this Lead from the Claude app",
+                    (true, true) => "Remote Control is on. Click to turn it off.",
+                    (true, false) => {
+                        "Remote Control is on. The Claude app link appears when the Lead is running. Click to turn it off."
+                    }
+                };
+                let button = icon_button(toggle_id, on, Ground::Panel, cx)
+                    .tooltip(tip(title))
+                    .when(pending, |el| {
+                        el.opacity(0.5).cursor_default().child(spinner(t))
+                    })
+                    .when(!pending, |el| {
+                        let glyph = if on { Key::LeadRemote } else { Key::LeadLocal };
+                        el.on_click(
+                            cx.listener(move |this, _, _, cx| this.toggle_remote_control(!on, cx)),
+                        )
+                        .child(icon(glyph, Size::Xs))
+                    });
+                (actions, button)
+            }
+        };
+        let toggle = tracked(toggle_id, anchor(toggle_id, button, cx));
+        Some(
             div()
-                .id(toggle_id)
-                .relative()
-                .size(zpx(24.0))
                 .flex_none()
                 .flex()
                 .items_center()
-                .justify_center()
-                .rounded(zpx(3.0))
-                .text_color(t.ink_dim)
-                .opacity(0.4)
-                .cursor_default()
-                .tooltip(tip(
-                    "Antigravity can't share a chat that runs inside Hyprlayer yet.",
-                ))
-                .child(icon(Key::LeadLocal, Size::Xs))
-        } else {
-            let title = match (on, link_shown) {
-                (false, _) => "Turn on Remote Control to reach this Lead from the Claude app",
-                (true, true) => "Remote Control is on. Click to turn it off.",
-                (true, false) => {
-                    "Remote Control is on. The Claude app link appears when the Lead is running. Click to turn it off."
-                }
-            };
-            icon_button(toggle_id, on, Ground::Panel, cx)
-                .tooltip(tip(title))
-                .when(pending, |el| {
-                    el.opacity(0.5).cursor_default().child(spinner(t))
-                })
-                .when(!pending, |el| {
-                    let glyph = if on { Key::LeadRemote } else { Key::LeadLocal };
-                    el.on_click(
-                        cx.listener(move |this, _, _, cx| this.toggle_remote_control(!on, cx)),
-                    )
-                    .child(icon(glyph, Size::Xs))
-                })
-        };
-        let toggle = tracked(toggle_id, anchor(toggle_id, button, cx));
-        div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(zpx(6.0))
-            .children(actions.into_iter().flatten())
-            .child(toggle)
-            .into_any_element()
+                .gap(zpx(6.0))
+                .children(actions.into_iter().flatten())
+                .child(toggle)
+                .into_any_element(),
+        )
     }
 
     fn restart_button(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1248,10 +1252,12 @@ impl LeadDockView {
         let Some(project) = self.props.project.clone() else {
             return;
         };
-        if self
-            .lead_for(&project, cx)
-            .is_some_and(|lead| lead.harness == Harness::Antigravity)
-        {
+        if !self.lead_for(&project, cx).is_some_and(|lead| {
+            matches!(
+                harness::remote_control_dock(&lead),
+                harness::RemoteControlDock::Toggle { .. }
+            )
+        }) {
             return;
         }
         self.dock.remote_pending = true;
@@ -1369,7 +1375,7 @@ impl LeadDockView {
                     .text_color(t.ink_dim)
                     .child(format!(
                         "Next message starts a fresh {} Lead with context carried over.",
-                        harness::short_label(effective)
+                        effective.display_name()
                     )),
             )
         });
