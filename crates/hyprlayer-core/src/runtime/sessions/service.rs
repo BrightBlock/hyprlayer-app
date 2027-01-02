@@ -16,7 +16,7 @@ use crate::agent::{self, AgentDriver, Harness, LiveRewind, Message, OwedCut};
 use crate::agent_protections::{
     check_claude_sandbox_settings, check_provider_protections_for_mode, resolve_confined_paths,
 };
-use crate::antigravity::{AgyDriver, Debt, stop_note::debt_after};
+use crate::antigravity::{AgyDriver, AgyPosture, Debt, launch, stop_note::debt_after};
 use crate::capability::{LaunchPolicy, launch_policy};
 use crate::chat_agent::{
     ChatAgentResolveInput, ChatAgentSnapshot, agent_exists_in_list, is_linked_git_worktree,
@@ -3816,7 +3816,7 @@ impl SessionService<'_> {
         session_id: &str,
         project_path: &str,
         check: crate::agent::LeadAskCheck,
-    ) -> crate::antigravity::launch::LeadAskFactory {
+    ) -> launch::LeadAskFactory {
         let rt = self.runtime.handle.clone();
         let sid = session_id.to_string();
         let project = project_path.to_string();
@@ -3851,6 +3851,41 @@ impl SessionService<'_> {
                 })
             })
         })
+    }
+
+    fn build_chat_launch(
+        &self,
+        session: &Session,
+        posture: AgyPosture,
+        report_only: bool,
+        review_notes: bool,
+        thoughts_roots: Vec<PathBuf>,
+        chat_agent: Option<&ChatAgentSnapshot>,
+    ) -> launch::ChatLaunch {
+        let (allowed_tools, disallowed_tools) = chat_agent
+            .map(ChatAgentSnapshot::agy_tool_restrictions)
+            .unwrap_or((None, Vec::new()));
+        let base_prompt =
+            review_notes.then(|| pipeline::review_notes_instruction(&session.workstream_id));
+        let agent_prompt = chat_agent.and_then(|snap| snap.system_prompt_appendix(false));
+        let ep = self.runtime.agent_control_endpoint.as_ref();
+        launch::ChatLaunch {
+            base_posture: posture,
+            report_only,
+            thoughts_roots,
+            ctl: ep.map(|e| e.ctl.clone()),
+            shell_check: ep.map(|e| e.stage_shell_check),
+            allowed_tools,
+            disallowed_tools,
+            rules: chat_agent
+                .map(|snap| snap.rules.clone())
+                .unwrap_or_default(),
+            allowed_delegates: chat_agent.and_then(|snap| snap.resolved_delegates.clone()),
+            denied_delegates: chat_agent
+                .map(|snap| snap.denied_delegates.clone())
+                .unwrap_or_default(),
+            append_system_prompt: combine_prompt_sections(base_prompt, agent_prompt),
+        }
     }
 
     fn session_title_callback(&self, session: &Session) -> Arc<dyn Fn(String) + Send + Sync> {
@@ -4760,7 +4795,7 @@ impl SessionService<'_> {
                         .runtime
                         .agent_control_endpoint
                         .as_ref()
-                        .ok_or_else(crate::antigravity::launch::missing_lead_guard_ctl)?;
+                        .ok_or_else(launch::missing_lead_guard_ctl)?;
                     let ask = self.build_lead_ask_factory(
                         session.harness,
                         &session.id,
@@ -4774,39 +4809,21 @@ impl SessionService<'_> {
                         ),
                         None => None,
                     };
-                    crate::antigravity::launch::LaunchKind::Lead {
+                    launch::LaunchKind::Lead(launch::LeadLaunch {
                         ctl: ep.ctl.clone(),
                         scratch: (lead::LEAD_SCRATCH_ENV.into(), scratch),
                         ask,
                         system_prompt,
-                    }
+                    })
                 } else {
-                    let (allowed_tools, disallowed_tools) = chat_agent
-                        .map(ChatAgentSnapshot::agy_tool_restrictions)
-                        .unwrap_or((None, Vec::new()));
-                    let base_prompt = review_notes
-                        .then(|| pipeline::review_notes_instruction(&session.workstream_id));
-                    let agent_prompt =
-                        chat_agent.and_then(|snap| snap.system_prompt_appendix(false));
-                    let ep = self.runtime.agent_control_endpoint.as_ref();
-                    crate::antigravity::launch::LaunchKind::Chat {
-                        base_posture: posture,
-                        report_only: *report_only,
+                    launch::LaunchKind::Chat(self.build_chat_launch(
+                        session,
+                        posture,
+                        *report_only,
+                        review_notes,
                         thoughts_roots,
-                        ctl: ep.map(|e| e.ctl.clone()),
-                        shell_check: ep.map(|e| e.stage_shell_check),
-                        allowed_tools,
-                        disallowed_tools,
-                        rules: chat_agent
-                            .map(|snap| snap.rules.clone())
-                            .unwrap_or_default(),
-                        allowed_delegates: chat_agent
-                            .and_then(|snap| snap.resolved_delegates.clone()),
-                        denied_delegates: chat_agent
-                            .map(|snap| snap.denied_delegates.clone())
-                            .unwrap_or_default(),
-                        append_system_prompt: combine_prompt_sections(base_prompt, agent_prompt),
-                    }
+                        chat_agent,
+                    ))
                 };
 
                 let resume_session = resumed_id;
@@ -4831,30 +4848,28 @@ impl SessionService<'_> {
                 };
                 let on_title = self.session_title_callback(session);
 
-                let spawn_config = crate::antigravity::launch::build_spawn_config(
-                    crate::antigravity::launch::LaunchInputs {
-                        agy_bin: bin,
-                        session_id: session.id.clone(),
-                        cwd: PathBuf::from(&session.cwd),
-                        project_path: PathBuf::from(project_path),
-                        home_dir: self.runtime.environment.home_dir.clone(),
-                        stage: session.stage,
-                        permission_mode,
-                        add_dirs,
-                        env,
-                        plugin_dir,
-                        launch_dir: self.runtime.pty_agents.chat_launch_dir(),
-                        mcp_servers,
-                        resume: resume_session,
-                        prior_thread_tokens,
-                        owed,
-                        owed_cut,
-                        model,
-                        effort,
-                        on_title: Some(on_title),
-                        kind,
-                    },
-                )?;
+                let spawn_config = launch::build_spawn_config(launch::LaunchInputs {
+                    agy_bin: bin,
+                    session_id: session.id.clone(),
+                    cwd: PathBuf::from(&session.cwd),
+                    project_path: PathBuf::from(project_path),
+                    home_dir: self.runtime.environment.home_dir.clone(),
+                    stage: session.stage,
+                    permission_mode,
+                    add_dirs,
+                    env,
+                    plugin_dir,
+                    launch_dir: self.runtime.pty_agents.chat_launch_dir(),
+                    mcp_servers,
+                    resume: resume_session,
+                    prior_thread_tokens,
+                    owed,
+                    owed_cut,
+                    model,
+                    effort,
+                    on_title: Some(on_title),
+                    kind,
+                })?;
                 let (driver, rx) = AgyDriver::spawn(spawn_config).await?;
                 let driver: Arc<dyn AgentDriver> = Arc::new(driver);
                 Ok((driver, rx, Some(permission_mode), None))

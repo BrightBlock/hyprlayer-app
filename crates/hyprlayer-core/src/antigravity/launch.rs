@@ -24,26 +24,30 @@ pub fn missing_lead_guard_ctl() -> CoreError {
     }
 }
 
+pub struct LeadLaunch {
+    pub ctl: PathBuf,
+    pub scratch: (String, PathBuf),
+    pub ask: LeadAskFactory,
+    pub system_prompt: Option<String>,
+}
+
+pub struct ChatLaunch {
+    pub base_posture: AgyPosture,
+    pub report_only: bool,
+    pub thoughts_roots: Vec<PathBuf>,
+    pub ctl: Option<PathBuf>,
+    pub shell_check: Option<ShellCheck>,
+    pub allowed_tools: Option<Vec<String>>,
+    pub disallowed_tools: Vec<String>,
+    pub rules: Vec<AgentRule>,
+    pub allowed_delegates: Option<Vec<String>>,
+    pub denied_delegates: Vec<String>,
+    pub append_system_prompt: Option<String>,
+}
+
 pub enum LaunchKind {
-    Lead {
-        ctl: PathBuf,
-        scratch: (String, PathBuf),
-        ask: LeadAskFactory,
-        system_prompt: Option<String>,
-    },
-    Chat {
-        base_posture: AgyPosture,
-        report_only: bool,
-        thoughts_roots: Vec<PathBuf>,
-        ctl: Option<PathBuf>,
-        shell_check: Option<ShellCheck>,
-        allowed_tools: Option<Vec<String>>,
-        disallowed_tools: Vec<String>,
-        rules: Vec<AgentRule>,
-        allowed_delegates: Option<Vec<String>>,
-        denied_delegates: Vec<String>,
-        append_system_prompt: Option<String>,
-    },
+    Lead(LeadLaunch),
+    Chat(ChatLaunch),
 }
 
 pub struct LaunchInputs {
@@ -77,27 +81,6 @@ struct LaunchParts {
     lead_ask: Option<LeadAskEvaluator>,
     append_system_prompt: Option<String>,
     lead_system_prompt: Option<String>,
-}
-
-struct LeadLaunch {
-    ctl: PathBuf,
-    scratch: (String, PathBuf),
-    ask: LeadAskFactory,
-    system_prompt: Option<String>,
-}
-
-struct ChatLaunch {
-    base_posture: AgyPosture,
-    report_only: bool,
-    thoughts_roots: Vec<PathBuf>,
-    ctl: Option<PathBuf>,
-    shell_check: Option<ShellCheck>,
-    allowed_tools: Option<Vec<String>>,
-    disallowed_tools: Vec<String>,
-    rules: Vec<AgentRule>,
-    allowed_delegates: Option<Vec<String>>,
-    denied_delegates: Vec<String>,
-    append_system_prompt: Option<String>,
 }
 
 struct LaunchEnv<'a> {
@@ -212,53 +195,6 @@ fn prepare_chat_launch(ctx: LaunchEnv<'_>, chat: ChatLaunch) -> Result<LaunchPar
     })
 }
 
-fn prepare_launch(ctx: LaunchEnv<'_>, kind: LaunchKind) -> Result<LaunchParts> {
-    match kind {
-        LaunchKind::Lead {
-            ctl,
-            scratch,
-            ask,
-            system_prompt,
-        } => prepare_lead_launch(
-            ctx,
-            LeadLaunch {
-                ctl,
-                scratch,
-                ask,
-                system_prompt,
-            },
-        ),
-        LaunchKind::Chat {
-            base_posture,
-            report_only,
-            thoughts_roots,
-            ctl,
-            shell_check,
-            allowed_tools,
-            disallowed_tools,
-            rules,
-            allowed_delegates,
-            denied_delegates,
-            append_system_prompt,
-        } => prepare_chat_launch(
-            ctx,
-            ChatLaunch {
-                base_posture,
-                report_only,
-                thoughts_roots,
-                ctl,
-                shell_check,
-                allowed_tools,
-                disallowed_tools,
-                rules,
-                allowed_delegates,
-                denied_delegates,
-                append_system_prompt,
-            },
-        ),
-    }
-}
-
 pub fn build_spawn_config(inputs: LaunchInputs) -> Result<SpawnConfig> {
     let LaunchInputs {
         agy_bin,
@@ -291,7 +227,10 @@ pub fn build_spawn_config(inputs: LaunchInputs) -> Result<SpawnConfig> {
         add_dirs: &mut add_dirs,
         env: &mut env,
     };
-    let parts = prepare_launch(ctx, kind)?;
+    let parts = match kind {
+        LaunchKind::Lead(lead) => prepare_lead_launch(ctx, lead)?,
+        LaunchKind::Chat(chat) => prepare_chat_launch(ctx, chat)?,
+    };
     let agy_settings_paths = antigravity_settings_paths(&home_dir, Some(&project_path), &cwd);
     Ok(SpawnConfig {
         agy_bin,
