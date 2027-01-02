@@ -1257,12 +1257,16 @@ impl LeadDockView {
         let Some(project) = self.props.project.clone() else {
             return;
         };
-        if !self.lead_for(&project, cx).is_some_and(|lead| {
-            matches!(
-                harness::remote_control_dock(&lead),
-                harness::RemoteControlDock::Toggle { .. }
-            )
-        }) {
+        let allowed = self.lead_for(&project, cx).is_some_and(|lead| {
+            match harness::remote_control_dock(&lead) {
+                harness::RemoteControlDock::Toggle {
+                    supported: true, ..
+                } => true,
+                harness::RemoteControlDock::Toggle { on: true, .. } => !enabled,
+                _ => false,
+            }
+        });
+        if !allowed {
             return;
         }
         self.dock.remote_pending = true;

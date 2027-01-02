@@ -428,11 +428,7 @@ impl LeadDockView {
             })
             .collect();
         let (remote_on, remote_url) = match harness::remote_control_dock(&lead) {
-            harness::RemoteControlDock::Toggle {
-                on,
-                url,
-                supported: true,
-            } => (on, url),
+            harness::RemoteControlDock::Toggle { on, url, .. } => (on, url),
             _ => (false, None),
         };
         json!({
