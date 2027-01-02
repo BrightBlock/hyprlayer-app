@@ -29,6 +29,30 @@ pub(crate) fn is_auto_reviewer(reviewer: &str) -> bool {
     matches!(reviewer, "auto_review" | "guardian_subagent")
 }
 
+pub(crate) fn configured_approvals_reviewer(config_reply: &Value) -> Option<&str> {
+    config_reply
+        .pointer("/config/approvals_reviewer")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+}
+
+pub(crate) fn requires_auto_review(requirements_reply: &Value) -> bool {
+    requirements_reply
+        .pointer("/requirements/autoReview/requiredOnModels")
+        .and_then(Value::as_array)
+        .is_some_and(|models| !models.is_empty())
+}
+
+pub(crate) fn keeps_configured_reviewer(
+    config_reply: Option<&Value>,
+    requirements_reply: Option<&Value>,
+) -> bool {
+    config_reply
+        .and_then(configured_approvals_reviewer)
+        .is_some_and(|reviewer| reviewer != "user")
+        || requirements_reply.is_some_and(requires_auto_review)
+}
+
 pub fn decode_line(line: &str) -> Option<Incoming> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
