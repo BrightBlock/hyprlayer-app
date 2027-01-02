@@ -255,6 +255,7 @@
 "crates/hyprlayer-core/src/lib.rs" = []
 "crates/hyprlayer-core/src/contract/mod.rs" = []
 "crates/hyprlayer-core/src/contract/driver.rs" = ["session_lifecycle", "mid_turn_messages", "lead_codex", "lead_antigravity", "antigravity_acp", "opencode_resume", "rewind_reaches_agent", "stop_then_resume"]
+"crates/hyprlayer-core/src/contract/hooks.rs" = ["antigravity_acp", "lead_antigravity", "lead_codex", "pty_hook_signals", "pty_status_bar", "pty_folder_trust", "gpui_board_lead", "worktree_links", "helper_agent_settings", "chat_agent_protections", "hyprlayer_mcp_auto_approve", "agent_child_notices", "terminal_resume", "restart_window"]
 "crates/hyprlayer-core/src/contract/launch.rs" = []
 "crates/hyprlayer-core/src/contract/rules.rs" = ["helper_agent_settings", "chat_agent_settings", "chat_agent_protections", "gpui_chat_agent_protections", "hyprlayer_mcp_auto_approve"]
 "crates/hyprlayer-core/src/contract/support.rs" = ["lead_codex", "lead_antigravity", "chat_agent_settings", "chat_agent_protections", "gpui_chat_agent_protections", "gpui_board_lead", "gpui_settings"]
@@ -266,6 +267,11 @@
 "crates/hyprlayer-core/src/codex/slash.rs" = ["unsupported_command", "lead_codex", "gpui_session"]
 "crates/hyprlayer-core/src/codex/codex_init.md" = ["lead_codex"]
 "crates/hyprlayer-core/src/opencode/slash.rs" = ["unsupported_command", "opencode_resume", "gpui_session"]
+"crates/hyprlayer-core/src/claude/hooks.rs" = ["pty_hook_signals", "pty_status_bar", "pty_folder_trust", "gpui_board_lead", "worktree_links", "helper_agent_settings", "chat_agent_protections", "hyprlayer_mcp_auto_approve", "agent_child_notices", "terminal_resume", "restart_window"]
+"crates/hyprlayer-core/src/codex/hooks.rs" = ["lead_codex", "pty_hook_signals", "pty_status_bar", "pty_folder_trust", "gpui_board_lead", "agent_child_notices", "terminal_resume", "restart_window"]
+"crates/hyprlayer-core/src/opencode/hooks.rs" = ["pty_hook_signals", "pty_status_bar", "agent_child_notices", "terminal_resume", "restart_window", "hyprlayer_mcp_auto_approve"]
+"crates/hyprlayer-core/src/antigravity/hooks.rs" = ["antigravity_acp", "lead_antigravity", "pty_hook_signals", "pty_status_bar", "pty_antigravity_screen", "pty_folder_trust"]
+"crates/hyprlayer-core/src/antigravity/transcript.rs" = ["antigravity_acp", "lead_antigravity", "pty_hook_signals", "pty_status_bar", "pty_antigravity_screen", "pty_folder_trust", "terminal_resume", "restart_window"]
 "crates/hyprlayer-models/src/lib.rs" = []
 
 # an agent's child, its asks and cuts, its wakes, and a Ship session's owed follow-up

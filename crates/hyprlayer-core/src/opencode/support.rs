@@ -30,6 +30,7 @@ fn stage_rules(_stage: Stage) -> &'static str {
 pub static SUPPORT: Support = Support {
     lead: super::lead::lead_support(),
     limits: super::permissions::limit_support,
+    hooks: super::hooks::HOOKS,
     orphan: OrphanCheck {
         matches: orphan_matches,
         needs_start_time: false,

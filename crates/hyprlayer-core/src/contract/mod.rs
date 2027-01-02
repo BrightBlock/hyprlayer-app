@@ -1,5 +1,6 @@
 pub mod driver;
 pub mod files;
+pub mod hooks;
 pub mod launch;
 pub mod rules;
 pub mod support;
@@ -10,6 +11,7 @@ pub use driver::{
     OpenPrompt, OwedCut, UsageSoFar, remote_control_unavailable_detail,
 };
 pub(crate) use driver::{declined, withdrawn};
+pub use hooks::{HookRoute, HookSupport, PermissionHoldHooks, StatuslineHooks};
 pub use launch::{ControlLink, Conversation, EventWatch, Started};
 pub use rules::{AgentRule, AgentRuleAction, RuleTarget};
 pub use support::{

@@ -2454,45 +2454,8 @@ fn reply_len(b: &[u8]) -> Option<usize> {
     }
 }
 
-/// Truncates a reply to at most `max_bytes`, cutting at a line boundary (or a word boundary
-/// when no newline lies in the trailing half) and appending `\n…(truncated, N bytes total)`.
-pub fn truncate_last_reply(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_string();
-    }
-    let total = text.len();
-    let marker = format!("\n…(truncated, {total} bytes total)");
-    let Some(budget) = max_bytes.checked_sub(marker.len()).filter(|&b| b > 0) else {
-        let cut = text.floor_char_boundary(max_bytes);
-        return text[..cut].to_string();
-    };
-    let limit = text.floor_char_boundary(budget);
-    let prefix = &text[..limit];
-    let min_boundary = budget / 2;
-    let next_byte = text.as_bytes().get(limit).copied();
-    let next_char = text[limit..].chars().next();
+pub use crate::contract::hooks::truncate_last_reply;
 
-    let cut = if next_byte == Some(b'\n') {
-        prefix.trim_end_matches('\r')
-    } else if let Some(nl) = prefix
-        .rfind('\n')
-        .filter(|&i| i >= min_boundary && !prefix[..i].trim().is_empty())
-    {
-        prefix[..nl].trim_end_matches('\r')
-    } else if next_char.is_some_and(char::is_whitespace) {
-        prefix.trim_end()
-    } else if let Some(ws) = prefix
-        .rfind(char::is_whitespace)
-        .filter(|&i| i >= min_boundary && !prefix[..i].trim().is_empty())
-    {
-        prefix[..ws].trim_end()
-    } else {
-        prefix
-    };
-    format!("{cut}{marker}")
-}
-
-/// Whether `truncate_last_reply` cut this text.
 pub(crate) fn is_cut_reply(text: &str) -> bool {
     text.rsplit_once("\n…(truncated, ")
         .and_then(|(_, tail)| tail.strip_suffix(" bytes total)"))

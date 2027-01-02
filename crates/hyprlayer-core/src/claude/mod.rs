@@ -1,6 +1,7 @@
 mod context;
 pub mod driver;
 pub(crate) mod history;
+pub mod hooks;
 pub mod lead;
 pub mod limits;
 pub mod memory;

@@ -158,6 +158,7 @@ pub struct OrphanCheck {
 pub struct Support {
     pub lead: LeadSupport,
     pub limits: fn(AgentLimit<'_>) -> LimitSupport,
+    pub hooks: super::hooks::HookSupport,
     pub orphan: OrphanCheck,
     pub prompts: StagePrompts,
     pub slash: SlashCommands,
