@@ -98,6 +98,7 @@ const TERMINAL: &[&str] = &[
     "worktree",
 ];
 
+// WHY: codex declines its own slash commands during a turn, and a message sent after one would join that turn.
 fn own_turn(text: &str, has_prompt_name: bool) -> bool {
     !has_prompt_name && SLASH.protocol(text).is_some()
 }
