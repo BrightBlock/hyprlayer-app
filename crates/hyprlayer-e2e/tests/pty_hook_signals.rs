@@ -13,7 +13,9 @@ use hyprlayer_core::models::{
     AgentControlLevel, PermissionMode, PtyAgentState, PtyLaunchSession, UiRequest, WorktreeMode,
 };
 use hyprlayer_core::runtime::agent_control::AGENT_ENV;
-use hyprlayer_core::runtime::agent_control::inject::{CLAUDE_HOOK_EVENTS, CODEX_HOOK_EVENTS};
+use hyprlayer_core::runtime::agent_control::inject::{
+    CLAUDE_HOOK_EVENTS, CODEX_HOOK_EVENTS, all_mcp_tools,
+};
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_e2e::agent_stub::{
     McpDriver, PTY_CLAUDE, PTY_CODEX, agent_env, appears, env_var, install, launch_log, launch_pty,
@@ -32,7 +34,6 @@ use tokio::sync::mpsc::Receiver;
 const IO: Duration = Duration::from_secs(30);
 /// The settle needs 2 s of quiet; the plan allows it 4.
 const SETTLE_BOUND: Duration = Duration::from_secs(4);
-const READ_TOOL_RULES: usize = 14;
 
 #[derive(Debug, Clone)]
 struct Change {
@@ -164,10 +165,12 @@ async fn pty_hook_signals() {
                 .collect()
         })
         .unwrap_or_default();
+    let expected_allow: Vec<String> = all_mcp_tools()
+        .map(|tool| format!("mcp__hyprlayer__{tool}"))
+        .collect();
     j.guard(
-        "the same file allows the 14 hyprlayer read tools, read_terminal and read_prompt included",
-        allow.len() == READ_TOOL_RULES
-            && allow.iter().all(|r| r.starts_with("mcp__hyprlayer__"))
+        "the same file allows every hyprlayer MCP tool, read_terminal and read_prompt included",
+        allow == expected_allow
             && allow.iter().any(|r| r == "mcp__hyprlayer__read_terminal")
             && allow.iter().any(|r| r == "mcp__hyprlayer__read_prompt"),
         json!({ "allow": allow }),
@@ -1563,8 +1566,18 @@ if args[:1] == ["app-server"]:
     conn.sendall(
         f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode()
     )
+    def read_configured_reviewer():
+        home = os.environ.get("CODEX_HOME") or os.path.join(os.environ.get("HOME", ""), ".codex")
+        cfg = os.path.join(home, "config.toml")
+        if os.path.exists(cfg):
+            m_cfg = re.search(r'^\s*approvals_reviewer\s*=\s*"([^"]+)"', open(cfg).read(), re.M)
+            if m_cfg:
+                return m_cfg.group(1)
+        return None
+
+    configured_reviewer = read_configured_reviewer()
     thread_id = "codex-remote-thread"
-    reviewer = "auto_review"
+    reviewer = configured_reviewer or "auto_review"
     resumed = False
     overlap_resolved = set()
     cmd_file = os.path.join(log_dir, "remote.cmds")
@@ -1580,7 +1593,7 @@ if args[:1] == ["app-server"]:
         subprocess.run(cmd, input=json.dumps(payload).encode(), shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def drain_ws():
-        global resumed
+        global resumed, reviewer
         while True:
             r, _, _ = select.select([conn], [], [], 0.02)
             if not r:
@@ -1615,7 +1628,15 @@ if args[:1] == ["app-server"]:
             if method == "initialize":
                 ws_send(conn, {"id": mid, "result": {}})
             elif method == "config/read":
-                ws_send(conn, {"id": mid, "result": {"config": {"approvals_reviewer": None}}})
+                ws_send(conn, {"id": mid, "result": {"config": {"approvals_reviewer": configured_reviewer}}})
+            elif method == "configRequirements/read":
+                ws_send(conn, {"id": mid, "result": {"requirements": None}})
+            elif method == "thread/settings/update":
+                new_rev = msg.get("params", {}).get("approvalsReviewer")
+                if new_rev:
+                    reviewer = new_rev
+                    ws_send(conn, {"method": "thread/settings/updated", "params": {"threadId": thread_id, "threadSettings": {"approvalsReviewer": reviewer, "approvalPolicy": "on-request", "sandboxPolicy": {"type": "workspaceWrite"}}}})
+                ws_send(conn, {"id": mid, "result": {}})
             elif method == "thread/loaded/list":
                 ws_send(conn, {"id": mid, "result": {"data": [thread_id]}})
             elif method == "thread/resume":
@@ -1648,6 +1669,22 @@ if args[:1] == ["app-server"]:
                     deadline = time.time() + 10
                     while not resumed and time.time() < deadline:
                         drain_ws()
+                elif cmd == "reviewer-ask":
+                    run_hook("UserPromptSubmit", {"prompt": "reviewer-ask"})
+                    run_hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
+                    run_hook("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
+                    if reviewer in ("auto_review", "guardian_subagent"):
+                        ws_send(conn, {"method": "item/autoApprovalReview/started", "params": {"threadId": thread_id, "turnId": "turn-r1", "reviewId": "r-rev"}})
+                        time.sleep(0.2)
+                        ws_send(conn, {"method": "item/autoApprovalReview/completed", "params": {"threadId": thread_id, "turnId": "turn-r1", "reviewId": "r-rev", "review": {"status": "approved"}}})
+                        run_hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
+                        run_hook("Stop", {"last_assistant_message": "done: remote-auto-default"})
+                    else:
+                        ws_send(conn, {"id": 9030, "method": "item/commandExecution/requestApproval", "params": {"threadId": thread_id, "turnId": "turn-r1", "itemId": "item-30", "command": "/bin/zsh -lc 'rm -rf build'"}})
+                elif cmd == "resolve-reviewer-ask":
+                    ws_send(conn, {"method": "serverRequest/resolved", "params": {"threadId": thread_id, "requestId": 9030}})
+                    run_hook("PostToolUse", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
+                    run_hook("Stop", {"last_assistant_message": "done: remote-user-default"})
                 elif cmd == "auto-settle":
                     run_hook("UserPromptSubmit", {"prompt": "auto-settle"})
                     run_hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}})
@@ -1951,6 +1988,51 @@ async fn codex_remote_auto_review_asks() {
     let view = create_workstream(&mut j, &c, &project, "Codex remote auto review").await;
     let ws = text(&view, "/item/id");
     set_engine(&mut j, &c, "codex", &remote_codex, &[]).await;
+
+    j.step("remote codex: unconfigured 0.180.0 default switches to user reviewer without TUI -c");
+    let (default_launched, mut default_events) = launch_pty(&c, &ws, "codex").await;
+    let dterm = default_launched.terminal_id.clone();
+    j.alias(&dterm, "$REMOTE_DEFAULT_CODEX");
+    changes_until(&mut rx, &dterm, |c| c.state == PtyAgentState::Idle).await;
+    let default_ready = eventually(IO, || {
+        let log = launch_log(&sandbox, &dterm).join("remote.ready");
+        log.exists()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    type_line(&c, &dterm, "reviewer-ask").await;
+    let default_seen = changes_until(&mut rx, &dterm, |c| {
+        c.state == PtyAgentState::AwaitingPermission || c.state == PtyAgentState::Idle
+    })
+    .await;
+    let default_states = states(&default_seen);
+    let default_asked = default_seen
+        .last()
+        .is_some_and(|c| c.state == PtyAgentState::AwaitingPermission);
+    if default_asked {
+        type_line(&c, &dterm, "resolve-reviewer-ask").await;
+        changes_until(&mut rx, &dterm, |c| c.state == PtyAgentState::Idle).await;
+    }
+    let default_argv =
+        std::fs::read_to_string(launch_log(&sandbox, &dterm).join("argv.log")).unwrap_or_default();
+    let no_tui_reviewer_flag = !default_argv.contains("approvals_reviewer");
+    type_line(&c, &dterm, "exit").await;
+    changes_until(&mut rx, &dterm, |c| c.state == PtyAgentState::Exited).await;
+    wait_for_exit(&mut default_events, IO).await;
+    j.guard(
+        "remote codex switches unconfigured 0.180.0 default to user reviewer without passing approvals_reviewer to TUI",
+        default_ready && default_asked && no_tui_reviewer_flag,
+        json!({
+            "ready": default_ready,
+            "states": default_states,
+            "noTuiReviewerFlag": no_tui_reviewer_flag,
+        }),
+    );
+
+    let codex_config = sandbox.home.join(".codex").join("config.toml");
+    std::fs::create_dir_all(codex_config.parent().expect("codex home")).expect("codex home");
+    std::fs::write(&codex_config, "approvals_reviewer = \"auto_review\"\n")
+        .expect("write user codex config");
 
     j.step("remote codex: auto_review ask settled by codex never asks");
     let (launched, mut remote_events) = launch_pty(&c, &ws, "codex").await;

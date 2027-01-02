@@ -449,8 +449,10 @@ pub fn is_hyprlayer_read_mcp(tool_name: &str, args: Option<&Value>) -> bool {
 }
 
 pub fn is_hyprlayer_mcp_tool(tool_name: &str, args: Option<&Value>) -> bool {
-    mcp_server_and_tool(tool_name, args)
-        .is_some_and(|(server, tool)| server == "hyprlayer" && inject::is_mcp_tool(tool))
+    inject::is_hyprlayer_mcp_tool(tool_name)
+        || (tool_name == "call_mcp_tool"
+            && mcp_server_and_tool(tool_name, args)
+                .is_some_and(|(server, tool)| server == "hyprlayer" && inject::is_mcp_tool(tool)))
 }
 
 pub fn evaluate_non_shell_tool(

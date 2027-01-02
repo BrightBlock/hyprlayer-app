@@ -5,6 +5,66 @@
       "guards": [
         {
           "evidence": {
+            "legacyAsked": true,
+            "legacyDone": true,
+            "resumeAsked": true,
+            "resumeDone": true,
+            "startAsked": true,
+            "startDone": true,
+            "switchAsked": true,
+            "switchDone": true
+          },
+          "guard": "Auto chat asks the person on start, resume, mid-chat mode switch, and resumed auto_review rollout",
+          "ok": true
+        }
+      ],
+      "step": "codex chat in Auto asks the person on start, resume, mode switch, and old auto_review rollout"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "events": [
+              "init",
+              "userMessage:old-codex-turn",
+              "assistantText:codex lead heard turn 1",
+              "contextWindow",
+              "usage",
+              "turnDone"
+            ]
+          },
+          "guard": "codex that rejects approvalsReviewer starts and completes its turn",
+          "ok": true
+        }
+      ],
+      "step": "codex chat: older codex rejecting approvalsReviewer still starts cleanly"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "events": [
+              "init",
+              "userMessage:managed-req-turn",
+              "toolUse",
+              "toolResult",
+              "assistantText:codex auto-reviewed",
+              "contextWindow",
+              "usage",
+              "turnDone"
+            ],
+            "sawAsk": false
+          },
+          "guard": "managed requirement keeps auto_review without raising PermissionAsk",
+          "ok": true
+        }
+      ],
+      "step": "codex chat: managed auto-review requirement still wins"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "events": [
               "init",
               "userMessage:auto-review-turn",
@@ -22,7 +82,7 @@
           "ok": true
         }
       ],
-      "step": "codex chat: auto-reviewed approval settled by codex never asks"
+      "step": "codex chat: user config auto_review wins and settled ask never asks"
     },
     {
       "guards": [

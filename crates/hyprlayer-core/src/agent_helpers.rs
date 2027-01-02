@@ -18,7 +18,7 @@ use crate::agents::{
 };
 use crate::pipeline::PromptVars;
 use crate::runtime::agent_control::inject::{
-    CLAUDE_HOOK_FAILURE_MIN, READ_TOOLS, msys_program, quoted_ctl,
+    CLAUDE_HOOK_FAILURE_MIN, READ_TOOLS, is_hyprlayer_mcp_tool, msys_program, quoted_ctl,
 };
 use crate::runtime::terminals::sh_quote;
 use crate::settings::AgentLibrarySettings;
@@ -538,7 +538,8 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
                     }
                     if !helper_policy.is_empty()
                         && base.starts_with("mcp__")
-                        && !base.starts_with("mcp__hyprlayer__")
+                        && !is_hyprlayer_mcp_tool(base)
+                        && base != "mcp__hyprlayer__*"
                     {
                         return false;
                     }
@@ -1376,7 +1377,7 @@ pub fn evaluate_helper_guard_with_context(
     }
     if (policy.network_off || policy.strict_mcp)
         && tool_name.starts_with("mcp__")
-        && !tool_name.starts_with("mcp__hyprlayer__")
+        && !is_hyprlayer_mcp_tool(tool_name)
     {
         return HelperGuardVerdict::Deny(format!(
             "Agent '{}' is protected and cannot call external MCP tool {}.",
@@ -1563,6 +1564,7 @@ pub fn evaluate_helper_guard_with_context(
     let is_edit = matches!(tool_name, "Write" | "Edit" | "NotebookEdit");
     let is_shell = matches!(tool_name, "Bash" | "PowerShell");
     let is_mutating_mcp = tool_name.starts_with("mcp__") && !is_read_only_hyprlayer_mcp(tool_name);
+    let is_external_mcp = tool_name.starts_with("mcp__") && !is_hyprlayer_mcp_tool(tool_name);
 
     match helper_mode {
         PermissionMode::Plan if is_edit || is_shell || is_mutating_mcp => {
@@ -1571,25 +1573,25 @@ pub fn evaluate_helper_guard_with_context(
                 policy.helper_name, tool_name
             ))
         }
-        PermissionMode::DontAsk if is_edit || is_shell || is_mutating_mcp => {
+        PermissionMode::DontAsk if is_edit || is_shell || is_external_mcp => {
             HelperGuardVerdict::Deny(format!(
                 "Helper '{}' runs in Don't ask mode and cannot run {} without an allow rule.",
                 policy.helper_name, tool_name
             ))
         }
-        PermissionMode::Default if is_edit || is_shell || is_mutating_mcp => {
+        PermissionMode::Default if is_edit || is_shell || is_external_mcp => {
             HelperGuardVerdict::Ask(format!(
                 "Helper '{}' runs in Ask each time mode and requires approval for {}.",
                 policy.helper_name, tool_name
             ))
         }
-        PermissionMode::AcceptEdits if is_shell || is_mutating_mcp => {
+        PermissionMode::AcceptEdits if is_shell || is_external_mcp => {
             HelperGuardVerdict::Ask(format!(
                 "Helper '{}' runs in Accept edits mode and requires approval for {}.",
                 policy.helper_name, tool_name
             ))
         }
-        PermissionMode::Auto if is_edit || is_shell || is_mutating_mcp => {
+        PermissionMode::Auto if is_edit || is_shell || is_external_mcp => {
             HelperGuardVerdict::Ask(format!(
                 "Helper '{}' runs in Auto mode and requires approval for {} under Bypass.",
                 policy.helper_name, tool_name

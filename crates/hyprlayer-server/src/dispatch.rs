@@ -827,6 +827,10 @@ impl Dispatch for Server {
         })
     }
 
+    async fn cancel_project_add(&self) -> Result<bool, WireError> {
+        Ok(self.runtime.projects().cancel_pending_adds())
+    }
+
     async fn list_github_owners(&self) -> Result<GithubOwnersOutcome, WireError> {
         self.runtime.projects().github_owners().await.wire()
     }

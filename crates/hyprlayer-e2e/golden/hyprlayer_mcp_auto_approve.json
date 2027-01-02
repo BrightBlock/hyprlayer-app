@@ -1,0 +1,268 @@
+{
+  "scenario": "hyprlayer_mcp_auto_approve",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "modes": [
+              {
+                "createWorkstreamOk": true,
+                "exactCount": 52,
+                "hasWildcard": false,
+                "matchesAll": true,
+                "mode": "default",
+                "queueAddOk": true
+              },
+              {
+                "createWorkstreamOk": true,
+                "exactCount": 52,
+                "hasWildcard": false,
+                "matchesAll": true,
+                "mode": "acceptEdits",
+                "queueAddOk": true
+              },
+              {
+                "createWorkstreamOk": true,
+                "exactCount": 52,
+                "hasWildcard": false,
+                "matchesAll": true,
+                "mode": "auto",
+                "queueAddOk": true
+              },
+              {
+                "createWorkstreamOk": true,
+                "exactCount": 52,
+                "hasWildcard": false,
+                "matchesAll": true,
+                "mode": "plan",
+                "queueAddOk": true
+              },
+              {
+                "createWorkstreamOk": true,
+                "exactCount": 52,
+                "hasWildcard": false,
+                "matchesAll": true,
+                "mode": "dontAsk",
+                "queueAddOk": true
+              },
+              {
+                "createWorkstreamOk": true,
+                "exactCount": 52,
+                "hasWildcard": false,
+                "matchesAll": true,
+                "mode": "bypassPermissions",
+                "queueAddOk": true
+              }
+            ]
+          },
+          "guard": "all 6 Claude modes pass exact hyprlayer rules and run write tools with no permission card",
+          "ok": true
+        }
+      ],
+      "step": "every Claude permission mode auto-approves hyprlayer write tools without wildcards"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "afterLeavingPlanAsks": [
+              "mcp__hyprlayer__queue_add"
+            ],
+            "afterRefusedSwitchAsks": [
+              "mcp__hyprlayer__queue_add"
+            ],
+            "defaultAsks": 0,
+            "livePlanAsks": 0,
+            "resumedPlanAsks": 0
+          },
+          "guard": "live switch into Plan auto-approves, leaving Plan or a refused switch keeps Plan auto-approve off, and resumed Plan auto-approves",
+          "ok": true
+        }
+      ],
+      "step": "live mode switches and resumed Plan chats stay consistent"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "defaultAsks": [
+              "mcp__hyprlayer-x__ping",
+              "mcp__hyprlayer__x__ping"
+            ],
+            "dontAskDenied": 1,
+            "planDashAsks": [
+              "mcp__hyprlayer-x__ping"
+            ],
+            "planDoubleAsks": [
+              "mcp__hyprlayer__x__ping"
+            ]
+          },
+          "guard": "hyprlayer-x and hyprlayer__x still ask in Default/Plan and auto-deny in DontAsk",
+          "ok": true
+        }
+      ],
+      "step": "foreign servers still ask in Default and Plan and deny in DontAsk"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "defaultAsk": [
+              "mcp__hyprlayer__queue_add"
+            ],
+            "defaultDenyErrors": 1,
+            "managedDropInBlocks": true,
+            "planMainLocalAsk": [
+              "mcp__hyprlayer__queue_add"
+            ],
+            "planMalformed": [
+              "mcp__hyprlayer__queue_add"
+            ],
+            "planServerAsk": [
+              "mcp__hyprlayer__queue_add"
+            ],
+            "planUnmappedAllowedAsks": 0,
+            "planUnmappedAsk": [
+              "mcp__hyprlayer__queue_add"
+            ],
+            "planUnmappedDeny": [
+              "mcp__hyprlayer__create_workstream"
+            ],
+            "planUserAsk": [
+              "mcp__hyprlayer__queue_add"
+            ],
+            "planUserDeny": [
+              "mcp__hyprlayer__create_workstream"
+            ]
+          },
+          "guard": "user deny blocks, user ask (tool, plain mcp__hyprlayer, main checkout settings.local.json, and managed-settings.d) surfaces a card in Default and Plan, and malformed settings fail closed",
+          "ok": true
+        }
+      ],
+      "step": "user deny/ask rules and malformed Claude settings block auto-approval"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "queueOk": true,
+            "spawnBypass": "agent_control_denied: agent control refused this: a child cannot run in bypass mode, above this agent's own plan",
+            "spawnDefault": "agent_control_denied: agent control refused this: a child cannot run in default mode, above this agent's own plan"
+          },
+          "guard": "Plan session can queue work at Full, while server mode rank refuses default and bypass children",
+          "ok": true
+        }
+      ],
+      "step": "Plan mode cannot escalate through hyprlayer MCP: server mode rank refuses looser children"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "hasAllowRules": false,
+            "hasMcpConfig": false,
+            "planAsks": [
+              "mcp__hyprlayer__queue_add"
+            ]
+          },
+          "guard": "at Off, no MCP config or allow rules are injected and Plan mode does not auto-approve",
+          "ok": true
+        }
+      ],
+      "step": "agent control off never auto-approves a user server named hyprlayer"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "childAsks": [],
+            "childExactCount": 52,
+            "leadAsks": [],
+            "leadExactCount": 52,
+            "letterState": "waiting",
+            "waitingReview": true
+          },
+          "guard": "Lead and child get all 52 rules with no card, while message_lead still waits for user review",
+          "ok": true
+        }
+      ],
+      "step": "Lead, child, and cross-project Lead message review"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "bgAfterResultAsks": [
+              "mcp__hyprlayer__whoami"
+            ],
+            "bgLimitedParentExitedAsks": [
+              "mcp__hyprlayer__whoami"
+            ],
+            "bgUnlimitedParentExitedAsks": 0,
+            "defaultSubagentAsks": 0,
+            "earlySubagentAsks": [
+              "mcp__hyprlayer__queue_add"
+            ],
+            "halfKnownSubagentAsks": [
+              "mcp__hyprlayer__queue_add"
+            ],
+            "helperGuardOk": true,
+            "nestedSubagentAsks": [
+              "mcp__hyprlayer__whoami"
+            ],
+            "planSubagentAsks": [
+              "mcp__hyprlayer__queue_add"
+            ]
+          },
+          "guard": "Plan helper stays read-only (direct, nested, early, half-known, and background after result or parent exit), default and unlimited background helpers auto-approve, and non-Plan helpers allow hyprlayer MCP while blocking foreign servers and Workshop rules",
+          "ok": true
+        }
+      ],
+      "step": "helper guards preserve read-only Plan helpers, Workshop rules, and external MCP checks"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "foreignHeld": true,
+            "mainLocalHeld": true,
+            "planHookAllowed": true,
+            "ptyAllowCount": 52,
+            "subagentHeld": true,
+            "userAskHeld": true
+          },
+          "guard": "PTY Claude gets all 52 rules, auto-allows Plan PermissionRequest, and still holds foreign servers, subagents, user ask rules, and main checkout settings.local.json",
+          "ok": true
+        }
+      ],
+      "step": "Claude PTY settings allow all 52 tools and Plan PermissionRequest auto-allows safely"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "bypassReadOnly": false,
+            "composerAsks": [
+              "hyprlayer_queue_add"
+            ],
+            "defaultReadOnly": true,
+            "ptyAllowedCount": 50,
+            "ptyExactOk": true
+          },
+          "guard": "OpenCode PTY emits exact hyprlayer allow rules honoring user deny/ask and keeps --read-only outside bypass; OpenCode composer still asks",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "exit": 0,
+            "listening": false
+          },
+          "guard": "shutdown stops the server cleanly",
+          "ok": true
+        }
+      ],
+      "step": "OpenCode PTY injects exact allow rules respecting user deny/ask, and OpenCode composer never auto-approves user hyprlayer server"
+    }
+  ]
+}

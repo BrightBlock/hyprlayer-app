@@ -54,7 +54,7 @@
           "evidence": {
             "allRefused": true,
             "realCalls": "--version",
-            "version": "hyprlayer 1.6.6"
+            "version": "hyprlayer 1.6.7"
           },
           "guard": "disallowed calls never reach the real CLI, while --version does",
           "ok": true

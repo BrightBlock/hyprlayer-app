@@ -144,10 +144,8 @@ fn session_workers(
 }
 
 // WHY: a git helper daemon the sync started (credential-cache, fsmonitor) outlives the sync by design.
-#[cfg(unix)]
 const DAEMONS: [&str; 2] = ["credential-cache--daemon", "fsmonitor--daemon"];
 // WHY: git's global options that take their value as the next argument, before the subcommand.
-#[cfg(unix)]
 const VALUED: [&str; 7] = [
     "-C",
     "-c",
@@ -172,7 +170,6 @@ fn sync_worker(process: &sysinfo::Process, dirs: &[PathBuf]) -> Option<&'static 
     (in_repo && !daemon).then_some(kind)
 }
 
-#[cfg(unix)]
 fn git_subcommand(cmd: &[std::ffi::OsString]) -> Option<String> {
     let mut args = cmd.iter().skip(1).map(|arg| arg.to_string_lossy());
     while let Some(arg) = args.next() {
@@ -185,6 +182,30 @@ fn git_subcommand(cmd: &[std::ffi::OsString]) -> Option<String> {
         }
     }
     None
+}
+
+// WHY: `git remote get-url origin` runs during CLI startup checks before config.json is saved;
+// any other non-daemon child git process means `thoughts sync` has already moved past startup.
+pub(crate) fn has_sync_git_child(sync_pid: u32) -> bool {
+    let Ok(mut system) = sysinfo::System::new() else {
+        return false;
+    };
+    system.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All,
+        true,
+        sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always),
+    );
+    let parent = sysinfo::Pid::from_u32(sync_pid);
+    system.processes().values().any(|process| {
+        if process.parent() != Some(parent) || process.status() == sysinfo::ProcessStatus::Zombie {
+            return false;
+        }
+        let name = process.name().to_string_lossy();
+        let is_git = name.eq_ignore_ascii_case("git") || name.eq_ignore_ascii_case("git.exe");
+        is_git
+            && git_subcommand(process.cmd())
+                .is_some_and(|sub| sub != "remote" && !DAEMONS.contains(&sub.as_str()))
+    })
 }
 
 // windows: the CLI's job object is not reopened here, so only its own pid is watched

@@ -205,6 +205,7 @@ hyprlayer_proto::commands! {
     ImportLocalFolder: import_local_folder(path: String, directory_name: Option<String>) -> ProjectView;
     CloneProject: clone_project(url: String, location: Option<String>, name: Option<String>, thoughts_dir: Option<String>, profile: Option<String>, bootstrap_user: Option<String>) -> ProjectView;
     CreateProject: create_project(req: CreateProjectRequest) -> CreatedProject;
+    CancelProjectAdd: cancel_project_add() -> bool;
     ListGithubOwners: list_github_owners() -> GithubOwnersOutcome;
     PublishProjectToGithub: publish_project_to_github(op_id: String, path: String, owner: String, name: String, is_private: bool) -> String;
     RemoveProject: remove_project(path: String, delete_files: bool) -> ();

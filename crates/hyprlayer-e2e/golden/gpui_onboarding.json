@@ -345,11 +345,11 @@
             "requiredOffer": true,
             "upgraded": true
           },
-          "guard": "optional CLI 1.6.6 offer keeps Next on with conflict gated, required holds Next, and updating upgrades to 1.6.6",
+          "guard": "optional CLI 1.6.7 offer keeps Next on with conflict gated, required holds Next, and updating upgrades to 1.6.7",
           "ok": true
         }
       ],
-      "step": "CLI 1.6.6 update offer: optional leaves Next on beside conflicts, required holds Next, and updating upgrades the CLI"
+      "step": "CLI 1.6.7 update offer: optional leaves Next on beside conflicts, required holds Next, and updating upgrades the CLI"
     },
     {
       "guards": [
@@ -362,11 +362,11 @@
             "requiredOpensSetup": true,
             "retriedAndRelinked": true
           },
-          "guard": "required update auto-opens setup, zero-exit old version and failed update offer Try again, and retrying to 1.6.6 links agents",
+          "guard": "required update auto-opens setup, zero-exit old version and failed update offer Try again, and retrying to 1.6.7 links agents",
           "ok": true
         }
       ],
-      "step": "CLI update that stays old or fails shows Try again, and retrying to 1.6.6 re-links agents"
+      "step": "CLI update that stays old or fails shows Try again, and retrying to 1.6.7 re-links agents"
     },
     {
       "guards": [
@@ -382,11 +382,11 @@
             "wizardCalm": true,
             "wizardCanContinue": true
           },
-          "guard": "real CLI 1.6.6 launch, setup, and Settings leave edited agent files intact, keep Home calm, and list the edit",
+          "guard": "real CLI 1.6.7 launch, setup, and Settings leave edited agent files intact, keep Home calm, and list the edit",
           "ok": true
         }
       ],
-      "step": "launching on real CLI 1.6.6 preserves edited agent files and keeps Home and Next calm"
+      "step": "launching on real CLI 1.6.7 preserves edited agent files and keeps Home and Next calm"
     }
   ]
 }

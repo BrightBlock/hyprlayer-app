@@ -8,13 +8,21 @@ use std::time::Duration;
 
 use hyprlayer_models::RuntimeEvent;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, broadcast};
+use tokio::sync::{
+    Mutex as AsyncMutex, OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock,
+    broadcast, watch,
+};
 
 use crate::error::{CoreError, Result};
-use crate::process::{Exec, RunHold};
+use crate::process::{Exec, RunHold, stop_watch, try_lock_exclusive};
 
 const CLI_UPDATE_WAIT: Duration = Duration::from_secs(2);
-pub const RECOMMENDED_CLI: (&str, [u64; 3]) = ("1.6.6", [1, 6, 6]);
+const DEFAULT_CLI_CONFIG_WAIT: Duration = Duration::from_secs(30);
+const CLI_CONFIG_WAIT_ENV: &str = "HYPRLAYER_CLI_CONFIG_WAIT_SECS";
+const DEFAULT_CLI_SYNC_LOCK: Duration = Duration::from_secs(15);
+const CLI_SYNC_LOCK_ENV: &str = "HYPRLAYER_CLI_SYNC_LOCK_SECS";
+const CLI_CONFIG_LOCK_POLL: Duration = Duration::from_millis(100);
+pub const RECOMMENDED_CLI: (&str, [u64; 3]) = ("1.6.7", [1, 6, 7]);
 
 pub type MachinePath = Arc<dyn Fn() -> Option<OsString> + Send + Sync>;
 
@@ -209,6 +217,27 @@ struct CliReadHold(#[allow(dead_code)] OwnedRwLockReadGuard<()>);
 
 impl RunHold for CliReadHold {}
 
+struct CliConfigWriteHold {
+    activity: Arc<std::sync::Mutex<Option<String>>>,
+    activity_file: Option<PathBuf>,
+    _file_lock: Option<std::fs::File>,
+    _in_process: OwnedMutexGuard<()>,
+}
+
+impl Drop for CliConfigWriteHold {
+    fn drop(&mut self) {
+        *self
+            .activity
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        if let Some(path) = &self.activity_file {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+impl RunHold for CliConfigWriteHold {}
+
 pub struct BinaryResolver {
     augmented_path: RwLock<OsString>,
     overrides: RwLock<HashMap<BinaryKind, PathBuf>>,
@@ -222,6 +251,11 @@ pub struct BinaryResolver {
     // WHY: only try_write_owned may take the write side; callers such as project
     // removal re-enter read_owned while already holding a read guard.
     cli_gate: Arc<RwLock<()>>,
+    cli_config_lock: Arc<AsyncMutex<()>>,
+    cli_config_activity: Arc<std::sync::Mutex<Option<String>>>,
+    cli_config_lock_path: Option<PathBuf>,
+    cli_config_wait: Duration,
+    cli_sync_lock: Duration,
     pub(crate) first_agent_install: RwLock<()>,
     changed: OnceLock<broadcast::Sender<RuntimeEvent>>,
 }
@@ -252,9 +286,243 @@ impl BinaryResolver {
                 .var("LOCALAPPDATA")
                 .map(|local| Path::new(local).join("Microsoft/WinGet/Packages")),
             cli_gate: Arc::new(RwLock::new(())),
+            cli_config_lock: Arc::new(AsyncMutex::new(())),
+            cli_config_activity: Arc::new(std::sync::Mutex::new(None)),
+            cli_config_lock_path: None,
+            cli_config_wait: environment
+                .var(CLI_CONFIG_WAIT_ENV)
+                .and_then(|v| v.to_string_lossy().trim().parse::<u64>().ok())
+                .filter(|&secs| secs > 0)
+                .map(Duration::from_secs)
+                .unwrap_or(DEFAULT_CLI_CONFIG_WAIT),
+            cli_sync_lock: environment
+                .var(CLI_SYNC_LOCK_ENV)
+                .and_then(|v| v.to_string_lossy().trim().parse::<u64>().ok())
+                .filter(|&secs| secs > 0)
+                .map(Duration::from_secs)
+                .unwrap_or(DEFAULT_CLI_SYNC_LOCK),
             first_agent_install: RwLock::new(()),
             changed: OnceLock::new(),
         }
+    }
+
+    pub fn with_cli_config_lock(mut self, path: PathBuf) -> Self {
+        self.cli_config_lock_path = Some(path);
+        self
+    }
+
+    pub fn cli_config_wait(&self) -> Duration {
+        self.cli_config_wait
+    }
+
+    pub fn cli_sync_lock(&self) -> Duration {
+        self.cli_sync_lock
+    }
+
+    pub fn try_enter_cli_config_write(
+        &self,
+        activity: Option<&str>,
+    ) -> Result<Option<Arc<dyn RunHold>>> {
+        let Ok(in_process) = self.cli_config_lock.clone().try_lock_owned() else {
+            return Ok(None);
+        };
+        let file_lock = match &self.cli_config_lock_path {
+            Some(path) => match try_lock_exclusive(path)? {
+                Some(file) => Some(file),
+                None => return Ok(None),
+            },
+            None => None,
+        };
+        Ok(Some(
+            self.finish_cli_config_hold(in_process, file_lock, activity),
+        ))
+    }
+
+    pub fn current_cli_config_activity(&self) -> Option<String> {
+        let in_proc = self
+            .cli_config_activity
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        in_proc.or_else(|| {
+            let path = self
+                .cli_config_lock_path
+                .as_ref()?
+                .with_extension("activity");
+            std::fs::read_to_string(path)
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+    }
+
+    fn finish_cli_config_hold(
+        &self,
+        in_process: OwnedMutexGuard<()>,
+        file_lock: Option<std::fs::File>,
+        activity: Option<&str>,
+    ) -> Arc<dyn RunHold> {
+        *self
+            .cli_config_activity
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = activity.map(str::to_string);
+        let activity_file = self
+            .cli_config_lock_path
+            .as_ref()
+            .map(|p| p.with_extension("activity"));
+        if let Some(path) = &activity_file {
+            match activity {
+                Some(text) => {
+                    let _ = std::fs::write(path, text);
+                }
+                None => {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+        Arc::new(CliConfigWriteHold {
+            activity: self.cli_config_activity.clone(),
+            activity_file,
+            _file_lock: file_lock,
+            _in_process: in_process,
+        })
+    }
+
+    pub async fn enter_cli_config_write(
+        &self,
+        activity: Option<&str>,
+        wait: Duration,
+    ) -> Result<Arc<dyn RunHold>> {
+        let mut stop = stop_watch();
+        if stop.borrow().is_some() {
+            return Err(CoreError::RuntimeStopped);
+        }
+        let deadline = tokio::time::Instant::now() + wait;
+        let in_process = {
+            let lock_fut = self.cli_config_lock.clone().lock_owned();
+            tokio::pin!(lock_fut);
+            loop {
+                tokio::select! {
+                    guard = &mut lock_fut => break guard,
+                    () = tokio::time::sleep_until(deadline) => {
+                        return Err(CoreError::CliBusy {
+                            activity: self.current_cli_config_activity(),
+                        });
+                    }
+                    _ = stop.changed() => {
+                        if stop.borrow().is_some() {
+                            return Err(CoreError::RuntimeStopped);
+                        }
+                    }
+                }
+            }
+        };
+        let file_lock = match &self.cli_config_lock_path {
+            Some(path) => loop {
+                if stop.borrow().is_some() {
+                    return Err(CoreError::RuntimeStopped);
+                }
+                if let Some(file) = try_lock_exclusive(path)? {
+                    break Some(file);
+                }
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    return Err(CoreError::CliBusy {
+                        activity: self.current_cli_config_activity(),
+                    });
+                }
+                let step = CLI_CONFIG_LOCK_POLL.min(deadline.saturating_duration_since(now));
+                tokio::select! {
+                    () = tokio::time::sleep(step) => {}
+                    _ = stop.changed() => {}
+                }
+            },
+            None => None,
+        };
+        Ok(self.finish_cli_config_hold(in_process, file_lock, activity))
+    }
+
+    pub async fn enter_cli_config_write_default(
+        &self,
+        activity: Option<&str>,
+    ) -> Result<Arc<dyn RunHold>> {
+        self.enter_cli_config_write(activity, self.cli_config_wait)
+            .await
+    }
+
+    pub async fn wait_cli_config_write_unbounded(
+        &self,
+        activity: Option<&str>,
+    ) -> Result<Arc<dyn RunHold>> {
+        let (_tx, mut cancel) = watch::channel(false);
+        self.wait_cli_config_write(activity, &mut cancel, |_| {})
+            .await
+    }
+
+    pub async fn wait_cli_config_write(
+        &self,
+        activity: Option<&str>,
+        cancel: &mut watch::Receiver<bool>,
+        mut on_wait: impl FnMut(Option<&str>),
+    ) -> Result<Arc<dyn RunHold>> {
+        let mut stop = stop_watch();
+        if *cancel.borrow() {
+            return Err(CoreError::ProjectAddCancelled);
+        }
+        if stop.borrow().is_some() {
+            return Err(CoreError::RuntimeStopped);
+        }
+        let in_process = match self.cli_config_lock.clone().try_lock_owned() {
+            Ok(guard) => guard,
+            Err(_) => {
+                on_wait(self.current_cli_config_activity().as_deref());
+                let lock_fut = self.cli_config_lock.clone().lock_owned();
+                tokio::pin!(lock_fut);
+                loop {
+                    tokio::select! {
+                        guard = &mut lock_fut => break guard,
+                        _ = cancel.changed() => {
+                            if *cancel.borrow() {
+                                return Err(CoreError::ProjectAddCancelled);
+                            }
+                        }
+                        _ = stop.changed() => {
+                            if stop.borrow().is_some() {
+                                return Err(CoreError::RuntimeStopped);
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        let file_lock = match &self.cli_config_lock_path {
+            Some(path) => {
+                let mut announced: Option<Option<String>> = None;
+                loop {
+                    if *cancel.borrow() {
+                        return Err(CoreError::ProjectAddCancelled);
+                    }
+                    if stop.borrow().is_some() {
+                        return Err(CoreError::RuntimeStopped);
+                    }
+                    if let Some(file) = try_lock_exclusive(path)? {
+                        break Some(file);
+                    }
+                    let current = self.current_cli_config_activity();
+                    if announced.as_ref() != Some(&current) {
+                        on_wait(current.as_deref());
+                        announced = Some(current);
+                    }
+                    tokio::select! {
+                        () = tokio::time::sleep(CLI_CONFIG_LOCK_POLL) => {}
+                        _ = cancel.changed() => {}
+                        _ = stop.changed() => {}
+                    }
+                }
+            }
+            None => None,
+        };
+        Ok(self.finish_cli_config_hold(in_process, file_lock, activity))
     }
 
     pub fn announce_to(&self, events: broadcast::Sender<RuntimeEvent>) {

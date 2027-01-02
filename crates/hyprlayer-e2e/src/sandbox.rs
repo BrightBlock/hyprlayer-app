@@ -70,8 +70,12 @@ pub struct Sandbox {
 
 impl Sandbox {
     pub fn new() -> Self {
+        Self::with_cli_version(cli_assets::CLI_VERSION)
+    }
+
+    pub fn with_cli_version(version: &str) -> Self {
         let git = find_tool("git");
-        let hyprlayer = cli_assets::cli().to_path_buf();
+        let hyprlayer = cli_assets::cli_for(version);
         let dir = tempfile::Builder::new()
             .prefix("hl-e2e-")
             .tempdir()
@@ -121,11 +125,10 @@ impl Sandbox {
         // `git.exe` is a shim that finds its install beside it, so git's own dir goes on PATH
         // (`path_var`), and `hyprlayer` there is the wrapper.
         #[cfg(windows)]
-        let sandbox = sandbox.hold_tmp().isolate_cli();
+        let sandbox = sandbox.hold_tmp().isolate_cli(version);
         let cli_config = sandbox.cli_config();
         let cli_dir = cli_config.parent().expect("CLI config dir");
         std::fs::create_dir_all(cli_dir).expect("create the CLI config dir");
-        let version = cli_assets::CLI_VERSION;
         let mut config: Value = serde_json::from_str(CLI_CONFIG).expect("CLI_CONFIG is JSON");
         config["agentsInstalledVersion"] = json!(version);
         if cfg!(windows) {
@@ -186,7 +189,7 @@ impl Sandbox {
 
     /// Replaces the CLI with `bin/sandbox_cli.rs`, which cargo builds beside the test binaries.
     #[cfg(windows)]
-    fn isolate_cli(mut self) -> Self {
+    fn isolate_cli(mut self, version: &str) -> Self {
         let wrapper = crate::journey::target_and_profile()
             .1
             .join("sandbox_cli.exe");
@@ -195,7 +198,7 @@ impl Sandbox {
             .or_else(|_| hyprlayer_core::process::copy_executable(&wrapper, &staged))
             .unwrap_or_else(|e| panic!("stage the CLI wrapper {}: {e}", wrapper.display()));
         let real = std::mem::replace(&mut self.hyprlayer, staged);
-        self.set_env("HYPRLAYER_E2E_CLI_VERSION", cli_assets::CLI_VERSION);
+        self.set_env("HYPRLAYER_E2E_CLI_VERSION", version);
         self.set_env("HYPRLAYER_E2E_REAL_CLI", real);
         self
     }

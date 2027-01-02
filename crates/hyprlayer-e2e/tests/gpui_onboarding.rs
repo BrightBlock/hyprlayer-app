@@ -401,8 +401,8 @@ impl StandInSetupCli {
                 { "id": "claude", "name": "Claude Code", "installed": linked.contains(&"claude") },
                 { "id": "codex", "name": "Codex", "installed": linked.contains(&"codex") },
             ],
-            "assetsVersion": "1.6.6",
-            "binaryVersion": "1.6.6",
+            "assetsVersion": "1.6.7",
+            "binaryVersion": "1.6.7",
             "providers": providers,
             "conflicts": conflicts,
         });
@@ -446,7 +446,7 @@ fn gpui_onboarding() {
     let held = cli.with_extension("json.held");
     std::fs::rename(&cli, &held).expect("hold CLI config aside");
 
-    let standin_cli = StandInSetupCli::stage(&sandbox, "1.6.6");
+    let standin_cli = StandInSetupCli::stage(&sandbox, "1.6.7");
     standin_cli.write_status("status", &[], json!([]));
     standin_cli.write_status(
         "linked-status",
@@ -654,7 +654,7 @@ fn gpui_onboarding() {
         let c2 = s2.cli_config();
         std::fs::remove_file(&c2).expect("remove CLI config");
         s2.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-        let standin = StandInSetupCli::stage(&s2, "1.6.6");
+        let standin = StandInSetupCli::stage(&s2, "1.6.7");
         standin.write_status(
             "status",
             &["claude", "codex", "opencode", "antigravity"],
@@ -721,7 +721,7 @@ fn gpui_onboarding() {
         let yay_terminal_ok = {
             let mut s_yay = Sandbox::new();
             std::fs::remove_file(s_yay.cli_config()).expect("remove CLI config");
-            let standin_yay = StandInSetupCli::stage(&s_yay, "1.6.6");
+            let standin_yay = StandInSetupCli::stage(&s_yay, "1.6.7");
             standin_yay.write_status(
                 "status",
                 &["claude", "codex", "opencode", "antigravity"],
@@ -792,7 +792,7 @@ fn gpui_onboarding() {
         let s3 = Sandbox::new();
         std::fs::remove_file(s3.cli_config()).expect("remove CLI config");
         s3.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-        let standin = StandInSetupCli::stage(&s3, "1.6.6");
+        let standin = StandInSetupCli::stage(&s3, "1.6.7");
         standin.write_status(
             "status",
             &["claude", "codex", "opencode", "antigravity"],
@@ -863,7 +863,7 @@ fn gpui_onboarding() {
     {
         let s4 = Sandbox::new();
         std::fs::remove_file(s4.cli_config()).expect("remove CLI config");
-        let standin = StandInSetupCli::stage(&s4, "1.6.6");
+        let standin = StandInSetupCli::stage(&s4, "1.6.7");
         standin.write_status(
             "status",
             &["claude", "codex", "opencode", "antigravity"],
@@ -897,7 +897,7 @@ fn gpui_onboarding() {
         let s5 = Sandbox::new();
         std::fs::remove_file(s5.cli_config()).expect("remove CLI config");
         s5.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-        let standin = StandInSetupCli::stage(&s5, "1.6.6");
+        let standin = StandInSetupCli::stage(&s5, "1.6.7");
         standin.write_status("status", &[], json!([]));
         std::fs::write(standin.state_dir.join("fail-link"), "1").expect("arm link fail");
         set_override_in_settings(&s5, "hyprlayer", &standin.bin);
@@ -938,7 +938,7 @@ fn gpui_onboarding() {
         std::fs::write(&file1, sentinel1).expect("write conflict 1");
         std::fs::write(&file2, sentinel2).expect("write conflict 2");
 
-        let standin = StandInSetupCli::stage(&s6, "1.6.6");
+        let standin = StandInSetupCli::stage(&s6, "1.6.7");
         std::fs::write(standin.state_dir.join("has-conflicts"), "1").expect("mark conflicts");
         std::fs::write(standin.state_dir.join("need-reinstall"), "1").expect("arm reinstall error");
         standin.write_status(
@@ -1100,7 +1100,7 @@ fn gpui_onboarding() {
     {
         let s7 = Sandbox::new();
         std::fs::remove_file(s7.cli_config()).expect("remove CLI config");
-        let standin = StandInSetupCli::stage(&s7, "1.6.6");
+        let standin = StandInSetupCli::stage(&s7, "1.6.7");
         standin.write_status(
             "status",
             &["claude", "codex", "opencode", "antigravity"],
@@ -1118,7 +1118,7 @@ fn gpui_onboarding() {
 
         let s7b = Sandbox::new();
         std::fs::remove_file(s7b.cli_config()).expect("remove CLI config");
-        let standin_b = StandInSetupCli::stage(&s7b, "1.6.6");
+        let standin_b = StandInSetupCli::stage(&s7b, "1.6.7");
         standin_b.write_status(
             "status",
             &["claude", "codex", "opencode", "antigravity"],
@@ -1146,7 +1146,7 @@ fn gpui_onboarding() {
     {
         let mut s8 = Sandbox::new();
         std::fs::remove_file(s8.cli_config()).expect("remove CLI config");
-        let standin = StandInSetupCli::stage(&s8, "1.6.6");
+        let standin = StandInSetupCli::stage(&s8, "1.6.7");
         standin.write_status(
             "status",
             &["claude", "codex", "opencode", "antigravity"],
@@ -1237,7 +1237,7 @@ fn gpui_onboarding() {
         let cli_skip = s_skip.cli_config();
         std::fs::remove_file(&cli_skip).expect("remove CLI config");
         s_skip.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-        let standin = StandInSetupCli::stage(&s_skip, "1.6.6");
+        let standin = StandInSetupCli::stage(&s_skip, "1.6.7");
         standin.write_status(
             "status",
             &["claude", "codex", "opencode", "antigravity"],
@@ -1282,7 +1282,7 @@ fn gpui_onboarding() {
         .expect("write notion config");
         let before_notion = bytes(&cli_notion);
         s_notion.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-        let standin_n = StandInSetupCli::stage(&s_notion, "1.6.6");
+        let standin_n = StandInSetupCli::stage(&s_notion, "1.6.7");
         standin_n.write_status(
             "status",
             &["claude", "codex", "opencode", "antigravity"],
@@ -1349,7 +1349,7 @@ fn gpui_onboarding() {
         let s9 = Sandbox::new();
         std::fs::remove_file(s9.cli_config()).expect("remove CLI config");
         s9.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-        let standin = StandInSetupCli::stage(&s9, "1.6.6");
+        let standin = StandInSetupCli::stage(&s9, "1.6.7");
         std::fs::write(standin.state_dir.join("fail-status"), "1").expect("arm fail-status");
         standin.write_status_with(
             "status",
@@ -1412,7 +1412,7 @@ fn gpui_onboarding() {
         let s10 = Sandbox::new();
         std::fs::remove_file(s10.cli_config()).expect("remove CLI config");
         s10.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-        let standin10 = StandInSetupCli::stage(&s10, "1.6.6");
+        let standin10 = StandInSetupCli::stage(&s10, "1.6.7");
         standin10.write_status_with("status", &[], json!([]), None);
         standin10.write_status(
             "linked-status",
@@ -1454,7 +1454,7 @@ fn gpui_onboarding() {
         let s11 = Sandbox::new();
         let thoughts_dir = write_ready_thoughts_config(&s11);
         s11.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-        let standin = StandInSetupCli::stage(&s11, "1.6.6");
+        let standin = StandInSetupCli::stage(&s11, "1.6.7");
         standin.write_status(
             "status",
             &["claude", "codex", "opencode", "antigravity"],
@@ -1639,7 +1639,7 @@ fn gpui_onboarding() {
     {
         let s12 = Sandbox::new();
         s12.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-        let standin = StandInSetupCli::stage(&s12, "1.6.6");
+        let standin = StandInSetupCli::stage(&s12, "1.6.7");
         standin.write_status(
             "status",
             &["claude", "codex", "opencode", "antigravity"],
@@ -1728,7 +1728,7 @@ fn gpui_onboarding() {
         std::fs::write(&file1, b"settings-personal-1\n").expect("write 1");
         std::fs::write(&file2, b"settings-personal-2\n").expect("write 2");
 
-        let standin = StandInSetupCli::stage(&s13, "1.6.6");
+        let standin = StandInSetupCli::stage(&s13, "1.6.7");
         standin.write_status(
             "status",
             &["codex"],
@@ -1906,7 +1906,7 @@ fn gpui_onboarding() {
         let s14 = Sandbox::new();
         std::fs::remove_file(s14.cli_config()).expect("remove CLI config");
         s14.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-        let standin = StandInSetupCli::stage(&s14, "1.6.6");
+        let standin = StandInSetupCli::stage(&s14, "1.6.7");
         standin.write_status(
             "status",
             &["claude", "codex", "opencode", "antigravity"],
@@ -2040,7 +2040,7 @@ fn gpui_onboarding() {
         let s18 = Sandbox::new();
         std::fs::remove_file(s18.cli_config()).expect("remove CLI config");
         s18.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-        let standin = StandInSetupCli::stage(&s18, "1.6.6");
+        let standin = StandInSetupCli::stage(&s18, "1.6.7");
         standin.write_status("status", &[], json!([]));
         std::fs::write(standin.state_dir.join("slow-link"), "1").expect("arm slow-link");
         set_override_in_settings(&s18, "hyprlayer", &standin.bin);
@@ -2071,7 +2071,7 @@ fn gpui_onboarding() {
         drop(srv18);
     }
 
-    j.step("CLI 1.6.6 update offer: optional leaves Next on beside conflicts, required holds Next, and updating upgrades the CLI");
+    j.step("CLI 1.6.7 update offer: optional leaves Next on beside conflicts, required holds Next, and updating upgrades the CLI");
     {
         let mut s15 = Sandbox::new();
         std::fs::remove_file(s15.cli_config()).expect("remove CLI config");
@@ -2082,7 +2082,7 @@ fn gpui_onboarding() {
         std::fs::write(&conflict_file, b"user-adjudicator\n").expect("write conflict file");
 
         let cli_old = StandInSetupCli::stage(&s15, "1.6.5");
-        std::fs::write(cli_old.state_dir.join("upgrade-to"), "hyprlayer 1.6.6\n")
+        std::fs::write(cli_old.state_dir.join("upgrade-to"), "hyprlayer 1.6.7\n")
             .expect("write upgrade-to");
         cli_old.write_status(
             "status",
@@ -2111,7 +2111,7 @@ fn gpui_onboarding() {
         }
         let (init_offer, d_init) = sh15.wait(SETTLE, |d| {
             step(d) == 1
-                && setup(d)["state"]["cli"]["update"]["version"] == json!("1.6.6")
+                && setup(d)["state"]["cli"]["update"]["version"] == json!("1.6.7")
                 && painted(d, &format!("setup-install:{PM_ID}"))
         });
         let native_required = setup(&d_init)["state"]["cli"]["update"]["required"] == json!(true);
@@ -2127,8 +2127,8 @@ fn gpui_onboarding() {
         } else if native_required {
             let req_blocks = setup(&d_init)["canContinue"] == json!(false);
             sh15.link().replace_text(
-                "\"version\":\"1.6.6\",\"required\":true",
-                "\"version\":\"1.6.6\",\"required\":false",
+                "\"version\":\"1.6.7\",\"required\":true",
+                "\"version\":\"1.6.7\",\"required\":false",
             );
             let mut sh15 = sh15.reopen(&io, &s15);
             let (opt_step, d_step) = sh15.wait(SETTLE, |d| {
@@ -2140,7 +2140,7 @@ fn gpui_onboarding() {
             }
             let (opt_offer, d_opt) = sh15.wait(SETTLE, |d| {
                 step(d) == 1
-                    && setup(d)["state"]["cli"]["update"]["version"] == json!("1.6.6")
+                    && setup(d)["state"]["cli"]["update"]["version"] == json!("1.6.7")
                     && setup(d)["state"]["cli"]["update"]["required"] == json!(false)
                     && painted(d, &format!("setup-install:{PM_ID}"))
             });
@@ -2151,13 +2151,13 @@ fn gpui_onboarding() {
             let opt_next = setup(&d_init)["canContinue"] == json!(true);
             let waits = !painted(&d_init, "setup-conflict-apply");
             sh15.link().replace_text(
-                "\"version\":\"1.6.6\",\"required\":false",
-                "\"version\":\"1.6.6\",\"required\":true",
+                "\"version\":\"1.6.7\",\"required\":false",
+                "\"version\":\"1.6.7\",\"required\":true",
             );
             let mut sh15 = sh15.reopen(&io, &s15);
             let (req_offer, d_req) = sh15.wait(SETTLE, |d| {
                 step(d) == 1
-                    && setup(d)["state"]["cli"]["update"]["version"] == json!("1.6.6")
+                    && setup(d)["state"]["cli"]["update"]["version"] == json!("1.6.7")
                     && setup(d)["state"]["cli"]["update"]["required"] == json!(true)
                     && painted(d, &format!("setup-install:{PM_ID}"))
             });
@@ -2169,7 +2169,7 @@ fn gpui_onboarding() {
         let (upgraded, _) = if init_offer {
             sh15.click(&format!("setup-install:{PM_ID}"));
             sh15.wait(AGENTS, |d| {
-                setup(d)["state"]["cli"]["version"] == json!("1.6.6")
+                setup(d)["state"]["cli"]["version"] == json!("1.6.7")
                     && setup(d)["state"]["cli"]["update"].is_null()
                     && setup(d)["canContinue"] == json!(true)
             })
@@ -2177,7 +2177,7 @@ fn gpui_onboarding() {
             (false, sh15.dump())
         };
         j.guard(
-            "optional CLI 1.6.6 offer keeps Next on with conflict gated, required holds Next, and updating upgrades to 1.6.6",
+            "optional CLI 1.6.7 offer keeps Next on with conflict gated, required holds Next, and updating upgrades to 1.6.7",
             optional_offer
                 && optional_next_on
                 && conflict_waits_for_cli
@@ -2198,7 +2198,7 @@ fn gpui_onboarding() {
     }
 
     j.step(
-        "CLI update that stays old or fails shows Try again, and retrying to 1.6.6 re-links agents",
+        "CLI update that stays old or fails shows Try again, and retrying to 1.6.7 re-links agents",
     );
     {
         let mut s16 = Sandbox::new();
@@ -2214,7 +2214,7 @@ fn gpui_onboarding() {
             json!([]),
         );
         cli16.write_status("post-upgrade-status", &[], json!([]));
-        std::fs::write(cli16.state_dir.join("upgrade-to"), "hyprlayer 1.6.6\n")
+        std::fs::write(cli16.state_dir.join("upgrade-to"), "hyprlayer 1.6.7\n")
             .expect("write upgrade-to");
         std::fs::write(cli16.state_dir.join("noop-update"), "1").expect("arm noop-update");
         let real_git = s16.git.clone();
@@ -2224,8 +2224,8 @@ fn gpui_onboarding() {
         let srv16 = io.handle().block_on(Server::start(&s16));
         let sh16 = Shell::open_fresh(&io, &s16);
         sh16.link().replace_text(
-            "\"version\":\"1.6.6\",\"required\":false",
-            "\"version\":\"1.6.6\",\"required\":true",
+            "\"version\":\"1.6.7\",\"required\":false",
+            "\"version\":\"1.6.7\",\"required\":true",
         );
         let mut sh16 = sh16.reopen(&io, &s16);
         let (required_opens_setup, _) = sh16.wait(SETTLE, |d| {
@@ -2235,8 +2235,8 @@ fn gpui_onboarding() {
                 && painted(d, &format!("setup-install:{PM_ID}"))
         });
         sh16.link().replace_text(
-            "\"version\":\"1.6.6\",\"required\":true",
-            "\"version\":\"1.6.6\",\"required\":false",
+            "\"version\":\"1.6.7\",\"required\":true",
+            "\"version\":\"1.6.7\",\"required\":false",
         );
         let mut sh16 = sh16.reopen(&io, &s16);
         let (home_calm_on_165, _) = sh16.wait(SETTLE, |d| {
@@ -2274,7 +2274,7 @@ fn gpui_onboarding() {
                                 && f["isUpdate"] == json!(true)
                                 && f["message"]
                                     .as_str()
-                                    .is_some_and(|m| m.contains("1.6.5") && m.contains("1.6.6"))
+                                    .is_some_and(|m| m.contains("1.6.5") && m.contains("1.6.7"))
                         })
                     })
                     && painted(d, "setup-install-retry")
@@ -2298,7 +2298,7 @@ fn gpui_onboarding() {
             std::fs::remove_file(cli16.state_dir.join("fail-update")).expect("clear fail-update");
             sh16.click("setup-install-retry");
             let (retry_ok, _) = sh16.wait(AGENTS, |d| {
-                setup(d)["state"]["cli"]["version"] == json!("1.6.6")
+                setup(d)["state"]["cli"]["version"] == json!("1.6.7")
                     && setup(d)["state"]["cli"]["update"].is_null()
                     && setup(d)["state"]["failures"] == json!([])
                     && setup(d)["state"]["agents"][0]["linked"] == json!(true)
@@ -2312,7 +2312,7 @@ fn gpui_onboarding() {
         };
 
         j.guard(
-            "required update auto-opens setup, zero-exit old version and failed update offer Try again, and retrying to 1.6.6 links agents",
+            "required update auto-opens setup, zero-exit old version and failed update offer Try again, and retrying to 1.6.7 links agents",
             required_opens_setup
                 && calm_on_165
                 && no_ai_calls_on_165
@@ -2332,7 +2332,7 @@ fn gpui_onboarding() {
         drop(srv16);
     }
 
-    j.step("launching on real CLI 1.6.6 preserves edited agent files and keeps Home and Next calm");
+    j.step("launching on real CLI 1.6.7 preserves edited agent files and keeps Home and Next calm");
     {
         let s17 = Sandbox::new();
         let _thoughts = write_ready_thoughts_config(&s17);
@@ -2345,7 +2345,7 @@ fn gpui_onboarding() {
             client17
                 .update_agent_bundle()
                 .await
-                .expect("link agent bundle with real 1.6.6 CLI");
+                .expect("link agent bundle with real 1.6.7 CLI");
         });
         let first_md = |dir: &Path| {
             std::fs::read_dir(dir)
@@ -2379,7 +2379,7 @@ fn gpui_onboarding() {
             .and_then(|n| n.to_str())
             .expect("agent markdown file name")
             .to_string();
-        let marker = "\n<!-- personal edit 1.6.6 -->\n";
+        let marker = "\n<!-- personal edit 1.6.7 -->\n";
         let mut edited_body = std::fs::read_to_string(&agent_file).expect("read agent file");
         edited_body.push_str(marker);
         std::fs::write(&agent_file, &edited_body).expect("write personal edit");
@@ -2460,7 +2460,7 @@ fn gpui_onboarding() {
             std::fs::read_to_string(&agent_file).is_ok_and(|content| content.contains(marker));
 
         j.guard(
-            "real CLI 1.6.6 launch, setup, and Settings leave edited agent files intact, keep Home calm, and list the edit",
+            "real CLI 1.6.7 launch, setup, and Settings leave edited agent files intact, keep Home calm, and list the edit",
             home_calm
                 && edit_survived_launch
                 && wizard_calm
@@ -2980,7 +2980,7 @@ mod capture {
         let sb = Sandbox::new();
         std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
         sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-        let cli = StandInSetupCli::stage(&sb, "1.6.6");
+        let cli = StandInSetupCli::stage(&sb, "1.6.7");
         cli.write_status(
             "status",
             &["claude", "codex", "opencode", "antigravity"],
@@ -3086,7 +3086,7 @@ mod capture {
         let sb = Sandbox::new();
         std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
         sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-        let cli = StandInSetupCli::stage(&sb, "1.6.6");
+        let cli = StandInSetupCli::stage(&sb, "1.6.7");
         cli.write_status(
             "status",
             &["claude", "codex", "opencode", "antigravity"],
@@ -3135,7 +3135,7 @@ mod capture {
 
         let sb = Sandbox::new();
         std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
-        let cli = StandInSetupCli::stage(&sb, "1.6.6");
+        let cli = StandInSetupCli::stage(&sb, "1.6.7");
         cli.write_status("status", &["claude"], json!([]));
         set_override_in_settings(&sb, "hyprlayer", &cli.bin);
         let srv = io.handle().block_on(Server::start(&sb));
@@ -3186,7 +3186,7 @@ mod capture {
             let sb = Sandbox::new();
             std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
             sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-            let cli = StandInSetupCli::stage(&sb, "1.6.6");
+            let cli = StandInSetupCli::stage(&sb, "1.6.7");
             cli.write_status(
                 "status",
                 &["claude", "codex", "opencode", "antigravity"],
@@ -3342,7 +3342,7 @@ mod capture {
         if !changed_only && !phase5_only {
             let mut sb = Sandbox::new();
             std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
-            let cli = StandInSetupCli::stage(&sb, "1.6.6");
+            let cli = StandInSetupCli::stage(&sb, "1.6.7");
             cli.write_status("status", &[], json!([]));
             cli.write_status(
                 "linked-status",
@@ -3448,7 +3448,7 @@ mod capture {
                 let mut sb = Sandbox::new();
                 std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
                 sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                let cli = StandInSetupCli::stage(&sb, "1.6.7");
                 cli.write_status(
                     "status",
                     &["claude", "codex", "opencode", "antigravity"],
@@ -3495,7 +3495,7 @@ mod capture {
                 let sb = Sandbox::new();
                 std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
                 sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                let cli = StandInSetupCli::stage(&sb, "1.6.7");
                 cli.write_status("status", &[], json!([]));
                 std::fs::write(cli.state_dir.join("fail-link"), "1").expect("arm fail-link");
                 set_override_in_settings(&sb, "hyprlayer", &cli.bin);
@@ -3525,7 +3525,7 @@ mod capture {
                 std::fs::write(&file1, b"user-1\n").expect("write 1");
                 std::fs::write(&file2, b"user-2\n").expect("write 2");
 
-                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                let cli = StandInSetupCli::stage(&sb, "1.6.7");
                 std::fs::write(cli.state_dir.join("has-conflicts"), "1").expect("mark conflicts");
                 cli.write_status(
                 "status",
@@ -3583,7 +3583,7 @@ mod capture {
                 let sb = Sandbox::new();
                 std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
                 sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                let cli = StandInSetupCli::stage(&sb, "1.6.7");
                 std::fs::write(cli.state_dir.join("fail-status"), "1").expect("arm fail-status");
                 cli.write_status_with(
                 "status",
@@ -3634,7 +3634,7 @@ mod capture {
                 let sb = Sandbox::new();
                 std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
                 sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                let cli = StandInSetupCli::stage(&sb, "1.6.7");
                 cli.write_status_with("status", &[], json!([]), None);
                 set_override_in_settings(&sb, "hyprlayer", &cli.bin);
 
@@ -3651,7 +3651,7 @@ mod capture {
             {
                 let sb = Sandbox::new();
                 std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
-                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                let cli = StandInSetupCli::stage(&sb, "1.6.7");
                 cli.write_status(
                     "status",
                     &["claude", "codex", "opencode", "antigravity"],
@@ -3674,7 +3674,7 @@ mod capture {
             {
                 let sb = Sandbox::new();
                 std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
-                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                let cli = StandInSetupCli::stage(&sb, "1.6.7");
                 cli.write_status(
                     "status",
                     &["claude", "codex", "opencode", "antigravity"],
@@ -3718,7 +3718,7 @@ mod capture {
                 )
                 .expect("write cli config");
                 sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                let cli = StandInSetupCli::stage(&sb, "1.6.7");
                 cli.write_status(
                     "status",
                     &["claude", "codex", "opencode", "antigravity"],
@@ -3750,7 +3750,7 @@ mod capture {
         if !lead_only && !phase5_only {
             let sb = Sandbox::new();
             std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
-            let cli = StandInSetupCli::stage(&sb, "1.6.6");
+            let cli = StandInSetupCli::stage(&sb, "1.6.7");
             cli.write_status("status", &[], json!([]));
             set_override_in_settings(&sb, "hyprlayer", &cli.bin);
 
@@ -3828,7 +3828,7 @@ mod capture {
             )
             .expect("write notion config");
             sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-            let cli = StandInSetupCli::stage(&sb, "1.6.6");
+            let cli = StandInSetupCli::stage(&sb, "1.6.7");
             cli.write_status(
                 "status",
                 &["claude", "codex", "opencode", "antigravity"],
@@ -3880,7 +3880,7 @@ mod capture {
             let mut sh = HeadlessShell::open(io, &sb, "cap12", 1280.0, 800.0);
             sh.wait(SETTLE, |d| {
                 step(d) == 1
-                    && setup(d)["state"]["cli"]["update"]["version"] == json!("1.6.6")
+                    && setup(d)["state"]["cli"]["update"]["version"] == json!("1.6.7")
                     && painted(d, &format!("setup-install:{PM_ID}"))
             });
             sh.save_pair(&out_dir, "02b-clis-update-optional");
@@ -3945,7 +3945,7 @@ mod capture {
                 let sb = Sandbox::new();
                 std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
                 sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                let cli = StandInSetupCli::stage(&sb, "1.6.7");
                 cli.write_status(
                     "status",
                     &["claude", "codex", "opencode", "antigravity"],
@@ -3971,7 +3971,7 @@ mod capture {
             {
                 let sb = Sandbox::new();
                 sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                let cli = StandInSetupCli::stage(&sb, "1.6.7");
                 cli.write_status(
                     "status",
                     &["claude", "codex", "opencode", "antigravity"],
@@ -4012,7 +4012,7 @@ mod capture {
                 std::fs::write(agents_dir.join("adjudicator.md"), b"user-1\n").expect("write 1");
                 std::fs::write(skills_dir.join("create_plan"), b"user-2\n").expect("write 2");
 
-                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                let cli = StandInSetupCli::stage(&sb, "1.6.7");
                 cli.write_status(
                     "status",
                     &["codex"],
@@ -4075,7 +4075,7 @@ mod capture {
                 let sb = Sandbox::new();
                 std::fs::remove_file(sb.cli_config()).expect("remove CLI config");
                 sb.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
-                let cli = StandInSetupCli::stage(&sb, "1.6.6");
+                let cli = StandInSetupCli::stage(&sb, "1.6.7");
                 cli.write_status(
                     "status",
                     &["claude", "codex", "opencode", "antigravity"],
