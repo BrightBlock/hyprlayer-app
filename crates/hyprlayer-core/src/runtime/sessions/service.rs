@@ -3799,6 +3799,7 @@ impl SessionService<'_> {
                             protected_read_paths: Vec::new(),
                             network_off: false,
                             strict_mcp: true,
+                            harness: Some(Harness::Codex),
                         };
                         let policy_json = serde_json::to_string(&guard_policy)
                             .map_err(|e| CoreError::Io(std::io::Error::other(e)))?;

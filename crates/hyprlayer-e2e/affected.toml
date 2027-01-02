@@ -406,6 +406,7 @@
 "crates/hyprlayer-e2e/tests/chat_agent_protections.rs" = ["chat_agent_protections"]
 "crates/hyprlayer-e2e/golden/chat_agent_protections.json" = ["chat_agent_protections"]
 "crates/hyprlayer-e2e/golden/chat_agent_protections_unix.json" = ["chat_agent_protections"]
+"crates/hyprlayer-e2e/golden/windows_command_rules_table.json" = ["chat_agent_protections"]
 "crates/hyprlayer-client/src/omarchy_bar.rs" = ["omarchy_bar_install", "gpui_open_target"]
 "crates/hyprlayer-desktop/src/omarchy_bar.rs" = ["gpui_open_target", "gpui_settings"]
 "crates/hyprlayer-desktop/src/relaunch.rs" = ["gpui_open_target", "gpui_updates"]
