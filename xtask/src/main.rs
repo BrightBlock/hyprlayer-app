@@ -104,11 +104,11 @@ cargo xtask [--dry-run] <command>
       Fails on each comment line the branch adds to a Rust file since its merge-base with origin/main (or
       since <rev>) that no `// WHY:`, `// SAFETY:` or tool-directive marker justifies (AGENTS.md \"Comments\").
   check-providers [--base <rev>] [--head <rev>] [--root <repo>]
-      Fails when shared crates/ Rust files add provider-specific names or literals since the merge-base with origin/main.
+      Fails when shared crates/ Rust files add provider-specific imports or code references since origin/$GITHUB_BASE_REF or origin/main.
   check-provider-deps [--base <rev>] [--head <rev>] [--root <repo>]
-      Fails when a provider folder adds uses of crate::{runtime,store,settings,index,skills,chat_agent} or another provider since origin/main.
+      Fails when a provider folder adds uses of crate::{runtime,store,settings,index,skills,chat_agent} (including lib.rs re-exports) or another provider.
   check-fn-length [--base <rev>] [--head <rev>] [--root <repo>]
-      Fails when a Rust function outside E2E and klaw models is added over 100 lines or grows past 100 lines since origin/main.
+      Fails when a Rust function outside E2E and klaw models is added over 100 lines (brace-to-brace) or grows past 100 lines.
   prune-target [--target-dir <dir>]
       Removes from the cargo build dir (default: the one cargo resolves here) each unit no recorded step uses any
       more, each crate's incremental dirs past the newest max(4, its units in use) and an hour old, and each

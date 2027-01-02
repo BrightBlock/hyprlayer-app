@@ -299,9 +299,9 @@ write one only when a name or a type cannot carry the reason.
 | No private names, signing values, `thoughts/`, env or key files | `cargo xtask lint` (check-private) |
 | No `thoughts/` or secrets in any commit of a PR | `Lint` in CI (gitleaks) |
 | No comment without a `WHY:` / `SAFETY:` marker | `cargo xtask lint` (check-comments) |
-| No new provider code in shared files | `cargo xtask lint` (check-providers) |
-| No new provider-folder uses of shared app modules or other providers | `cargo xtask lint` (check-provider-deps) |
-| No new function over 100 lines, and no function over 100 lines gets longer | `cargo xtask lint` (check-fn-length) |
+| No new provider code in shared files (splits and reverts allowed; diffs `origin/$GITHUB_BASE_REF` in CI) | `cargo xtask lint` (check-providers) |
+| No new provider-folder uses of shared app modules, `lib.rs` re-exports of them, or other providers | `cargo xtask lint` (check-provider-deps) |
+| No new function over 100 lines (brace-to-brace), and no function over 100 lines gets longer (moves, renames and reverts allowed) | `cargo xtask lint` (check-fn-length) |
 | `affected.toml` names real files and scenarios | `cargo xtask lint` (affected-map) |
 | Every E2E platform gate names its blocker, and no item gate leaves a platform without assertions | `cargo xtask lint` (platform-gates) |
 | The app's RPCs exist at `MIN_SERVER_VERSION` | `cargo xtask lint` (check-server-compat) |
