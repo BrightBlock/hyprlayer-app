@@ -380,6 +380,7 @@ pub fn user_antigravity_mcp_rule(
     settings_paths: &[PathBuf],
     tool_name: &str,
     args: Option<&Value>,
+    dont_ask: bool,
 ) -> Option<AskAction> {
     let (server, tool) = mcp_server_and_tool(tool_name, args)?;
     let docs: Vec<Value> = settings_paths
@@ -402,7 +403,13 @@ pub fn user_antigravity_mcp_rule(
         if let Some(ask) = doc.pointer("/permissions/ask").and_then(Value::as_array) {
             for entry in ask.iter().filter_map(Value::as_str) {
                 if agy_mcp_rule_matches(entry, server, tool) {
-                    return Some(AskAction::AskUser);
+                    return Some(if dont_ask {
+                        AskAction::AutoDeny(format!(
+                            "Blocked by Antigravity ask rule \"{entry}\" in Don't ask mode."
+                        ))
+                    } else {
+                        AskAction::AskUser
+                    });
                 }
             }
         }
@@ -672,7 +679,9 @@ pub fn evaluate_permission_ask(
             RuleVerdict::Allow => AskAction::AutoAllow,
         };
     }
-    if let Some(action) = user_antigravity_mcp_rule(agy_settings_paths, tool_name, args) {
+    if let Some(action) =
+        user_antigravity_mcp_rule(agy_settings_paths, tool_name, args, policy.dont_ask)
+    {
         return action;
     }
     if is_hyprlayer_mcp_tool(tool_name, args) {

@@ -382,6 +382,7 @@
               }
             },
             "userSettingsRules": {
+              "askDontAskNamesRule": true,
               "askWildcard": {
                 "createPrefixed": "asked",
                 "whoamiCall": "asked"
@@ -392,6 +393,11 @@
                 "commitCall": "asked",
                 "commitPrefixed": "asked",
                 "createCall": "allowed",
+                "createPrefixed": "allowed"
+              },
+              "childDontAsk": {
+                "commitCall": "denied",
+                "commitPrefixed": "denied",
                 "createPrefixed": "allowed"
               },
               "denyServer": {
@@ -410,6 +416,11 @@
                 "archiveCall": "denied",
                 "archivePrefixed": "denied",
                 "commitPrefixed": "asked",
+                "createPrefixed": "allowed"
+              },
+              "leadDontAsk": {
+                "commitCall": "denied",
+                "commitPrefixed": "denied",
                 "createPrefixed": "allowed"
               }
             }

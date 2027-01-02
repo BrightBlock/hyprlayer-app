@@ -1303,6 +1303,7 @@ impl Translator {
                 &self.agy_settings_paths,
                 raw_name,
                 merged.raw_input.as_ref(),
+                self.posture.dont_ask,
             ) {
                 action
             } else if guard::is_hyprlayer_mcp_tool(raw_name, merged.raw_input.as_ref()) {

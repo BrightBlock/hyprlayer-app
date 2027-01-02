@@ -115,14 +115,18 @@
             },
             "rules": {
               "chatAllowCall": "allowed",
+              "chatAllowDontAskCall": "allowed",
               "chatAllowPrefixed": "allowed",
               "chatAskCall": "asked",
+              "chatAskDontAskCall": "denied",
+              "chatAskDontAskPrefixed": "denied",
               "chatAskPrefixed": "asked",
               "chatDenyCall": "denied",
               "chatDenyPrefixed": "denied",
               "hookAllowCall": "allow",
               "hookAllowPrefixed": "allow",
               "hookAskCall": "force_ask",
+              "hookAskDontAskPrefixed": "deny",
               "hookAskPrefixed": "force_ask",
               "hookDenyCall": "deny",
               "hookDenyPrefixed": "deny"

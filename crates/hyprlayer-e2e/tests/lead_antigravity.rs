@@ -4,7 +4,8 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use hyprlayer_core::agents::{AgentOverlay, AgentRule, AgentRuleAction};
-use hyprlayer_core::antigravity::{AgyLeadGuardConfig, write_lead_guard_dir};
+use hyprlayer_core::antigravity::guard::user_antigravity_mcp_rule;
+use hyprlayer_core::antigravity::{AgyLeadGuardConfig, AskAction, write_lead_guard_dir};
 use hyprlayer_core::models::{
     ActionKind, AgentControlLevel, PtyAgent, PtyAgentState, QuestionAnswers,
 };
@@ -839,6 +840,50 @@ async fn lead_antigravity() {
     });
     drop(child_auto_ev);
 
+    let (_, _, _, mut lead_da_ev) = c
+        .restart_session_stream(
+            fresh_lead.clone(),
+            None,
+            None,
+            Some(PermissionMode::DontAsk),
+        )
+        .await
+        .expect("restart Lead in DontAsk for user settings check");
+    let user_rules_lead_dont_ask = json!({
+        "commitPrefixed": run_mcp_probe(&c, &fresh_lead, &mut lead_da_ev, "mcp__hyprlayer__commit_workstream {}", "us-lda-comm-p").await,
+        "commitCall": run_mcp_probe(&c, &fresh_lead, &mut lead_da_ev, "call_mcp_tool hyprlayer/commit_workstream", "us-lda-comm-c").await,
+        "createPrefixed": run_mcp_probe(&c, &fresh_lead, &mut lead_da_ev, "mcp__hyprlayer__create_workstream {}", "us-lda-create-p").await,
+    });
+    drop(lead_da_ev);
+
+    let (_, _, _, mut child_da_ev) = c
+        .restart_session_stream(
+            child_agy.id.clone(),
+            None,
+            None,
+            Some(PermissionMode::DontAsk),
+        )
+        .await
+        .expect("restart child in DontAsk for user settings check");
+    let user_rules_child_dont_ask = json!({
+        "commitPrefixed": run_mcp_probe(&c, &child_agy.id, &mut child_da_ev, "mcp__hyprlayer__commit_workstream {}", "us-cda-comm-p").await,
+        "commitCall": run_mcp_probe(&c, &child_agy.id, &mut child_da_ev, "call_mcp_tool hyprlayer/commit_workstream", "us-cda-comm-c").await,
+        "createPrefixed": run_mcp_probe(&c, &child_agy.id, &mut child_da_ev, "mcp__hyprlayer__create_workstream {}", "us-cda-create-p").await,
+    });
+    drop(child_da_ev);
+
+    let ask_dont_ask_names_rule = matches!(
+        user_antigravity_mcp_rule(
+            std::slice::from_ref(&agy_user_settings),
+            "mcp__hyprlayer__commit_workstream",
+            None,
+            true,
+        ),
+        Some(AskAction::AutoDeny(ref reason))
+            if reason.contains("mcp(hyprlayer/commit_workstream)")
+                && reason.contains("Don't ask")
+    );
+
     std::fs::write(
         &agy_user_settings,
         json!({
@@ -879,6 +924,9 @@ async fn lead_antigravity() {
         "leadAuto": user_rules_lead_auto,
         "leadBypass": user_rules_lead_bypass,
         "childAuto": user_rules_child_auto,
+        "leadDontAsk": user_rules_lead_dont_ask,
+        "childDontAsk": user_rules_child_dont_ask,
+        "askDontAskNamesRule": ask_dont_ask_names_rule,
         "denyServer": user_rules_deny_server,
         "askWildcard": user_rules_ask_wildcard,
     });
@@ -905,6 +953,17 @@ async fn lead_antigravity() {
             "createPrefixed": "allowed",
             "createCall": "allowed",
         },
+        "leadDontAsk": {
+            "commitPrefixed": "denied",
+            "commitCall": "denied",
+            "createPrefixed": "allowed",
+        },
+        "childDontAsk": {
+            "commitPrefixed": "denied",
+            "commitCall": "denied",
+            "createPrefixed": "allowed",
+        },
+        "askDontAskNamesRule": true,
         "denyServer": {
             "createPrefixed": "denied",
             "whoamiCall": "denied",
@@ -4141,21 +4200,119 @@ async fn antigravity_hooks_and_delegates() {
             .expect("mcp-rules launch"),
     )
     .expect("mcp-rules policy.json");
-    let rules_verdicts = json!({
-        "hookDenyPrefixed": run_agy_stage_guard(&rules_policy, "mcp__hyprlayer__create_workstream", json!({})).await,
-        "hookDenyCall": run_agy_stage_guard(&rules_policy, "call_mcp_tool", json!({ "ServerName": "hyprlayer", "ToolName": "create_workstream", "Arguments": {} })).await,
-        "hookAskPrefixed": run_agy_stage_guard(&rules_policy, "mcp__hyprlayer__message_agent", json!({})).await,
-        "hookAskCall": run_agy_stage_guard(&rules_policy, "call_mcp_tool", json!({ "ServerName": "hyprlayer", "ToolName": "message_agent", "Arguments": {} })).await,
-        "hookAllowPrefixed": run_agy_stage_guard(&rules_policy, "mcp__hyprlayer__list_agents", json!({})).await,
-        "hookAllowCall": run_agy_stage_guard(&rules_policy, "call_mcp_tool", json!({ "ServerName": "hyprlayer", "ToolName": "queue_add", "Arguments": {} })).await,
-        "chatDenyPrefixed": run_mcp_probe(&c, &rules_sess.id, &mut rules_ev, "mcp__hyprlayer__create_workstream {}", "mr-deny-p").await,
-        "chatDenyCall": run_mcp_probe(&c, &rules_sess.id, &mut rules_ev, "call_mcp_tool hyprlayer/create_workstream", "mr-deny-c").await,
-        "chatAskPrefixed": run_mcp_probe(&c, &rules_sess.id, &mut rules_ev, "mcp__hyprlayer__message_agent {}", "mr-ask-p").await,
-        "chatAskCall": run_mcp_probe(&c, &rules_sess.id, &mut rules_ev, "call_mcp_tool hyprlayer/message_agent", "mr-ask-c").await,
-        "chatAllowPrefixed": run_mcp_probe(&c, &rules_sess.id, &mut rules_ev, "mcp__hyprlayer__list_agents {}", "mr-allow-p").await,
-        "chatAllowCall": run_mcp_probe(&c, &rules_sess.id, &mut rules_ev, "call_mcp_tool hyprlayer/queue_add", "mr-allow-c").await,
-    });
+    let rules_hook_auto_verdicts = (
+        run_agy_stage_guard(
+            &rules_policy,
+            "mcp__hyprlayer__create_workstream",
+            json!({}),
+        )
+        .await,
+        run_agy_stage_guard(
+            &rules_policy,
+            "call_mcp_tool",
+            json!({ "ServerName": "hyprlayer", "ToolName": "create_workstream", "Arguments": {} }),
+        )
+        .await,
+        run_agy_stage_guard(&rules_policy, "mcp__hyprlayer__message_agent", json!({})).await,
+        run_agy_stage_guard(
+            &rules_policy,
+            "call_mcp_tool",
+            json!({ "ServerName": "hyprlayer", "ToolName": "message_agent", "Arguments": {} }),
+        )
+        .await,
+        run_agy_stage_guard(&rules_policy, "mcp__hyprlayer__list_agents", json!({})).await,
+        run_agy_stage_guard(
+            &rules_policy,
+            "call_mcp_tool",
+            json!({ "ServerName": "hyprlayer", "ToolName": "queue_add", "Arguments": {} }),
+        )
+        .await,
+    );
+    let rules_chat_auto_verdicts = (
+        run_mcp_probe(
+            &c,
+            &rules_sess.id,
+            &mut rules_ev,
+            "mcp__hyprlayer__create_workstream {}",
+            "mr-deny-p",
+        )
+        .await,
+        run_mcp_probe(
+            &c,
+            &rules_sess.id,
+            &mut rules_ev,
+            "call_mcp_tool hyprlayer/create_workstream",
+            "mr-deny-c",
+        )
+        .await,
+        run_mcp_probe(
+            &c,
+            &rules_sess.id,
+            &mut rules_ev,
+            "mcp__hyprlayer__message_agent {}",
+            "mr-ask-p",
+        )
+        .await,
+        run_mcp_probe(
+            &c,
+            &rules_sess.id,
+            &mut rules_ev,
+            "call_mcp_tool hyprlayer/message_agent",
+            "mr-ask-c",
+        )
+        .await,
+        run_mcp_probe(
+            &c,
+            &rules_sess.id,
+            &mut rules_ev,
+            "mcp__hyprlayer__list_agents {}",
+            "mr-allow-p",
+        )
+        .await,
+        run_mcp_probe(
+            &c,
+            &rules_sess.id,
+            &mut rules_ev,
+            "call_mcp_tool hyprlayer/queue_add",
+            "mr-allow-c",
+        )
+        .await,
+    );
     drop(rules_ev);
+    let (_, _, _, mut rules_da_ev) = c
+        .restart_session_stream(
+            rules_sess.id.clone(),
+            None,
+            None,
+            Some(PermissionMode::DontAsk),
+        )
+        .await
+        .expect("restart mcp-rules chat in DontAsk");
+    let rules_da_policy = find_agy_policy_path(
+        &agy_stub::launches(&sandbox)
+            .pop()
+            .expect("mcp-rules dontAsk launch"),
+    )
+    .expect("mcp-rules dontAsk policy.json");
+    let rules_verdicts = json!({
+        "hookDenyPrefixed": rules_hook_auto_verdicts.0,
+        "hookDenyCall": rules_hook_auto_verdicts.1,
+        "hookAskPrefixed": rules_hook_auto_verdicts.2,
+        "hookAskCall": rules_hook_auto_verdicts.3,
+        "hookAskDontAskPrefixed": run_agy_stage_guard(&rules_da_policy, "mcp__hyprlayer__message_agent", json!({})).await,
+        "hookAllowPrefixed": rules_hook_auto_verdicts.4,
+        "hookAllowCall": rules_hook_auto_verdicts.5,
+        "chatDenyPrefixed": rules_chat_auto_verdicts.0,
+        "chatDenyCall": rules_chat_auto_verdicts.1,
+        "chatAskPrefixed": rules_chat_auto_verdicts.2,
+        "chatAskCall": rules_chat_auto_verdicts.3,
+        "chatAskDontAskPrefixed": run_mcp_probe(&c, &rules_sess.id, &mut rules_da_ev, "mcp__hyprlayer__message_agent {}", "mr-ask-da-p").await,
+        "chatAskDontAskCall": run_mcp_probe(&c, &rules_sess.id, &mut rules_da_ev, "call_mcp_tool hyprlayer/message_agent", "mr-ask-da-c").await,
+        "chatAllowPrefixed": rules_chat_auto_verdicts.4,
+        "chatAllowCall": rules_chat_auto_verdicts.5,
+        "chatAllowDontAskCall": run_mcp_probe(&c, &rules_sess.id, &mut rules_da_ev, "call_mcp_tool hyprlayer/queue_add", "mr-allow-da-c").await,
+    });
+    drop(rules_da_ev);
     let _ = c.kill_session(rules_sess.id.clone()).await;
     stopped(&c, &rules_sess.id).await;
 
@@ -4307,14 +4464,18 @@ async fn antigravity_hooks_and_delegates() {
                     "hookDenyCall": "deny",
                     "hookAskPrefixed": "force_ask",
                     "hookAskCall": "force_ask",
+                    "hookAskDontAskPrefixed": "deny",
                     "hookAllowPrefixed": "allow",
                     "hookAllowCall": "allow",
                     "chatDenyPrefixed": "denied",
                     "chatDenyCall": "denied",
                     "chatAskPrefixed": "asked",
                     "chatAskCall": "asked",
+                    "chatAskDontAskPrefixed": "denied",
+                    "chatAskDontAskCall": "denied",
                     "chatAllowPrefixed": "allowed",
                     "chatAllowCall": "allowed",
+                    "chatAllowDontAskCall": "allowed",
                 })
             && disallowed_server_verdicts
                 == json!({
