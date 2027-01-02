@@ -302,6 +302,7 @@ a push git would send to the upstream main is refused unless it names its destin
         )
         .await,
     );
+    let before_report = turn_count(&c, &codex).await;
     let messaged = mcp
         .call(
             "message_agent",
@@ -314,6 +315,7 @@ a push git would send to the upstream main is refused unless it names its destin
             .any(|r| r["method"] == "turn/start" && r.to_string().contains(&child))
     })
     .await;
+    turns_done(&c, &codex, before_report + 1).await;
     let inherited = json!({
         "memory": memory["content"] == json!(MEMORY),
         "message": outcome(&messaged) == "ok",
@@ -328,13 +330,17 @@ a push git would send to the upstream main is refused unless it names its destin
 
     j.step("a worktree it creates opens on its next turn, and cannot be given away while open");
     let fresh = create(&mut mcp, "fresh").await;
+    drop(mcp);
     let before = turn_count(&c, &codex).await;
+    let before_token = token(&sandbox, &codex);
+    let launches_before = launches(&sandbox, &codex).len();
     message_lead(&mut j, &c, &project, "E2E_NEXT")
         .await
         .expect("the next turn");
     turns_done(&c, &codex, before + 1).await;
+    eventually(IO, || launches(&sandbox, &codex).len() > launches_before).await;
     let relaunched = launches(&sandbox, &codex).pop().unwrap_or_default();
-    let mut mcp = lead_mcp(&mut j, &sandbox, &codex, "$CODEX_TOKEN_2").await;
+    let mut mcp = lead_mcp_after(&mut j, &sandbox, &codex, "$CODEX_TOKEN_2", &before_token).await;
     let spawn = outcome(
         &mcp.call(
             "spawn_agent",
@@ -735,6 +741,12 @@ async fn reopened_leads(
         &mcp.call("create_workstream", json!({ "title": "led after off" }))
             .await,
     );
+    drop(mcp);
+    let before_token = token(sandbox, second);
+    let launches_before = launches(sandbox, second).len();
+    let relaunch_took = say(c, second, "E2E_AFTER_GRANT").await;
+    assert!(relaunch_took.is_none());
+    eventually(IO, || launches(sandbox, second).len() > launches_before).await;
     let kept = json!({
         "answered": took.is_none(),
         "secondSits": lead_view(j, c).await["sessionId"] == json!(second),
@@ -757,6 +769,8 @@ async fn reopened_leads(
     )
     .await
     .expect("restore the archived Lead");
+    let third_before = token(sandbox, third);
+    let _third_restored = reopen(c, third).await;
     let listed = c
         .list_sessions(
             lead_view(j, c).await["workstreamId"]
@@ -771,6 +785,7 @@ async fn reopened_leads(
     let replaced = lead_view(j, c).await["replaced"]
         .as_array()
         .is_some_and(|ids| ids.contains(&json!(third)));
+    let mut mcp = lead_mcp_after(j, sandbox, second, "$SECOND_RESTORED_TOKEN", &before_token).await;
     let restored = json!({
         "listed": listed,
         "saysReplaced": replaced,
@@ -779,7 +794,7 @@ async fn reopened_leads(
     drop(mcp);
     let took = say(c, third, "E2E_AFTER_RESTORE").await;
     stopped(c, second).await;
-    let mut mcp = lead_mcp(j, sandbox, third, "$THIRD_SEATED_TOKEN").await;
+    let mut mcp = lead_mcp_after(j, sandbox, third, "$THIRD_SEATED_TOKEN", &third_before).await;
     let sent = json!({
         "movedOn": took.is_some(),
         "third": leads_on(j, c, &mut mcp, third, child, owned, "sent.txt").await,
@@ -949,10 +964,24 @@ async fn lead_view(j: &mut Journey, c: &RpcClient) -> Value {
     j.call(c, Request::ListLeads {}).await.expect("list_leads")[0].clone()
 }
 
-/// An MCP client under a Lead's current identity.
+fn token(sandbox: &Sandbox, id: &str) -> String {
+    env_var(&agent_env(sandbox, id), "HYPRLAYER_AGENT_TOKEN").to_string()
+}
+
 async fn lead_mcp(j: &mut Journey, sandbox: &Sandbox, id: &str, alias: &str) -> McpDriver {
+    lead_mcp_after(j, sandbox, id, alias, "").await
+}
+
+async fn lead_mcp_after(
+    j: &mut Journey,
+    sandbox: &Sandbox,
+    id: &str,
+    alias: &str,
+    not: &str,
+) -> McpDriver {
     eventually(IO, || {
-        !env_var(&agent_env(sandbox, id), "HYPRLAYER_AGENT_TOKEN").is_empty()
+        let now = token(sandbox, id);
+        !now.is_empty() && now != not
     })
     .await;
     let env = agent_env(sandbox, id);
