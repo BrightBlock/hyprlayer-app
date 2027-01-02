@@ -78,6 +78,7 @@ pub enum AgentLimit<'a> {
     SkillsPreload,
     RestrictSkills,
     Delegates,
+    DelegatesToggle,
     Memory,
     AutoMode,
     NetworkOff {
@@ -155,6 +156,21 @@ pub struct OrphanCheck {
     pub needs_start_time: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShellReading {
+    pub bash_is_posix_on_windows: bool,
+    pub may_be_cmd_on_windows: bool,
+    pub cannot_ask_provider: Option<&'static str>,
+}
+
+impl ShellReading {
+    pub const DEFAULT: Self = Self {
+        bash_is_posix_on_windows: false,
+        may_be_cmd_on_windows: false,
+        cannot_ask_provider: None,
+    };
+}
+
 pub struct Support {
     pub lead: LeadSupport,
     pub limits: fn(AgentLimit<'_>) -> LimitSupport,
@@ -165,4 +181,5 @@ pub struct Support {
     pub effort: fn(&str, Option<&str>) -> Option<String>,
     pub mode_in_place: fn(Stage, bool, PermissionMode, PermissionMode) -> bool,
     pub stage_rules: fn(Stage) -> &'static str,
+    pub shell_reading: ShellReading,
 }

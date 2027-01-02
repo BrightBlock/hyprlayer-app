@@ -42,7 +42,7 @@ pub struct SpawnConfig {
     pub disallowed_tools: Vec<String>,
     pub tools: Option<Vec<String>>,
     pub chat_hooks: Option<Value>,
-    pub chat_guard_policy: Option<crate::agent_helpers::HelperGuardPolicy>,
+    pub chat_guard_policy: Option<super::helpers::HelperGuardPolicy>,
     pub extra_settings: Option<serde_json::Map<String, Value>>,
     pub strict_mcp_config: bool,
     pub add_dirs: Vec<PathBuf>,
@@ -57,7 +57,7 @@ pub struct SpawnConfig {
     /// `--autocompact`; `None`, or a claude that predates the flag, leaves claude's own window.
     pub auto_compact_window: Option<u32>,
     pub agent: Option<crate::pipeline::SessionAgent>,
-    pub helper_agents: Vec<crate::agent_helpers::ResolvedHelper>,
+    pub helper_agents: Vec<super::helpers::ResolvedHelper>,
     pub helper_ctl: Option<PathBuf>,
     pub append_system_prompt: Option<String>,
     /// Renders the system prompt fresh on every request, for a prompt the app may change between
@@ -457,7 +457,7 @@ fn build_agents_arg(
     dir: &Path,
     disallowed_tools: &mut Vec<String>,
 ) -> Result<Option<std::ffi::OsString>> {
-    use crate::agent_helpers::{
+    use super::helpers::{
         attach_guard_hook, deny_rules_for_dropped, helper_guard_hook_entry, inline_agents_limit,
         is_windows_batch_command, pack_inline_agents_with_context,
     };
@@ -589,7 +589,7 @@ fn build_chat_settings(
     dir: &Path,
     ultracode: bool,
 ) -> Result<Option<PathBuf>> {
-    use crate::agent_helpers::{attach_guard_hook, helper_guard_hook_entry};
+    use super::helpers::{attach_guard_hook, helper_guard_hook_entry};
 
     let has_guard = config.chat_guard_policy.is_some() && config.helper_ctl.is_some();
     let has_extra = config

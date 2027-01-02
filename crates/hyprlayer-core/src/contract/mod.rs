@@ -16,6 +16,6 @@ pub use launch::{ControlLink, Conversation, EventWatch, Started};
 pub use rules::{AgentRule, AgentRuleAction, RuleTarget};
 pub use support::{
     AgentLimit, LeadAskCheck, LeadGuardConfig, LeadGuardContext, LeadRemoteControl, LeadSignIn,
-    LeadSupport, LimitSupport, OrphanCheck, ShellCheck, SlashCommands, StagePrompts,
+    LeadSupport, LimitSupport, OrphanCheck, ShellCheck, ShellReading, SlashCommands, StagePrompts,
     StructuredLeadGuard, Support,
 };

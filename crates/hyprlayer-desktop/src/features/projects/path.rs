@@ -4,7 +4,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Div, Entity, ParentElement as _, PathPromptOptions, Styled as _, WeakEntity, Window, div,
+    App, Div, Entity, ParentElement as _, PathPromptOptions, SharedString, Styled as _, WeakEntity,
+    Window, div,
 };
 use gpui_component::input::{InputEvent, InputState};
 use hyprlayer_client::hosts::Target;
@@ -74,7 +75,7 @@ pub fn browse_folder(
 }
 
 pub fn browse_file(
-    title: &'static str,
+    title: impl Into<SharedString>,
     start: Option<String>,
     nav: &WeakEntity<Navigation>,
     on_pick: browse::Pick,
@@ -87,12 +88,12 @@ pub fn browse_file(
     if matches!(nav.read(cx).connection.read(cx).target(), Target::Remote(_)) {
         browse::open_file(title, start, nav, on_pick, window, cx);
     } else {
-        native(title, true, false, on_pick, window, cx);
+        native(title.into(), true, false, on_pick, window, cx);
     }
 }
 
 fn native(
-    title: &'static str,
+    title: impl Into<SharedString>,
     files: bool,
     directories: bool,
     on_pick: browse::Pick,

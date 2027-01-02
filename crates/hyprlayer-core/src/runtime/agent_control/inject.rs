@@ -187,20 +187,7 @@ pub fn codex_helper_guard_command(ctl: &Path, policy_path: &Path) -> String {
     )
 }
 
-/// claude runs hooks and the statusLine through Git Bash on Windows, and `sh` elsewhere.
-pub(crate) fn quoted_ctl(ctl: &Path) -> String {
-    let ctl = ctl.to_string_lossy();
-    if cfg!(windows) {
-        sh_quote(&msys_program(&ctl))
-    } else {
-        sh_quote(&ctl)
-    }
-}
-
-/// Double-quoted, bash turns `\\server` into `\server`; MSYS runs `C:/…` and `//server/share/…`.
-pub(crate) fn msys_program(path: &str) -> String {
-    path.replace('\\', "/")
-}
+use crate::process::sh_quoted_ctl as quoted_ctl;
 
 /// Runs `-c` hooks without codex's trust review; the TUI's flag, wherever the hooks are set.
 pub const CODEX_HOOK_TRUST: &str = "--dangerously-bypass-hook-trust";

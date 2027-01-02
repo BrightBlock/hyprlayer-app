@@ -43,6 +43,7 @@ pub fn limit_support(limit: AgentLimit<'_>) -> LimitSupport {
             LimitSupport::UNSUPPORTED
         }
         AgentLimit::Mcp
+        | AgentLimit::DelegatesToggle
         | AgentLimit::AutoMode
         | AgentLimit::NetworkOff { is_windows: false }
         | AgentLimit::OutsideWorktree {

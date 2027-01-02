@@ -3,22 +3,24 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::Path;
 
-use hyprlayer_models::{Harness, PermissionMode, SessionAgentHelpers};
+use hyprlayer_models::{AgentProtectionKind, Harness, PermissionMode, SessionAgentHelpers};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::agent::{HelperGuardPolicy, push_unique};
 use crate::agent_helpers::{
-    HelperGuardPolicy, NeededGitVars, delegate_matches, expand_helper_prompt,
-    load_context_appendix, push_unique, read_agent_file_safe,
+    NeededGitVars, delegate_matches, expand_helper_prompt, load_context_appendix,
+    read_agent_file_safe,
 };
 use crate::agent_protections::{
     AgentLimitConfig, ConfinedPaths, ProtectionPolicy, WorkshopCapabilities,
-    claude_protected_settings_paths, validate_and_normalize_rules, weaker_protection_reason,
+    check_agent_limits_for_mode, claude_protected_settings_paths, validate_and_normalize_rules,
+    weaker_protection_reason,
 };
 use crate::agents::{
-    self, AgentFile, AgentRule, AgentRuleAction, canonical_claude_model, claude_agent_name,
-    effective_effort, effective_permission_mode, list_claude_agents, overlay_lookup_keys,
-    parse_frontmatter_json, resolve_overlay,
+    self, AgentFile, AgentOverlay, AgentRule, AgentRuleAction, canonical_claude_model,
+    claude_agent_name, effective_effort, effective_permission_mode, list_claude_agents,
+    overlay_lookup_keys, parse_frontmatter_json, resolve_overlay,
 };
 use crate::error::{CoreError, Result};
 use crate::pipeline::PromptVars;
@@ -891,4 +893,119 @@ pub fn agent_has_agent_tool(
     tools
         .iter()
         .any(|t| t == "Agent" || t == "Task" || t.starts_with("Agent("))
+}
+
+impl ProtectionPolicy {
+    pub fn from_overlay(overlay: &AgentOverlay, allow_network: bool) -> Self {
+        Self {
+            network_off: overlay.network == Some(false) && !allow_network,
+            confined: overlay.outside_worktree == Some(false),
+            rules: overlay.rules.clone(),
+        }
+    }
+}
+
+impl WorkshopCapabilities {
+    pub fn from_overlay(overlay: &AgentOverlay, has_agent_tool: bool) -> Self {
+        Self {
+            restrict_skills: overlay.restrict_skills == Some(true),
+            has_delegates: !overlay.delegates.is_empty(),
+            has_agent_tool,
+        }
+    }
+}
+
+fn network_block_detail(
+    agent_name: &str,
+    overlay: &AgentOverlay,
+    caps: WorkshopCapabilities,
+    harness: Harness,
+    permission_mode: Option<PermissionMode>,
+    server_os: &str,
+    network_detail: String,
+) -> (String, bool) {
+    let without_net = ProtectionPolicy::from_overlay(overlay, true);
+    match check_agent_limits_for_mode(
+        agent_name,
+        &without_net,
+        caps,
+        harness,
+        permission_mode,
+        server_os,
+    ) {
+        Ok(_) => (network_detail, true),
+        Err(CoreError::ChatAgentProtectionUnsupported {
+            protection: AgentProtectionKind::OutsideWorktree,
+            ..
+        }) => {
+            let provider = network_detail
+                .strip_suffix(" can't keep this agent offline")
+                .unwrap_or_else(|| harness.display_name());
+            (
+                format!("{provider} can't keep this agent offline or in the worktree"),
+                false,
+            )
+        }
+        Err(CoreError::ChatAgentRuleUntranslatable { detail, .. }) => (detail, false),
+        Err(other) => (other.to_string(), false),
+    }
+}
+
+pub fn agent_limit_block(
+    agent_name: &str,
+    overlay: &AgentOverlay,
+    has_agent_tool: bool,
+    harness: Harness,
+    permission_mode: Option<PermissionMode>,
+    allow_network: bool,
+    server_os: &str,
+) -> Option<(String, bool)> {
+    let caps = WorkshopCapabilities::from_overlay(overlay, has_agent_tool);
+    let policy = ProtectionPolicy::from_overlay(overlay, allow_network);
+    let err = check_agent_limits_for_mode(
+        agent_name,
+        &policy,
+        caps,
+        harness,
+        permission_mode,
+        server_os,
+    )
+    .err()?;
+    Some(match err {
+        CoreError::ChatAgentProtectionUnsupported {
+            protection: AgentProtectionKind::Network,
+            detail,
+            ..
+        } => network_block_detail(
+            agent_name,
+            overlay,
+            caps,
+            harness,
+            permission_mode,
+            server_os,
+            detail,
+        ),
+        CoreError::ChatAgentProtectionUnsupported { detail, .. }
+        | CoreError::ChatAgentRuleUntranslatable { detail, .. } => (detail, false),
+        other => (other.to_string(), false),
+    })
+}
+
+pub fn protection_block_for_overlay(
+    agent_name: &str,
+    overlay: &AgentOverlay,
+    harness: Harness,
+    permission_mode: Option<PermissionMode>,
+    allow_network: bool,
+    server_os: &str,
+) -> Option<(String, bool)> {
+    agent_limit_block(
+        agent_name,
+        overlay,
+        true,
+        harness,
+        permission_mode,
+        allow_network,
+        server_os,
+    )
 }

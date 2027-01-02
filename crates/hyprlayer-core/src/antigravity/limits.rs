@@ -7,6 +7,7 @@ pub fn limit_support(limit: AgentLimit<'_>) -> LimitSupport {
         | AgentLimit::SkillsPreload
         | AgentLimit::RestrictSkills
         | AgentLimit::Delegates
+        | AgentLimit::DelegatesToggle
         | AgentLimit::Memory => LimitSupport::disabled("Not on Antigravity"),
         AgentLimit::NetworkOff { .. } => LimitSupport::disabled_and_refused(
             "Not on Antigravity",

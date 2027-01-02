@@ -5,10 +5,10 @@ use hyprlayer_models::{AgentProtectionKind, Harness, PermissionMode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::agents::{AgentOverlay, AgentRule, AgentRuleAction};
-use crate::antigravity::guard::{command_base_name, git_subcommand};
+pub use crate::chat_agent::agent_limit_block;
+use crate::contract::rules::{AgentRule, AgentRuleAction};
 use crate::error::{CoreError, Result};
-use crate::shell;
+use crate::shell::{self, command_base_name, git_subcommand};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,14 +22,6 @@ pub struct ProtectionPolicy {
 }
 
 impl ProtectionPolicy {
-    pub fn from_overlay(overlay: &AgentOverlay, allow_network: bool) -> Self {
-        Self {
-            network_off: overlay.network == Some(false) && !allow_network,
-            confined: overlay.outside_worktree == Some(false),
-            rules: overlay.rules.clone(),
-        }
-    }
-
     pub fn is_empty(&self) -> bool {
         !self.network_off && !self.confined && self.rules.is_empty()
     }
@@ -40,7 +32,7 @@ impl ProtectionPolicy {
 }
 
 pub use crate::contract::rules::RuleTarget;
-pub use crate::contract::support::{AgentLimit, LimitSupport};
+pub use crate::contract::support::{AgentLimit, LimitSupport, ShellReading};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormalizedRule {
@@ -385,14 +377,6 @@ pub struct WorkshopCapabilities {
 }
 
 impl WorkshopCapabilities {
-    pub fn from_overlay(overlay: &AgentOverlay, has_agent_tool: bool) -> Self {
-        Self {
-            restrict_skills: overlay.restrict_skills == Some(true),
-            has_delegates: !overlay.delegates.is_empty(),
-            has_agent_tool,
-        }
-    }
-
     pub fn is_empty(&self) -> bool {
         !self.restrict_skills && !self.has_delegates
     }
@@ -451,101 +435,6 @@ pub fn check_agent_limits_for_mode(
     Ok(normalized)
 }
 
-fn network_block_detail(
-    agent_name: &str,
-    overlay: &AgentOverlay,
-    caps: WorkshopCapabilities,
-    harness: Harness,
-    permission_mode: Option<PermissionMode>,
-    server_os: &str,
-    network_detail: String,
-) -> (String, bool) {
-    let without_net = ProtectionPolicy::from_overlay(overlay, true);
-    match check_agent_limits_for_mode(
-        agent_name,
-        &without_net,
-        caps,
-        harness,
-        permission_mode,
-        server_os,
-    ) {
-        Ok(_) => (network_detail, true),
-        Err(CoreError::ChatAgentProtectionUnsupported {
-            protection: AgentProtectionKind::OutsideWorktree,
-            ..
-        }) => {
-            let provider = network_detail
-                .strip_suffix(" can't keep this agent offline")
-                .unwrap_or_else(|| harness.display_name());
-            (
-                format!("{provider} can't keep this agent offline or in the worktree"),
-                false,
-            )
-        }
-        Err(CoreError::ChatAgentRuleUntranslatable { detail, .. }) => (detail, false),
-        Err(other) => (other.to_string(), false),
-    }
-}
-
-pub fn agent_limit_block(
-    agent_name: &str,
-    overlay: &AgentOverlay,
-    has_agent_tool: bool,
-    harness: Harness,
-    permission_mode: Option<PermissionMode>,
-    allow_network: bool,
-    server_os: &str,
-) -> Option<(String, bool)> {
-    let caps = WorkshopCapabilities::from_overlay(overlay, has_agent_tool);
-    let policy = ProtectionPolicy::from_overlay(overlay, allow_network);
-    let err = check_agent_limits_for_mode(
-        agent_name,
-        &policy,
-        caps,
-        harness,
-        permission_mode,
-        server_os,
-    )
-    .err()?;
-    Some(match err {
-        CoreError::ChatAgentProtectionUnsupported {
-            protection: AgentProtectionKind::Network,
-            detail,
-            ..
-        } => network_block_detail(
-            agent_name,
-            overlay,
-            caps,
-            harness,
-            permission_mode,
-            server_os,
-            detail,
-        ),
-        CoreError::ChatAgentProtectionUnsupported { detail, .. }
-        | CoreError::ChatAgentRuleUntranslatable { detail, .. } => (detail, false),
-        other => (other.to_string(), false),
-    })
-}
-
-pub fn protection_block_for_overlay(
-    agent_name: &str,
-    overlay: &AgentOverlay,
-    harness: Harness,
-    permission_mode: Option<PermissionMode>,
-    allow_network: bool,
-    server_os: &str,
-) -> Option<(String, bool)> {
-    agent_limit_block(
-        agent_name,
-        overlay,
-        true,
-        harness,
-        permission_mode,
-        allow_network,
-        server_os,
-    )
-}
-
 pub fn weaker_protection_reason(
     target: &ProtectionPolicy,
     caller: &ProtectionPolicy,
@@ -595,8 +484,8 @@ pub fn weaker_protection_reason(
     None
 }
 
-pub fn shell_dialect_for_tool(
-    harness: Option<Harness>,
+pub fn shell_dialect_for_reading(
+    reading: ShellReading,
     tool_name: &str,
     windows: bool,
 ) -> shell::ShellDialect {
@@ -606,10 +495,22 @@ pub fn shell_dialect_for_tool(
     if !windows {
         return shell::ShellDialect::Posix;
     }
-    match harness {
-        Some(Harness::Claude) if tool_name == "Bash" => shell::ShellDialect::Posix,
-        _ => shell::ShellDialect::PowerShell,
+    if reading.bash_is_posix_on_windows && tool_name == "Bash" {
+        shell::ShellDialect::Posix
+    } else {
+        shell::ShellDialect::PowerShell
     }
+}
+
+pub fn shell_dialect_for_tool(
+    harness: Option<Harness>,
+    tool_name: &str,
+    windows: bool,
+) -> shell::ShellDialect {
+    let reading = harness.map_or(ShellReading::DEFAULT, |h| {
+        crate::agent::support(h).shell_reading
+    });
+    shell_dialect_for_reading(reading, tool_name, windows)
 }
 
 pub fn rule_forced_ask(
@@ -633,7 +534,34 @@ pub fn evaluate_rules(
     cwd: &Path,
     live_mode: Option<PermissionMode>,
 ) -> Option<RuleVerdict> {
-    evaluate_rules_for_harness(rules, tool_name, tool_input, cwd, live_mode, None)
+    evaluate_rules_for_reading_on_platform(
+        rules,
+        tool_name,
+        tool_input,
+        cwd,
+        live_mode,
+        ShellReading::DEFAULT,
+        cfg!(windows),
+    )
+}
+
+pub fn evaluate_rules_for_reading(
+    rules: &[AgentRule],
+    tool_name: &str,
+    tool_input: Option<&Value>,
+    cwd: &Path,
+    live_mode: Option<PermissionMode>,
+    reading: ShellReading,
+) -> Option<RuleVerdict> {
+    evaluate_rules_for_reading_on_platform(
+        rules,
+        tool_name,
+        tool_input,
+        cwd,
+        live_mode,
+        reading,
+        cfg!(windows),
+    )
 }
 
 pub fn evaluate_rules_for_harness(
@@ -658,7 +586,7 @@ pub fn evaluate_rules_for_harness(
 #[derive(Clone, Copy)]
 struct ShellEvalContext {
     dialect: shell::ShellDialect,
-    codex: bool,
+    cannot_ask_provider: Option<&'static str>,
     may_be_cmd: bool,
 }
 
@@ -684,6 +612,23 @@ pub fn evaluate_rules_for_harness_on_platform(
     harness: Option<Harness>,
     windows: bool,
 ) -> Option<RuleVerdict> {
+    let reading = harness.map_or(ShellReading::DEFAULT, |h| {
+        crate::agent::support(h).shell_reading
+    });
+    evaluate_rules_for_reading_on_platform(
+        rules, tool_name, tool_input, cwd, live_mode, reading, windows,
+    )
+}
+
+pub fn evaluate_rules_for_reading_on_platform(
+    rules: &[AgentRule],
+    tool_name: &str,
+    tool_input: Option<&Value>,
+    cwd: &Path,
+    live_mode: Option<PermissionMode>,
+    reading: ShellReading,
+    windows: bool,
+) -> Option<RuleVerdict> {
     if rules.is_empty() {
         return None;
     }
@@ -695,13 +640,14 @@ pub fn evaluate_rules_for_harness_on_platform(
                 .map(|target| (r.action, r.pattern.trim().to_string(), target))
         })
         .collect();
-    let codex = harness == Some(Harness::Codex);
     if is_shell_tool(tool_name) {
         let (dialect, may_be_cmd) = if let Some(explicit) = explicit_shell_override(tool_input) {
             explicit
         } else {
-            let dialect = shell_dialect_for_tool(harness, tool_name, windows);
-            let may_be_cmd = windows && codex && dialect == shell::ShellDialect::PowerShell;
+            let dialect = shell_dialect_for_reading(reading, tool_name, windows);
+            let may_be_cmd = windows
+                && reading.may_be_cmd_on_windows
+                && dialect == shell::ShellDialect::PowerShell;
             (dialect, may_be_cmd)
         };
         return evaluate_shell_call(
@@ -712,7 +658,7 @@ pub fn evaluate_rules_for_harness_on_platform(
             live_mode,
             ShellEvalContext {
                 dialect,
-                codex,
+                cannot_ask_provider: reading.cannot_ask_provider,
                 may_be_cmd,
             },
         );
@@ -737,9 +683,11 @@ pub fn evaluate_rules_for_harness_on_platform(
                             "Blocked by agent ask rule \"{raw}\" in Don't ask mode."
                         ))
                     }
-                    AgentRuleAction::Ask if codex => RuleVerdict::Deny(format!(
-                        "Blocked because Codex can't ask before agent ask rule \"{raw}\"."
-                    )),
+                    AgentRuleAction::Ask if let Some(provider) = reading.cannot_ask_provider => {
+                        RuleVerdict::Deny(format!(
+                            "Blocked because {provider} can't ask before agent ask rule \"{raw}\"."
+                        ))
+                    }
                     AgentRuleAction::Ask => {
                         RuleVerdict::Ask(format!("Approval required by agent ask rule \"{raw}\"."))
                     }
@@ -771,7 +719,7 @@ fn evaluate_shell_call(
 ) -> Option<RuleVerdict> {
     let ShellEvalContext {
         dialect,
-        codex,
+        cannot_ask_provider,
         may_be_cmd,
     } = ctx;
     let command = extract_shell_command(tool_input);
@@ -811,9 +759,9 @@ fn evaluate_shell_call(
             RuleVerdict::Deny(format!(
                 "Blocked because this shell command cannot be verified against agent rules in Don't ask mode ({why})."
             ))
-        } else if codex {
+        } else if let Some(provider) = cannot_ask_provider {
             RuleVerdict::Deny(format!(
-                "Blocked because Codex can't ask and Hyprlayer can't tell what this command runs ({why}). Write it plainly."
+                "Blocked because {provider} can't ask and Hyprlayer can't tell what this command runs ({why}). Write it plainly."
             ))
         } else {
             RuleVerdict::Ask(format!(
@@ -864,9 +812,9 @@ fn evaluate_shell_call(
                 RuleVerdict::Deny(format!(
                     "Blocked by agent ask rule \"{raw}\" in Don't ask mode."
                 ))
-            } else if codex {
+            } else if let Some(provider) = cannot_ask_provider {
                 RuleVerdict::Deny(format!(
-                    "Blocked because Codex can't ask before agent ask rule \"{raw}\"."
+                    "Blocked because {provider} can't ask before agent ask rule \"{raw}\"."
                 ))
             } else {
                 RuleVerdict::Ask(format!("Approval required by agent ask rule \"{raw}\"."))
@@ -1441,7 +1389,7 @@ pub fn evaluate_shell_rules_in_dialect(
         live_mode,
         ShellEvalContext {
             dialect,
-            codex: false,
+            cannot_ask_provider: None,
             may_be_cmd: false,
         },
     )

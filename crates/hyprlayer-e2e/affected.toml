@@ -441,6 +441,7 @@
 "crates/hyprlayer-e2e/golden/worktree_links.json" = ["worktree_links"]
 "crates/hyprlayer-e2e/golden/worktree_seed_links.json" = ["worktree_links"]
 "crates/hyprlayer-core/src/agent_helpers.rs" = ["helper_agent_settings", "chat_agent_settings", "chat_agent_protections", "hyprlayer_mcp_auto_approve"]
+"crates/hyprlayer-core/src/claude/helpers.rs" = ["helper_agent_settings", "chat_agent_settings", "chat_agent_protections", "hyprlayer_mcp_auto_approve"]
 "crates/hyprlayer-core/src/agent_protections.rs" = ["helper_agent_settings", "chat_agent_settings", "chat_agent_protections", "gpui_chat_agent_protections", "hyprlayer_mcp_auto_approve"]
 "crates/hyprlayer-e2e/tests/hyprlayer_mcp_auto_approve.rs" = ["hyprlayer_mcp_auto_approve"]
 "crates/hyprlayer-e2e/golden/hyprlayer_mcp_auto_approve.json" = ["hyprlayer_mcp_auto_approve"]
