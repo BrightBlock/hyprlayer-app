@@ -1328,7 +1328,7 @@ impl Translator {
             {
                 AskAction::AutoAllow
             } else {
-                AskAction::AskUser
+                AskAction::AskUser { always_ask: false }
             }
         } else {
             guard::evaluate_permission_ask(

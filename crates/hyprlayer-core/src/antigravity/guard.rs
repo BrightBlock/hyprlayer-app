@@ -395,7 +395,7 @@ pub fn user_antigravity_mcp_rule(
                             "Blocked by Antigravity ask rule \"{entry}\" in Don't ask mode."
                         ))
                     } else {
-                        AskAction::AskUser
+                        AskAction::AskUser { always_ask: true }
                     });
                 }
             }
