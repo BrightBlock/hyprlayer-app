@@ -2,74 +2,43 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::SystemTime;
 
-use hyprlayer_models::{PermissionMode, SessionEvent};
+use hyprlayer_models::{PermissionMode, SessionEvent, Stage};
 use sha2::{Digest, Sha256};
 
-use crate::agent::{AgentDriver, CollabMode, Conversation, EventWatch, Harness, Started};
+use crate::agent::{AgentDriver, EventWatch, Harness, Started};
 use crate::agent_protections::ProtectionPolicy;
 use crate::capability::CodexPolicy;
 use crate::chat_agent::ChatAgentSnapshot;
-use crate::claude::memory;
-use crate::codex::{
-    self, AgentSandbox, CodexDriver, LeadSandbox, PriorTurns, SpawnConfig as CodexSpawnConfig,
-    config_sets_developer_instructions,
+use crate::codex::launch::{
+    AgentInputs, DeveloperInstructions, LaunchInputs, LaunchKind, LeadInputs, McpArgsInputs,
+    ProtectInputs, ProtectedAgent,
 };
+use crate::codex::{self, CodexDriver, config_sets_developer_instructions};
 use crate::error::{CoreError, Result};
 use crate::lead;
-use crate::pipeline::{self, Stage};
 use crate::process::binaries::{BinaryKind, parse_semver};
 use crate::runtime::HyprlayerRuntime;
 use crate::runtime::agent_control::inject;
-use crate::runtime::agent_control::lead_sandbox::SANDBOX_CARGO_ENV;
 use crate::runtime::lead_dirs;
 use crate::skills;
 use crate::store::Session;
 
 use super::super::lead_codex_home::{CodexLeadAuth, LeadCodexHome, auth_mtime, record_last_launch};
 use super::super::service::{SessionService, blocking, sync_codex_safe_config};
-use super::{Launcher, combine_prompt_sections, lead_instructions};
-
-struct CodexLead {
-    env: Vec<(String, String)>,
-    args: Vec<String>,
-    sandbox: LeadSandbox,
-    own_auth: Option<CodexLeadAuth>,
-}
-
-struct ProtectedAgent {
-    sandbox: AgentSandbox,
-    env: Vec<(String, String)>,
-    args: Vec<String>,
-    own_auth: Option<CodexLeadAuth>,
-}
-
-struct PreparedCodex {
-    codex_bin: PathBuf,
-    add_dirs: Vec<PathBuf>,
-    skill_roots: Vec<PathBuf>,
-    env: Vec<(String, String)>,
-    developer_instructions: Option<String>,
-    lead: Option<LeadSandbox>,
-    agent_sandbox: Option<AgentSandbox>,
-    mcp_servers: Option<serde_json::Map<String, serde_json::Value>>,
-    extra_args: Vec<String>,
-}
+use super::{Launcher, lead_instructions};
 
 pub(super) async fn start(launch: Launcher<'_>, policy: CodexPolicy) -> Result<Started> {
     let runtime = launch.runtime();
     let session = launch.session();
-    let (prepared, own_auth) = prepare_codex(&launch, &policy).await?;
-    let developer_instructions = prepared.developer_instructions.clone();
-    let config = build_spawn_config(launch, policy.posture, prepared);
+    let (inputs, own_auth) = gather_launch_inputs(launch, &policy).await?;
+    let config = codex::launch::spawn_config(inputs);
+    let developer_instructions = config.developer_instructions.clone();
     let resumed = config.resume.is_some();
     let (driver, rx) = CodexDriver::spawn(config).await?;
     if let Some(instructions) = developer_instructions {
         bring_instructions_current(runtime, &session.id, &driver, resumed, &instructions).await;
     }
-    // WHY: codex 0.156+ resumes a thread in its saved plan mode, and a relaunch never runs phase two to leave it.
-    if driver.observed_collab_mode().as_deref() == Some("plan") {
-        driver.set_collab_mode(Some(CollabMode::Default));
-    }
+    codex::launch::leave_saved_plan_mode(&driver);
     let watch = own_auth.map(|auth| codex_auth_watch(runtime.handle.clone(), auth));
     Ok(Started {
         driver: Arc::new(driver) as Arc<dyn AgentDriver>,
@@ -79,52 +48,39 @@ pub(super) async fn start(launch: Launcher<'_>, policy: CodexPolicy) -> Result<S
     })
 }
 
-async fn prepare_codex(
-    launch: &Launcher<'_>,
+async fn gather_launch_inputs(
+    launch: Launcher<'_>,
     policy: &CodexPolicy,
-) -> Result<(PreparedCodex, Option<CodexLeadAuth>)> {
+) -> Result<(LaunchInputs, Option<CodexLeadAuth>)> {
     let runtime = launch.runtime();
     let session = launch.session();
     let project_path = launch.project_path();
     let codex_bin = runtime.binaries.require(BinaryKind::Codex).await?;
     let add_dirs = launch.sessions.thoughts_add_dirs(project_path).await?;
     let lead = match session.lead {
-        true => Some(codex_lead(launch, policy.permission_mode).await?),
+        true => Some(prepare_lead(&launch, policy.permission_mode).await?),
         false => None,
     };
-    let mut extra_args = mcp_args(launch, policy.permission_mode).await?;
-    let mut env = runtime.child_env().await;
-    env.extend(launch.identity_env().iter().cloned());
-    if let Some(lead) = &lead {
-        env.extend(lead.env.clone());
-        extra_args.extend(lead.args.clone());
-    }
-    let chat_policy = launch
-        .chat_agent
-        .map(ChatAgentSnapshot::protection_policy)
-        .unwrap_or_default();
-    let (agent_sandbox, protected_own_auth) = match (&lead, launch.chat_agent) {
-        (None, Some(snap)) if !chat_policy.is_empty() => {
-            let protected =
-                build_agent_sandbox(launch, snap, &chat_policy, policy, &add_dirs).await?;
-            env.extend(protected.env);
-            extra_args.extend(protected.args);
-            (Some(protected.sandbox), protected.own_auth)
-        }
-        _ => (None, None),
+    let supports_mcp = match !session.lead && launch.link.is_some() {
+        true => codex_supports_mcp(runtime).await,
+        false => false,
     };
-    if chat_policy.network_off {
-        env.extend(
-            SANDBOX_CARGO_ENV
-                .into_iter()
-                .map(|(k, v)| (k.to_string(), v.to_string())),
-        );
-    }
-    let mcp_servers = match lead.is_none() && chat_policy.is_empty() {
-        true => launch
-            .chat_agent
-            .and_then(ChatAgentSnapshot::codex_mcp_servers),
-        false => None,
+    let mcp_args = codex::launch::mcp_args(McpArgsInputs {
+        session_id: &session.id,
+        is_lead: session.lead,
+        permission_mode: policy.permission_mode,
+        codex_supports_mcp: supports_mcp,
+        link: launch.link.as_ref(),
+    })?;
+    let base_env = runtime
+        .child_env()
+        .await
+        .into_iter()
+        .chain(launch.identity_env().iter().cloned())
+        .collect();
+    let (kind, own_auth) = match lead {
+        Some((lead_inputs, lead_auth)) => (LaunchKind::Lead(lead_inputs), lead_auth),
+        None => prepare_chat_agent(&launch, policy, &add_dirs).await?,
     };
     let skill_roots = skills::skill_roots(
         Some(Path::new(&session.cwd)),
@@ -133,7 +89,7 @@ async fn prepare_codex(
     .into_iter()
     .chain(launch.plugin_dir().map(|plugin| plugin.join("skills")))
     .collect();
-    let developer_instructions = build_developer_instructions(launch).await;
+    let instructions = read_developer_instructions(&launch).await;
     if launch.missing_resume_id() {
         tracing::warn!(
             "codex session {} has no recorded thread id; starting a new thread \
@@ -141,91 +97,51 @@ async fn prepare_codex(
             session.id
         );
     }
-    let own_auth = lead
-        .as_ref()
-        .and_then(|lead| lead.own_auth.clone())
-        .or(protected_own_auth);
     Ok((
-        PreparedCodex {
+        LaunchInputs {
             codex_bin,
+            cwd: PathBuf::from(&launch.params.session.cwd),
+            posture: policy.posture,
             add_dirs,
             skill_roots,
-            env,
-            developer_instructions,
-            lead: lead.map(|lead| lead.sandbox),
-            agent_sandbox,
-            mcp_servers,
-            extra_args,
+            conversation: launch.conversation,
+            model: launch.params.model.clone(),
+            effort: launch.params.effort.clone(),
+            base_env,
+            mcp_args,
+            instructions,
+            kind,
         },
         own_auth,
     ))
 }
 
-fn build_spawn_config(
-    launch: Launcher<'_>,
-    posture: crate::codex::CodexPosture,
-    prepared: PreparedCodex,
-) -> CodexSpawnConfig {
-    let owed_cut = launch.conversation.owed_cut();
-    let (resume, prior_turns) = match launch.conversation {
-        Conversation::GoOn {
-            id: Some(id),
-            rewinds,
-        } => (Some(id), rewinds.kept),
-        Conversation::New | Conversation::StartOver(_) | Conversation::GoOn { id: None, .. } => {
-            (None, PriorTurns::default())
-        }
+async fn prepare_chat_agent(
+    launch: &Launcher<'_>,
+    policy: &CodexPolicy,
+    add_dirs: &[PathBuf],
+) -> Result<(LaunchKind, Option<CodexLeadAuth>)> {
+    let Some(snap) = launch.chat_agent else {
+        return Ok((LaunchKind::Chat(None), None));
     };
-    CodexSpawnConfig {
-        codex_bin: prepared.codex_bin,
-        cwd: PathBuf::from(&launch.params.session.cwd),
-        posture,
-        add_dirs: prepared.add_dirs,
-        skill_roots: prepared.skill_roots,
-        resume,
-        prior_turns,
-        owed_cut,
-        model: launch.params.model.clone(),
-        effort: launch.params.effort.clone(),
-        ephemeral: false,
-        env: prepared.env,
-        developer_instructions: prepared.developer_instructions,
-        lead: prepared.lead,
-        agent_sandbox: prepared.agent_sandbox,
-        mcp_servers: prepared.mcp_servers,
-        disabled_mcp_servers: Vec::new(),
-        extra_args: prepared.extra_args,
-    }
-    .with_agent_limits(
-        launch
-            .chat_agent
-            .map(ChatAgentSnapshot::limit_config)
-            .as_ref(),
-    )
-}
-
-async fn mcp_args(launch: &Launcher<'_>, permission_mode: PermissionMode) -> Result<Vec<String>> {
-    let session = launch.session();
-    let Some(link) = &launch.link else {
-        return Ok(Vec::new());
-    };
-    if !session.lead && !codex_supports_mcp(launch.runtime()).await {
-        return Ok(Vec::new());
-    }
-    let read_only = !session.lead && permission_mode != PermissionMode::BypassPermissions;
-    match inject::codex_mcp_args(&link.ctl, &link.identity_env, read_only) {
-        Some(args) => Ok(args),
-        None if session.lead => Err(CoreError::LeadCodexGuard {
-            detail: "the agent-control tools could not be configured".into(),
-        }),
-        None => {
-            tracing::info!(
-                "codex session {} gets no MCP server: a value cannot be a TOML literal",
-                session.id
-            );
-            Ok(Vec::new())
+    let chat_policy = snap.protection_policy();
+    let (protected, own_auth) = match !chat_policy.is_empty() {
+        true => {
+            let (protected, own_auth) =
+                prepare_protected_agent(launch, snap, &chat_policy, policy, add_dirs).await?;
+            (Some(protected), own_auth)
         }
-    }
+        false => (None, None),
+    };
+    Ok((
+        LaunchKind::Chat(Some(Box::new(AgentInputs {
+            limits: snap.limit_config(),
+            mcp_servers: snap.mcp_servers.clone(),
+            network_off: chat_policy.network_off,
+            protected,
+        }))),
+        own_auth,
+    ))
 }
 
 async fn codex_supports_mcp(runtime: &HyprlayerRuntime) -> bool {
@@ -242,7 +158,10 @@ async fn codex_supports_mcp(runtime: &HyprlayerRuntime) -> bool {
     supported
 }
 
-async fn codex_lead(launch: &Launcher<'_>, mode: PermissionMode) -> Result<CodexLead> {
+async fn prepare_lead(
+    launch: &Launcher<'_>,
+    mode: PermissionMode,
+) -> Result<(LeadInputs, Option<CodexLeadAuth>)> {
     let runtime = launch.runtime();
     let session = launch.session();
     let project_path = launch.project_path();
@@ -270,41 +189,27 @@ async fn codex_lead(launch: &Launcher<'_>, mode: PermissionMode) -> Result<Codex
         )
     })
     .await?;
-    let text = |path: &Path| path.to_string_lossy().into_owned();
-    Ok(CodexLead {
-        env: vec![
-            ("CODEX_HOME".into(), text(&home)),
-            (lead::LEAD_SCRATCH_ENV.into(), text(&scratch)),
-            ("TMPDIR".into(), text(&scratch)),
-        ],
-        args: [
-            format!(
-                "projects.{}.trust_level='untrusted'",
-                toml::Value::String(project_path.to_string())
-            ),
-            codex::FILE_SIGN_IN.to_string(),
-        ]
-        .into_iter()
-        .flat_map(|pair| ["-c".to_string(), pair])
-        .collect(),
-        sandbox: LeadSandbox {
-            guard: inject::codex_lead_guard_command(&link.ctl, project_path),
+    Ok((
+        LeadInputs {
+            project_path: project_path.to_string(),
+            home,
+            scratch_env: (lead::LEAD_SCRATCH_ENV.into(), scratch),
+            ctl: link.ctl.clone(),
             writable,
         },
         own_auth,
-    })
+    ))
 }
 
-async fn build_agent_sandbox(
+async fn prepare_protected_agent(
     launch: &Launcher<'_>,
     snap: &ChatAgentSnapshot,
     chat_policy: &ProtectionPolicy,
     policy: &CodexPolicy,
     add_dirs: &[PathBuf],
-) -> Result<ProtectedAgent> {
+) -> Result<(ProtectedAgent, Option<CodexLeadAuth>)> {
     let runtime = launch.runtime();
     let session = launch.session();
-    let project_path = launch.project_path();
     let (isolated_home, own_auth) = prepare_isolated_codex_home(launch.sessions, session, || {
         CoreError::ChatAgentSandboxUnavailable {
             name: snap.name.clone(),
@@ -313,115 +218,32 @@ async fn build_agent_sandbox(
         }
     })
     .await?;
-    let env = vec![(
-        "CODEX_HOME".into(),
-        isolated_home.to_string_lossy().into_owned(),
-    )];
-    let args = trust_and_sign_in_args(&session.cwd, project_path);
-    let confined_paths = launch.confined_paths(Some(snap), add_dirs, Harness::Codex)?;
-    let (writable, readable, mut read_only_subpaths, mut deny_read) = match &confined_paths {
-        Some(paths) => (
-            paths.sandbox_write_roots(),
-            paths.sandbox_read_roots(),
-            paths.git_read_only_paths(),
-            paths.secret_deny_read_paths(),
-        ),
-        None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
-    };
-    if chat_policy.confined {
-        deny_read.push(isolated_home);
-        deny_read.push(runtime.paths.codex_home.clone());
-        let default_codex = runtime.environment.home_dir.join(".codex");
-        if default_codex != runtime.paths.codex_home {
-            deny_read.push(default_codex);
-        }
-    } else {
-        read_only_subpaths.push(isolated_home);
-        read_only_subpaths.push(runtime.paths.codex_home.clone());
-    }
-    let (guard, launch_dir) =
-        build_agent_guard(runtime, snap, chat_policy, policy.permission_mode)?;
-    Ok(ProtectedAgent {
-        sandbox: AgentSandbox {
-            agent_name: snap.name.clone(),
+    let protected = codex::launch::protect(
+        ProtectInputs {
+            agent_name: &snap.name,
+            cwd: &session.cwd,
+            project_path: launch.project_path(),
+            home_dir: &runtime.environment.home_dir,
+            codex_home: &runtime.paths.codex_home,
+            isolated_home,
+            add_dirs,
             base_posture: policy.posture,
-            worktree: PathBuf::from(&session.cwd),
-            add_dirs: add_dirs.to_vec(),
-            network_off: chat_policy.network_off,
-            confined: chat_policy.confined,
-            writable,
-            readable,
-            read_only_subpaths,
-            deny_read,
-            guard,
-            launch_dir,
+            permission_mode: policy.permission_mode,
+            policy: chat_policy,
+            ctl: runtime
+                .agent_control_endpoint
+                .as_ref()
+                .map(|endpoint| endpoint.ctl.as_path()),
+            launch_dir: runtime.pty_agents.chat_launch_dir(),
         },
-        env,
-        args,
-        own_auth,
-    })
-}
-
-fn trust_and_sign_in_args(cwd: &str, project_path: &str) -> Vec<String> {
-    let trust_pair = |p: &str| {
-        let key = inject::toml_literal(p)
-            .unwrap_or_else(|| toml::Value::String(p.to_string()).to_string());
-        format!("projects.{key}.trust_level='untrusted'")
-    };
-    std::iter::once(trust_pair(cwd))
-        .chain((project_path != cwd).then(|| trust_pair(project_path)))
-        .chain(std::iter::once(codex::FILE_SIGN_IN.to_string()))
-        .flat_map(|pair| ["-c".to_string(), pair])
-        .collect()
-}
-
-fn build_agent_guard(
-    runtime: &HyprlayerRuntime,
-    snap: &ChatAgentSnapshot,
-    chat_policy: &ProtectionPolicy,
-    permission_mode: PermissionMode,
-) -> Result<(Option<String>, Option<PathBuf>)> {
-    if chat_policy.rules.is_empty() {
-        return Ok((None, None));
-    }
-    let ctl_endpoint = runtime.agent_control_endpoint.as_ref().ok_or_else(|| {
-        CoreError::ChatAgentSandboxUnavailable {
-            name: snap.name.clone(),
-            harness: Harness::Codex,
-            detail: "the rule guard hook binary is unavailable".into(),
-        }
-    })?;
-    let dir = runtime.pty_agents.chat_launch_dir();
-    let guard_policy = crate::agent_helpers::HelperGuardPolicy {
-        helper_name: snap.name.clone(),
-        permission_mode: None,
-        parent_mode: permission_mode,
-        allowed_delegates: None,
-        allowed_skills: None,
-        safe_delegates: None,
-        deny_all: false,
-        rules: chat_policy.rules.clone(),
-        confined_write_roots: None,
-        confined_read_roots: None,
-        protected_write_paths: Vec::new(),
-        protected_read_paths: Vec::new(),
-        network_off: false,
-        strict_mcp: true,
-        harness: Some(Harness::Codex),
-    };
-    let policy_json = serde_json::to_string(&guard_policy)
-        .map_err(|e| CoreError::Io(std::io::Error::other(e)))?;
-    let policy_path =
-        write_private_launch_file(&dir, "codex-agent-guard.json", policy_json.as_bytes())?;
-    let cmd = inject::codex_helper_guard_command(&ctl_endpoint.ctl, &policy_path);
-    if cfg!(windows) && inject::toml_literal(&cmd).is_none() {
-        return Err(CoreError::ChatAgentSandboxUnavailable {
-            name: snap.name.clone(),
-            harness: Harness::Codex,
-            detail: "the rule guard hook path could not be quoted for Codex on Windows".into(),
-        });
-    }
-    Ok((Some(cmd), Some(dir)))
+        |key| {
+            runtime
+                .environment
+                .var(key)
+                .map(|v| v.to_string_lossy().into_owned())
+        },
+    )?;
+    Ok((protected, own_auth))
 }
 
 async fn prepare_isolated_codex_home(
@@ -538,79 +360,53 @@ async fn prepare_linked_codex_home(
     Ok(())
 }
 
-async fn build_developer_instructions(launch: &Launcher<'_>) -> Option<String> {
+async fn read_developer_instructions(launch: &Launcher<'_>) -> DeveloperInstructions {
     let runtime = launch.runtime();
+    let session = launch.session();
     match launch.lead_prompt {
-        Some(prompt) => Some(
-            lead_instructions(
-                runtime,
-                launch.session().harness,
-                prompt,
-                launch.project_path(),
-            )
-            .await,
+        Some(prompt) => DeveloperInstructions::Lead(
+            lead_instructions(runtime, session.harness, prompt, launch.project_path()).await,
         ),
         None => {
-            let base = codex_developer_instructions(runtime, launch.session()).await;
-            let agent_prompt = launch
-                .chat_agent
-                .and_then(|snap| snap.system_prompt_appendix(false));
-            combine_prompt_sections(base, agent_prompt)
+            let memory = memory_instructions(runtime, &session.workstream_id).await;
+            let user_has_own_instructions = match session.stage == Stage::Implement {
+                true => codex_config_sets_developer_instructions(runtime).await,
+                false => false,
+            };
+            DeveloperInstructions::Chat {
+                workstream_id: session.workstream_id.clone(),
+                stage: session.stage,
+                memory,
+                user_has_own_instructions,
+                agent_prompt: launch
+                    .chat_agent
+                    .and_then(|snap| snap.system_prompt_appendix(false)),
+            }
         }
     }
 }
 
-// WHY: review notes ride along only for Implement, never over a user's own instructions.
-async fn codex_developer_instructions(
-    runtime: &HyprlayerRuntime,
-    session: &Session,
-) -> Option<String> {
-    let memory = memory_instructions(runtime, &session.workstream_id).await;
-    if session.stage != Stage::Implement {
-        return memory;
-    }
+async fn codex_config_sets_developer_instructions(runtime: &HyprlayerRuntime) -> bool {
     let codex_config = runtime.paths.codex_home.join("config.toml");
-    let user_has_own = blocking(move || {
+    blocking(move || {
         Ok(std::fs::read_to_string(&codex_config)
             .is_ok_and(|text| config_sets_developer_instructions(&text)))
     })
     .await
-    .unwrap_or(true);
-    if user_has_own {
-        return memory;
-    }
-    let notes = pipeline::review_notes_instruction(&session.workstream_id);
-    Some(match memory {
-        Some(memory) => format!("{memory}\n\n{notes}"),
-        None => notes,
-    })
+    .unwrap_or(true)
 }
 
 async fn memory_instructions(runtime: &HyprlayerRuntime, workstream_id: &str) -> Option<String> {
-    let listing = runtime
-        .workstreams()
-        .project_memory(workstream_id)
-        .await
-        .ok()?;
-    if listing.key_check == memory::MemoryKeyCheck::Mismatch {
+    // WHY: a thread's developerInstructions replaces a configured developer_instructions
+    // rather than merging (observed on codex 0.154.0), so a user who keeps their own gets no
+    // memory instead of silently losing their rules.
+    if codex_config_sets_developer_instructions(runtime).await {
         return None;
     }
-    let dir = PathBuf::from(listing.dir);
-    let codex_config = runtime.paths.codex_home.join("config.toml");
-    blocking(move || {
-        // WHY: a thread's developerInstructions replaces a configured developer_instructions
-        // rather than merging (observed on codex 0.154.0), so a user who keeps their own gets no
-        // memory instead of silently losing their rules.
-        let user_has_own = std::fs::read_to_string(&codex_config)
-            .is_ok_and(|text| config_sets_developer_instructions(&text));
-        if user_has_own {
-            return Ok(None);
-        }
-        Ok(memory::read_index(&dir).map(|index| memory::developer_instructions(&dir, &index)))
-    })
-    .await
-    .ok()
-    .flatten()
+    runtime
+        .workstreams()
+        .project_memory_instructions(workstream_id)
+        .await
 }
 
 async fn bring_instructions_current(
@@ -741,29 +537,4 @@ fn sanitize_isolated_codex_home(home: &Path, own_sign_in: bool) -> std::io::Resu
         }
     }
     Ok(())
-}
-
-fn write_private_launch_file(dir: &Path, name: &str, contents: &[u8]) -> Result<PathBuf> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    let path = dir.join(name);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-        builder.mode(0o700);
-        options.mode(0o600);
-        builder.create(dir)?;
-        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-        let mut file = options.open(&path)?;
-        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
-        std::io::Write::write_all(&mut file, contents)?;
-    }
-    #[cfg(not(unix))]
-    {
-        builder.create(dir)?;
-        std::io::Write::write_all(&mut options.open(&path)?, contents)?;
-    }
-    Ok(path)
 }

@@ -104,19 +104,22 @@ impl ContextUse {
         NonZeroU32::new(window).map(|window| Self::Share { tokens, window })
     }
 
-    // WHY: claude compacts at a limit below its model's window, so a share of that window contradicts its own percent.
     pub fn of_chat(harness: Harness, tokens: u32, window: Option<u32>) -> Option<Self> {
-        match harness {
-            Harness::Claude | Harness::Antigravity => Some(Self::Tokens(tokens)),
-            _ => Self::share(tokens, window?),
+        if harness.compacts_below_window() {
+            Some(Self::Tokens(tokens))
+        } else {
+            Self::share(tokens, window?)
         }
     }
 
     // WHY: claude and agy measure their percent against a compaction limit they don't report, so their token pair contradicts it.
     pub fn of_terminal(engine_id: &str, context: &PtyAgentContext) -> Option<Self> {
-        match engine_id {
-            "claude-code" | "antigravity" => context.percent.map(|p| Self::Percent(p.min(100))),
-            _ => Self::share(context.tokens, context.window),
+        if hyprlayer_core::agent::terminal_by_engine(engine_id)
+            .is_some_and(|(h, _)| h.compacts_below_window())
+        {
+            context.percent.map(|p| Self::Percent(p.min(100)))
+        } else {
+            Self::share(context.tokens, context.window)
         }
     }
 
@@ -270,12 +273,6 @@ pub enum Menu {
     Effort,
 }
 
-/// `effectiveHarnessKey`.
 pub fn default_harness(settings: Option<&AppSettings>) -> Harness {
-    match settings.and_then(|s| s.providers.default_harness.as_deref()) {
-        Some("opencode" | "ollama") => Harness::Opencode,
-        Some("codex") => Harness::Codex,
-        Some("antigravity") => Harness::Antigravity,
-        _ => Harness::Claude,
-    }
+    Harness::from_default_setting(settings.and_then(|s| s.providers.default_harness.as_deref()))
 }

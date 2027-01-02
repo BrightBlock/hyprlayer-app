@@ -5,21 +5,20 @@ use hyprlayer_models::RuntimeEvent;
 
 use crate::agent::{self, AgentDriver, Harness, LeadAskCheck, Started};
 use crate::antigravity::launch::{
-    ChatLaunch, LaunchInputs, LaunchKind, LeadAskFactory, LeadLaunch, build_spawn_config,
-    missing_lead_guard_ctl,
+    ChatAgentInputs, ChatLaunch, LaunchInputs, LaunchKind, LeadAskFactory, LeadLaunch,
+    build_spawn_config, missing_lead_guard_ctl,
 };
 use crate::antigravity::{AgyDriver, AgyPosture, Debt, stop_note::debt_after};
 use crate::capability::AntigravityPolicy;
 use crate::chat_agent::ChatAgentSnapshot;
 use crate::error::Result;
 use crate::lead;
-use crate::pipeline;
 use crate::process::binaries::{BinaryKind, parse_semver};
 use crate::runtime::HyprlayerRuntime;
 use crate::store::Session;
 
 use super::super::service::blocking;
-use super::{Launcher, combine_prompt_sections, lead_instructions};
+use super::{Launcher, lead_instructions};
 
 pub(super) async fn start(launch: Launcher<'_>, policy: AntigravityPolicy) -> Result<Started> {
     let runtime = launch.runtime();
@@ -33,7 +32,6 @@ pub(super) async fn start(launch: Launcher<'_>, policy: AntigravityPolicy) -> Re
 
     let bin = runtime.binaries.require(BinaryKind::Antigravity).await?;
     let add_dirs = launch.sessions.thoughts_add_dirs(project_path).await?;
-    let thoughts_roots = add_dirs.clone();
     let mcp_servers = launch
         .link
         .as_ref()
@@ -54,15 +52,14 @@ pub(super) async fn start(launch: Launcher<'_>, policy: AntigravityPolicy) -> Re
 
     let kind = match session.lead {
         true => build_lead_launch(&launch).await?,
-        false => LaunchKind::Chat(build_chat_launch(
+        false => LaunchKind::Chat(Box::new(read_chat_launch(
             runtime,
             session,
             posture,
             launch.params.report_only,
             review_notes,
-            thoughts_roots,
             launch.chat_agent,
-        )),
+        ))),
     };
 
     let resume_session = launch.conversation.id().map(str::to_string);
@@ -201,38 +198,27 @@ fn build_lead_ask_factory(
     })
 }
 
-fn build_chat_launch(
+fn read_chat_launch(
     runtime: &HyprlayerRuntime,
     session: &Session,
     posture: AgyPosture,
     report_only: bool,
     review_notes: bool,
-    thoughts_roots: Vec<PathBuf>,
     chat_agent: Option<&ChatAgentSnapshot>,
 ) -> ChatLaunch {
-    let (allowed_tools, disallowed_tools) = chat_agent
-        .map(ChatAgentSnapshot::agy_tool_restrictions)
-        .unwrap_or((None, Vec::new()));
-    let base_prompt =
-        review_notes.then(|| pipeline::review_notes_instruction(&session.workstream_id));
-    let agent_prompt = chat_agent.and_then(|snap| snap.system_prompt_appendix(false));
     let ep = runtime.agent_control_endpoint.as_ref();
     ChatLaunch {
+        workstream_id: session.workstream_id.clone(),
         base_posture: posture,
         report_only,
-        thoughts_roots,
+        review_notes,
         ctl: ep.map(|e| e.ctl.clone()),
         shell_check: ep.map(|e| e.stage_shell_check),
-        allowed_tools,
-        disallowed_tools,
-        rules: chat_agent
-            .map(|snap| snap.rules.clone())
-            .unwrap_or_default(),
-        allowed_delegates: chat_agent.and_then(|snap| snap.resolved_delegates.clone()),
-        denied_delegates: chat_agent
-            .map(|snap| snap.denied_delegates.clone())
-            .unwrap_or_default(),
-        append_system_prompt: combine_prompt_sections(base_prompt, agent_prompt),
+        agent: chat_agent.map(|snap| ChatAgentInputs {
+            limits: snap.limit_config(),
+            denied_delegates: snap.denied_delegates.clone(),
+            system_prompt: snap.system_prompt_appendix(false),
+        }),
     }
 }
 

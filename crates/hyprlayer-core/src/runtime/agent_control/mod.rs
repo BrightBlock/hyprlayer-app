@@ -31,8 +31,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use hyprlayer_models::goal::GoalCheck;
 use hyprlayer_models::{
     AgentCaller, AgentControlLevel, AgentSignal, AgentStatusReport, AgentWhoami, ArchiveReport,
-    Harness, PermissionDecision, PermissionMode, RevealTarget, RuntimeEvent, Session,
-    SessionOrigin, UiRequest,
+    PermissionDecision, PermissionMode, RevealTarget, RuntimeEvent, Session, SessionOrigin,
+    UiRequest,
 };
 
 use super::HyprlayerRuntime;
@@ -818,7 +818,9 @@ impl AgentControlService<'_> {
             return None;
         };
         let tool = signal.tool_name.clone().unwrap_or_default();
-        if identity.harness == Some(Harness::Claude)
+        if identity
+            .harness
+            .is_some_and(|h| crate::agent::support(h).terminal.auto_approves_plan_mcp)
             && self.runtime.pty_agents.has_hyprlayer_mcp(&terminal_id)
             && signal.source.as_deref() != Some("subagent")
             && inject::is_hyprlayer_mcp_tool(&tool)
@@ -836,7 +838,7 @@ impl AgentControlService<'_> {
                     .flatten()
                     .map(|ws| PathBuf::from(ws.worktree_path));
                 if let Some(cwd) = worktree
-                    && !crate::agent_protections::claude_settings_ask_or_deny_tool(
+                    && !crate::claude::settings_check::claude_settings_ask_or_deny_tool(
                         Some(&self.runtime.paths.claude_config_dir),
                         &cwd,
                         &self.runtime.paths.claude_managed_settings_files,

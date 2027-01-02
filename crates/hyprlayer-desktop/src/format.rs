@@ -289,24 +289,12 @@ pub fn doc_title(path: &str) -> String {
     if title.is_empty() { file.into() } else { title }
 }
 
-/// Full display name for a harness (`Claude Code`, `Codex`, `OpenCode`).
 pub fn harness_name(harness: Harness) -> &'static str {
-    match harness {
-        Harness::Codex => "Codex",
-        Harness::Opencode => "OpenCode",
-        Harness::Antigravity => "Antigravity",
-        Harness::Claude => "Claude Code",
-    }
+    harness.full_name()
 }
 
-/// Short display name for a harness (`Claude`, `Codex`, `OpenCode`), used in compact chips.
 pub fn harness_short_name(harness: Harness) -> &'static str {
-    match harness {
-        Harness::Codex => "Codex",
-        Harness::Opencode => "OpenCode",
-        Harness::Antigravity => "Antigravity",
-        Harness::Claude => "Claude",
-    }
+    harness.display_name()
 }
 
 /// Display name for a harness in sentence-start copy (`The agent` when unknown).
@@ -364,35 +352,8 @@ pub fn mode_purpose(stage: hyprlayer_core::Stage) -> &'static str {
     }
 }
 
-/// What a composer mode may do on its harness. Mirrors `pipeline::policy_for` for Claude and
-/// `capability::codex_posture` for Codex; OpenCode's native chat keeps the user's own rules.
 pub fn mode_rules(stage: hyprlayer_core::Stage, harness: Harness) -> &'static str {
-    use hyprlayer_core::Stage;
-    match (harness, stage) {
-        (Harness::Claude, Stage::Research | Stage::Plan) => {
-            "Edits files; asks before commands; never pushes"
-        }
-        (Harness::Claude, Stage::Implement) => {
-            "Edits and commits; asks before other commands; never pushes"
-        }
-        (Harness::Claude, Stage::Validate) => "Asks before edits; never creates files or commits",
-        (Harness::Codex, Stage::Research) => "Edits the worktree; asks to leave the sandbox",
-        (Harness::Codex, Stage::Plan | Stage::Implement) => {
-            "Edits the worktree and runs commands without asking"
-        }
-        (Harness::Codex, Stage::Validate) => "Read-only sandbox; asks before any change",
-        (Harness::Codex, _) => "Edits files; asks before most commands",
-        (Harness::Opencode, _) => "Follows your OpenCode permission settings",
-        (Harness::Antigravity, Stage::Validate) => {
-            "Read-only; asks before commands and unknown tools"
-        }
-        (Harness::Antigravity, Stage::Commit) => "Edits files; asks before every command",
-        (Harness::Antigravity, Stage::Plan | Stage::Implement) => {
-            "Edits files; asks before commands"
-        }
-        (Harness::Antigravity, _) => "Asks before edits and commands",
-        (Harness::Claude, _) => "Asks before edits and commands",
-    }
+    (hyprlayer_core::agent::support(harness).stage_rules)(stage)
 }
 
 pub fn session_title(s: &hyprlayer_models::Session) -> String {

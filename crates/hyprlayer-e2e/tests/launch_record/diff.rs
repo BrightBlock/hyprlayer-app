@@ -138,11 +138,21 @@ fn emit_run(
             ops.push(insert_op(aj, &actual[aj]));
         }
     }
-    for bi in (b_range.start + paired)..b_range.end {
-        ops.push(remove_op(bi, &base[bi]));
+    for (bi, item) in base
+        .iter()
+        .enumerate()
+        .take(b_range.end)
+        .skip(b_range.start + paired)
+    {
+        ops.push(remove_op(bi, item));
     }
-    for aj in (a_range.start + paired)..a_range.end {
-        ops.push(insert_op(aj, &actual[aj]));
+    for (aj, item) in actual
+        .iter()
+        .enumerate()
+        .take(a_range.end)
+        .skip(a_range.start + paired)
+    {
+        ops.push(insert_op(aj, item));
     }
 }
 

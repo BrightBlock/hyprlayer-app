@@ -2,10 +2,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use hyprlayer_core::agent::{
+    check_provider_protections, evaluate_rules_for_harness_on_platform, shell_dialect_for_tool,
+};
 use hyprlayer_core::agent_protections::{
-    ProtectionPolicy, RuleVerdict, check_provider_protections, evaluate_rules,
-    evaluate_rules_for_harness_on_platform, evaluate_shell_rules, evaluate_shell_rules_in_dialect,
-    evaluate_windows_floor, shell_dialect_for_tool,
+    ProtectionPolicy, RuleVerdict, evaluate_rules, evaluate_shell_rules,
+    evaluate_shell_rules_in_dialect, evaluate_windows_floor,
 };
 use hyprlayer_core::agents::{AgentOverlay, AgentRule, AgentRuleAction};
 use hyprlayer_core::models::{AgentControlLevel, AgentProtectionKind, PermissionMode};
@@ -1050,7 +1052,7 @@ async fn chat_agent_protections() {
     );
 
     let wt_tree = PathBuf::from(text(&wt_view, "/item/worktreePath"));
-    let helper_confined_policy = hyprlayer_core::agent_helpers::HelperGuardPolicy {
+    let helper_confined_policy = hyprlayer_core::contract::HelperGuardPolicy {
         helper_name: "confined-helper".into(),
         permission_mode: None,
         parent_mode: PermissionMode::BypassPermissions,
@@ -1075,7 +1077,7 @@ async fn chat_agent_protections() {
             None,
             &wt_tree,
         ),
-        hyprlayer_core::agent_helpers::HelperGuardVerdict::Deny(_)
+        hyprlayer_core::claude::helpers::HelperGuardVerdict::Deny(_)
     );
     let glob_dotdot_denied = matches!(
         hyprlayer_core::agent_helpers::evaluate_helper_guard_with_context(
@@ -1085,7 +1087,7 @@ async fn chat_agent_protections() {
             None,
             &wt_tree,
         ),
-        hyprlayer_core::agent_helpers::HelperGuardVerdict::Deny(_)
+        hyprlayer_core::claude::helpers::HelperGuardVerdict::Deny(_)
     );
     let glob_local_allowed = matches!(
         hyprlayer_core::agent_helpers::evaluate_helper_guard_with_context(
@@ -1095,7 +1097,7 @@ async fn chat_agent_protections() {
             None,
             &wt_tree,
         ),
-        hyprlayer_core::agent_helpers::HelperGuardVerdict::Allow
+        hyprlayer_core::claude::helpers::HelperGuardVerdict::Allow
     );
 
     let win_rules = vec![
@@ -1348,7 +1350,7 @@ async fn chat_agent_protections() {
         && codex_ask_rpc_err
             .message
             .contains("Codex can't ask before the commands this agent's rules name")
-        && hyprlayer_core::agent_protections::check_provider_protections_for_mode(
+        && hyprlayer_core::agent::check_provider_protections_for_mode(
             "ask-agent",
             &ProtectionPolicy {
                 network_off: false,
@@ -1367,35 +1369,33 @@ async fn chat_agent_protections() {
             e.to_string()
                 .contains("Codex can't ask before the commands this agent's rules name")
         });
-    let codex_default_sandbox_refused =
-        hyprlayer_core::agent_protections::check_provider_protections_for_mode(
-            "offline-agent",
-            &ProtectionPolicy {
-                network_off: true,
-                confined: false,
-                rules: Vec::new(),
-            },
-            Harness::Codex,
-            Some(PermissionMode::Default),
-            "macos",
-        )
-        .is_err_and(|e| {
-            e.to_string()
-                .contains("Codex can't ask first and keep this agent's limits")
-        });
-    let codex_accept_sandbox_ok =
-        hyprlayer_core::agent_protections::check_provider_protections_for_mode(
-            "offline-agent",
-            &ProtectionPolicy {
-                network_off: true,
-                confined: false,
-                rules: Vec::new(),
-            },
-            Harness::Codex,
-            Some(PermissionMode::AcceptEdits),
-            "macos",
-        )
-        .is_ok();
+    let codex_default_sandbox_refused = hyprlayer_core::agent::check_provider_protections_for_mode(
+        "offline-agent",
+        &ProtectionPolicy {
+            network_off: true,
+            confined: false,
+            rules: Vec::new(),
+        },
+        Harness::Codex,
+        Some(PermissionMode::Default),
+        "macos",
+    )
+    .is_err_and(|e| {
+        e.to_string()
+            .contains("Codex can't ask first and keep this agent's limits")
+    });
+    let codex_accept_sandbox_ok = hyprlayer_core::agent::check_provider_protections_for_mode(
+        "offline-agent",
+        &ProtectionPolicy {
+            network_off: true,
+            confined: false,
+            rules: Vec::new(),
+        },
+        Harness::Codex,
+        Some(PermissionMode::AcceptEdits),
+        "macos",
+    )
+    .is_ok();
     let ask_only_rules = vec![AgentRule {
         id: "ask-rm".into(),
         action: AgentRuleAction::Ask,
@@ -5523,7 +5523,7 @@ async fn windows_command_rules_table() {
         )
         .has_writes;
 
-    let codex_policy = hyprlayer_core::agent_helpers::HelperGuardPolicy {
+    let codex_policy = hyprlayer_core::contract::HelperGuardPolicy {
         helper_name: "codex-agent".into(),
         permission_mode: None,
         parent_mode: PermissionMode::BypassPermissions,
@@ -5540,7 +5540,7 @@ async fn windows_command_rules_table() {
         strict_mcp: true,
         harness: Some(Harness::Codex),
     };
-    let claude_policy = hyprlayer_core::agent_helpers::HelperGuardPolicy {
+    let claude_policy = hyprlayer_core::contract::HelperGuardPolicy {
         harness: Some(Harness::Claude),
         ..codex_policy.clone()
     };
@@ -5572,7 +5572,7 @@ async fn windows_command_rules_table() {
         None,
         Path::new("."),
     );
-    let codex_ask_policy = hyprlayer_core::agent_helpers::HelperGuardPolicy {
+    let codex_ask_policy = hyprlayer_core::contract::HelperGuardPolicy {
         rules: vec![AgentRule {
             id: "ask-pub".into(),
             action: AgentRuleAction::Ask,
@@ -5618,11 +5618,11 @@ async fn windows_command_rules_table() {
     );
     let policies_agree = matches!(
         codex_unknown,
-        hyprlayer_core::agent_helpers::HelperGuardVerdict::Deny(ref why)
+        hyprlayer_core::claude::helpers::HelperGuardVerdict::Deny(ref why)
             if why.contains("Codex can't ask") && why.contains("iex") && !why.contains("Approval required")
     ) && matches!(
         codex_ask_verdict,
-        hyprlayer_core::agent_helpers::HelperGuardVerdict::Deny(ref why)
+        hyprlayer_core::claude::helpers::HelperGuardVerdict::Deny(ref why)
             if why.contains("Codex can't ask")
                 && why.contains("Bash(cargo publish:*)")
                 && !why.contains("Approval required")
@@ -5634,10 +5634,10 @@ async fn windows_command_rules_table() {
                 && !why.contains("Approval required")
     ) && matches!(
         claude_ps_unknown,
-        hyprlayer_core::agent_helpers::HelperGuardVerdict::Ask(ref why) if why.contains("iex")
+        hyprlayer_core::claude::helpers::HelperGuardVerdict::Ask(ref why) if why.contains("iex")
     ) && claude_npm_ok
-        == hyprlayer_core::agent_helpers::HelperGuardVerdict::Allow
-        && codex_npm_ok == hyprlayer_core::agent_helpers::HelperGuardVerdict::Allow
+        == hyprlayer_core::claude::helpers::HelperGuardVerdict::Allow
+        && codex_npm_ok == hyprlayer_core::claude::helpers::HelperGuardVerdict::Allow
         && codex_win_npm_ok
         && claude_win_bash_ok;
 

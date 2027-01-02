@@ -10,6 +10,7 @@ use crate::contract::hooks::{
     PermissionHoldHooks, default_hook_route, hook_action, truncate_bytes, truncate_last_reply,
 };
 
+// WHY: must stay below HOOK_TIMEOUT_MS (5000) in opencode_plugin.js.
 const PLUGIN_REPORT_BUDGET: Duration = Duration::from_secs(4);
 
 pub const HOOKS: HookSupport = HookSupport {

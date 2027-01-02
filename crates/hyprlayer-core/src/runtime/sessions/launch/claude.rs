@@ -1,57 +1,31 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
-use hyprlayer_models::{PermissionMode, SessionEvent};
+use hyprlayer_models::PermissionMode;
 
-use crate::agent::{self, AgentDriver, Conversation, Harness, Started};
-use crate::agent_helpers::{
-    HelperGuardPolicy, HelperResolveInput, ResolvedHelper, ResolvedHelpers,
-};
-use crate::agent_protections::{ProtectionPolicy, check_claude_sandbox_settings};
+use crate::agent::Started;
+use crate::agent_helpers::{HelperResolveInput, ResolvedHelpers};
+use crate::agent_protections::ProtectionPolicy;
 use crate::capability::ClaudePolicy;
 use crate::chat_agent::ChatAgentSnapshot;
-use crate::claude::driver::{self as claude_driver, Leftover};
-use crate::claude::history::{self, Aside, Start};
-use crate::claude::{ClaudeDriver, SpawnConfig};
-use crate::error::{CoreError, Result};
+use crate::claude::driver as claude_driver;
+use crate::claude::helpers::ResolvedHelper;
+use crate::claude::launch::{
+    self as claude_launch, ChatAgentInputs, CheckedLimits, LaunchInputs, LimitInputs,
+    PreflightInputs, Retry, TranscriptAt,
+};
+use crate::contract::launch::SANDBOX_CARGO_ENV;
+use crate::error::Result;
 use crate::lead;
 use crate::pipeline::{self, SessionAgent};
 use crate::process::binaries::{BinaryKind, parse_semver};
 use crate::runtime::HyprlayerRuntime;
-use crate::runtime::agent_control::inject;
-use crate::runtime::agent_control::lead_sandbox::SANDBOX_CARGO_ENV;
 use crate::settings::{AgentLibrarySettings, ClaudeSettings};
-use crate::store::{Rewinds, Session};
 
 use super::super::service::blocking;
-use super::{Launcher, combine_prompt_sections};
+use super::Launcher;
 
 const RESUME_WAIT_ENV: &str = "HYPRLAYER_CLAUDE_RESUME_WAIT_MS";
-
-#[derive(Default)]
-struct ClaudeChatConfig {
-    tools: Option<Vec<String>>,
-    hooks: Option<serde_json::Value>,
-    guard_policy: Option<HelperGuardPolicy>,
-    extra_settings: Option<serde_json::Map<String, serde_json::Value>>,
-    strict_mcp_config: bool,
-    prompt: Option<String>,
-}
-
-struct CheckedLimits {
-    allowed_tools: Vec<String>,
-    disallowed_tools: Vec<String>,
-    mcp_config: Option<String>,
-    chat: ClaudeChatConfig,
-}
-
-struct TakeUp {
-    resume: Option<String>,
-    resume_at: Option<String>,
-    rewound: bool,
-    aside: Option<Aside>,
-}
 
 struct BuiltInputs {
     claude: PathBuf,
@@ -70,25 +44,54 @@ struct BuiltInputs {
 pub(super) async fn start(launch: Launcher<'_>, policy: ClaudePolicy) -> Result<Started> {
     let runtime = launch.runtime();
     let session = launch.session();
-    let permission_mode = policy.permission_mode;
     let built = prepare_inputs(&launch, policy).await?;
-    let taken = take_up(
-        launch.sessions,
-        session,
-        launch.params.resume,
-        launch.conversation,
-    )
-    .await?;
-    let config = spawn_config(
-        runtime,
-        launch.params,
-        launch.link.as_ref(),
-        built,
-        taken.resume,
-        taken.resume_at,
-        taken.rewound,
-    );
-    spawn_and_verify_resume(runtime, session, permission_mode, config, taken.aside).await
+    let at = TranscriptAt {
+        session_id: session.id.clone(),
+        claude_config_dir: runtime.paths.claude_config_dir.clone(),
+        cwd: PathBuf::from(&session.cwd),
+        has_provider_session_id: session.provider_session_id.is_some(),
+    };
+    let has_hyprlayer_mcp = launch.link.is_some();
+    let plugin_dir = launch.plugin_dir().map(Path::to_path_buf);
+    let conversation = launch.conversation;
+    let taken = blocking(move || claude_launch::take_up(&conversation, &at)).await?;
+    let config = claude_launch::spawn_config(LaunchInputs {
+        claude_bin: built.claude,
+        cwd: PathBuf::from(&session.cwd),
+        session_id: session.id.clone(),
+        workstream_id: session.workstream_id.clone(),
+        lead: session.lead,
+        permission_mode: built.permission_mode,
+        review_notes: built.review_notes,
+        agent: built.agent,
+        checked: built.checked,
+        helper_agents: built.helper_agents,
+        helper_ctl: built.helper_ctl,
+        add_dirs: built.add_dirs,
+        resume: taken.resume,
+        resume_at: taken.resume_at,
+        rewound: taken.rewound,
+        max_budget_usd: launch.params.max_budget_usd,
+        model: launch.params.model.clone(),
+        effort: launch.params.effort.clone(),
+        chrome: built.chrome,
+        env: built.env,
+        claude_config_dir: runtime.paths.claude_config_dir.clone(),
+        claude_managed_settings_files: runtime.paths.claude_managed_settings_files.clone(),
+        home_dir: runtime.environment.home_dir.clone(),
+        has_hyprlayer_mcp,
+        plugin_dir,
+        launch_dir: runtime.pty_agents.chat_launch_dir(),
+        claude_version: built.claude_version,
+    });
+    let retry = Retry {
+        resume_wait: resume_wait(runtime),
+        launch_dir: runtime.pty_agents.chat_launch_dir(),
+    };
+    claude_launch::start(config, taken.aside, retry, async |event| {
+        runtime.session_actors.log(&session.id, event).await;
+    })
+    .await
 }
 
 async fn prepare_inputs(launch: &Launcher<'_>, policy: ClaudePolicy) -> Result<BuiltInputs> {
@@ -101,9 +104,15 @@ async fn prepare_inputs(launch: &Launcher<'_>, policy: ClaudePolicy) -> Result<B
         .chat_agent
         .map(ChatAgentSnapshot::protection_policy)
         .unwrap_or_default();
-    check_preflight(runtime, session, &chat_policy, claude_version)?;
+    claude_launch::preflight(PreflightInputs {
+        lead: session.lead,
+        chat_policy: &chat_policy,
+        claude_version,
+        claude_config_dir: &runtime.paths.claude_config_dir,
+        cwd: Path::new(&session.cwd),
+    })?;
 
-    let mut add_dirs = launch.sessions.thoughts_add_dirs(project_path).await?;
+    let thoughts_dirs = launch.sessions.thoughts_add_dirs(project_path).await?;
     let settings = runtime.settings.get().await;
     let ClaudePolicy {
         permission_mode,
@@ -112,18 +121,20 @@ async fn prepare_inputs(launch: &Launcher<'_>, policy: ClaudePolicy) -> Result<B
         agent,
         review_notes,
     } = policy;
-    let agent = resolve_agent(runtime, launch, agent);
     let helper_ctl = runtime
         .agent_control_endpoint
         .as_ref()
         .map(|ep| ep.ctl.clone());
+    let lead_agent = launch.lead_prompt.map(|p| lead::agent(p.to_string()));
+    let agent =
+        claude_launch::resolve_agent(lead_agent, agent, helper_ctl.as_deref(), project_path);
     let resolved_helpers = resolve_helpers(
         launch,
         HelperInputs {
             library: &settings.agents,
             chat_policy: &chat_policy,
             permission_mode,
-            thoughts_dirs: &add_dirs,
+            thoughts_dirs: &thoughts_dirs,
             reserved_name: agent.as_ref().map(|a| a.name),
             helper_ctl: helper_ctl.as_deref(),
             claude_version,
@@ -133,37 +144,25 @@ async fn prepare_inputs(launch: &Launcher<'_>, policy: ClaudePolicy) -> Result<B
     for warning in &resolved_helpers.warnings {
         tracing::warn!("session {}: {warning}", session.id);
     }
-    let checked = prepare_tools_and_limits(
+    let checked = check_limits(
         launch,
-        LimitsInputs {
+        LimitsContext {
             permission_mode,
-            allowed_tools,
-            disallowed_tools,
-            chat_policy: &chat_policy,
-            thoughts_dirs: &add_dirs,
+            policy_allowed_tools: allowed_tools,
+            policy_disallowed_tools: disallowed_tools,
             helper_disallowed_tools: resolved_helpers.disallowed_tools,
+            thoughts_dirs: &thoughts_dirs,
             helper_ctl: helper_ctl.as_deref(),
+            chat_policy: &chat_policy,
         },
     )?;
-    let mut env = build_env(
-        runtime,
+    let (env, add_dirs) = build_env_and_dirs(
+        launch,
         &settings.providers.claude,
-        launch.identity_env(),
         chat_policy.network_off,
+        thoughts_dirs,
     )
-    .await;
-    if session.lead {
-        let scratch = runtime
-            .agent_control()
-            .write_scope_of(&session.id, project_path)
-            .await?
-            .scratch;
-        env.push((
-            lead::LEAD_SCRATCH_ENV.into(),
-            scratch.to_string_lossy().into_owned(),
-        ));
-        add_dirs.push(scratch);
-    }
+    .await?;
     Ok(BuiltInputs {
         claude,
         permission_mode,
@@ -179,62 +178,93 @@ async fn prepare_inputs(launch: &Launcher<'_>, policy: ClaudePolicy) -> Result<B
     })
 }
 
-fn check_preflight(
-    runtime: &HyprlayerRuntime,
-    session: &Session,
-    chat_policy: &ProtectionPolicy,
-    claude_version: Option<[u64; 3]>,
-) -> Result<()> {
-    if session.lead || !chat_policy.is_empty() {
-        check_hook_failure_version(session.harness, session.lead, claude_version)?;
-    }
-    if chat_policy.has_sandbox() {
-        check_claude_sandbox_settings(
-            &runtime.paths.claude_config_dir,
-            Path::new(&session.cwd),
-            chat_policy,
-        )?;
-    }
-    Ok(())
+struct LimitsContext<'a> {
+    permission_mode: PermissionMode,
+    policy_allowed_tools: Vec<String>,
+    policy_disallowed_tools: Vec<String>,
+    helper_disallowed_tools: Vec<String>,
+    thoughts_dirs: &'a [PathBuf],
+    helper_ctl: Option<&'a Path>,
+    chat_policy: &'a ProtectionPolicy,
 }
 
-fn check_hook_failure_version(
-    harness: Harness,
-    session_lead: bool,
-    found: Option<[u64; 3]>,
-) -> Result<()> {
-    if session_lead {
-        return agent::check_lead_version(harness, found);
-    }
-    let Some(min) = agent::lead_support(harness).min_version else {
-        return Ok(());
+fn check_limits(launch: &Launcher<'_>, ctx: LimitsContext<'_>) -> Result<CheckedLimits> {
+    let runtime = launch.runtime();
+    let session = launch.session();
+    let env_var = |key: &str| {
+        runtime
+            .environment
+            .var(key)
+            .map(|v| v.to_string_lossy().into_owned())
     };
-    if found.is_some_and(|version| version >= min) {
-        return Ok(());
-    }
-    let dotted = |[major, minor, patch]: [u64; 3]| format!("{major}.{minor}.{patch}");
-    Err(CoreError::BinaryTooOld {
-        name: harness.as_str().into(),
-        found: found.map_or_else(|| "unknown".into(), dotted),
-        min: dotted(min),
+    claude_launch::limits(LimitInputs {
+        stage: session.stage,
+        permission_mode: ctx.permission_mode,
+        report_only: launch.params.report_only,
+        policy_allowed_tools: ctx.policy_allowed_tools,
+        policy_disallowed_tools: ctx.policy_disallowed_tools,
+        extra_allowed_tools: &launch.params.extra_allowed_tools,
+        extra_disallowed_tools: &launch.params.extra_disallowed_tools,
+        helper_disallowed_tools: ctx.helper_disallowed_tools,
+        thoughts_dirs: ctx.thoughts_dirs,
+        link: launch.link.as_ref(),
+        helper_ctl: ctx.helper_ctl,
+        chat_agent: launch
+            .chat_agent
+            .map(|snap| chat_agent_inputs(snap, ctx.chat_policy)),
+        cwd: Path::new(&session.cwd),
+        project_root: Path::new(launch.project_path()),
+        home_dir: &runtime.environment.home_dir,
+        claude_config_dir: &runtime.paths.claude_config_dir,
+        env_var: &env_var,
     })
 }
 
-fn resolve_agent(
-    runtime: &HyprlayerRuntime,
+async fn build_env_and_dirs(
     launch: &Launcher<'_>,
-    policy_agent: Option<SessionAgent>,
-) -> Option<SessionAgent> {
-    match launch.lead_prompt {
-        Some(prompt) => {
-            let mut lead_agent = lead::agent(prompt.to_string());
-            lead_agent.hooks = runtime
-                .agent_control_endpoint
-                .as_ref()
-                .map(|endpoint| inject::lead_guard_hooks(&endpoint.ctl, launch.project_path()));
-            Some(lead_agent)
-        }
-        None => policy_agent,
+    claude_cfg: &ClaudeSettings,
+    network_off: bool,
+    thoughts_dirs: Vec<PathBuf>,
+) -> Result<(Vec<(String, String)>, Vec<PathBuf>)> {
+    let runtime = launch.runtime();
+    let session = launch.session();
+    let base_env = build_env(runtime, claude_cfg, launch.identity_env(), network_off).await;
+    let lead_scratch = match session.lead {
+        true => Some(
+            runtime
+                .agent_control()
+                .write_scope_of(&session.id, launch.project_path())
+                .await?
+                .scratch,
+        ),
+        false => None,
+    };
+    let env = base_env
+        .into_iter()
+        .chain(lead_scratch.as_ref().map(|scratch| {
+            (
+                lead::LEAD_SCRATCH_ENV.into(),
+                scratch.to_string_lossy().into_owned(),
+            )
+        }))
+        .collect();
+    let add_dirs = thoughts_dirs.into_iter().chain(lead_scratch).collect();
+    Ok((env, add_dirs))
+}
+
+fn chat_agent_inputs<'a>(
+    snap: &'a ChatAgentSnapshot,
+    policy: &'a ProtectionPolicy,
+) -> ChatAgentInputs<'a> {
+    ChatAgentInputs {
+        limits: snap.limit_config(),
+        claude_name: snap.claude_name(),
+        policy,
+        denied_skills: &snap.denied_skills,
+        denied_delegates: &snap.denied_delegates,
+        mcp_servers: snap.mcp_servers.as_ref(),
+        hooks: snap.hooks.clone(),
+        system_prompt_appendix: snap.system_prompt_appendix(true),
     }
 }
 
@@ -350,89 +380,6 @@ async fn resolve_helper_prompt_vars(
     }
 }
 
-struct LimitsInputs<'a> {
-    permission_mode: PermissionMode,
-    allowed_tools: Vec<String>,
-    disallowed_tools: Vec<String>,
-    chat_policy: &'a ProtectionPolicy,
-    thoughts_dirs: &'a [PathBuf],
-    helper_disallowed_tools: Vec<String>,
-    helper_ctl: Option<&'a Path>,
-}
-
-fn prepare_tools_and_limits(
-    launch: &Launcher<'_>,
-    inputs: LimitsInputs<'_>,
-) -> Result<CheckedLimits> {
-    let LimitsInputs {
-        permission_mode,
-        mut allowed_tools,
-        mut disallowed_tools,
-        chat_policy,
-        thoughts_dirs,
-        helper_disallowed_tools,
-        helper_ctl,
-    } = inputs;
-    let runtime = launch.runtime();
-    let session = launch.session();
-    let worktree_path = PathBuf::from(&session.cwd);
-    disallowed_tools.extend(helper_disallowed_tools);
-    // WHY: the app owns goals, so Claude sessions cannot propose native goals.
-    disallowed_tools.push("ProposeGoal".into());
-    if !launch.params.report_only {
-        allowed_tools.extend(pipeline::thoughts_edit_rules(session.stage, thoughts_dirs));
-    }
-    allowed_tools.extend(launch.params.extra_allowed_tools.iter().cloned());
-    disallowed_tools.extend(launch.params.extra_disallowed_tools.iter().cloned());
-    let mut mcp_config = launch.link.as_ref().map(|link| {
-        allowed_tools.extend(inject::mcp_allow_rules());
-        inject::claude_mcp_config(&link.ctl, &link.identity_env).to_string()
-    });
-    let confined_paths =
-        launch.confined_paths(launch.chat_agent, thoughts_dirs, Harness::Claude)?;
-    let chat = match launch.chat_agent {
-        Some(snap) => {
-            allowed_tools.extend(snap.claude_mcp_allowed_tools());
-            disallowed_tools.extend(snap.claude_extra_disallowed_tools());
-            if let Some(merged) = snap.claude_merged_mcp_config(mcp_config.as_deref()) {
-                mcp_config = Some(merged);
-            }
-            let guard_policy = snap.claude_guard_policy(
-                permission_mode,
-                confined_paths.as_ref(),
-                &runtime.paths.claude_config_dir,
-                &worktree_path,
-            );
-            if !chat_policy.is_empty() && guard_policy.is_some() && helper_ctl.is_none() {
-                return Err(CoreError::ChatAgentSandboxUnavailable {
-                    name: snap.name.clone(),
-                    harness: Harness::Claude,
-                    detail: "the guard hook binary is unavailable".into(),
-                });
-            }
-            ClaudeChatConfig {
-                tools: snap.claude_tools_flag(),
-                hooks: snap.hooks.clone(),
-                guard_policy,
-                extra_settings: snap.claude_sandbox_settings(
-                    confined_paths.as_ref(),
-                    &runtime.paths.claude_config_dir,
-                    &worktree_path,
-                ),
-                strict_mcp_config: !chat_policy.is_empty(),
-                prompt: snap.system_prompt_appendix(true),
-            }
-        }
-        None => ClaudeChatConfig::default(),
-    };
-    Ok(CheckedLimits {
-        allowed_tools,
-        disallowed_tools,
-        mcp_config,
-        chat,
-    })
-}
-
 async fn build_env(
     runtime: &HyprlayerRuntime,
     claude_cfg: &ClaudeSettings,
@@ -455,153 +402,9 @@ async fn build_env(
         .collect()
 }
 
-async fn take_up(
-    sessions: &super::super::service::SessionService<'_>,
-    session: &Session,
-    resume: bool,
-    conversation: Conversation,
-) -> Result<TakeUp> {
-    let runtime = sessions.runtime;
-    // WHY: claude refuses `--session-id` for an id that has a file, and `--resume` for a file
-    // with no whole message in it.
-    let known = match sessions.leftover(session).await {
-        Leftover::Read => true,
-        Leftover::None => session.provider_session_id.is_some(),
-        Leftover::Unread(file) => {
-            history::set_aside(&file, "unread")?;
-            false
-        }
-    };
-    let start = match conversation {
-        Conversation::New => Start::Whole { agrees: true },
-        Conversation::StartOver(rewinds) | Conversation::GoOn { rewinds, .. } => {
-            claude_start(runtime, session, rewinds).await
-        }
-    };
-    let aside = match start {
-        Start::Fresh => Some(history::set_all_aside(
-            &session.id,
-            &runtime.paths.claude_config_dir,
-            Path::new(&session.cwd),
-        )?),
-        _ => None,
-    };
-    let (known, resume_at, rewound) = match start {
-        Start::Whole { agrees } => (known, None, agrees),
-        Start::At(row) => (true, Some(row), true),
-        Start::Fresh => (false, None, true),
-    };
-    Ok(TakeUp {
-        resume: (resume && known).then(|| session.id.clone()),
-        resume_at,
-        rewound,
-        aside,
-    })
-}
-
-fn spawn_config(
-    runtime: &HyprlayerRuntime,
-    params: &super::super::service::LaunchSessionParams,
-    link: Option<&crate::agent::ControlLink>,
-    built: BuiltInputs,
-    resume: Option<String>,
-    resume_at: Option<String>,
-    rewound: bool,
-) -> SpawnConfig {
-    let session = &params.session;
-    let base_prompt = built
-        .review_notes
-        .then(|| pipeline::review_notes_instruction(&session.workstream_id));
-    SpawnConfig {
-        claude_bin: built.claude,
-        cwd: PathBuf::from(&session.cwd),
-        session_id: session.id.clone(),
-        permission_mode: built.permission_mode,
-        allowed_tools: built.checked.allowed_tools,
-        disallowed_tools: built.checked.disallowed_tools,
-        tools: built.checked.chat.tools,
-        chat_hooks: built.checked.chat.hooks,
-        chat_guard_policy: built.checked.chat.guard_policy,
-        extra_settings: built.checked.chat.extra_settings,
-        strict_mcp_config: built.checked.chat.strict_mcp_config,
-        add_dirs: built.add_dirs,
-        resume,
-        resume_at,
-        rewound,
-        fork: false,
-        max_budget_usd: params.max_budget_usd,
-        model: params.model.clone(),
-        effort: params.effort.clone(),
-        chrome: built.chrome,
-        auto_compact_window: session.lead.then_some(lead::CLAUDE_AUTO_COMPACT_WINDOW),
-        agent: built.agent,
-        helper_agents: built.helper_agents,
-        helper_ctl: built.helper_ctl,
-        append_system_prompt: combine_prompt_sections(base_prompt, built.checked.chat.prompt),
-        fresh_system_prompt: session.lead,
-        env: built.env,
-        claude_config_dir: Some(runtime.paths.claude_config_dir.clone()),
-        claude_managed_settings_files: runtime.paths.claude_managed_settings_files.clone(),
-        home_dir: Some(runtime.environment.home_dir.clone()),
-        mcp_config: built.checked.mcp_config,
-        has_hyprlayer_mcp: link.is_some(),
-        plugin_dir: link.and_then(|link| link.plugin_dir.clone()),
-        launch_dir: runtime.pty_agents.chat_launch_dir(),
-        claude_version: built.claude_version,
-    }
-}
-
-async fn spawn_and_verify_resume(
-    runtime: &HyprlayerRuntime,
-    session: &Session,
-    permission_mode: PermissionMode,
-    config: SpawnConfig,
-    aside: Option<Aside>,
-) -> Result<Started> {
-    let whole = config.resume_at.is_some().then(|| config.clone());
-    let (mut driver, mut rx) = match ClaudeDriver::spawn(config) {
-        Ok(spawned) => spawned,
-        Err(e) => {
-            aside.into_iter().for_each(Aside::put_back);
-            return Err(e);
-        }
-    };
-    if let Some(whole) = whole
-        && !driver
-            .took_resume_point(permission_mode, resume_wait(runtime))
-            .await?
-    {
-        let told = SessionEvent::ProtocolError {
-            detail: "Claude could not drop the removed turns, so it still remembers them".into(),
-            raw: driver.stderr_tail(),
-        };
-        runtime.session_actors.log(&session.id, told).await;
-        (driver, rx) = ClaudeDriver::spawn(SpawnConfig {
-            resume_at: None,
-            rewound: false,
-            launch_dir: runtime.pty_agents.chat_launch_dir(),
-            ..whole
-        })?;
-    }
-    Ok(Started {
-        driver: Arc::new(driver) as Arc<dyn AgentDriver>,
-        events: rx,
-        mode: Some(permission_mode),
-        watch: None,
-    })
-}
-
 async fn claude_version(runtime: &HyprlayerRuntime) -> Option<[u64; 3]> {
     let status = runtime.binaries.status(BinaryKind::Claude).await;
     status.version.as_deref().and_then(parse_semver)
-}
-
-async fn claude_start(runtime: &HyprlayerRuntime, session: &Session, rewinds: Rewinds) -> Start {
-    let config = runtime.paths.claude_config_dir.clone();
-    let (id, cwd) = (session.id.clone(), PathBuf::from(&session.cwd));
-    tokio::task::spawn_blocking(move || claude_driver::start(&id, &config, &cwd, &rewinds))
-        .await
-        .unwrap_or(Start::Whole { agrees: false })
 }
 
 fn resume_wait(runtime: &HyprlayerRuntime) -> Duration {

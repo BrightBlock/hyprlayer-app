@@ -131,25 +131,6 @@ pub struct SpawnConfig {
     pub extra_args: Vec<String>,
 }
 
-impl SpawnConfig {
-    pub fn with_agent_limits(
-        mut self,
-        limits: Option<&crate::agent_protections::AgentLimitConfig>,
-    ) -> Self {
-        let Some(limits) = limits.filter(|_| self.lead.is_none()) else {
-            return self;
-        };
-        self.disabled_mcp_servers = limits.disabled_mcp_servers.clone();
-        if self.agent_sandbox.is_none() {
-            self.extra_args
-                .extend(crate::codex::limits::disable_subagents_args(
-                    !limits.has_agent_tool,
-                ));
-        }
-        self
-    }
-}
-
 type RpcReply = std::result::Result<Value, String>;
 
 #[derive(Default)]

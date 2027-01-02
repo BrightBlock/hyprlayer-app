@@ -14,12 +14,7 @@ use gpui::{
 use gpui_component::WindowExt as _;
 use gpui_component::popover::Popover;
 use gpui_component::tooltip::Tooltip;
-use hyprlayer_core::antigravity::AntigravityProbe;
-use hyprlayer_core::claude::ClaudeProbe;
-use hyprlayer_core::codex::CodexProbe;
-use hyprlayer_core::opencode::catalog::OpencodeCatalog;
-use hyprlayer_core::process::binaries::{BinaryKind, BinaryState};
-use hyprlayer_core::{PermissionMode, Stage};
+use hyprlayer_core::{Harness, PermissionMode, Stage};
 use hyprlayer_models::LeadView;
 use hyprlayer_ui::brand::{Brand, mark};
 use hyprlayer_ui::button::Variant;
@@ -64,10 +59,7 @@ pub struct ControlsState {
     fresh: bool,
     scroll: ScrollHandle,
     focus: Option<FocusHandle>,
-    claude: Option<Entity<Query<(), ClaudeProbe>>>,
-    codex: Option<Entity<Query<(), CodexProbe>>>,
-    antigravity: Option<Entity<Query<(), AntigravityProbe>>>,
-    opencode: Option<Entity<Query<(), OpencodeCatalog>>>,
+    probes: catalog::CatalogProbes,
     /// The chat tab or terminal agent the open menu belongs to.
     owner: Option<String>,
     breakdown: Option<Breakdown>,
@@ -702,49 +694,30 @@ impl SessionControls {
     }
 
     fn want_catalogs(&mut self, cx: &mut Context<Self>) {
-        if self.controls.claude.is_none() {
-            self.controls.claude = Some(catalog::claude_probe(
-                &self.services.connection,
-                &self.services.io,
-                cx,
-            ));
-        }
-        // `useCodexProbe(codexInstalled)`: no probe until the bootstrap finds codex.
-        let codex = (self.services.settings.read(cx).bootstrap.read(cx).last()).is_some_and(|b| {
-            (b.binaries.iter())
-                .any(|b| b.kind == BinaryKind::Codex && matches!(b.state, BinaryState::Ok))
-        });
-        if codex && self.controls.codex.is_none() {
-            self.controls.codex = Some(catalog::codex_probe(
-                &self.services.connection,
-                &self.services.io,
-                cx,
-            ));
-        }
-        let antigravity = self.services.connection.read(cx).antigravity_supported()
-            && (self.services.settings.read(cx).bootstrap.read(cx).last()).is_some_and(|b| {
-                (b.binaries.iter()).any(|b| {
-                    b.kind == BinaryKind::Antigravity && matches!(b.state, BinaryState::Ok)
-                })
-            });
-        if antigravity && self.controls.antigravity.is_none() {
-            self.controls.antigravity = Some(catalog::antigravity_probe(
-                &self.services.connection,
-                &self.services.io,
-                cx,
-            ));
-        }
-        let opencode = self
+        let settings = self.services.app_settings(cx);
+        let binaries = self
             .services
-            .app_settings(cx)
-            .is_some_and(|s| !s.providers.opencode.selected_models.is_empty());
-        if opencode && self.controls.opencode.is_none() {
-            self.controls.opencode = Some(catalog::opencode_catalog(
-                &self.services.connection,
-                &self.services.io,
-                cx,
-            ));
-        }
+            .settings
+            .read(cx)
+            .bootstrap
+            .read(cx)
+            .last()
+            .map_or_else(Vec::new, |b| b.binaries.clone());
+        let features = self
+            .services
+            .connection
+            .read(cx)
+            .client()
+            .map(|c| c.server_features())
+            .unwrap_or_default();
+        self.controls.probes.ensure_for_chat(
+            settings.as_ref().map(|s| &s.providers),
+            &binaries,
+            &features,
+            &self.services.connection,
+            &self.services.io,
+            cx,
+        );
     }
 
     fn with_facts<R>(
@@ -771,17 +744,6 @@ impl SessionControls {
                 rows.iter().find(|a| a.session.id == id).map(|a| &a.session)
             })
             .or_else(|| tab.session_row());
-        let probe = (self.controls.claude.as_ref()).and_then(|q| q.read(cx).last());
-        let claude = catalog::claude_models(probe.map(|p| p.models.as_slice()));
-        let codex = (self.controls.codex.as_ref())
-            .and_then(|q| q.read(cx).last())
-            .map_or(&[][..], |p| p.models.as_slice());
-        let antigravity = (self.controls.antigravity.as_ref())
-            .and_then(|q| q.read(cx).last())
-            .map_or(&[][..], |p| p.models.as_slice());
-        let opencode = (self.controls.opencode.as_ref())
-            .and_then(|q| q.read(cx).last())
-            .map_or(&[][..], |c| c.providers.as_slice());
         let starts = match stage {
             Stage::General => self.lead_started_in(tab, cx),
             _ => None,
@@ -799,17 +761,14 @@ impl SessionControls {
             agent: active_agent,
         };
         let settings = self.services.app_settings(cx);
+        let catalogs = self
+            .controls
+            .probes
+            .snapshot(settings.as_ref().map(|s| &s.providers), cx);
         let bootstrap = self.services.settings.read(cx).bootstrap.read(cx).last();
         let sources = Sources {
             settings: settings.as_ref(),
-            claude: &claude,
-            claude_answered: (self.controls.claude.as_ref()).is_some_and(|q| {
-                let probe = q.read(cx);
-                probe.last().is_some() || probe.error().is_some()
-            }),
-            codex,
-            antigravity,
-            opencode,
+            catalogs: &catalogs,
             binaries: bootstrap.map_or(&[][..], |b| b.binaries.as_slice()),
             features: self
                 .services
@@ -858,26 +817,13 @@ impl SessionControls {
         Self::target_in(nav.read(cx), cx)
     }
 
-    fn claude_catalog(&self, cx: &App) -> Vec<catalog::ModelOption> {
-        let probe = (self.controls.claude.as_ref()).and_then(|q| q.read(cx).last());
-        catalog::claude_models(probe.map(|p| p.models.as_slice()))
-    }
-
-    /// `PtySessionControls`' snapshot, over the catalogs the chat cluster reads.
     pub fn pty_controls(&self, f: &pty::Focused, cx: &App) -> Controls {
-        let claude = self.claude_catalog(cx);
-        let codex = (self.controls.codex.as_ref())
-            .and_then(|q| q.read(cx).last())
-            .map_or(&[][..], |p| p.models.as_slice());
         let settings = self.services.app_settings(cx);
         let providers = settings.as_ref().map(|s| &s.providers);
-        let catalogs = pty::Catalogs {
-            claude: &claude,
-            visible: providers.and_then(|p| p.claude.visible_models.as_deref()),
-            codex,
-            selected_codex: providers.map_or(&[][..], |p| p.codex.selected_models.as_slice()),
-        };
-        pty::controls(f, catalogs)
+        let catalog = f
+            .reporting()
+            .map(|h| self.controls.probes.catalog(h, providers, cx));
+        pty::controls(f, catalog.as_ref())
     }
 
     fn controls_for_in(&self, target: &Target, nav: &Navigation, cx: &App) -> Option<Controls> {
@@ -1017,16 +963,11 @@ impl SessionControls {
             let at = cursor_at(&rows, self.controls.cursor.as_deref())?;
             rows[at].stop().map(|(id, _)| id)
         }));
-        let probes = [
-            ("claude", self.controls.claude.is_some()),
-            ("codex", self.controls.codex.is_some()),
-            ("antigravity", self.controls.antigravity.is_some()),
-            ("opencode", self.controls.opencode.is_some()),
-        ];
         dump["probes"] = json!(
-            probes
-                .iter()
-                .filter_map(|(name, read)| read.then_some(*name))
+            Harness::ALL
+                .into_iter()
+                .filter(|h| self.controls.probes.started(*h))
+                .map(Harness::as_str)
                 .collect::<Vec<_>>()
         );
         let Target::Chat(tab) = target else {
@@ -1159,29 +1100,13 @@ impl SessionControls {
         }
     }
 
-    /// `useClaudeProbe(reports && claude)`, `useCodexProbe(reports && codex)`.
-    fn want_pty_catalog(
-        &mut self,
-        harness: Option<hyprlayer_core::Harness>,
-        cx: &mut Context<Self>,
-    ) {
-        match harness {
-            Some(hyprlayer_core::Harness::Claude) if self.controls.claude.is_none() => {
-                self.controls.claude = Some(catalog::claude_probe(
-                    &self.services.connection,
-                    &self.services.io,
-                    cx,
-                ));
-            }
-            Some(hyprlayer_core::Harness::Codex) if self.controls.codex.is_none() => {
-                self.controls.codex = Some(catalog::codex_probe(
-                    &self.services.connection,
-                    &self.services.io,
-                    cx,
-                ));
-            }
-            _ => {}
-        }
+    fn want_pty_catalog(&mut self, harness: Option<Harness>, cx: &mut Context<Self>) {
+        self.controls.probes.ensure_for_pty(
+            harness,
+            &self.services.connection,
+            &self.services.io,
+            cx,
+        );
     }
 
     fn agent_button(
@@ -1351,8 +1276,12 @@ impl SessionControls {
             return;
         };
         f.refocus(window, cx);
-        let catalog = self.claude_catalog(cx);
-        pty::pick(&f, pick, &catalog, cx);
+        let settings = self.services.app_settings(cx);
+        let providers = settings.as_ref().map(|s| &s.providers);
+        let catalog = f
+            .harness()
+            .map(|h| self.controls.probes.catalog(h, providers, cx));
+        pty::pick(&f, pick, catalog, cx);
     }
 
     /// `MenuPanel`'s keys: arrows move without wrapping, Home and End jump, Enter and Space pick.
@@ -1767,7 +1696,7 @@ impl SessionControls {
             (Some(Op::Permission { mode, in_place }), _, Some(model)) => {
                 model.update(cx, |m, cx| m.apply_permission_mode(mode, in_place, cx))
             }
-            (Some(Op::ClaudeModel { flag, effort, mode }), _, Some(model)) => {
+            (Some(Op::RelaunchModel { flag, effort, mode }), _, Some(model)) => {
                 model.update(cx, |m, cx| m.apply_model(flag, effort, mode, cx))
             }
             (Some(Op::Model(model)), Some(id), _) => {

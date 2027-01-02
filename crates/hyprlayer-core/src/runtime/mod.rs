@@ -1164,7 +1164,7 @@ pub(crate) async fn reap_orphans(db: &Db, orphans: &[(i64, String, f64)]) -> Rea
         let ours = std::iter::once(session.as_str())
             .chain(row.provider_session_id.as_deref())
             .any(|id| (orphan_check.matches)(&line, id));
-        // A codex argv names no thread, so a pid that started after its record was reused.
+        // WHY: a harness whose argv names no session id relies on start time so a reused pid is not reaped.
         let reused = orphan_check.needs_start_time
             && !orphan::started_by(orphan::started_at_ms(at), *spawned_at);
         if !ours || reused {

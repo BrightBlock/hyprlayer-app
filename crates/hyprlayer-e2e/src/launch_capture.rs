@@ -401,22 +401,22 @@ fn capture_env(
             diff.insert("PATH".to_string(), normalized);
             continue;
         }
-        if key == "OPENCODE_CONFIG_CONTENT" {
-            if let Ok(parsed) = serde_json::from_str::<Value>(&value) {
-                if let Some(plugin) = parsed
-                    .pointer("/plugins/0")
-                    .or_else(|| parsed.pointer("/plugin/0"))
-                    .and_then(Value::as_str)
-                {
-                    let dir = Path::new(plugin.trim_start_matches("file://"));
-                    if dir.is_dir() {
-                        collect_launch_dir(dir, files);
-                    }
+        if key == "OPENCODE_CONFIG_CONTENT"
+            && let Ok(parsed) = serde_json::from_str::<Value>(&value)
+        {
+            if let Some(plugin) = parsed
+                .pointer("/plugins/0")
+                .or_else(|| parsed.pointer("/plugin/0"))
+                .and_then(Value::as_str)
+            {
+                let dir = Path::new(plugin.trim_start_matches("file://"));
+                if dir.is_dir() {
+                    collect_launch_dir(dir, files);
                 }
-                files.insert("env/OPENCODE_CONFIG_CONTENT.json".into(), parsed);
-                diff.insert(key, "$CAPTURED_FILE".into());
-                continue;
             }
+            files.insert("env/OPENCODE_CONFIG_CONTENT.json".into(), parsed);
+            diff.insert(key, "$CAPTURED_FILE".into());
+            continue;
         }
         diff.insert(key, scrub_text(&value, secrets));
     }

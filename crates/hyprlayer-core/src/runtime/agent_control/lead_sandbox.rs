@@ -7,10 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::blocking;
+use crate::contract::launch::SANDBOX_CARGO_ENV;
 use crate::process::Exec;
-
-pub(crate) const SANDBOX_CARGO_ENV: [(&str, &str); 2] =
-    [("RUSTC_WRAPPER", ""), ("RUSTC_WORKSPACE_WRAPPER", "")];
 
 const PROFILE: &str = "hyprlayer-lead";
 #[cfg(unix)]

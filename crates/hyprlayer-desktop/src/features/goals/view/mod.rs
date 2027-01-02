@@ -197,15 +197,15 @@ impl GoalView {
     /// Moves the sheet along as its reads land: derive, then the form, then the source plan.
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.services.app_settings(cx);
-        let antigravity_supported = self.services.connection.read(cx).antigravity_supported();
+        let features = crate::features::settings::live_features(&self.services.connection, cx);
         if let (Source::Derive(None), Some(start), Some(settings)) =
             (&self.source, self.start(), settings.as_ref())
         {
             let harness = match &start.target {
                 Target::Session { .. } => self.session(cx).map(|a| a.session.harness),
-                Target::NewSession { .. } => Some(
-                    super::Launch::from_settings(Some(settings), antigravity_supported).harness,
-                ),
+                Target::NewSession { .. } => {
+                    Some(super::Launch::from_settings(Some(settings), &features).harness)
+                }
             };
             let request = DeriveGoalRequest {
                 workstream_id: self.place.workstream.clone(),
@@ -264,7 +264,7 @@ impl GoalView {
                 run_in,
                 validation.as_deref(),
                 Some(settings),
-                antigravity_supported,
+                &features,
             ));
         }
         self.follow_plan(window, cx);

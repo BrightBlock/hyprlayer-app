@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use hyprlayer_models::LeadWriteScope;
@@ -5,6 +6,7 @@ use hyprlayer_models::agent::{Harness, PermissionMode, Stage};
 use serde::{Deserialize, Serialize};
 
 use super::rules::{AgentRuleAction, RuleTarget};
+use super::tool_images::{Place, Wanted};
 pub use crate::pipeline::StagePrompts;
 pub use crate::slash::SlashCommands;
 
@@ -78,6 +80,7 @@ pub enum AgentLimit<'a> {
     SkillsPreload,
     RestrictSkills,
     Delegates,
+    DelegatesToggle,
     Memory,
     AutoMode,
     NetworkOff {
@@ -95,8 +98,16 @@ pub enum AgentLimit<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolEnforcement {
+    Hidden,
+    ByPermission,
+    AtCallTime,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LimitSupport {
     Supported,
+    SupportedWith(ToolEnforcement),
     Unsupported {
         ui_label: Option<&'static str>,
         refusal: Option<&'static str>,
@@ -131,19 +142,26 @@ impl LimitSupport {
     }
 
     pub fn is_supported(self) -> bool {
-        matches!(self, Self::Supported)
+        matches!(self, Self::Supported | Self::SupportedWith(_))
+    }
+
+    pub fn tool_enforcement(self) -> ToolEnforcement {
+        match self {
+            Self::SupportedWith(enforcement) => enforcement,
+            Self::Supported | Self::Unsupported { .. } => ToolEnforcement::Hidden,
+        }
     }
 
     pub fn ui_label(self) -> Option<&'static str> {
         match self {
-            Self::Supported => None,
+            Self::Supported | Self::SupportedWith(_) => None,
             Self::Unsupported { ui_label, .. } => ui_label,
         }
     }
 
     pub fn refusal(self) -> Option<&'static str> {
         match self {
-            Self::Supported => None,
+            Self::Supported | Self::SupportedWith(_) => None,
             Self::Unsupported { refusal, .. } => refusal,
         }
     }
@@ -155,6 +173,35 @@ pub struct OrphanCheck {
     pub needs_start_time: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShellReading {
+    pub bash_is_posix_on_windows: bool,
+    pub may_be_cmd_on_windows: bool,
+    pub cannot_ask_provider: Option<&'static str>,
+}
+
+impl ShellReading {
+    pub const DEFAULT: Self = Self {
+        bash_is_posix_on_windows: false,
+        may_be_cmd_on_windows: false,
+        cannot_ask_provider: None,
+    };
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Leftover {
+    None,
+    Unread(PathBuf),
+    Read,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Transcripts {
+    pub leftover: fn(&str, &Path, &Path) -> Leftover,
+    pub messages_read: fn(&str, &Path, &Path, &[String]) -> HashSet<String>,
+    pub relocate: fn(&Path, &str, &Path) -> std::io::Result<bool>,
+}
+
 pub struct Support {
     pub lead: LeadSupport,
     pub limits: fn(AgentLimit<'_>) -> LimitSupport,
@@ -163,6 +210,10 @@ pub struct Support {
     pub prompts: StagePrompts,
     pub slash: SlashCommands,
     pub effort: fn(&str, Option<&str>) -> Option<String>,
+    pub transcripts: Option<Transcripts>,
+    pub tool_images: Option<fn(&Wanted) -> Vec<Place>>,
     pub mode_in_place: fn(Stage, bool, PermissionMode, PermissionMode) -> bool,
     pub stage_rules: fn(Stage) -> &'static str,
+    pub shell_reading: ShellReading,
+    pub terminal: super::terminal::TerminalSupport,
 }

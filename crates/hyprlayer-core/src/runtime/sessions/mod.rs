@@ -5,7 +5,7 @@ pub(crate) mod forwarder;
 pub(crate) mod glance;
 pub(crate) mod goal_loop;
 pub(crate) mod held;
-mod launch;
+pub(super) mod launch;
 pub(crate) mod lead_codex_home;
 pub(crate) mod lead_summary;
 mod recap;

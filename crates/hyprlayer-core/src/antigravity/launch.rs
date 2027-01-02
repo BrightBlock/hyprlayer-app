@@ -4,16 +4,19 @@ use std::sync::Arc;
 use hyprlayer_models::{PermissionMode, Stage};
 use serde_json::Value;
 
+use crate::agent_protections::AgentLimitConfig;
 use crate::contract::driver::OwedCut;
-use crate::contract::rules::AgentRule;
+use crate::contract::launch::combine_prompt_sections;
 use crate::contract::support::{LeadGuardConfig, ShellCheck};
 use crate::error::{CoreError, Result};
+use crate::pipeline;
 
 use super::driver::{LeadAskEvaluator, SpawnConfig};
 use super::guard::{
     AgyGuardPolicy, AgyPosture, AgyStageGuard, antigravity_settings_paths, write_lead_guard_dir,
     write_plugin_dir, write_stage_guard_dir,
 };
+use super::limits::tool_restrictions;
 use super::stop_note::Debt;
 
 pub type LeadAskFactory = Box<dyn FnOnce(LeadGuardConfig) -> LeadAskEvaluator + Send>;
@@ -32,23 +35,25 @@ pub struct LeadLaunch {
     pub system_prompt: Option<String>,
 }
 
+pub struct ChatAgentInputs {
+    pub limits: AgentLimitConfig,
+    pub denied_delegates: Vec<String>,
+    pub system_prompt: Option<String>,
+}
+
 pub struct ChatLaunch {
+    pub workstream_id: String,
     pub base_posture: AgyPosture,
     pub report_only: bool,
-    pub thoughts_roots: Vec<PathBuf>,
+    pub review_notes: bool,
     pub ctl: Option<PathBuf>,
     pub shell_check: Option<ShellCheck>,
-    pub allowed_tools: Option<Vec<String>>,
-    pub disallowed_tools: Vec<String>,
-    pub rules: Vec<AgentRule>,
-    pub allowed_delegates: Option<Vec<String>>,
-    pub denied_delegates: Vec<String>,
-    pub append_system_prompt: Option<String>,
+    pub agent: Option<ChatAgentInputs>,
 }
 
 pub enum LaunchKind {
     Lead(LeadLaunch),
-    Chat(ChatLaunch),
+    Chat(Box<ChatLaunch>),
 }
 
 pub struct LaunchInputs {
@@ -82,38 +87,34 @@ struct LaunchParts {
     lead_ask: Option<LeadAskEvaluator>,
     append_system_prompt: Option<String>,
     lead_system_prompt: Option<String>,
+    extra_add_dirs: Vec<PathBuf>,
+    extra_env: Vec<(String, String)>,
 }
 
-struct LaunchEnv<'a> {
+struct LaunchContext<'a> {
     session_id: &'a str,
     project_path: &'a Path,
     permission_mode: PermissionMode,
     plugin_dir: Option<&'a Path>,
     launch_dir: PathBuf,
-    add_dirs: &'a mut Vec<PathBuf>,
-    env: &'a mut Vec<(String, String)>,
+    add_dirs: &'a [PathBuf],
 }
 
-fn prepare_lead_launch(ctx: LaunchEnv<'_>, lead: LeadLaunch) -> Result<LaunchParts> {
+fn prepare_lead_launch(ctx: LaunchContext<'_>, lead: LeadLaunch) -> Result<LaunchParts> {
     let (env_key, scratch) = lead.scratch;
-    ctx.add_dirs.push(scratch.clone());
-    ctx.env
-        .push((env_key, scratch.to_string_lossy().into_owned()));
+    let extra_env = vec![(env_key, scratch.to_string_lossy().into_owned())];
     let posture = AgyPosture::for_lead(ctx.permission_mode);
     let lead_guard_config = LeadGuardConfig {
         checkout: ctx.project_path.to_path_buf(),
         protected_roots: vec![ctx.launch_dir.clone()],
     };
-    let launch_dir = match write_lead_guard_dir(
+    let agy_dir = match write_lead_guard_dir(
         &ctx.launch_dir,
         &lead.ctl,
         &lead_guard_config,
         ctx.plugin_dir,
     ) {
-        Ok(agy_dir) => {
-            ctx.add_dirs.push(agy_dir);
-            Some(ctx.launch_dir)
-        }
+        Ok(agy_dir) => agy_dir,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&ctx.launch_dir);
             return Err(e);
@@ -123,77 +124,116 @@ fn prepare_lead_launch(ctx: LaunchEnv<'_>, lead: LeadLaunch) -> Result<LaunchPar
         posture,
         guard_policy: AgyGuardPolicy::default(),
         shell_check: None,
-        launch_dir,
+        launch_dir: Some(ctx.launch_dir),
         lead_ask: Some((lead.ask)(lead_guard_config)),
         append_system_prompt: None,
         lead_system_prompt: lead.system_prompt,
+        extra_add_dirs: vec![scratch, agy_dir],
+        extra_env,
     })
 }
 
-fn prepare_chat_launch(ctx: LaunchEnv<'_>, chat: ChatLaunch) -> Result<LaunchParts> {
-    let mut guard_policy = AgyGuardPolicy {
+fn chat_guard_policy(chat: &ChatLaunch, thoughts_roots: Vec<PathBuf>) -> AgyGuardPolicy {
+    let (allowed_tools, disallowed_tools) = chat
+        .agent
+        .as_ref()
+        .map(|agent| tool_restrictions(&agent.limits))
+        .unwrap_or((None, Vec::new()));
+    AgyGuardPolicy {
         stage_guard: chat.base_posture.stage_guard(),
         dont_ask: chat.base_posture.dont_ask,
         report_only: chat.report_only,
-        thoughts_roots: chat.thoughts_roots,
+        thoughts_roots,
         protected_roots: Vec::new(),
-        allowed_tools: chat.allowed_tools,
-        disallowed_tools: chat.disallowed_tools,
-        rules: chat.rules,
-        allowed_delegates: chat.allowed_delegates,
-        denied_delegates: chat.denied_delegates,
-    };
+        allowed_tools,
+        disallowed_tools,
+        rules: chat
+            .agent
+            .as_ref()
+            .map(|agent| agent.limits.rules.clone())
+            .unwrap_or_default(),
+        allowed_delegates: chat
+            .agent
+            .as_ref()
+            .and_then(|agent| agent.limits.resolved_delegates.clone()),
+        denied_delegates: chat
+            .agent
+            .as_ref()
+            .map(|agent| agent.denied_delegates.clone())
+            .unwrap_or_default(),
+    }
+}
+
+fn prepare_chat_launch(ctx: LaunchContext<'_>, chat: ChatLaunch) -> Result<LaunchParts> {
+    let base_policy = chat_guard_policy(&chat, ctx.add_dirs.to_vec());
     let posture = chat
         .base_posture
-        .with_tool_guard(guard_policy.has_tool_restrictions());
-    let launch_dir = if posture.needs_hook() {
-        let guard_detail = if posture.stage_guard() != AgyStageGuard::None || posture.dont_ask {
-            "Antigravity stage guard requires the hyprlayer-server binary"
-        } else {
-            "Antigravity agent tool guard requires the hyprlayer-server binary"
-        };
-        let ctl = chat.ctl.ok_or_else(|| CoreError::OutputParse {
-            program: "antigravity".into(),
-            detail: guard_detail.into(),
-        })?;
-        guard_policy.protected_roots.push(ctx.launch_dir.clone());
-        match write_stage_guard_dir(&ctx.launch_dir, &ctl, &guard_policy, ctx.plugin_dir) {
-            Ok(agy_dir) => {
-                ctx.add_dirs.push(agy_dir);
-                Some(ctx.launch_dir)
-            }
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&ctx.launch_dir);
-                return Err(e);
-            }
-        }
-    } else if let Some(plugin_dir) = ctx.plugin_dir {
-        match write_plugin_dir(&ctx.launch_dir, plugin_dir) {
-            Ok(agy_dir) => {
-                ctx.add_dirs.push(agy_dir);
-                Some(ctx.launch_dir)
-            }
-            Err(e) => {
-                tracing::warn!(
-                    "antigravity session {} launches without plugin dir: {e}",
-                    ctx.session_id
-                );
-                let _ = std::fs::remove_dir_all(&ctx.launch_dir);
-                None
-            }
-        }
-    } else {
-        None
+        .with_tool_guard(base_policy.has_tool_restrictions());
+    let guard_policy = AgyGuardPolicy {
+        protected_roots: posture
+            .needs_hook()
+            .then(|| ctx.launch_dir.clone())
+            .into_iter()
+            .collect(),
+        ..base_policy
     };
+    let (launch_dir, extra_add_dir) =
+        write_chat_launch_dir(&ctx, posture, &guard_policy, chat.ctl)?;
+    let base_prompt = chat
+        .review_notes
+        .then(|| pipeline::review_notes_instruction(&chat.workstream_id));
+    let agent_prompt = chat.agent.and_then(|agent| agent.system_prompt);
     Ok(LaunchParts {
         posture,
         guard_policy,
         shell_check: chat.shell_check,
         launch_dir,
         lead_ask: None,
-        append_system_prompt: chat.append_system_prompt,
+        append_system_prompt: combine_prompt_sections(base_prompt, agent_prompt),
         lead_system_prompt: None,
+        extra_add_dirs: extra_add_dir.into_iter().collect(),
+        extra_env: Vec::new(),
     })
+}
+
+fn write_chat_launch_dir(
+    ctx: &LaunchContext<'_>,
+    posture: AgyPosture,
+    guard_policy: &AgyGuardPolicy,
+    ctl: Option<PathBuf>,
+) -> Result<(Option<PathBuf>, Option<PathBuf>)> {
+    if posture.needs_hook() {
+        let guard_detail = if posture.stage_guard() != AgyStageGuard::None || posture.dont_ask {
+            "Antigravity stage guard requires the hyprlayer-server binary"
+        } else {
+            "Antigravity agent tool guard requires the hyprlayer-server binary"
+        };
+        let ctl = ctl.ok_or_else(|| CoreError::OutputParse {
+            program: "antigravity".into(),
+            detail: guard_detail.into(),
+        })?;
+        match write_stage_guard_dir(&ctx.launch_dir, &ctl, guard_policy, ctx.plugin_dir) {
+            Ok(agy_dir) => Ok((Some(ctx.launch_dir.clone()), Some(agy_dir))),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&ctx.launch_dir);
+                Err(e)
+            }
+        }
+    } else if let Some(plugin_dir) = ctx.plugin_dir {
+        match write_plugin_dir(&ctx.launch_dir, plugin_dir) {
+            Ok(agy_dir) => Ok((Some(ctx.launch_dir.clone()), Some(agy_dir))),
+            Err(e) => {
+                tracing::warn!(
+                    "antigravity session {} launches without plugin dir: {e}",
+                    ctx.session_id
+                );
+                let _ = std::fs::remove_dir_all(&ctx.launch_dir);
+                Ok((None, None))
+            }
+        }
+    } else {
+        Ok((None, None))
+    }
 }
 
 pub fn build_spawn_config(inputs: LaunchInputs) -> Result<SpawnConfig> {
@@ -205,8 +245,8 @@ pub fn build_spawn_config(inputs: LaunchInputs) -> Result<SpawnConfig> {
         home_dir,
         stage,
         permission_mode,
-        mut add_dirs,
-        mut env,
+        add_dirs,
+        env,
         plugin_dir,
         launch_dir,
         mcp_servers,
@@ -219,19 +259,20 @@ pub fn build_spawn_config(inputs: LaunchInputs) -> Result<SpawnConfig> {
         on_title,
         kind,
     } = inputs;
-    let ctx = LaunchEnv {
+    let ctx = LaunchContext {
         session_id: &session_id,
         project_path: &project_path,
         permission_mode,
         plugin_dir: plugin_dir.as_deref(),
         launch_dir,
-        add_dirs: &mut add_dirs,
-        env: &mut env,
+        add_dirs: &add_dirs,
     };
     let parts = match kind {
         LaunchKind::Lead(lead) => prepare_lead_launch(ctx, lead)?,
-        LaunchKind::Chat(chat) => prepare_chat_launch(ctx, chat)?,
+        LaunchKind::Chat(chat) => prepare_chat_launch(ctx, *chat)?,
     };
+    let add_dirs = add_dirs.into_iter().chain(parts.extra_add_dirs).collect();
+    let env = env.into_iter().chain(parts.extra_env).collect();
     let agy_settings_paths = antigravity_settings_paths(&home_dir, Some(&project_path), &cwd);
     Ok(SpawnConfig {
         agy_bin,

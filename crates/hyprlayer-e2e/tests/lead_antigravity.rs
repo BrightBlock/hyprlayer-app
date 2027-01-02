@@ -4773,8 +4773,8 @@ async fn connect_raw_client(
     socket: &Path,
     features: Vec<String>,
 ) -> (
-    FrameReader<tokio::io::ReadHalf<hyprlayer_e2e::wire::Stream>>,
-    FrameWriter<tokio::io::WriteHalf<hyprlayer_e2e::wire::Stream>>,
+    FrameReader<tokio::io::ReadHalf<hyprlayer_e2e::wire::ClientStream>>,
+    FrameWriter<tokio::io::WriteHalf<hyprlayer_e2e::wire::ClientStream>>,
 ) {
     let stream = hyprlayer_e2e::wire::connect(socket)
         .await
@@ -4846,8 +4846,8 @@ async fn raw_stream_err<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrit
 }
 
 async fn assert_old_client_session_and_stream_blocked(
-    rd: &mut FrameReader<tokio::io::ReadHalf<hyprlayer_e2e::wire::Stream>>,
-    wr: &mut FrameWriter<tokio::io::WriteHalf<hyprlayer_e2e::wire::Stream>>,
+    rd: &mut FrameReader<tokio::io::ReadHalf<hyprlayer_e2e::wire::ClientStream>>,
+    wr: &mut FrameWriter<tokio::io::WriteHalf<hyprlayer_e2e::wire::ClientStream>>,
     agy_sid: &str,
     want: &str,
 ) {
@@ -5023,8 +5023,8 @@ async fn verify_older_client_on_sitting_claude_lead(
 
 async fn verify_older_client_when_leads_disabled(
     c: &RpcClient,
-    rd: &mut FrameReader<tokio::io::ReadHalf<hyprlayer_e2e::wire::Stream>>,
-    wr: &mut FrameWriter<tokio::io::WriteHalf<hyprlayer_e2e::wire::Stream>>,
+    rd: &mut FrameReader<tokio::io::ReadHalf<hyprlayer_e2e::wire::ClientStream>>,
+    wr: &mut FrameWriter<tokio::io::WriteHalf<hyprlayer_e2e::wire::ClientStream>>,
     claude_sid: &str,
 ) {
     let mut settings = c.get_app_settings().await.expect("get_app_settings");

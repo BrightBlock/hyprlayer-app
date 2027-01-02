@@ -36,7 +36,7 @@ use crate::error::error_note;
 use crate::events::Topic;
 use crate::features::archive::ArchivePanel;
 use crate::features::hosts::domain::{RowState, server_rows};
-use crate::features::settings::default_harnesses;
+use crate::features::settings::{default_harnesses, live_features};
 use crate::io::Io;
 use crate::keymap::{self, Dismiss, NavSettings, OpenSettings};
 use crate::navigation::{Navigation, Overlay};
@@ -403,7 +403,7 @@ fn default_harness(s: &AppSettings) -> String {
     s.providers
         .default_harness
         .clone()
-        .unwrap_or_else(|| "claude".into())
+        .unwrap_or_else(|| hyprlayer_core::Harness::default().as_str().into())
 }
 
 /// `ROW`: `flex items-center justify-between gap-3 px-3 py-2 text-ui text-ink-2`.
@@ -549,7 +549,8 @@ impl QuickSettings {
             let _ = this.update(cx, |q, cx| q.save(move |a| patch(a), cx));
         };
         let harness = default_harness(&s);
-        let choices = default_harnesses(self.connection.read(cx).antigravity_supported())
+        let features = live_features(&self.connection, cx);
+        let choices = default_harnesses(&features)
             .map(|(key, label)| Choice::new(key, label))
             .collect();
         let picked = {

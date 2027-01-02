@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-const EXTENSIONS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
+use crate::contract::files::IMAGE_EXTENSIONS;
 const PAIRS: [(char, char); 11] = [
     ('"', '"'),
     ('\'', '\''),
@@ -29,19 +29,11 @@ const MAX_SPACED_TARGET: usize = 512;
 const NOT_A_FILE_ATTRIBUTE: [&str; 5] = ["src", "href", "url", "action", "srcset"];
 const URL_STOPS: [char; 5] = ['"', '\'', '<', '>', '`'];
 
-pub fn is_image_path(path: &str) -> bool {
-    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    EXTENSIONS.iter().any(|ext| {
-        name.len() > ext.len()
-            && name
-                .get(name.len() - ext.len()..)
-                .is_some_and(|tail| tail.eq_ignore_ascii_case(ext))
-    })
-}
+pub use crate::contract::files::is_image_path;
 
 fn names_an_image(text: &str) -> bool {
     text.match_indices('.').any(|(at, _)| {
-        EXTENSIONS.iter().any(|ext| {
+        IMAGE_EXTENSIONS.iter().any(|ext| {
             text.get(at..at + ext.len())
                 .is_some_and(|s| s.eq_ignore_ascii_case(ext))
         })
@@ -383,7 +375,7 @@ fn closer(open: char) -> Option<char> {
 }
 
 fn extension_end(text: &str, dot: usize) -> Option<usize> {
-    let end = EXTENSIONS.iter().find_map(|ext| {
+    let end = IMAGE_EXTENSIONS.iter().find_map(|ext| {
         text.get(dot..dot + ext.len())
             .filter(|s| s.eq_ignore_ascii_case(ext))
             .map(|_| dot + ext.len())

@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use hyprlayer_core::settings::AppSettings;
+use hyprlayer_models::agent::BudgetUnit;
 use hyprlayer_models::{GoalCheck, GoalLimits, GoalSpec, Harness, PermissionMode, Stage};
 
 use super::Launch;
@@ -32,10 +33,9 @@ pub enum Unit {
 
 impl Unit {
     pub fn of_harness(harness: Harness) -> Self {
-        if matches!(harness, Harness::Codex | Harness::Antigravity) {
-            Self::Tokens
-        } else {
-            Self::Usd
+        match harness.budget_unit() {
+            BudgetUnit::Usd => Self::Usd,
+            BudgetUnit::Tokens => Self::Tokens,
         }
     }
 
@@ -131,60 +131,21 @@ fn round2(n: f64) -> f64 {
 }
 
 pub fn default_model(settings: Option<&AppSettings>, harness: Harness) -> Option<String> {
-    let providers = &settings?.providers;
-    match harness {
-        Harness::Claude => providers.claude.default_model.clone(),
-        Harness::Codex => providers
-            .codex
-            .default_model
-            .clone()
-            .or_else(|| providers.codex.selected_models.first().cloned()),
-        Harness::Antigravity => providers
-            .antigravity
-            .default_model
-            .clone()
-            .or_else(|| providers.antigravity.selected_models.first().cloned()),
-        Harness::Opencode => providers
-            .opencode
-            .default_model
-            .clone()
-            .or_else(|| providers.opencode.selected_models.first().cloned()),
-    }
-    .filter(|m| !m.is_empty())
+    let saved = settings?
+        .providers
+        .saved(harness, hyprlayer_core::settings::OpencodeDefault::OwnOnly);
+    saved
+        .model
+        .or_else(|| saved.selected.first().map(String::as_str))
+        .filter(|m| !m.is_empty())
+        .map(str::to_string)
 }
 
-/// The provider's configured models, the default first; not the webview's model catalog.
 pub fn model_choices(settings: Option<&AppSettings>, harness: Harness) -> Vec<String> {
     let Some(providers) = settings.map(|s| &s.providers) else {
         return Vec::new();
     };
-    let configured: Vec<String> = match harness {
-        Harness::Claude => providers.claude.visible_models.clone().unwrap_or_default(),
-        Harness::Codex => providers.codex.selected_models.clone(),
-        Harness::Antigravity => providers.antigravity.selected_models.clone(),
-        Harness::Opencode => providers
-            .opencode
-            .selected_models
-            .iter()
-            .cloned()
-            .chain(
-                providers
-                    .ollama
-                    .selected_models
-                    .iter()
-                    .map(|id| format!("ollama/{id}")),
-            )
-            .collect(),
-    };
-    (default_model(settings, harness).into_iter())
-        .chain(configured)
-        .filter(|id| !id.is_empty())
-        .fold(Vec::new(), |mut choices, id| {
-            if !choices.contains(&id) {
-                choices.push(id);
-            }
-            choices
-        })
+    crate::catalog::from_settings(harness, Some(providers)).configured_model_choices()
 }
 
 impl GoalForm {
@@ -194,7 +155,7 @@ impl GoalForm {
         run_in: RunIn,
         validation: Option<&str>,
         settings: Option<&AppSettings>,
-        antigravity_supported: bool,
+        features: &hyprlayer_proto::Features,
     ) -> Self {
         let has = |kind: fn(&GoalCheck) -> bool| spec.checks.iter().any(kind);
         let evaluator = (!has(|c| matches!(c, GoalCheck::Evaluator { .. })))
@@ -217,7 +178,7 @@ impl GoalForm {
                 added: false,
             })
             .collect();
-        let launch = Launch::from_settings(settings, antigravity_supported);
+        let launch = Launch::from_settings(settings, features);
         let harness = launch.harness;
         let goals = settings.map(|s| &s.goals);
         Self {

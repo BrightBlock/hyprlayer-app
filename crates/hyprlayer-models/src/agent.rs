@@ -227,7 +227,7 @@ impl Harness {
         }
     }
 
-    pub fn model_vendor<'a>(self, model: Option<&'a str>) -> Option<&'a str> {
+    pub fn model_vendor(self, model: Option<&str>) -> Option<&str> {
         match self {
             Harness::Claude => Some("claude"),
             Harness::Codex => Some("codex"),
@@ -259,6 +259,7 @@ impl Harness {
         }
     }
 
+    // WHY: agy's session/cancel kills running commands, so its chat has no send that cuts the turn.
     pub const fn can_cut_turn(self) -> bool {
         match self {
             Harness::Claude | Harness::Codex | Harness::Opencode => true,
@@ -274,6 +275,7 @@ impl Harness {
         }
     }
 
+    // WHY: codex opens no follow-up turn when a background task ends, so the wait ends with the task.
     pub const fn follows_up_on_tasks(self) -> bool {
         match self {
             Harness::Claude | Harness::Opencode | Harness::Antigravity => true,
@@ -281,6 +283,7 @@ impl Harness {
         }
     }
 
+    // WHY: claude compacts at a limit below its model's window, so a share of the window contradicts its own percent.
     pub const fn compacts_below_window(self) -> bool {
         match self {
             Harness::Claude | Harness::Antigravity => true,
@@ -320,6 +323,13 @@ impl Harness {
         match self {
             Harness::Claude => true,
             Harness::Codex | Harness::Opencode | Harness::Antigravity => false,
+        }
+    }
+
+    pub const fn is_optional_binary(self) -> bool {
+        match self {
+            Harness::Claude => false,
+            Harness::Codex | Harness::Opencode | Harness::Antigravity => true,
         }
     }
 }

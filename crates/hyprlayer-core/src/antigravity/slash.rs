@@ -59,6 +59,7 @@ const TERMINAL: &[&str] = &[
     "update",
 ];
 
+// WHY: agy is only known to run a `/` command that opens a turn.
 fn own_turn(text: &str, _has_prompt_name: bool) -> bool {
     text.trim_start().starts_with('/')
 }
@@ -67,4 +68,5 @@ pub static SLASH: SlashCommands = SlashCommands {
     builtins: BUILTINS,
     terminal_only: TERMINAL,
     own_turn,
+    builtin_holds_turn: true,
 };

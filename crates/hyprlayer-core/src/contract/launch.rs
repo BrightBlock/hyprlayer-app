@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use hyprlayer_models::agent::PermissionMode;
 use hyprlayer_models::session::SessionEvent;
@@ -64,4 +65,62 @@ pub struct Started {
     pub events: broadcast::Receiver<SessionEvent>,
     pub mode: Option<PermissionMode>,
     pub watch: Option<EventWatch>,
+}
+
+pub const SANDBOX_CARGO_ENV: [(&str, &str); 2] =
+    [("RUSTC_WRAPPER", ""), ("RUSTC_WORKSPACE_WRAPPER", "")];
+
+pub fn combine_prompt_sections(first: Option<String>, second: Option<String>) -> Option<String> {
+    match (first, second) {
+        (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct OneShot {
+    pub text: String,
+    pub cost_usd: Option<f64>,
+}
+
+pub async fn drain_title(
+    rx: &mut broadcast::Receiver<SessionEvent>,
+    timeout: Duration,
+) -> Option<String> {
+    let deadline = tokio::time::sleep(timeout);
+    tokio::pin!(deadline);
+    let mut streamed = String::new();
+    let mut finalized = String::new();
+    loop {
+        tokio::select! {
+            _ = &mut deadline => break,
+            ev = rx.recv() => match ev {
+                Ok(SessionEvent::PartialText { text: t, .. }) => streamed.push_str(&t),
+                Ok(SessionEvent::AssistantText { text: t, .. }) => {
+                    if t.starts_with('⚠') {
+                        return None;
+                    }
+                    finalized.push_str(&t);
+                }
+                Ok(SessionEvent::TurnDone { .. })
+                    if !finalized.trim().is_empty() || !streamed.trim().is_empty() =>
+                {
+                    break
+                }
+                Ok(SessionEvent::Exited { .. }) => break,
+                Ok(_) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    }
+    let raw = if !finalized.trim().is_empty() {
+        finalized
+    } else {
+        streamed
+    };
+    let title = raw.trim().to_string();
+    (!title.is_empty()).then_some(title)
 }

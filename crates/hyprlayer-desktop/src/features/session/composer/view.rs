@@ -90,10 +90,7 @@ impl Render for Composer {
                     SuggestionKind::Command => format!("{}{}", s.sigil, s.label),
                     SuggestionKind::File | SuggestionKind::Agent { .. } => s.label.clone(),
                 };
-                let agent_brand = match &s.kind {
-                    SuggestionKind::Agent { harness, .. } => Some(harness_brand(*harness)),
-                    _ => None,
-                };
+                let agent_brand = suggestion_brand(&s.kind);
                 tracked(
                     id.clone(),
                     div()
@@ -1001,16 +998,13 @@ fn doc_chip(chip: DocChip, t: &Tokens, cx: &mut Context<Composer>) -> impl IntoE
     )
 }
 
-fn harness_brand(harness: Harness) -> Brand {
-    match harness {
-        Harness::Claude => Brand::Claude,
-        Harness::Codex => Brand::OpenAi,
-        Harness::Opencode => Brand::OpenCode,
-        Harness::Antigravity => Brand::Antigravity,
+fn suggestion_brand(kind: &SuggestionKind) -> Option<Brand> {
+    match kind {
+        SuggestionKind::Agent { harness, .. } => Some(format::harness_brand(harness.as_str())),
+        SuggestionKind::Command | SuggestionKind::File => None,
     }
 }
 
-/// The mode tile's tooltip: the mode, its step in the spec flow, and what its harness lets it do.
 fn mode_tooltip(stage: Stage, harness: Harness, window: &mut Window, cx: &mut App) -> AnyView {
     let (label, purpose, rules) = (
         format::stage_label(stage),

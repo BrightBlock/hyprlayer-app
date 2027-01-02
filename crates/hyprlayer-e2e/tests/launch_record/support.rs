@@ -86,8 +86,8 @@ impl RecordEnv {
         let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
         let mut j = Journey::new(scenario, &sandbox);
         let ctl_raw = server_binary();
-        let ctl = dunce::canonicalize(&ctl_raw).unwrap_or_else(|_| ctl_raw.to_path_buf());
-        alias_ctl(&mut j, &ctl_raw, &ctl);
+        let ctl = dunce::canonicalize(ctl_raw).unwrap_or_else(|_| ctl_raw.to_path_buf());
+        alias_ctl(&mut j, ctl_raw, &ctl);
 
         let server = Server::start(&sandbox).await;
         let client = server.client();

@@ -15,7 +15,6 @@ const ALLOWED_PREFIXES: &[&str] = &[
     "crates/hyprlayer-core/src/codex/",
     "crates/hyprlayer-core/src/opencode/",
     "crates/hyprlayer-core/src/antigravity/",
-    "crates/hyprlayer-core/src/runtime/sessions/launch/",
     "crates/hyprlayer-e2e/",
     "crates/hyprlayer-verify/",
 ];
@@ -24,18 +23,14 @@ const ALLOWED_EXACT: &[&str] = &[
     "crates/hyprlayer-models/src/agent.rs",
     "crates/hyprlayer-core/src/capability.rs",
     "crates/hyprlayer-core/src/agent.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/launch/mod.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/launch/one_shot.rs",
     "crates/hyprlayer-proto/src/lib.rs",
 ];
 
+const LAUNCHER_PREFIX: &str = "crates/hyprlayer-core/src/runtime/sessions/launch/";
+
 const PROVIDER_WORDS: &[&str] = &["claude", "codex", "opencode", "antigravity"];
-const EXACT_LITERALS: &[&str] = &[
-    "claude",
-    "claude-code",
-    "codex",
-    "opencode",
-    "antigravity",
-    "agy",
-];
 
 #[derive(Debug, Clone)]
 struct Hit {
@@ -158,19 +153,41 @@ fn has_agy_segment(ident: &str) -> bool {
     })
 }
 
-fn ident_names_provider(raw: &str) -> bool {
-    let ident = raw.strip_prefix("r#").unwrap_or(raw);
-    let lower = ident.to_ascii_lowercase();
-    PROVIDER_WORDS.iter().any(|w| lower.contains(w)) || has_agy_segment(ident)
+fn launcher_provider(path: &str) -> Option<&'static str> {
+    let norm = normalize_path(path);
+    let stem = norm.strip_prefix(LAUNCHER_PREFIX)?.strip_suffix(".rs")?;
+    PROVIDER_WORDS.iter().copied().find(|&p| p == stem)
 }
 
-fn literal_names_provider(raw: &str) -> Option<String> {
+fn literal_owner(val: &str) -> Option<&'static str> {
+    if val.eq_ignore_ascii_case("claude") || val.eq_ignore_ascii_case("claude-code") {
+        Some("claude")
+    } else if val.eq_ignore_ascii_case("codex") {
+        Some("codex")
+    } else if val.eq_ignore_ascii_case("opencode") {
+        Some("opencode")
+    } else if val.eq_ignore_ascii_case("antigravity") || val.eq_ignore_ascii_case("agy") {
+        Some("antigravity")
+    } else {
+        None
+    }
+}
+
+fn ident_names_provider(raw: &str, own_provider: Option<&str>) -> bool {
+    let ident = raw.strip_prefix("r#").unwrap_or(raw);
+    let lower = ident.to_ascii_lowercase();
+    let names_word = PROVIDER_WORDS
+        .iter()
+        .any(|&w| Some(w) != own_provider && lower.contains(w));
+    let names_agy = own_provider != Some("antigravity") && has_agy_segment(ident);
+    names_word || names_agy
+}
+
+fn literal_names_provider(raw: &str, own_provider: Option<&str>) -> Option<String> {
     let lit = syn::parse_str::<syn::LitStr>(raw).ok()?;
     let val = lit.value();
-    EXACT_LITERALS
-        .iter()
-        .any(|w| val.eq_ignore_ascii_case(w))
-        .then_some(raw.to_string())
+    let owner = literal_owner(&val)?;
+    (Some(owner) != own_provider).then(|| raw.to_string())
 }
 
 fn line_text(lines: &[&str], line: usize) -> String {
@@ -193,6 +210,7 @@ fn make_hit(line: usize, token: String, lines: &[&str]) -> Hit {
 struct UseCollector<'a> {
     crate_ident: String,
     mod_path: Vec<String>,
+    own_provider: Option<&'static str>,
     lines: &'a [&'a str],
     use_spans: Vec<(LineColumn, LineColumn)>,
     imports: Vec<ImportHit>,
@@ -218,7 +236,10 @@ impl<'ast> Visit<'ast> for UseCollector<'_> {
                 node.leading_colon.is_some(),
                 &raw.segments,
             );
-            if norm.iter().any(|seg| ident_names_provider(seg)) {
+            if norm
+                .iter()
+                .any(|seg| ident_names_provider(seg, self.own_provider))
+            {
                 self.imports.push(ImportHit {
                     path: ImportPath {
                         segments: norm,
@@ -228,7 +249,7 @@ impl<'ast> Visit<'ast> for UseCollector<'_> {
                     text: line_text(self.lines, raw.line),
                 });
             } else if let Some((alias, alias_line)) = raw.rename
-                && ident_names_provider(&alias)
+                && ident_names_provider(&alias, self.own_provider)
             {
                 self.rename_hits
                     .push(make_hit(alias_line, alias, self.lines));
@@ -245,15 +266,16 @@ fn collect_tokens(
     stream: TokenStream,
     lines: &[&str],
     use_spans: &[(LineColumn, LineColumn)],
+    own_provider: Option<&str>,
 ) -> Vec<Hit> {
     stream
         .into_iter()
         .flat_map(|tree| match tree {
-            TokenTree::Group(g) => collect_tokens(g.stream(), lines, use_spans),
+            TokenTree::Group(g) => collect_tokens(g.stream(), lines, use_spans, own_provider),
             TokenTree::Ident(id) => {
                 let pos = id.span().start();
                 let raw = id.to_string();
-                (!inside_use(pos, use_spans) && ident_names_provider(&raw))
+                (!inside_use(pos, use_spans) && ident_names_provider(&raw, own_provider))
                     .then(|| make_hit(pos.line, raw, lines))
                     .into_iter()
                     .collect()
@@ -261,7 +283,7 @@ fn collect_tokens(
             TokenTree::Literal(lit) => {
                 let pos = lit.span().start();
                 (!inside_use(pos, use_spans))
-                    .then(|| literal_names_provider(&lit.to_string()))
+                    .then(|| literal_names_provider(&lit.to_string(), own_provider))
                     .flatten()
                     .map(|tok| make_hit(pos.line, tok, lines))
                     .into_iter()
@@ -288,16 +310,18 @@ fn scan_source(path: &str, src: &str) -> Result<FileScan> {
         .map_err(|err| anyhow!("check-providers: {path}: failed to parse Rust ({err})"))?;
     let lines: Vec<&str> = src.lines().collect();
     let (crate_ident, mod_path) = crate_and_mod_path(path);
+    let own_provider = launcher_provider(path);
     let mut collector = UseCollector {
         crate_ident,
         mod_path,
+        own_provider,
         lines: &lines,
         use_spans: Vec::new(),
         imports: Vec::new(),
         rename_hits: Vec::new(),
     };
     collector.visit_file(&parsed);
-    let mut code_hits = collect_tokens(stream, &lines, &collector.use_spans);
+    let mut code_hits = collect_tokens(stream, &lines, &collector.use_spans, own_provider);
     code_hits.extend(collector.rename_hits);
     Ok(FileScan {
         imports: collector.imports,
@@ -495,7 +519,46 @@ fn scan_changed_files(
         .collect()
 }
 
+fn check_launchers(root: &Path, head: Option<&str>) -> Result<()> {
+    let paths: Vec<String> = PROVIDER_WORDS
+        .iter()
+        .map(|own| format!("{LAUNCHER_PREFIX}{own}.rs"))
+        .collect();
+    let specs: Vec<(String, String)> = head
+        .into_iter()
+        .flat_map(|rev| paths.iter().map(move |p| (rev.to_string(), p.clone())))
+        .collect();
+    let store = FileStore::load(root, &specs)?;
+    let mut violations = Vec::new();
+    for path in paths {
+        let Some(src) = store.after(root, head, &path)? else {
+            continue;
+        };
+        let scan = scan_source(&path, &src)?;
+        if scan.imports.is_empty() && scan.code_hits.is_empty() {
+            continue;
+        }
+        let delta = FileDelta {
+            path,
+            code_before: 0,
+            code_after: scan.code_hits.len(),
+            new_imports: scan.imports,
+            added_code: scan.code_hits,
+        };
+        violations.extend(format_file_delta(&delta, true));
+    }
+    if !violations.is_empty() {
+        bail!(
+            "check-providers: per-provider launcher(s) under {LAUNCHER_PREFIX} reference another provider \
+             (only mod.rs and one_shot.rs may name all four):\n{}",
+            violations.join("\n")
+        );
+    }
+    Ok(())
+}
+
 pub fn check(root: &Path, base_rev: Option<&str>, head_rev: Option<&str>) -> Result<()> {
+    check_launchers(root, head_rev)?;
     let Some(base) = resolve_base(root, base_rev, head_rev)? else {
         println!("check-providers: no origin/main or main to diff against, skipped");
         return Ok(());

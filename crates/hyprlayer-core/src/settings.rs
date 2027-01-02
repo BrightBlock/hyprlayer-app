@@ -193,12 +193,6 @@ pub struct TabTitleSettings {
     pub model: Option<String>,
 }
 
-pub const DEFAULT_TAB_TITLE_MODEL: &str = "claude:haiku";
-
-pub const DEFAULT_CODEX_TAB_TITLE_MODEL: &str = "codex:gpt-5.4-mini";
-
-pub const DEFAULT_ANTIGRAVITY_TAB_TITLE_MODEL: &str = "antigravity:gemini-helium";
-
 impl Default for TabTitleSettings {
     fn default() -> Self {
         Self {
@@ -607,6 +601,8 @@ pub struct SavedPick<'a> {
     pub selected: &'a [String],
     pub commit_model: Option<&'a str>,
     pub commit_effort: Option<&'a str>,
+    pub default_commit_model: Option<&'static str>,
+    pub default_commit_effort: Option<&'static str>,
     model_flag: fn(&str) -> Option<String>,
 }
 
@@ -617,6 +613,24 @@ impl SavedPick<'_> {
             .chain(self.selected.iter().map(String::as_str))
             .find(|m| !m.is_empty())
             .map(str::to_string)
+    }
+
+    pub fn effective_commit_model(&self) -> Option<String> {
+        self.commit_model
+            .map(str::to_string)
+            .or_else(|| self.default_commit_model.map(str::to_string))
+            .or_else(|| self.model.map(str::to_string))
+            .or_else(|| self.selected.first().cloned())
+    }
+
+    pub fn effective_commit_effort(&self) -> Option<String> {
+        self.commit_effort
+            .or(self.default_commit_effort)
+            .map(str::to_string)
+    }
+
+    pub fn launch_model(&self, key: &str) -> Option<String> {
+        (self.model_flag)(key)
     }
 }
 
@@ -635,6 +649,8 @@ impl ProviderSettings {
                     selected: &[],
                     commit_model: s.commit_model.as_deref(),
                     commit_effort: s.commit_effort.as_deref(),
+                    default_commit_model: Some("sonnet"),
+                    default_commit_effort: Some("medium"),
                     model_flag: claude_model_flag,
                 }
             }
@@ -646,6 +662,8 @@ impl ProviderSettings {
                     selected: &s.selected_models,
                     commit_model: s.commit_model.as_deref(),
                     commit_effort: s.commit_effort.as_deref(),
+                    default_commit_model: None,
+                    default_commit_effort: Some("medium"),
                     model_flag: non_empty_model,
                 }
             }
@@ -657,6 +675,8 @@ impl ProviderSettings {
                     selected: &s.selected_models,
                     commit_model: s.commit_model.as_deref(),
                     commit_effort: s.commit_effort.as_deref(),
+                    default_commit_model: None,
+                    default_commit_effort: None,
                     model_flag: non_empty_model,
                 }
             }
@@ -676,17 +696,25 @@ impl ProviderSettings {
                     selected: &s.selected_models,
                     commit_model: s.commit_model.as_deref(),
                     commit_effort: None,
+                    default_commit_model: None,
+                    default_commit_effort: None,
                     model_flag: non_empty_model,
                 }
             }
         }
     }
 
+    pub fn launch_model(harness: Harness, key: &str) -> Option<String> {
+        Self::default()
+            .saved(harness, OpencodeDefault::Omit)
+            .launch_model(key)
+    }
+
     /// The model a new chat on `harness` launches with when none is asked for. `None` launches
     /// the harness's own default: opencode reads the one Settings writes into its config.
     pub fn default_model(&self, harness: Harness) -> Option<String> {
         let pick = self.saved(harness, OpencodeDefault::Omit);
-        pick.model.and_then(pick.model_flag)
+        pick.model.and_then(|m| pick.launch_model(m))
     }
 }
 

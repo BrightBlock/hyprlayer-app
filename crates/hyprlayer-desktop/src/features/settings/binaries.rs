@@ -1,6 +1,8 @@
 //! Binaries (`BinariesSettings.tsx`, `BinaryCard.tsx`): what the server found for each tool, and
 //! a per-tool path override. `BinaryCard` is also each harness's Advanced card.
 
+use std::borrow::Cow;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, PathPromptOptions,
@@ -8,7 +10,9 @@ use gpui::{
 };
 use hyprlayer_client::error::AppError;
 use hyprlayer_client::hosts::Target;
+use hyprlayer_client::setup::harness_of_binary;
 use hyprlayer_core::CoreError;
+use hyprlayer_core::Harness;
 use hyprlayer_core::process::binaries::{BinaryKind, BinaryState, BinaryStatus};
 use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::scale::zpx;
@@ -17,20 +21,46 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use serde_json::{Value, json};
 
 use super::ui::{self, click};
-use super::{Ctx, Tab};
+use super::{Ctx, Tab, live_features};
 use crate::error::UiError;
 use crate::settings_store as store;
 
-fn description(kind: BinaryKind) -> &'static str {
+fn harness_description(kind: BinaryKind) -> Cow<'static, str> {
+    let Some(harness) = harness_of_binary(kind) else {
+        return Cow::Borrowed(kind.command_name());
+    };
+    let name = harness.full_name();
+    if harness.is_optional_binary() {
+        Cow::Owned(format!("Optional: the {name} harness."))
+    } else {
+        Cow::Owned(format!("The {name} harness."))
+    }
+}
+
+fn description(kind: BinaryKind) -> Cow<'static, str> {
     match kind {
-        BinaryKind::Hyprlayer => "Thoughts, agent skills and project mappings.",
-        BinaryKind::Claude => "The Claude Code harness.",
-        BinaryKind::OpenCode => "Optional: the OpenCode harness.",
-        BinaryKind::Codex => "Optional: the Codex harness.",
-        BinaryKind::Antigravity => "Optional: the Antigravity harness.",
-        BinaryKind::Ollama => "Optional: runs local models.",
-        BinaryKind::Git => "Worktrees, commits and thoughts sync.",
-        BinaryKind::Gh => "Optional: opens and tracks pull requests.",
+        BinaryKind::Hyprlayer => Cow::Borrowed("Thoughts, agent skills and project mappings."),
+        BinaryKind::Ollama => Cow::Borrowed("Optional: runs local models."),
+        BinaryKind::Git => Cow::Borrowed("Worktrees, commits and thoughts sync."),
+        BinaryKind::Gh => Cow::Borrowed("Optional: opens and tracks pull requests."),
+        BinaryKind::Claude | BinaryKind::Codex | BinaryKind::OpenCode | BinaryKind::Antigravity => {
+            harness_description(kind)
+        }
+    }
+}
+
+fn unsupported_note(kind: BinaryKind) -> Option<&'static str> {
+    harness_of_binary(kind).and_then(Harness::unsupported_version_note)
+}
+
+fn too_old_note(status: &BinaryStatus) -> Option<String> {
+    match &status.state {
+        BinaryState::TooOld { min } => Some(
+            unsupported_note(status.kind)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("Minimum supported version: {min}")),
+        ),
+        _ => None,
     }
 }
 
@@ -38,7 +68,7 @@ fn state_label(status: &BinaryStatus) -> &'static str {
     match status.state {
         BinaryState::Ok => "Found",
         BinaryState::Missing => "Missing",
-        BinaryState::TooOld { .. } if status.kind == BinaryKind::OpenCode => "Unsupported",
+        BinaryState::TooOld { .. } if unsupported_note(status.kind).is_some() => "Unsupported",
         BinaryState::TooOld { .. } => "Too old",
     }
 }
@@ -166,13 +196,7 @@ impl Render for BinaryCard {
             _ if status.optional => Tone::Warn,
             _ => Tone::Bad,
         };
-        let too_old = match &status.state {
-            BinaryState::TooOld { .. } if status.kind == BinaryKind::OpenCode => {
-                Some("Hyprlayer runs OpenCode 2. Install @opencode/cli 2.4 or later.".to_string())
-            }
-            BinaryState::TooOld { min } => Some(format!("Minimum supported version: {min}")),
-            _ => None,
-        };
+        let too_old = too_old_note(&status);
         let this = cx.weak_entity();
         let locate = click(move |_, cx| {
             let _ = this.update(cx, |this, cx| this.locate(cx));
@@ -289,11 +313,13 @@ impl Binaries {
         let Some(bootstrap) = settings.bootstrap.read(cx).last() else {
             return Vec::new();
         };
-        let antigravity_supported = self.ctx.connection.read(cx).antigravity_supported();
+        let features = live_features(&self.ctx.connection, cx);
         bootstrap
             .binaries
             .iter()
-            .filter(|b| b.kind != BinaryKind::Antigravity || antigravity_supported)
+            .filter(|b| {
+                harness_of_binary(b.kind).is_none_or(|h| features.supports_harness(h.as_str()))
+            })
             .filter_map(|b| {
                 self.cards
                     .iter()

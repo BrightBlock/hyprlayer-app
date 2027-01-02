@@ -446,7 +446,7 @@ impl Session {
             fs::read_to_string(&file).ok().and_then(|raw| {
                 raw.lines()
                     .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-                    .last()
+                    .next_back()
                     .and_then(|v| v["uuid"].as_str().map(str::to_string))
             })
         });

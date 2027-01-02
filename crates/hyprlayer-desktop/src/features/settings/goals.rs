@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 
 use super::models;
 use super::ui::{self, Committed, Field, Spin, pick};
-use super::{Ctx, Tab};
+use super::{Ctx, Tab, live_features};
 use crate::query::Query;
 
 #[derive(Clone, Copy)]
@@ -191,12 +191,13 @@ impl Goals {
     }
 
     fn evaluator_choices(&self, settings: &AppSettings, cx: &App) -> Vec<ui::Choice> {
+        let features = live_features(&self.ctx.connection, cx);
         models::title_model_choices(
             self.probe.read(cx).last(),
             self.catalog.read(cx).last(),
             settings,
             settings.goals.evaluator_model.as_deref(),
-            self.ctx.connection.read(cx).antigravity_supported(),
+            &features,
         )
     }
 }

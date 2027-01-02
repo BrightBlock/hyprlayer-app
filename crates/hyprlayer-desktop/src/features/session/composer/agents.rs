@@ -3,12 +3,12 @@ use std::ops::Range;
 use std::path::Path;
 
 use gpui::{App, Context, Window};
-use hyprlayer_core::agent_protections::{ProtectionPolicy, agent_limit_block};
+use hyprlayer_core::agent_protections::ProtectionPolicy;
 use hyprlayer_core::agents::{
     AgentFile, AgentOverlay, canonical_claude_model, claude_agent_name, effective_effort,
     effective_permission_mode, overlay_key, overlay_lookup_keys, resolve_overlay,
 };
-use hyprlayer_core::chat_agent::agent_has_agent_tool;
+use hyprlayer_core::chat_agent::{agent_has_agent_tool, agent_limit_block};
 use hyprlayer_models::{Harness, PermissionMode, Stage, WorktreeMode};
 use hyprlayer_ui::input::{InlineToken, InputContent};
 
@@ -581,9 +581,9 @@ impl Composer {
             return self.panel.is_none();
         }
         let Some(row) = self.session_row.as_ref() else {
-            return self.harness_for(cx) == Harness::Claude;
+            return self.harness_for(cx).runs_helper_agents();
         };
-        if row.harness != Harness::Claude {
+        if !row.harness.runs_helper_agents() {
             return false;
         }
         row.agent_helpers.as_ref().is_none_or(|h| h.agent_tool)

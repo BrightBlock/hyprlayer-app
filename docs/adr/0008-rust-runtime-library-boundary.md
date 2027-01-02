@@ -210,7 +210,11 @@ exceptions stay in `hyprlayer-client`:
 
 **Core.** No desktop-framework imports in `hyprlayer-core` or `hyprlayer-models`. Core
 modules outside `runtime/` do not import `crate::runtime`; they take policy values as
-parameters so primitives stay self-contained.
+parameters so primitives stay self-contained. Each provider folder (`claude/`, `codex/`,
+`opencode/`, `antigravity/`) implements `contract/` and may depend only on `contract/`,
+`error`, `models`, `agent_protections`, `mcp_tools`, `pipeline`, `process`, `redact`,
+`shell`, `slash`, `task_list`, and `tool_actions`, never on `agent`, `runtime`, `store`,
+`settings`, `index`, `skills`, `chat_agent`, or another provider folder.
 
 **The desktop client.** `hyprlayer-client` / `hyprlayer-ui` / `hyprlayer-desktop` never hold
 a `Db` handle or run SQLite transactions — every database transaction belongs to the core

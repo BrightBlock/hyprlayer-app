@@ -13,7 +13,7 @@ use gpui::{
 };
 use hyprlayer_core::index::indexer::{DocMeta, SortKey, ThoughtQuery};
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_models::{Harness, Session, SessionState, Stage};
+use hyprlayer_models::{Session, SessionState, Stage};
 use hyprlayer_ui::brand::{Brand, mark};
 use hyprlayer_ui::icon::{Key, Size, icon};
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
@@ -94,11 +94,9 @@ fn search_stage_color(stage: Stage, t: &Tokens) -> Hsla {
 }
 
 fn agent_brand(session: &Session) -> (Brand, &'static str) {
-    if session.harness == Harness::Opencode
-        && session
-            .model
-            .as_deref()
-            .is_some_and(|m| m.starts_with("ollama/"))
+    let model = session.model.as_deref();
+    if session.harness.model_vendor(model) == Some("ollama")
+        && model.is_some_and(|m| m.contains('/'))
     {
         (Brand::Ollama, "Ollama")
     } else {

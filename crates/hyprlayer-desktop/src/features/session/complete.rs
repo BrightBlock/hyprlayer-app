@@ -6,7 +6,8 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use hyprlayer_core::Harness;
-use hyprlayer_core::agent_protections::{ProtectionPolicy, check_provider_protections};
+use hyprlayer_core::agent::check_provider_protections;
+use hyprlayer_core::agent_protections::ProtectionPolicy;
 use hyprlayer_core::agents::{AgentFile, AgentOverlay, claude_agent_name, overlay_lookup_keys};
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_core::skills::{SlashCommand, SlashKind};
@@ -150,7 +151,7 @@ pub fn running_helper_allowed(
     server_os: &str,
     protections_supported: bool,
 ) -> bool {
-    if session.harness != Harness::Claude {
+    if !session.harness.runs_helper_agents() {
         return false;
     }
     if agent.parse_error.is_some() {
@@ -163,7 +164,7 @@ pub fn running_helper_allowed(
     if !policy.is_empty() && !protections_supported {
         return false;
     }
-    if check_provider_protections(&agent.name, &policy, Harness::Claude, server_os).is_err() {
+    if check_provider_protections(&agent.name, &policy, session.harness, server_os).is_err() {
         return false;
     }
     let keys = overlay_lookup_keys(agent, Some(project_root));
@@ -320,31 +321,17 @@ pub struct Command {
 }
 
 pub fn skill_sigil(harness: Option<Harness>, model: Option<&str>) -> &'static str {
-    match harness {
-        None | Some(Harness::Claude | Harness::Antigravity) => "/",
-        Some(Harness::Opencode) if model.is_some_and(is_claude_family) => "/",
-        _ => "$",
-    }
+    harness.map_or("/", |h| h.skill_sigil(model))
 }
 
-fn is_claude_family(model: &str) -> bool {
-    let id = model.to_lowercase();
-    id.starts_with("anthropic/") || id.contains("claude")
-}
-
-/// The server's `builtin` rows are Claude's; each harness's own come from `slash::builtins`.
 pub fn resolves_in_harness(command: &SlashCommand, harness: Option<Harness>) -> bool {
     if command.source == "builtin" {
         return false;
     }
-    // The server's orchestration plugin reaches claude and codex launches only.
     if command.source == "agent-control" {
-        return matches!(
-            harness,
-            None | Some(Harness::Claude | Harness::Codex | Harness::Antigravity)
-        );
+        return harness.is_none_or(Harness::gets_control_plugin);
     }
-    harness != Some(Harness::Codex) || matches!(command.kind, SlashKind::Skill)
+    harness.is_none_or(Harness::runs_command_files) || matches!(command.kind, SlashKind::Skill)
 }
 
 pub fn prompt_slug(name: &str) -> String {

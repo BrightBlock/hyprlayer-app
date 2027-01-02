@@ -42,7 +42,7 @@ pub struct SpawnConfig {
     pub disallowed_tools: Vec<String>,
     pub tools: Option<Vec<String>>,
     pub chat_hooks: Option<Value>,
-    pub chat_guard_policy: Option<crate::agent_helpers::HelperGuardPolicy>,
+    pub chat_guard_policy: Option<super::helpers::HelperGuardPolicy>,
     pub extra_settings: Option<serde_json::Map<String, Value>>,
     pub strict_mcp_config: bool,
     pub add_dirs: Vec<PathBuf>,
@@ -57,7 +57,7 @@ pub struct SpawnConfig {
     /// `--autocompact`; `None`, or a claude that predates the flag, leaves claude's own window.
     pub auto_compact_window: Option<u32>,
     pub agent: Option<crate::pipeline::SessionAgent>,
-    pub helper_agents: Vec<crate::agent_helpers::ResolvedHelper>,
+    pub helper_agents: Vec<super::helpers::ResolvedHelper>,
     pub helper_ctl: Option<PathBuf>,
     pub append_system_prompt: Option<String>,
     /// Renders the system prompt fresh on every request, for a prompt the app may change between
@@ -457,7 +457,7 @@ fn build_agents_arg(
     dir: &Path,
     disallowed_tools: &mut Vec<String>,
 ) -> Result<Option<std::ffi::OsString>> {
-    use crate::agent_helpers::{
+    use super::helpers::{
         attach_guard_hook, deny_rules_for_dropped, helper_guard_hook_entry, inline_agents_limit,
         is_windows_batch_command, pack_inline_agents_with_context,
     };
@@ -589,7 +589,7 @@ fn build_chat_settings(
     dir: &Path,
     ultracode: bool,
 ) -> Result<Option<PathBuf>> {
-    use crate::agent_helpers::{attach_guard_hook, helper_guard_hook_entry};
+    use super::helpers::{attach_guard_hook, helper_guard_hook_entry};
 
     let has_guard = config.chat_guard_policy.is_some() && config.helper_ctl.is_some();
     let has_extra = config
@@ -913,9 +913,8 @@ impl PlanAutoApprove {
         agent_id: Option<&str>,
         tracker: &SubagentTracker,
     ) -> bool {
-        use crate::agent_protections::{
-            RuleVerdict, claude_rule_matches_tool, claude_settings_ask_or_deny_tool, evaluate_rules,
-        };
+        use super::settings_check::claude_settings_ask_or_deny_tool;
+        use crate::agent_protections::{RuleVerdict, claude_rule_matches_tool, evaluate_rules};
         use crate::mcp_tools::is_hyprlayer_mcp_tool;
 
         if !self.enabled
@@ -978,17 +977,17 @@ impl PlanAutoApprove {
         agent_id: Option<&str>,
         tracker: &SubagentTracker,
     ) -> bool {
-        use crate::agent_protections::rule_forced_ask;
+        use crate::agent_protections::rule_forced_ask_for_reading;
 
         let eval = |rules: &[AgentRule]| {
             !rules.is_empty()
-                && rule_forced_ask(
+                && rule_forced_ask_for_reading(
                     rules,
                     tool_name,
                     Some(input),
                     &self.cwd,
                     None,
-                    hyprlayer_models::Harness::Claude,
+                    super::support::SUPPORT.shell_reading,
                 )
         };
         match tracker.caller_for(tool_use_id, agent_id) {
@@ -2636,101 +2635,10 @@ pub(crate) fn start(
     history::start(&branch, rewinds)
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Leftover {
-    None,
-    Unread(PathBuf),
-    Read,
-}
-
-pub(crate) fn leftover(session_id: &str, claude_config_dir: &Path, cwd: &Path) -> Leftover {
-    let Some(file) = transcript_path(session_id, Some(claude_config_dir), Some(cwd)) else {
-        return Leftover::None;
-    };
-    let kept = std::fs::read(&file).unwrap_or_default();
-    match history::user_rows(&String::from_utf8_lossy(&kept)).is_empty() {
-        true => Leftover::Unread(file),
-        false => Leftover::Read,
-    }
-}
-
-fn keyed_transcript(projects: &Path, cwd: &Path, filename: &str) -> PathBuf {
+pub(super) fn keyed_transcript(projects: &Path, cwd: &Path, filename: &str) -> PathBuf {
     projects
         .join(super::memory::project_key(&super::memory::canonical(cwd)))
         .join(filename)
-}
-
-/// Copies a session's transcript under `cwd`'s project key, where
-/// `claude --resume` looks for it; returns whether anything was copied.
-pub fn relocate_transcript(
-    claude_config_dir: &Path,
-    session_id: &str,
-    cwd: &Path,
-) -> std::io::Result<bool> {
-    let projects = claude_config_dir.join("projects");
-    let dest = keyed_transcript(&projects, cwd, &format!("{session_id}.jsonl"));
-    if dest.exists() {
-        return Ok(false);
-    }
-    let Some(source) = transcript_path(session_id, Some(claude_config_dir), None) else {
-        return Ok(false);
-    };
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::copy(source, &dest)?;
-    Ok(true)
-}
-
-pub(crate) fn messages_read(
-    session_id: &str,
-    claude_config_dir: &Path,
-    cwd: &Path,
-    ids: &[String],
-) -> HashSet<String> {
-    use std::io::BufRead as _;
-    let wanted: HashSet<&str> = ids
-        .iter()
-        .map(String::as_str)
-        .filter(|id| !id.is_empty())
-        .collect();
-    if wanted.is_empty() {
-        return HashSet::new();
-    }
-    let Some(file) = transcript_path(session_id, Some(claude_config_dir), Some(cwd))
-        .and_then(|path| std::fs::File::open(path).ok())
-    else {
-        return HashSet::new();
-    };
-    let mut reader = std::io::BufReader::new(file);
-    let mut buf = Vec::new();
-    let mut found = HashSet::new();
-    loop {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        let line = String::from_utf8_lossy(&buf);
-        if !wanted.iter().any(|id| line.contains(id)) {
-            continue;
-        }
-        let Ok(row) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        let id = match row.get("type").and_then(Value::as_str) {
-            Some("user") => row.get("uuid"),
-            Some("attachment") => row.pointer("/attachment/source_uuid"),
-            _ => None,
-        };
-        if let Some(id) = id.and_then(Value::as_str).filter(|id| wanted.contains(id)) {
-            found.insert(id.to_string());
-            if found.len() == wanted.len() {
-                break;
-            }
-        }
-    }
-    found
 }
 
 impl AgentDriver for ClaudeDriver {

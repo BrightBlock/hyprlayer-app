@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::mcp_tools::{AGENT_CTL_ENV, MCP_SERVER, all_mcp_tools};
+use crate::mcp_tools::{MCP_SERVER, all_mcp_tools, mcp_env};
 use crate::process::sh_quote;
 
 use super::guard::agy_mcp_rule_matches;
@@ -12,27 +12,6 @@ pub const ANTIGRAVITY_PRETOOL_MIN: [u64; 3] = [1, 6, 7];
 
 pub fn include_pre_tool_use(version: Option<[u64; 3]>) -> bool {
     version.is_some_and(|v| v >= ANTIGRAVITY_PRETOOL_MIN)
-}
-
-pub async fn include_pre_tool_use_for_command(
-    command: &str,
-    detected_path: Option<&str>,
-    detected_version: Option<&str>,
-) -> bool {
-    let custom = !command.is_empty() && command != "agy" && detected_path != Some(command);
-    let version = if custom {
-        crate::process::version::probe_version(Path::new(command))
-            .await
-            .as_deref()
-            .and_then(crate::process::version::parse_semver)
-    } else {
-        detected_version.and_then(crate::process::version::parse_semver)
-    };
-    include_pre_tool_use(version)
-}
-
-fn mcp_env(identity_env: &[(String, String)]) -> impl Iterator<Item = &(String, String)> {
-    identity_env.iter().filter(|(k, _)| k != AGENT_CTL_ENV)
 }
 
 pub fn antigravity_mcp_allow_rules() -> Vec<String> {

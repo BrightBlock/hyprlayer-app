@@ -3,20 +3,20 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::Path;
 
-use hyprlayer_models::{Harness, PermissionMode, SessionAgentHelpers};
+use hyprlayer_models::{AgentProtectionKind, Harness, PermissionMode, SessionAgentHelpers};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
+use crate::agent::{check_agent_limits_for_mode, push_unique};
 use crate::agent_helpers::{
-    HelperGuardPolicy, NeededGitVars, delegate_matches, expand_helper_prompt,
-    load_context_appendix, push_unique, read_agent_file_safe,
+    NeededGitVars, delegate_matches, expand_helper_prompt, load_context_appendix,
+    read_agent_file_safe,
 };
 use crate::agent_protections::{
-    AgentLimitConfig, ConfinedPaths, ProtectionPolicy, WorkshopCapabilities,
-    claude_protected_settings_paths, validate_and_normalize_rules, weaker_protection_reason,
+    AgentLimitConfig, ProtectionPolicy, WorkshopCapabilities, weaker_protection_reason,
 };
 use crate::agents::{
-    self, AgentFile, AgentRule, AgentRuleAction, canonical_claude_model, claude_agent_name,
+    self, AgentFile, AgentOverlay, AgentRule, canonical_claude_model, claude_agent_name,
     effective_effort, effective_permission_mode, list_claude_agents, overlay_lookup_keys,
     parse_frontmatter_json, resolve_overlay,
 };
@@ -245,297 +245,6 @@ impl ChatAgentSnapshot {
             }
         }
         (!parts.is_empty()).then(|| parts.join("\n\n"))
-    }
-
-    pub fn claude_tools_flag(&self) -> Option<Vec<String>> {
-        if !self.tools_explicit && self.tools.is_empty() {
-            return None;
-        }
-        let builtins: Vec<String> = self
-            .tools
-            .iter()
-            .filter(|t| !t.starts_with("mcp__"))
-            .map(|t| {
-                t.split_once('(')
-                    .map(|(base, _)| base.trim().to_string())
-                    .unwrap_or_else(|| t.clone())
-            })
-            .filter(|t| !t.is_empty())
-            .fold(Vec::new(), |mut acc, item| {
-                push_unique(&mut acc, item);
-                acc
-            });
-        Some(builtins)
-    }
-
-    pub fn claude_mcp_allowed_tools(&self) -> Vec<String> {
-        if !self.protection_policy().is_empty() {
-            return Vec::new();
-        }
-        self.tools
-            .iter()
-            .filter(|t| t.starts_with("mcp__"))
-            .cloned()
-            .collect()
-    }
-
-    pub fn claude_extra_disallowed_tools(&self) -> Vec<String> {
-        let mut out = self.disallowed_tools.clone();
-        for skill_rule in &self.denied_skills {
-            push_unique(&mut out, skill_rule.clone());
-        }
-        for rule in agents::agent_deny_rules(&self.denied_delegates) {
-            push_unique(&mut out, rule);
-        }
-        for server in &self.disabled_mcp_servers {
-            push_unique(&mut out, format!("mcp__{server}__*"));
-        }
-        if self.protection_policy().network_off {
-            push_unique(&mut out, "WebFetch".into());
-            push_unique(&mut out, "WebSearch".into());
-        }
-        out
-    }
-
-    pub fn claude_sandbox_settings(
-        &self,
-        confined_paths: Option<&ConfinedPaths>,
-        claude_config_dir: &Path,
-        worktree: &Path,
-    ) -> Option<Map<String, Value>> {
-        let policy = self.protection_policy();
-        if policy.is_empty() {
-            return None;
-        }
-        let mut root = Map::new();
-        let mut permissions = Map::new();
-        if policy.has_sandbox() {
-            let mut sandbox = Map::new();
-            sandbox.insert("enabled".into(), Value::Bool(true));
-            sandbox.insert("failIfUnavailable".into(), Value::Bool(true));
-            sandbox.insert("allowUnsandboxedCommands".into(), Value::Bool(false));
-            sandbox.insert("autoAllowBashIfSandboxed".into(), Value::Bool(false));
-            let mut network = Map::new();
-            network.insert("allowAllUnixSockets".into(), Value::Bool(false));
-            network.insert("allowUnixSockets".into(), json!([]));
-            if policy.network_off {
-                network.insert("strictAllowlist".into(), Value::Bool(true));
-                network.insert("allowedDomains".into(), json!([]));
-                network.insert("deniedDomains".into(), json!(["*"]));
-            }
-            sandbox.insert("network".into(), Value::Object(network));
-            let mut deny_write: Vec<String> =
-                claude_protected_settings_paths(claude_config_dir, worktree)
-                    .into_iter()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .collect();
-            let mut deny_read = Vec::new();
-            let mut fs = Map::new();
-            if policy.confined {
-                if let Some(paths) = confined_paths {
-                    let allow_write: Vec<String> = paths
-                        .sandbox_write_roots()
-                        .into_iter()
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .collect();
-                    let allow_read: Vec<String> = paths
-                        .sandbox_read_roots()
-                        .into_iter()
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .collect();
-                    for guarded in paths.git_read_only_paths() {
-                        deny_write.push(guarded.to_string_lossy().into_owned());
-                    }
-                    for secret in paths.secret_deny_read_paths() {
-                        deny_read.push(secret.to_string_lossy().into_owned());
-                    }
-                    fs.insert("allowWrite".into(), json!(allow_write));
-                    if !allow_read.is_empty() {
-                        fs.insert("allowRead".into(), json!(allow_read));
-                    }
-                    if !deny_read.is_empty() {
-                        fs.insert("denyRead".into(), json!(deny_read));
-                    }
-                }
-                permissions.insert(
-                    "blockReadsOutsideWorkingDirectories".into(),
-                    Value::Bool(true),
-                );
-            } else {
-                fs.insert("allowWrite".into(), json!(["/"]));
-            }
-            fs.insert("denyWrite".into(), json!(deny_write));
-            sandbox.insert("filesystem".into(), Value::Object(fs));
-            root.insert("sandbox".into(), Value::Object(sandbox));
-        }
-        let mut perm_deny: Vec<String> = Vec::new();
-        let mut perm_ask: Vec<String> = Vec::new();
-        let mut perm_allow: Vec<String> = Vec::new();
-        if policy.network_off {
-            perm_deny.push("WebFetch(domain:*)".into());
-        }
-        if policy.confined
-            && let Some(paths) = confined_paths
-        {
-            for secret in paths.secret_deny_read_paths() {
-                let s = secret.to_string_lossy();
-                let rule_path = if s.starts_with('/') {
-                    format!("/{s}")
-                } else {
-                    s.into_owned()
-                };
-                perm_deny.push(format!("Read({rule_path})"));
-            }
-        }
-        if let Ok(normalized) =
-            validate_and_normalize_rules(&policy.rules, Harness::Claude, &self.name)
-            && !normalized.is_empty()
-        {
-            for rule in normalized {
-                match rule.action {
-                    AgentRuleAction::Deny => perm_deny.push(rule.pattern),
-                    AgentRuleAction::Ask => perm_ask.push(rule.pattern),
-                    AgentRuleAction::Allow => perm_allow.push(rule.pattern),
-                }
-            }
-        }
-        if !perm_deny.is_empty() {
-            permissions.insert("deny".into(), json!(perm_deny));
-        }
-        if !perm_ask.is_empty() {
-            permissions.insert("ask".into(), json!(perm_ask));
-        }
-        if !perm_allow.is_empty() {
-            permissions.insert("allow".into(), json!(perm_allow));
-        }
-        if !permissions.is_empty() {
-            root.insert("permissions".into(), Value::Object(permissions));
-        }
-        (!root.is_empty()).then_some(root)
-    }
-
-    pub fn claude_guard_policy(
-        &self,
-        parent_mode: PermissionMode,
-        confined_paths: Option<&ConfinedPaths>,
-        claude_config_dir: &Path,
-        worktree: &Path,
-    ) -> Option<HelperGuardPolicy> {
-        let policy = self.protection_policy();
-        let allowed_delegates = self.resolved_delegates.clone();
-        let allowed_skills = self.restrict_skills.then(|| self.skills.clone());
-        let confined_write_roots = policy.confined.then(|| {
-            confined_paths
-                .map(ConfinedPaths::file_tool_write_roots)
-                .unwrap_or_default()
-        });
-        let mut protected_write_paths = if policy.has_sandbox() {
-            claude_protected_settings_paths(claude_config_dir, worktree)
-        } else {
-            Vec::new()
-        };
-        if policy.confined
-            && let Some(paths) = confined_paths
-        {
-            protected_write_paths.extend(paths.git_read_only_paths());
-        }
-        let protected_read_paths = if policy.confined {
-            confined_paths
-                .map(ConfinedPaths::secret_deny_read_paths)
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let strict_mcp = !policy.is_empty();
-        let needs_guard = allowed_delegates.is_some() || allowed_skills.is_some() || strict_mcp;
-        if !needs_guard {
-            return None;
-        }
-        Some(HelperGuardPolicy {
-            helper_name: self.claude_name(),
-            permission_mode: None,
-            parent_mode,
-            allowed_delegates,
-            allowed_skills,
-            safe_delegates: strict_mcp.then(|| self.resolved_delegates.clone().unwrap_or_default()),
-            deny_all: false,
-            rules: policy.rules,
-            confined_write_roots,
-            confined_read_roots: None,
-            protected_write_paths,
-            protected_read_paths,
-            network_off: policy.network_off,
-            strict_mcp,
-            harness: Some(Harness::Claude),
-        })
-    }
-
-    pub fn claude_merged_mcp_config(&self, base_mcp_config: Option<&str>) -> Option<String> {
-        if !self.protection_policy().is_empty() {
-            return Some(
-                base_mcp_config
-                    .map(str::to_string)
-                    .unwrap_or_else(|| r#"{"mcpServers":{}}"#.into()),
-            );
-        }
-        let servers = self.mcp_servers.as_ref().filter(|m| !m.is_empty())?;
-        let mut root: Map<String, Value> = base_mcp_config
-            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
-        let entry = root
-            .entry("mcpServers".to_string())
-            .or_insert_with(|| Value::Object(Map::new()));
-        if !entry.is_object() {
-            *entry = Value::Object(Map::new());
-        }
-        if let Some(target) = entry.as_object_mut() {
-            for (name, cfg) in servers {
-                if name != "hyprlayer" && !target.contains_key(name) {
-                    target.insert(name.clone(), cfg.clone());
-                }
-            }
-        }
-        Some(Value::Object(root).to_string())
-    }
-
-    pub fn codex_disable_agents(&self) -> bool {
-        !self.has_agent_tool()
-    }
-
-    pub fn codex_mcp_servers(&self) -> Option<Map<String, Value>> {
-        let servers = self.mcp_servers.as_ref()?;
-        let mut out = Map::new();
-        for (name, cfg) in servers {
-            if name != "hyprlayer"
-                && cfg.is_object()
-                && !self.disabled_mcp_servers.iter().any(|d| d == name)
-            {
-                out.insert(name.clone(), cfg.clone());
-            }
-        }
-        (!out.is_empty()).then_some(out)
-    }
-
-    pub fn agy_tool_restrictions(&self) -> (Option<Vec<String>>, Vec<String>) {
-        let allowed = (self.tools_explicit || !self.tools.is_empty()).then(|| {
-            self.tools
-                .iter()
-                .map(|t| {
-                    t.split_once('(')
-                        .map(|(base, _)| base.trim().to_string())
-                        .unwrap_or_else(|| t.clone())
-                })
-                .filter(|t| !t.is_empty())
-                .collect()
-        });
-        let disallowed: Vec<String> = self
-            .disallowed_tools
-            .iter()
-            .filter(|t| !t.contains('('))
-            .cloned()
-            .collect();
-        (allowed, disallowed)
     }
 }
 
@@ -891,4 +600,119 @@ pub fn agent_has_agent_tool(
     tools
         .iter()
         .any(|t| t == "Agent" || t == "Task" || t.starts_with("Agent("))
+}
+
+impl ProtectionPolicy {
+    pub fn from_overlay(overlay: &AgentOverlay, allow_network: bool) -> Self {
+        Self {
+            network_off: overlay.network == Some(false) && !allow_network,
+            confined: overlay.outside_worktree == Some(false),
+            rules: overlay.rules.clone(),
+        }
+    }
+}
+
+impl WorkshopCapabilities {
+    pub fn from_overlay(overlay: &AgentOverlay, has_agent_tool: bool) -> Self {
+        Self {
+            restrict_skills: overlay.restrict_skills == Some(true),
+            has_delegates: !overlay.delegates.is_empty(),
+            has_agent_tool,
+        }
+    }
+}
+
+fn network_block_detail(
+    agent_name: &str,
+    overlay: &AgentOverlay,
+    caps: WorkshopCapabilities,
+    harness: Harness,
+    permission_mode: Option<PermissionMode>,
+    server_os: &str,
+    network_detail: String,
+) -> (String, bool) {
+    let without_net = ProtectionPolicy::from_overlay(overlay, true);
+    match check_agent_limits_for_mode(
+        agent_name,
+        &without_net,
+        caps,
+        harness,
+        permission_mode,
+        server_os,
+    ) {
+        Ok(_) => (network_detail, true),
+        Err(CoreError::ChatAgentProtectionUnsupported {
+            protection: AgentProtectionKind::OutsideWorktree,
+            ..
+        }) => {
+            let provider = network_detail
+                .strip_suffix(" can't keep this agent offline")
+                .unwrap_or_else(|| harness.display_name());
+            (
+                format!("{provider} can't keep this agent offline or in the worktree"),
+                false,
+            )
+        }
+        Err(CoreError::ChatAgentRuleUntranslatable { detail, .. }) => (detail, false),
+        Err(other) => (other.to_string(), false),
+    }
+}
+
+pub fn agent_limit_block(
+    agent_name: &str,
+    overlay: &AgentOverlay,
+    has_agent_tool: bool,
+    harness: Harness,
+    permission_mode: Option<PermissionMode>,
+    allow_network: bool,
+    server_os: &str,
+) -> Option<(String, bool)> {
+    let caps = WorkshopCapabilities::from_overlay(overlay, has_agent_tool);
+    let policy = ProtectionPolicy::from_overlay(overlay, allow_network);
+    let err = check_agent_limits_for_mode(
+        agent_name,
+        &policy,
+        caps,
+        harness,
+        permission_mode,
+        server_os,
+    )
+    .err()?;
+    Some(match err {
+        CoreError::ChatAgentProtectionUnsupported {
+            protection: AgentProtectionKind::Network,
+            detail,
+            ..
+        } => network_block_detail(
+            agent_name,
+            overlay,
+            caps,
+            harness,
+            permission_mode,
+            server_os,
+            detail,
+        ),
+        CoreError::ChatAgentProtectionUnsupported { detail, .. }
+        | CoreError::ChatAgentRuleUntranslatable { detail, .. } => (detail, false),
+        other => (other.to_string(), false),
+    })
+}
+
+pub fn protection_block_for_overlay(
+    agent_name: &str,
+    overlay: &AgentOverlay,
+    harness: Harness,
+    permission_mode: Option<PermissionMode>,
+    allow_network: bool,
+    server_os: &str,
+) -> Option<(String, bool)> {
+    agent_limit_block(
+        agent_name,
+        overlay,
+        true,
+        harness,
+        permission_mode,
+        allow_network,
+        server_os,
+    )
 }

@@ -1,26 +1,21 @@
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use hyprlayer_models::{PermissionMode, SessionEvent};
+use hyprlayer_models::Harness;
 use serde::{Deserialize, Serialize};
-use tokio::sync::broadcast;
 
-use crate::agent::AgentDriver;
-use crate::antigravity::{
-    self, AgyDriver, AgyGuardPolicy, AgyPosture, Debt, SpawnConfig as AgySpawnConfig,
-    guard as agy_guard,
-};
+use crate::antigravity;
 use crate::claude;
-use crate::codex::{self, CodexDriver, CodexPosture, SpawnConfig as CodexSpawnConfig};
+use crate::codex;
+use crate::contract::launch::OneShot;
 use crate::error::{CoreError, Result};
 use crate::opencode::catalog::{self, OpencodeCatalog};
 use crate::opencode::config::{
     self as opencode_config, OpencodeAuthEntry, OpencodeSignInAttempt, OpencodeSignInMethod,
     OpencodeSignInStatus, SignInRecords,
 };
-use crate::opencode::runtime::{OpenCodeDriver, OpenCodeServer, OpenCodeServerConfig};
+use crate::opencode::runtime::{OpenCodeServer, OpenCodeServerConfig};
 use crate::opencode::support::{opencode_model_is_supported, opencode_provider_is_supported};
-use crate::pipeline::Stage;
 
 /// Under the app data dir: the providers signed in through hyprlayer's OpenCode server, and
 /// those with a sign-in begun whose outcome it has not read.
@@ -183,26 +178,21 @@ struct RawTagDetails {
     parameter_size: Option<String>,
 }
 
-pub enum TitleModel<'a> {
-    Claude(&'a str),
-    OpenCode(&'a str),
-    Codex(&'a str),
-    Antigravity(&'a str),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TitleModel<'a> {
+    pub harness: Harness,
+    pub model: &'a str,
 }
 
 pub fn parse_model_tag(tag: &str) -> TitleModel<'_> {
-    if let Some(rest) = tag.strip_prefix("opencode:") {
-        TitleModel::OpenCode(rest)
-    } else if let Some(rest) = tag.strip_prefix("codex:") {
-        TitleModel::Codex(rest)
-    } else if let Some(rest) = tag
-        .strip_prefix("antigravity:")
-        .or_else(|| tag.strip_prefix("agy:"))
-    {
-        TitleModel::Antigravity(rest)
-    } else {
-        TitleModel::Claude(tag.trim_prefix("claude:"))
-    }
+    tag.split_once(':')
+        .and_then(|(prefix, model)| {
+            Harness::parse_strict(prefix).map(|harness| TitleModel { harness, model })
+        })
+        .unwrap_or(TitleModel {
+            harness: Harness::default(),
+            model: tag,
+        })
 }
 
 const MAX_INPUT_CHARS: usize = 1500;
@@ -241,62 +231,6 @@ pub fn sanitize_title(raw: &str) -> String {
     } else {
         collapsed
     }
-}
-
-pub async fn drain_title(
-    rx: &mut broadcast::Receiver<SessionEvent>,
-    timeout: Duration,
-) -> Option<String> {
-    let deadline = tokio::time::sleep(timeout);
-    tokio::pin!(deadline);
-    let mut streamed = String::new();
-    let mut finalized = String::new();
-    loop {
-        tokio::select! {
-            _ = &mut deadline => break,
-            ev = rx.recv() => match ev {
-                Ok(SessionEvent::PartialText { text: t, .. }) => streamed.push_str(&t),
-                Ok(SessionEvent::AssistantText { text: t, .. }) => {
-                    if t.starts_with('⚠') {
-                        return None;
-                    }
-                    finalized.push_str(&t);
-                }
-                Ok(SessionEvent::TurnDone { .. })
-                    if !finalized.trim().is_empty() || !streamed.trim().is_empty() =>
-                {
-                    break
-                }
-                Ok(SessionEvent::Exited { .. }) => break,
-                Ok(_) => {}
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    }
-    let raw = if !finalized.trim().is_empty() {
-        finalized
-    } else {
-        streamed
-    };
-    let title = raw.trim().to_string();
-    (!title.is_empty()).then_some(title)
-}
-
-/// One model reply; `cost_usd` only where the harness reports it.
-#[derive(Debug, Clone, Default)]
-pub struct OneShot {
-    pub text: String,
-    pub cost_usd: Option<f64>,
-}
-
-fn non_empty_title(reply: OneShot, provider: &str) -> Result<String> {
-    if reply.text.is_empty() {
-        return Err(CoreError::TitleGenerationEmpty {
-            provider: provider.into(),
-        });
-    }
-    Ok(reply.text)
 }
 
 pub struct ProviderService<'a> {
@@ -592,12 +526,15 @@ impl ProviderService<'_> {
             return Ok(None);
         }
         let prompt = build_title_prompt(text);
-        let raw = match parse_model_tag(settings.tab_titles.effective_model(&settings.providers)) {
-            TitleModel::Claude(flag) => self.generate_title_claude(flag, &prompt).await,
-            TitleModel::OpenCode(model) => self.generate_title_opencode(model, &prompt).await,
-            TitleModel::Codex(model) => self.generate_title_codex(model, &prompt).await,
-            TitleModel::Antigravity(model) => self.generate_title_antigravity(model, &prompt).await,
-        }?;
+        let picked = parse_model_tag(settings.tab_titles.effective_model(&settings.providers));
+        let raw = super::sessions::launch::generate_title(
+            self.runtime,
+            picked.harness,
+            picked.model,
+            &prompt,
+            TITLE_TIMEOUT,
+        )
+        .await?;
         let title = sanitize_title(&raw);
         Ok((!title.is_empty()).then_some(title))
     }
@@ -610,28 +547,27 @@ impl ProviderService<'_> {
         prompt: &str,
         timeout: Duration,
     ) -> Result<OneShot> {
-        match parse_model_tag(model_tag) {
-            TitleModel::Claude(flag) => self.claude_print(flag, system, prompt, timeout).await,
-            TitleModel::Codex(model) => self.codex_one_shot(model, system, prompt, timeout).await,
-            TitleModel::OpenCode(model) => {
-                self.opencode_one_shot(model, system, prompt, timeout).await
-            }
-            TitleModel::Antigravity(model) => {
-                self.antigravity_one_shot(model, system, prompt, timeout)
-                    .await
-            }
-        }
+        let picked = parse_model_tag(model_tag);
+        super::sessions::launch::one_shot(
+            self.runtime,
+            picked.harness,
+            picked.model,
+            system,
+            prompt,
+            timeout,
+        )
+        .await
     }
 
     pub async fn generate_title_claude(&self, flag: &str, prompt: &str) -> Result<String> {
-        self.claude_print(
+        super::sessions::launch::generate_title(
+            self.runtime,
+            Harness::Claude,
             flag,
-            "You name coding requests with short titles.",
             prompt,
             TITLE_TIMEOUT,
         )
         .await
-        .map(|reply| reply.text)
     }
 
     /// `None` when the model's reply isn't the JSON asked for.
@@ -660,263 +596,26 @@ impl ProviderService<'_> {
         Ok((parse_validation_summary(&reply.text), reply.cost_usd))
     }
 
-    // One `claude -p` turn's text. Outside any repo, so the project's context
-    // can't leak in. No tools, MCP servers or default system prompt: they cost
-    // ~7x the tokens.
-    async fn claude_print(
-        &self,
-        flag: &str,
-        system: &str,
-        prompt: &str,
-        timeout: Duration,
-    ) -> Result<OneShot> {
-        ensure_running(self.runtime)?;
-        let bin = self.runtime.binaries.require(BinaryKind::Claude).await?;
-        let path = self.runtime.binaries.augmented_path().await;
-        let claude_cfg = self.runtime.settings.get().await.providers.claude;
-
-        let mut exec = Exec::new(&bin)
-            .arg("-p")
-            .args([
-                "--tools",
-                "",
-                "--strict-mcp-config",
-                "--no-session-persistence",
-            ])
-            .args(["--system-prompt", system])
-            .cwd(std::env::temp_dir())
-            .stdin(prompt.as_bytes().to_vec());
-        if !flag.is_empty() {
-            exec = exec.arg("--model").arg(flag);
-        }
-        exec = exec
-            .arg("--output-format")
-            .arg("json")
-            .env("PATH", path)
-            .timeout(timeout);
-        for (k, v) in claude_auth_env(&claude_cfg) {
-            exec = exec.env(k, v);
-        }
-
-        let out = exec.run().await?;
-        let stdout = out.stdout.trim();
-        match serde_json::from_str::<serde_json::Value>(stdout) {
-            Ok(v) => Ok(OneShot {
-                text: v
-                    .get("result")
-                    .and_then(|r| r.as_str())
-                    .unwrap_or_default()
-                    .to_string(),
-                cost_usd: v.get("total_cost_usd").and_then(|c| c.as_f64()),
-            }),
-            // JSON that isn't one object is a stream or an error, never a reply.
-            Err(_) if stdout.starts_with('{') => Ok(OneShot::default()),
-            Err(_) => Ok(OneShot {
-                text: out.stdout,
-                cost_usd: None,
-            }),
-        }
-    }
-
     pub async fn generate_title_codex(&self, model: &str, prompt: &str) -> Result<String> {
-        let reply = self
-            .codex_one_shot(model, "", prompt, TITLE_TIMEOUT)
-            .await?;
-        non_empty_title(reply, "Codex")
-    }
-
-    async fn codex_one_shot(
-        &self,
-        model: &str,
-        system: &str,
-        prompt: &str,
-        timeout: Duration,
-    ) -> Result<OneShot> {
-        ensure_running(self.runtime)?;
-        let bin = self.runtime.binaries.require(BinaryKind::Codex).await?;
-        let path = self.runtime.binaries.augmented_path().await;
-
-        let (driver, mut rx) = CodexDriver::spawn(CodexSpawnConfig {
-            codex_bin: bin,
-            cwd: std::env::temp_dir(),
-            prior_turns: Default::default(),
-            owed_cut: None,
-            posture: CodexPosture::from_permission_mode(PermissionMode::Plan),
-            add_dirs: Vec::new(),
-            skill_roots: Vec::new(),
-            resume: None,
-            model: (!model.is_empty()).then(|| model.to_string()),
-            effort: None,
-            ephemeral: true,
-            env: vec![("PATH".to_string(), path.to_string_lossy().into_owned())],
-            developer_instructions: (!system.is_empty()).then(|| system.to_string()),
-            lead: None,
-            agent_sandbox: None,
-            mcp_servers: None,
-            disabled_mcp_servers: Vec::new(),
-            extra_args: Vec::new(),
-        })
-        .await?;
-
-        driver.send_user_turn(prompt, None, None, None)?;
-        let collected = drain_title(&mut rx, timeout).await;
-        driver.kill();
-        Ok(OneShot {
-            text: collected.unwrap_or_default(),
-            cost_usd: None,
-        })
-    }
-
-    pub async fn generate_title_antigravity(&self, model: &str, prompt: &str) -> Result<String> {
-        let reply = self
-            .antigravity_one_shot(model, "", prompt, TITLE_TIMEOUT)
-            .await?;
-        non_empty_title(reply, "Antigravity")
-    }
-
-    async fn antigravity_one_shot(
-        &self,
-        model: &str,
-        system: &str,
-        prompt: &str,
-        timeout: Duration,
-    ) -> Result<OneShot> {
-        ensure_running(self.runtime)?;
-        let bin = self
-            .runtime
-            .binaries
-            .require(BinaryKind::Antigravity)
-            .await?;
-        let path = self.runtime.binaries.augmented_path().await;
-        let posture = AgyPosture::for_stage(Stage::General, PermissionMode::DontAsk);
-        let mut policy = AgyGuardPolicy {
-            stage_guard: posture.stage_guard(),
-            dont_ask: posture.dont_ask,
-            report_only: false,
-            thoughts_roots: Vec::new(),
-            protected_roots: Vec::new(),
-            allowed_tools: None,
-            disallowed_tools: Vec::new(),
-            rules: Vec::new(),
-            allowed_delegates: None,
-            denied_delegates: Vec::new(),
-        };
-        let mut add_dirs = Vec::new();
-        let launch_dir = self
-            .runtime
-            .agent_control_endpoint
-            .as_ref()
-            .and_then(|endpoint| {
-                let dir = self.runtime.pty_agents.chat_launch_dir();
-                policy.protected_roots.push(dir.clone());
-                match agy_guard::write_stage_guard_dir(&dir, &endpoint.ctl, &policy, None) {
-                    Ok(agy_dir) => {
-                        add_dirs.push(agy_dir);
-                        Some(dir)
-                    }
-                    Err(_) => {
-                        policy.protected_roots.pop();
-                        let _ = std::fs::remove_dir_all(&dir);
-                        None
-                    }
-                }
-            });
-
-        let created_session_id = Arc::new(StdMutex::new(None));
-        let (driver, mut rx) = match AgyDriver::spawn(AgySpawnConfig {
-            agy_bin: bin.clone(),
-            cwd: std::env::temp_dir(),
-            stage: Stage::General,
-            permission_mode: PermissionMode::DontAsk,
-            posture,
-            policy,
-            shell_check: None,
-            agy_settings_paths: Vec::new(),
-            prior_thread_tokens: 0,
-            owed: Debt::None,
-            add_dirs,
-            mcp_servers: Vec::new(),
-            resume: None,
-            owed_cut: None,
-            model: (!model.is_empty()).then(|| model.to_string()),
-            effort: None,
-            append_system_prompt: (!system.is_empty()).then(|| system.to_string()),
-            lead_system_prompt: None,
-            lead_ask: None,
-            env: vec![("PATH".to_string(), path.to_string_lossy().into_owned())],
-            launch_dir,
-            on_title: None,
-            created_session_id: Some(created_session_id.clone()),
-        })
+        super::sessions::launch::generate_title(
+            self.runtime,
+            Harness::Codex,
+            model,
+            prompt,
+            TITLE_TIMEOUT,
+        )
         .await
-        {
-            Ok(started) => started,
-            Err(e) => {
-                if let Some(sid) = created_session_id.lock().ok().and_then(|mut g| g.take()) {
-                    cleanup_antigravity_conversation(&bin, &path, &sid).await;
-                }
-                return Err(e);
-            }
-        };
-
-        let provider_sid = driver.provider_session_id().to_string();
-        let collected = match driver.send_user_turn(prompt, None, None, None, false) {
-            Ok(()) => Ok(drain_title(&mut rx, timeout).await),
-            Err(e) => Err(e),
-        };
-        driver.kill();
-        drop(driver);
-        wait_driver_exit(&mut rx, Duration::from_secs(3)).await;
-        cleanup_antigravity_conversation(&bin, &path, &provider_sid).await;
-        Ok(OneShot {
-            text: collected?.unwrap_or_default(),
-            cost_usd: None,
-        })
     }
 
     pub async fn generate_title_opencode(&self, model: &str, prompt: &str) -> Result<String> {
-        let reply = self
-            .opencode_one_shot(model, "", prompt, TITLE_TIMEOUT)
-            .await?;
-        non_empty_title(reply, "OpenCode")
-    }
-
-    // OpenCode sessions take no system prompt of their own, so it leads the turn.
-    async fn opencode_one_shot(
-        &self,
-        model: &str,
-        system: &str,
-        prompt: &str,
-        timeout: Duration,
-    ) -> Result<OneShot> {
-        ensure_running(self.runtime)?;
-        let server = self.opencode_server().await?;
-        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
-        let (driver, mut rx) = OpenCodeDriver::spawn(
-            server,
-            &cwd,
-            Some(model.to_string()),
-            None,
-            None,
-            Default::default(),
-            crate::skills::local_skill_names,
+        super::sessions::launch::generate_title(
+            self.runtime,
+            Harness::Opencode,
+            model,
+            prompt,
+            TITLE_TIMEOUT,
         )
         .await
-        .map_err(|detail| CoreError::Opencode { detail })?;
-
-        let turn = if system.is_empty() {
-            prompt.to_string()
-        } else {
-            format!("{system}\n\n{prompt}")
-        };
-        driver.send_user_turn(&turn, None, None, None)?;
-        let collected = drain_title(&mut rx, timeout).await;
-        driver.kill();
-        driver.delete_session().await;
-        Ok(OneShot {
-            text: collected.unwrap_or_default(),
-            cost_usd: None,
-        })
     }
 
     pub async fn opencode_server(&self) -> Result<Arc<OpenCodeServer>> {
@@ -1157,54 +856,5 @@ impl ProviderService<'_> {
             &self.runtime.paths.opencode_config_file,
             model.as_deref(),
         )
-    }
-}
-
-async fn wait_driver_exit(rx: &mut broadcast::Receiver<SessionEvent>, timeout: Duration) {
-    let deadline = tokio::time::sleep(timeout);
-    tokio::pin!(deadline);
-    loop {
-        tokio::select! {
-            _ = &mut deadline => break,
-            ev = rx.recv() => match ev {
-                Ok(SessionEvent::Exited { .. })
-                | Err(broadcast::error::RecvError::Closed) => break,
-                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
-            }
-        }
-    }
-}
-
-fn is_canonical_uuid(id: &str) -> bool {
-    id.len() == 36
-        && uuid::Uuid::try_parse(id)
-            .is_ok_and(|parsed| parsed.hyphenated().to_string().eq_ignore_ascii_case(id))
-}
-
-async fn cleanup_antigravity_conversation(
-    bin: &std::path::Path,
-    path: &std::ffi::OsStr,
-    sid: &str,
-) {
-    // WHY: `agy conversations clean` prefix-matches short ids, so only a full canonical UUID
-    // returned by this one-shot's own `session/new` may be passed after `--`.
-    if !is_canonical_uuid(sid) {
-        tracing::debug!("skipping antigravity cleanup for non-UUID session id {sid:?}");
-        return;
-    }
-    match Exec::new(bin)
-        .args(["conversations", "clean", "--yes", "--", sid])
-        .env("PATH", path)
-        .timeout(Duration::from_secs(10))
-        .run_unchecked()
-        .await
-    {
-        Ok(out) if out.exit_code == Some(0) => {}
-        Ok(out) => tracing::debug!(
-            "antigravity conversations clean {sid} exited {:?}: {}",
-            out.exit_code,
-            out.stderr.trim()
-        ),
-        Err(e) => tracing::debug!("antigravity conversations clean {sid} failed: {e}"),
     }
 }

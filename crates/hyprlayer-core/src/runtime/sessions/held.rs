@@ -2,12 +2,10 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Weak};
 
-use hyprlayer_models::Harness;
 use hyprlayer_models::agent_control::AgentCaller;
 use hyprlayer_models::session::ClientRef;
 
-use crate::agent::AgentDriver;
-use crate::claude::driver::messages_read;
+use crate::agent::{self, AgentDriver};
 use crate::error::Result;
 use crate::runtime::HyprlayerRuntime;
 use crate::runtime::agent_control::notice_author;
@@ -207,12 +205,12 @@ pub(crate) fn settle_read(db: &Db, claude_config_dir: &Path, lead_enabled: bool)
             continue;
         };
         let held = db.held_messages(&id)?;
-        let read: HashSet<String> = match session.harness {
-            Harness::Claude => {
+        let read: HashSet<String> = match agent::support(session.harness).transcripts {
+            Some(transcripts) => {
                 let ids: Vec<String> = held.iter().map(|held| held.nonce.clone()).collect();
-                messages_read(&id, claude_config_dir, Path::new(&session.cwd), &ids)
+                (transcripts.messages_read)(&id, claude_config_dir, Path::new(&session.cwd), &ids)
             }
-            _ => {
+            None => {
                 let mut shown = HashSet::new();
                 for held in &held {
                     if db.shows_message(&id, &held.nonce)? {

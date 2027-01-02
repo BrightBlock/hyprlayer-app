@@ -229,11 +229,11 @@ impl PlanView {
         let Some(settings) = self.services.app_settings(cx) else {
             return;
         };
-        let antigravity_supported = self.services.connection.read(cx).antigravity_supported();
+        let features = crate::features::settings::live_features(&self.services.connection, cx);
         let request = DeriveGoalRequest {
             workstream_id: self.place.workstream.clone(),
             source: GoalSource::Plan,
-            harness: Some(Launch::from_settings(Some(&settings), antigravity_supported).harness),
+            harness: Some(Launch::from_settings(Some(&settings), &features).harness),
             text: None,
             plan_path: Some(self.path.clone()),
             phases: self.scope_phases(&tracked),
@@ -512,7 +512,7 @@ impl PlanView {
         let agent = [
             Some(harness_label(launch.harness).to_string()),
             launch.model.clone(),
-            (launch.harness != hyprlayer_models::Harness::Opencode).then(|| {
+            launch.harness.takes_permission_mode().then(|| {
                 let mode = launch
                     .permission
                     .unwrap_or_else(|| stage_permission(Stage::Implement));
