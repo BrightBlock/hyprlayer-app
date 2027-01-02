@@ -5,12 +5,14 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{AppContext as _, Context, Entity};
+use gpui::{App, AppContext as _, Context, Entity};
 use hyprlayer_client::client::RpcClient;
+use hyprlayer_core::Harness;
 use hyprlayer_core::antigravity::AntigravityProbe;
 use hyprlayer_core::claude::{ClaudeModel, ClaudeProbe};
 use hyprlayer_core::codex::CodexProbe;
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
+use hyprlayer_core::settings::{LeadModelSettings, ProviderSettings};
 
 use crate::connection::Connection;
 use crate::events::Topic;
@@ -669,4 +671,185 @@ pub fn resolve_antigravity_effort(key: Option<&str>, supported: &[String]) -> Op
     antigravity_efforts(supported)
         .into_iter()
         .find(|t| t.key == key)
+}
+
+pub struct LeadProbes {
+    claude: Entity<Query<(), ClaudeProbe>>,
+    codex: Option<Entity<Query<(), CodexProbe>>>,
+    antigravity: Option<Entity<Query<(), AntigravityProbe>>>,
+}
+
+fn dynamic_model_choices(
+    preferred: Option<String>,
+    selected: &[String],
+    models: &[(String, String)],
+) -> Vec<(String, String)> {
+    let display = |id: &str| {
+        models
+            .iter()
+            .find(|(m, _)| m == id)
+            .map_or_else(|| id.to_string(), |(_, name)| name.clone())
+    };
+    let default = preferred.map_or_else(
+        || "Default".to_string(),
+        |id| format!("Default ({})", display(&id)),
+    );
+    let ids: Vec<&String> = match selected.is_empty() {
+        true => models.iter().map(|(id, _)| id).collect(),
+        false => selected.iter().collect(),
+    };
+    std::iter::once((String::new(), default))
+        .chain(ids.into_iter().map(|id| (id.clone(), display(id))))
+        .collect()
+}
+
+fn dynamic_lead_choices(
+    preferred: Option<String>,
+    selected: &[String],
+    configured: &LeadModelSettings,
+    models: &[(String, String, &[String])],
+    efforts: fn(&[String]) -> Vec<Tier>,
+) -> (Vec<(String, String)>, Vec<Tier>, String) {
+    let value = configured.model.clone().unwrap_or_default();
+    let chosen = configured.model.clone().or_else(|| preferred.clone());
+    let supported = models
+        .iter()
+        .find(|(id, _, _)| Some(id) == chosen.as_ref())
+        .map_or(&[][..], |(_, _, e)| *e);
+    let pairs: Vec<(String, String)> = models
+        .iter()
+        .map(|(id, name, _)| (id.clone(), name.clone()))
+        .collect();
+    let choices = dynamic_model_choices(preferred, selected, &pairs);
+    let fallback = models
+        .iter()
+        .find(|(id, _, _)| id == &value)
+        .map_or(value, |(_, name, _)| name.clone());
+    (choices, efforts(supported), fallback)
+}
+
+impl LeadProbes {
+    pub fn new<T: 'static>(connection: &Entity<Connection>, io: &Io, cx: &mut Context<T>) -> Self {
+        Self {
+            claude: claude_probe(connection, io, cx),
+            codex: None,
+            antigravity: None,
+        }
+    }
+
+    pub fn ensure<T: 'static>(
+        &mut self,
+        harness: Harness,
+        connection: &Entity<Connection>,
+        io: &Io,
+        cx: &mut Context<T>,
+    ) {
+        let supported = connection
+            .read(cx)
+            .server_features()
+            .is_some_and(|f| f.supports_harness(harness.as_str()));
+        match harness {
+            Harness::Codex if self.codex.is_none() => {
+                self.codex = Some(codex_probe(connection, io, cx));
+            }
+            Harness::Antigravity if self.antigravity.is_none() && supported => {
+                self.antigravity = Some(antigravity_probe(connection, io, cx));
+            }
+            Harness::Claude | Harness::Codex | Harness::Antigravity | Harness::Opencode => {}
+        }
+    }
+
+    pub fn lead_choices(
+        &self,
+        harness: Harness,
+        configured: &LeadModelSettings,
+        providers: &ProviderSettings,
+        cx: &App,
+    ) -> (Vec<(String, String)>, Vec<Tier>) {
+        let value = configured.model.clone().unwrap_or_default();
+        let (mut choices, tiers, fallback_label) = match harness {
+            Harness::Claude => {
+                let probe = self.claude.read(cx).last();
+                let catalog = claude_models(probe.map(|p| p.models.as_slice()));
+                let choices = catalog
+                    .iter()
+                    .filter(|m| !m.disabled)
+                    .map(|m| (m.flag.clone().unwrap_or_default(), m.display()))
+                    .collect();
+                let tiers = catalog
+                    .iter()
+                    .find(|m| m.flag.as_deref().unwrap_or("") == value)
+                    .map(efforts_for)
+                    .unwrap_or_default();
+                (choices, tiers, value.clone())
+            }
+            Harness::Codex => {
+                let models: Vec<_> = self
+                    .codex
+                    .as_ref()
+                    .and_then(|q| q.read(cx).last())
+                    .map_or(&[][..], |p| p.models.as_slice())
+                    .iter()
+                    .map(|m| (m.id.clone(), m.id.clone(), m.supported_efforts.as_slice()))
+                    .collect();
+                dynamic_lead_choices(
+                    providers.codex.preferred_model(),
+                    &providers.codex.selected_models,
+                    configured,
+                    &models,
+                    codex_efforts,
+                )
+            }
+            Harness::Antigravity => {
+                let models: Vec<_> = self
+                    .antigravity
+                    .as_ref()
+                    .and_then(|q| q.read(cx).last())
+                    .map_or(&[][..], |p| p.models.as_slice())
+                    .iter()
+                    .map(|m| {
+                        (
+                            m.id.clone(),
+                            m.display_name.clone(),
+                            m.supported_efforts.as_slice(),
+                        )
+                    })
+                    .collect();
+                dynamic_lead_choices(
+                    providers.antigravity.preferred_model(),
+                    &providers.antigravity.selected_models,
+                    configured,
+                    &models,
+                    antigravity_efforts,
+                )
+            }
+            Harness::Opencode => (Vec::new(), Vec::new(), value.clone()),
+        };
+        if !choices.iter().any(|(v, _)| v == &value) {
+            choices.push((value, fallback_label));
+        }
+        (choices, tiers)
+    }
+
+    pub fn loaded(&self, harness: Harness, cx: &App) -> bool {
+        match harness {
+            Harness::Claude => self.claude.read(cx).last().is_some(),
+            Harness::Codex => self
+                .codex
+                .as_ref()
+                .is_some_and(|q| q.read(cx).last().is_some()),
+            Harness::Antigravity => self
+                .antigravity
+                .as_ref()
+                .is_some_and(|q| q.read(cx).last().is_some()),
+            Harness::Opencode => false,
+        }
+    }
+
+    pub fn dynamic_loaded(&self, cx: &App) -> Vec<(String, bool)> {
+        Harness::lead_harnesses()
+            .filter(|h| hyprlayer_core::agent::lead_support(*h).has_dynamic_models)
+            .map(|h| (format!("{}Loaded", h.as_str()), self.loaded(h, cx)))
+            .collect()
+    }
 }

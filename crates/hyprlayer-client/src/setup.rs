@@ -10,6 +10,7 @@ use hyprlayer_core::runtime::settings_service::{
 use hyprlayer_core::runtime::setup::{
     LeadNeed, SetupStatus, ThoughtsStatus, ToolStatus, lead_need,
 };
+use hyprlayer_proto::Features;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SetupStep {
@@ -118,6 +119,47 @@ pub const AGENT_ORDER: [Harness; 4] = [
     Harness::Antigravity,
     Harness::Opencode,
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeadChoice {
+    pub saved: Option<Harness>,
+    pub shown: Harness,
+    pub unsupported: Option<Harness>,
+}
+
+pub fn supported_lead_harnesses(features: &Features) -> Vec<Harness> {
+    Harness::lead_harnesses()
+        .filter(|h| features.supports_lead_harness(h.as_str()))
+        .collect()
+}
+
+pub fn server_supports_lead(harness: Harness, features: &Features) -> bool {
+    harness.supports_lead() && features.supports_lead_harness(harness.as_str())
+}
+
+pub fn resolve_lead_choice(saved: Option<Harness>, features: &Features) -> LeadChoice {
+    match saved.filter(|h| h.supports_lead()) {
+        Some(h) if server_supports_lead(h, features) => LeadChoice {
+            saved: Some(h),
+            shown: h,
+            unsupported: None,
+        },
+        Some(h) => LeadChoice {
+            saved: Some(h),
+            shown: Harness::default(),
+            unsupported: Some(h),
+        },
+        None => LeadChoice {
+            saved: None,
+            shown: Harness::default(),
+            unsupported: None,
+        },
+    }
+}
+
+pub fn parse_lead_harness_for(raw: &str, features: &Features) -> Option<Harness> {
+    Harness::parse_strict(raw).filter(|h| server_supports_lead(*h, features))
+}
 
 const ALL_LEAD_HARNESSES: [Harness; 3] = [Harness::Claude, Harness::Codex, Harness::Antigravity];
 const LEGACY_LEAD_HARNESSES: [Harness; 2] = [Harness::Claude, Harness::Codex];

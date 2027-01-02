@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Harness {
     #[default]
@@ -72,6 +74,15 @@ impl Harness {
         match self {
             Harness::Claude | Harness::Codex | Harness::Antigravity => true,
             Harness::Opencode => false,
+        }
+    }
+
+    pub fn pick_keys(self) -> (&'static str, Option<&'static str>) {
+        match self {
+            Harness::Claude => ("model", Some("effort")),
+            Harness::Codex => ("codex_model", Some("codex_effort")),
+            Harness::Antigravity => ("antigravity_model", Some("antigravity_effort")),
+            Harness::Opencode => ("opencode_model", None),
         }
     }
 

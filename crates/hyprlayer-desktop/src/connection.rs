@@ -106,6 +106,7 @@ pub struct Connection {
     tx: UnboundedSender<Msg>,
     status: Status,
     client: Option<Arc<RpcClient>>,
+    last_features: Option<hyprlayer_proto::Features>,
     /// Bumped per attempt; messages from an older attempt's client are dropped.
     generation: u64,
     attempting: bool,
@@ -143,6 +144,7 @@ impl Connection {
             tx,
             status: Status::Connecting,
             client: None,
+            last_features: None,
             generation: 0,
             attempting: false,
             halted: None,
@@ -170,6 +172,13 @@ impl Connection {
 
     pub fn client(&self) -> Option<Arc<RpcClient>> {
         self.client.clone()
+    }
+
+    pub fn server_features(&self) -> Option<hyprlayer_proto::Features> {
+        self.client
+            .as_ref()
+            .map(|client| client.server_features())
+            .or(self.last_features)
     }
 
     pub fn antigravity_supported(&self) -> bool {
@@ -422,6 +431,7 @@ impl Connection {
                 self.stop_pacer();
                 self.pacer_step = 0;
                 self.transient_drops = 0;
+                self.last_features = Some(client.server_features());
                 self.client = Some(client);
                 self.transcript_sync = transcript_sync;
                 self.connects += 1;
