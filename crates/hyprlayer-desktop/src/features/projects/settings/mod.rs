@@ -1196,7 +1196,7 @@ impl ProjectSettings {
             "lead": {
                 "harness": self.own_harness(cx),
                 "globalHarness": self.global_harness(cx),
-                "remoteControl": self.lead_view(cx).map(|l| crate::features::lead::harness::remote_control_setting(Some(&l)).on),
+                "remoteControl": self.lead_view(cx).map(|l| crate::features::lead::harness::remote_control_setting(Some(l)).on),
                 "followsRulesFile": self.follows_rules_file(cx),
                 "saving": self.lead.save.pending(),
                 "saveError": error(self.lead.save.error()),
