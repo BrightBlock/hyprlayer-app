@@ -12,7 +12,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::protocol::{
     CodexPosture, CollabMode, Incoming, Steer, Translator, approval_reply, decode_line,
-    question_reply,
+    keeps_configured_reviewer, question_reply,
 };
 use crate::agent::{
     AskReply, AskTaken, KillFlag, LiveRewind, Message, OwedCut, Pace, UsageSoFar, declined_message,
@@ -485,6 +485,9 @@ impl CodexDriver {
         }
 
         let (method, mut params) = thread_params(config);
+        if config.lead.is_none() && self.prefers_user_reviewer(&config.cwd).await {
+            params["approvalsReviewer"] = json!("user");
+        }
         if let Some(lead) = &config.lead {
             params["config"] = self.trust_lead_guard(lead, &config.cwd).await?;
         } else if let Some(sandbox) = &config.agent_sandbox
@@ -657,10 +660,37 @@ impl CodexDriver {
             })
     }
 
+    async fn prefers_user_reviewer(&self, cwd: &Path) -> bool {
+        let config = self
+            .request("config/read", json!({ "cwd": cwd.to_string_lossy() }))
+            .await
+            .ok();
+        let requirements = self
+            .request("configRequirements/read", json!({}))
+            .await
+            .ok();
+        !keeps_configured_reviewer(config.as_ref(), requirements.as_ref())
+    }
+
     async fn open_thread(&self, method: &str, params: Value) -> Result<Value> {
         let rpc_id = self.link.next_rpc_id();
         self.link.state().expect_root_thread_from(rpc_id);
-        self.request_with_id(rpc_id, method, params).await
+        match self.request_with_id(rpc_id, method, params.clone()).await {
+            Ok(result) => Ok(result),
+            Err(CoreError::OutputParse { ref detail, .. })
+                if params.get("approvalsReviewer").is_some()
+                    && rejects_approvals_reviewer(detail) =>
+            {
+                let mut fallback = params;
+                if let Some(obj) = fallback.as_object_mut() {
+                    obj.remove("approvalsReviewer");
+                }
+                let retry_id = self.link.next_rpc_id();
+                self.link.state().expect_root_thread_from(retry_id);
+                self.request_with_id(retry_id, method, fallback).await
+            }
+            Err(e) => Err(e),
+        }
     }
 
     // WHY: a codex that doesn't know `beforeTurnId` forks the whole thread, so the fork is counted.
@@ -1294,6 +1324,11 @@ fn thread_params(config: &SpawnConfig) -> (&'static str, Value) {
             ("thread/start", params)
         }
     }
+}
+
+fn rejects_approvals_reviewer(detail: &str) -> bool {
+    detail.contains("approvalsReviewer")
+        && (detail.contains("unknown field") || detail.contains("unexpected"))
 }
 
 fn lead_guard_error(detail: &str) -> CoreError {
