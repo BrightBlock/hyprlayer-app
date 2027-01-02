@@ -1949,9 +1949,7 @@ pub(crate) fn agent_command_line(command: &str, args: &[String]) -> String {
     }
 }
 
-pub(crate) fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
+pub(crate) use crate::process::sh_quote;
 
 enum UserAgentsArg {
     Absent,

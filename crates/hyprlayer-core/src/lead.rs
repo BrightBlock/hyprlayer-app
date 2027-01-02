@@ -134,7 +134,7 @@ pub const LEAD_SCRATCH_ENV: &str = "HYPRLAYER_LEAD_SCRATCH";
 /// What differs for a Lead on codex.
 pub const CODEX_NOTES: &str = include_str!("lead_codex.md");
 
-pub const ANTIGRAVITY_NOTES: &str = include_str!("lead_antigravity.md");
+pub const ANTIGRAVITY_NOTES: &str = include_str!("antigravity/lead_notes.md");
 
 pub fn project_rules_path(checkout: &Path) -> PathBuf {
     checkout
