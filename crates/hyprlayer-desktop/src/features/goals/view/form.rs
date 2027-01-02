@@ -5,7 +5,8 @@ use gpui::{
     ParentElement as _, Styled as _, Window, div,
 };
 use hyprlayer_core::runtime::goals::{GoalPatch, GoalTarget, StartGoalRequest};
-use hyprlayer_models::{GoalCheck, Harness, Stage};
+use hyprlayer_core::settings::ProviderSettings;
+use hyprlayer_models::{GoalCheck, Stage};
 use hyprlayer_ui::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use hyprlayer_ui::track;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
@@ -13,7 +14,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use super::GoalView;
 use crate::features::goals::checks::home_of;
 use crate::features::goals::sheet::{CommandField, GoalForm, RunIn};
-use crate::features::goals::{GoalRequest, Target, claude_flag, default_effort};
+use crate::features::goals::{GoalRequest, Target, default_effort};
 use crate::tabs::kinds::{self, Change};
 use crate::tabs::tree::{SESSION, TabSpec};
 
@@ -97,10 +98,10 @@ impl GoalView {
                         workstream_id: self.place.workstream.clone(),
                         stage,
                         harness: Some(form.harness),
-                        model: match form.harness {
-                            Harness::Claude => form.model.as_deref().and_then(claude_flag),
-                            _ => form.model.clone(),
-                        },
+                        model: form
+                            .model
+                            .as_deref()
+                            .and_then(|m| ProviderSettings::launch_model(form.harness, m)),
                         effort: default_effort(
                             self.services.app_settings(cx).as_ref(),
                             form.harness,

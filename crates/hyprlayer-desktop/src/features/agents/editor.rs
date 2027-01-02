@@ -10,7 +10,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use hyprlayer_core::agents::{AgentFile, AgentRuleAction, AgentStatus};
 use hyprlayer_core::settings::AgentLibrarySettings;
-use hyprlayer_models::{Harness, PermissionMode};
+use hyprlayer_models::PermissionMode;
 use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::zpx;
@@ -19,14 +19,13 @@ use hyprlayer_ui::track::{tracked, tracked_with};
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::model::{
-    AGENT_TOOLS, EFFORTS, EditorTab, INHERIT_MODEL, MEMORY_SCOPES, PERMISSION_MODES, PROMPT_VARS,
-    Working, available_harnesses, claude_file_model_value, claude_model_matches,
-    custom_claude_model, effective_harness, effective_model_label, enable_all_tools, extra_skills,
-    extra_tools, harness_caps, harness_label, has_unknown_memory_scope, insert_var,
-    is_all_projects, is_complete, is_managed, is_system, is_unsaved, mcp_enabled, mcp_tools,
-    new_rule, prompt_stats, protection_issue, read_only_tools, set_mcp, set_skill,
-    set_skills_restricted, set_tool, short_description, skill_enabled, skill_summary,
-    skill_tokens_k, skills_restricted, tool_enabled, tool_summary_for,
+    AGENT_TOOLS, EFFORTS, EditorTab, MEMORY_SCOPES, PERMISSION_MODES, PROMPT_VARS, Working,
+    available_harnesses, effective_harness, effective_model_label, enable_all_tools, extra_skills,
+    extra_tools, harness_caps, has_unknown_memory_scope, insert_var, is_all_projects, is_complete,
+    is_managed, is_system, is_unsaved, mcp_enabled, mcp_tools, model_field_warning,
+    model_radio_options, new_rule, prompt_stats, protection_issue, read_only_tools, set_mcp,
+    set_skill, set_skills_restricted, set_stored_model, set_tool, short_description, skill_enabled,
+    skill_summary, skill_tokens_k, skills_restricted, tool_enabled, tool_summary_for,
 };
 use super::parts::{FolderCombo, chip, editor_section, form_row, radio_row};
 use super::{AgentLibrary, Field, FieldState, Menu, follow_combo};
@@ -473,127 +472,40 @@ impl AgentLibrary {
         let catalog = self.catalog(cx);
         let active_harness = effective_harness(&now.overlay);
         let caps = harness_caps(active_harness);
-        let models: Vec<AnyElement> = match active_harness {
-            Harness::Claude => {
-                let inherit = agent
-                    .model
-                    .as_deref()
-                    .is_none_or(|m| m.is_empty() || m == INHERIT_MODEL);
-                let inherit_row = radio_row(
-                    "agent-model:inherit",
-                    inherit,
-                    ro,
-                    div().text_color(t.ink).child("Inherit from session"),
-                    None,
-                    None,
-                    cx,
-                )
-                .when(!ro, |el| {
-                    el.on_click(
-                        cx.listener(|this, _, _, cx| this.patch(cx, |w| w.agent.model = None)),
-                    )
-                })
-                .into_any_element();
-                let model_rows = catalog.iter().map(|m| {
-                    let key = m.key.clone();
-                    let file_value = claude_file_model_value(m);
-                    let disabled = ro || m.disabled;
-                    let hint = if m.disabled {
-                        Some(
-                            m.description
-                                .clone()
-                                .unwrap_or_else(|| "unavailable".into()),
-                        )
-                    } else {
-                        m.hint.clone()
-                    };
-                    radio_row(
-                        format!("agent-model:{key}"),
-                        claude_model_matches(agent.model.as_deref(), m),
-                        disabled,
-                        div().text_color(t.ink).child(m.label.clone()),
-                        hint,
-                        None,
-                        cx,
-                    )
+        let harness_choices = self.harness_model_choices(active_harness, cx);
+        let (inherit_checked, model_options) =
+            model_radio_options(agent, &now.overlay, &catalog, &harness_choices);
+        let inherit_row = radio_row(
+            "agent-model:inherit",
+            inherit_checked,
+            ro,
+            div().text_color(t.ink).child("Inherit from session"),
+            None,
+            None,
+            cx,
+        )
+        .when(!ro, |el| {
+            el.on_click(cx.listener(|this, _, _, cx| this.patch(cx, |w| set_stored_model(w, None))))
+        })
+        .into_any_element();
+        let models: Vec<AnyElement> = std::iter::once(inherit_row)
+            .chain(model_options.into_iter().map(|opt| {
+                let disabled = ro || opt.disabled;
+                let value = opt.value;
+                let label = div()
+                    .when(opt.truncate, |el| el.truncate())
+                    .text_color(t.ink)
+                    .child(opt.label);
+                radio_row(opt.id, opt.checked, disabled, label, opt.hint, None, cx)
                     .when(!disabled, |el| {
                         el.on_click(cx.listener(move |this, _, _, cx| {
-                            let value = file_value.clone();
-                            this.patch(cx, move |w| w.agent.model = Some(value))
-                        }))
-                    })
-                    .into_any_element()
-                });
-                let custom = custom_claude_model(agent.model.as_deref(), &catalog).map(|id| {
-                    let value = id.clone();
-                    radio_row(
-                        format!("agent-model:custom:{id}"),
-                        true,
-                        ro,
-                        div().truncate().text_color(t.ink).child(id),
-                        Some("From file".into()),
-                        None,
-                        cx,
-                    )
-                    .when(!ro, |el| {
-                        el.on_click(cx.listener(move |this, _, _, cx| {
                             let value = value.clone();
-                            this.patch(cx, move |w| w.agent.model = Some(value))
+                            this.patch(cx, move |w| set_stored_model(w, Some(value)))
                         }))
                     })
                     .into_any_element()
-                });
-                std::iter::once(inherit_row)
-                    .chain(model_rows)
-                    .chain(custom)
-                    .collect()
-            }
-            other => {
-                let selected = now.overlay.harness_model(other).map(str::to_string);
-                let mut choices = self.harness_model_choices(other, cx);
-                if let Some(current) = &selected
-                    && !choices.iter().any(|c| c == current)
-                {
-                    choices.push(current.clone());
-                }
-                let inherit_row = radio_row(
-                    "agent-model:inherit",
-                    selected.is_none(),
-                    ro,
-                    div().text_color(t.ink).child("Inherit from session"),
-                    None,
-                    None,
-                    cx,
-                )
-                .when(!ro, |el| {
-                    el.on_click(cx.listener(move |this, _, _, cx| {
-                        this.patch(cx, move |w| w.overlay.set_harness_model(other, None))
-                    }))
-                })
-                .into_any_element();
-                let rows = choices.into_iter().map(|id| {
-                    let checked = selected.as_deref() == Some(id.as_str());
-                    let value = id.clone();
-                    radio_row(
-                        format!("agent-model:{id}"),
-                        checked,
-                        ro,
-                        div().text_color(t.ink).child(id),
-                        None,
-                        None,
-                        cx,
-                    )
-                    .when(!ro, |el| {
-                        el.on_click(cx.listener(move |this, _, _, cx| {
-                            let value = value.clone();
-                            this.patch(cx, move |w| w.overlay.set_harness_model(other, Some(value)))
-                        }))
-                    })
-                    .into_any_element()
-                });
-                std::iter::once(inherit_row).chain(rows).collect()
-            }
-        };
+            }))
+            .collect();
         let efforts: Vec<Segment> = std::iter::once(self.pick(
             "agent-effort:none",
             "Not set",
@@ -613,12 +525,11 @@ impl AgentLibrary {
             )
         }))
         .collect();
-        let mut harness_list = available_harnesses(self.antigravity_supported(cx));
-        if let Some(saved) = now.overlay.harness
-            && !harness_list.contains(&saved)
-        {
-            harness_list.push(saved);
-        }
+        let available = available_harnesses(&self.server_features(cx));
+        let extra_saved = now
+            .overlay
+            .harness
+            .filter(|saved| !available.contains(saved));
         let harnesses: Vec<Segment> = std::iter::once(self.pick(
             "agent-harness:none",
             "Not set",
@@ -627,10 +538,10 @@ impl AgentLibrary {
             cx,
             |w| w.overlay.harness = None,
         ))
-        .chain(harness_list.into_iter().map(|h| {
+        .chain(available.into_iter().chain(extra_saved).map(|h| {
             self.pick(
                 format!("agent-harness:{}", h.as_str()),
-                harness_label(h),
+                h.full_name(),
                 now.overlay.harness == Some(h),
                 ro,
                 cx,
@@ -683,11 +594,7 @@ impl AgentLibrary {
                 .map_or("Starts fresh every invocation", |s| s.hint)
                 .into_any_element()
         };
-        let model_hint = if let Some(msg) = (active_harness == Harness::Claude
-            && agent.model.is_none())
-        .then(|| agent.field_warnings.get("model"))
-        .flatten()
-        {
+        let model_hint = if let Some(msg) = model_field_warning(agent, &now.overlay) {
             Some(field_warning("model", msg, cx))
         } else {
             Some("Fixed when a session spawns.".into_any_element())
@@ -1744,17 +1651,11 @@ impl AgentLibrary {
                 cx,
             )
             .into_any_element();
-        let rules_hint = if active_harness == Harness::Codex {
-            "Command prefixes only on Codex.".into_any_element()
-        } else {
-            with_code(
-                "Evaluated deny, then ask, then allow. Patterns use the harness's ",
-                "Tool(arg:*)",
-                " syntax.",
-                t.ink_dim,
-            )
-            .into_any_element()
-        };
+        let rules_hint = rules_hint_element(
+            caps.rules_command_only,
+            active_harness.display_name(),
+            t.ink_dim,
+        );
         let rules_section = editor_section(false, Some("Rules"), Some(rules_hint), Some(add), cx)
             .child(if rows.is_empty() {
                 div()
@@ -1833,4 +1734,18 @@ fn field_warning(key: &str, message: &str, cx: &gpui::App) -> AnyElement {
             .child(message.to_string()),
     )
     .into_any_element()
+}
+
+fn rules_hint_element(command_only: bool, harness_name: &str, ink_dim: gpui::Hsla) -> AnyElement {
+    if command_only {
+        format!("Command prefixes only on {harness_name}.").into_any_element()
+    } else {
+        with_code(
+            "Evaluated deny, then ask, then allow. Patterns use the harness's ",
+            "Tool(arg:*)",
+            " syntax.",
+            ink_dim,
+        )
+        .into_any_element()
+    }
 }

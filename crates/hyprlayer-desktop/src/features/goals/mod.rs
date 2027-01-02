@@ -9,8 +9,9 @@ pub(crate) mod sheet;
 mod view;
 
 use gpui::App;
-use hyprlayer_core::settings::{AppSettings, ProviderSettings};
+use hyprlayer_core::settings::AppSettings;
 use hyprlayer_models::{GoalSource, GoalSpec, Harness, PermissionMode, Stage};
+use hyprlayer_proto::Features;
 use serde::{Deserialize, Serialize};
 
 use crate::services::Services;
@@ -123,15 +124,15 @@ pub struct Launch {
 impl Launch {
     pub fn from_settings(settings: Option<&AppSettings>, antigravity_supported: bool) -> Self {
         let providers = settings.map(|s| &s.providers);
-        let harness = match providers
+        let features = Features {
+            antigravity_harness: antigravity_supported,
+            ..Features::default()
+        };
+        let raw = providers
             .and_then(|p| p.default_harness.as_deref())
             .map(Harness::parse)
-            .unwrap_or_default()
-        {
-            Harness::Antigravity if !antigravity_supported => Harness::Claude,
-            harness => harness,
-        };
-        // Claude's plan-mode default applies on every harness, as `newChatLaunchArgs` has it.
+            .unwrap_or_default();
+        let harness = Harness::parse(features.or_claude(raw.as_str()));
         let plan_mode = providers.is_some_and(|p| p.claude.default_plan_mode);
         Self {
             harness,
@@ -142,36 +143,20 @@ impl Launch {
     }
 }
 
-/// Settings' effort for `harness`, unclamped: the per-model clamp needs the webview's catalog.
 pub fn default_effort(settings: Option<&AppSettings>, harness: Harness) -> Option<String> {
-    let providers = &settings?.providers;
-    let effort = match harness {
-        Harness::Claude => &providers.claude.default_effort,
-        Harness::Codex => &providers.codex.default_effort,
-        Harness::Antigravity => &providers.antigravity.default_effort,
-        Harness::Opencode => return None,
-    };
-    effort.clone().filter(|e| !e.is_empty())
+    settings?
+        .providers
+        .saved(harness, hyprlayer_core::settings::OpencodeDefault::OwnOnly)
+        .effort
+        .filter(|e| !e.is_empty())
+        .map(str::to_string)
 }
 
-/// A Claude model as claude's `--model` takes it; Settings stores the desktop catalog's key.
-pub fn claude_flag(key: &str) -> Option<String> {
-    let mut providers = ProviderSettings::default();
-    providers.claude.default_model = Some(key.to_string());
-    providers.default_model(Harness::Claude)
-}
-
-pub fn harnesses(antigravity_supported: bool) -> Vec<Harness> {
-    if antigravity_supported {
-        vec![
-            Harness::Claude,
-            Harness::Codex,
-            Harness::Antigravity,
-            Harness::Opencode,
-        ]
-    } else {
-        vec![Harness::Claude, Harness::Codex, Harness::Opencode]
-    }
+pub fn harnesses(features: &Features) -> Vec<Harness> {
+    Harness::ALL
+        .into_iter()
+        .filter(|h| features.supports_harness(h.as_str()))
+        .collect()
 }
 
 pub use crate::format::harness_short_name as harness_label;

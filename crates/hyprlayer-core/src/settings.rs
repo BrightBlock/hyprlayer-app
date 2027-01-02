@@ -612,6 +612,10 @@ impl SavedPick<'_> {
             .find(|m| !m.is_empty())
             .map(str::to_string)
     }
+
+    pub fn launch_model(&self, key: &str) -> Option<String> {
+        (self.model_flag)(key)
+    }
 }
 
 fn non_empty_model(raw: &str) -> Option<String> {
@@ -676,11 +680,17 @@ impl ProviderSettings {
         }
     }
 
+    pub fn launch_model(harness: Harness, key: &str) -> Option<String> {
+        Self::default()
+            .saved(harness, OpencodeDefault::Omit)
+            .launch_model(key)
+    }
+
     /// The model a new chat on `harness` launches with when none is asked for. `None` launches
     /// the harness's own default: opencode reads the one Settings writes into its config.
     pub fn default_model(&self, harness: Harness) -> Option<String> {
         let pick = self.saved(harness, OpencodeDefault::Omit);
-        pick.model.and_then(pick.model_flag)
+        pick.model.and_then(|m| pick.launch_model(m))
     }
 }
 
