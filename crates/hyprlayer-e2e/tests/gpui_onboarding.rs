@@ -2716,6 +2716,65 @@ fn gpui_onboarding_antigravity_lead() {
     j.finish();
 }
 
+#[test]
+fn gpui_onboarding_codex_sign_in_legacy_server() {
+    let io = Io::start();
+    let mut sandbox = Sandbox::new();
+    prepare_lead_setup_sandbox(&sandbox);
+    let bin = sandbox.root.join("bin");
+    install_isolated_shell(&mut sandbox, &[&bin]);
+    let marker = sandbox.root.join("codex-login-ran");
+    let marker_sh = marker.to_string_lossy().replace('\\', "/");
+    let codex_script = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"login\" ]; then touch \"{marker_sh}\"; exit 0; fi\necho 'codex-cli 0.180.0'\n"
+    );
+    sandbox.stage_tool("codex", &codex_script);
+    let srv = io.handle().block_on(Server::start(&sandbox));
+    let sh = Shell::open_fresh(&io, &sandbox);
+    sh.link().hide_features(&["lead_codex_sign_in"]);
+    sh.link().replace_text(
+        r#""lead":{"harness":"claude","chosen":false,"needs":null}"#,
+        r#""lead":{"harness":"codex","chosen":false,"needs":{"kind":"signIn"}}"#,
+    );
+    let mut sh = sh.reopen(&io, &sandbox);
+    let (ready, d_ready) = sh.wait(SETTLE, |d| {
+        step(d) == 2
+            && setup(d)["state"]["selected"] == json!("codex")
+            && painted(d, "setup-lead-sign-in")
+    });
+    assert!(
+        ready,
+        "expected Codex Lead sign-in button on legacy server, got {d_ready}"
+    );
+    let status_before = sh.link().said("get_setup_status");
+    sh.click("setup-lead-sign-in");
+    let (ran, d_after) = sh.wait(Duration::from_secs(10), |_| marker.exists());
+    assert!(
+        ran && sh.link().said("spawn_shell_terminal") >= 1
+            && sh.link().said("spawn_lead_codex_sign_in") == 0,
+        "expected plain `codex login` terminal on a server lacking lead_codex_sign_in, ran={ran}, shell_calls={}, lead_codex_calls={}, state={}",
+        sh.link().said("spawn_shell_terminal"),
+        sh.link().said("spawn_lead_codex_sign_in"),
+        setup(&d_after)["state"]
+    );
+    let (settled, d_settled) = sh.wait(SETTLE, |d| {
+        setup(d)["state"]["signingIn"] == json!(false)
+            && !painted(d, "settings:harness:login:terminal")
+    });
+    let deadline = Instant::now() + SETTLE;
+    while sh.link().said("get_setup_status") <= status_before && Instant::now() < deadline {
+        sh.next_frames(2);
+    }
+    assert!(
+        settled && sh.link().said("get_setup_status") > status_before,
+        "expected onboarding to close the login dialog, clear signingIn, and refresh status after codex login exits 0, status_calls={} (was {status_before}), got {}",
+        sh.link().said("get_setup_status"),
+        setup(&d_settled)
+    );
+    sh.quit();
+    drop(srv);
+}
+
 #[cfg(feature = "render-capture")]
 mod capture {
     use std::path::{Path, PathBuf};

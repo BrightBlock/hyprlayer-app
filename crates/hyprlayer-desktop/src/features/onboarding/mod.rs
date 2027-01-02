@@ -2085,27 +2085,25 @@ impl Onboarding {
             connection.read(cx).server_features().as_ref(),
         );
         let io = self.services.io.clone();
-        crate::features::settings::open_lead_login(
+        let opened = crate::features::settings::open_lead_login(
             harness,
             &connection,
             &io,
             move |cx| {
                 let signed = match step {
                     crate::features::lead::harness::LeadSignInStep::InAppFlow => {
-                        Some(crate::navigation::SignedIn::LeadCodex(target.clone()))
+                        crate::navigation::SignedIn::LeadCodex(target.clone())
                     }
-                    crate::features::lead::harness::LeadSignInStep::TerminalCommand(_) => {
-                        Some(crate::navigation::SignedIn::Harness(
-                            crate::navigation::HarnessTab::from(harness),
+                    crate::features::lead::harness::LeadSignInStep::TerminalCommand(_)
+                    | crate::features::lead::harness::LeadSignInStep::HarnessSettings => {
+                        crate::navigation::SignedIn::Harness(crate::navigation::HarnessTab::from(
+                            harness,
                         ))
                     }
-                    crate::features::lead::harness::LeadSignInStep::HarnessSettings => None,
                 };
-                if let Some(signed) = signed {
-                    cx.update_default_global::<crate::navigation::SignIns, _>(|s, _| {
-                        s.latest = Some(signed);
-                    });
-                }
+                cx.update_default_global::<crate::navigation::SignIns, _>(|s, _| {
+                    s.latest = Some(signed);
+                });
                 let _ = weak_window.update(cx, |_, window, cx| {
                     if let Some(entity) = entity.upgrade() {
                         entity.update(cx, |this, cx| {
@@ -2119,6 +2117,7 @@ impl Onboarding {
             window,
             cx,
         );
+        self.lead.signing_in = opened;
         cx.notify();
     }
 

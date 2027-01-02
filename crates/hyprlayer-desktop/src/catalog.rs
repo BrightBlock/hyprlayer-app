@@ -831,11 +831,7 @@ impl LeadProbes {
         (choices, tiers)
     }
 
-    pub fn static_models_loaded(&self, cx: &App) -> bool {
-        self.claude.read(cx).last().is_some()
-    }
-
-    fn loaded(&self, harness: Harness, cx: &App) -> bool {
+    pub fn loaded(&self, harness: Harness, cx: &App) -> bool {
         match harness {
             Harness::Claude => self.claude.read(cx).last().is_some(),
             Harness::Codex => self
@@ -850,10 +846,13 @@ impl LeadProbes {
         }
     }
 
-    pub fn dynamic_loaded(&self, cx: &App) -> Vec<(String, bool)> {
-        Harness::lead_harnesses()
-            .filter(|h| hyprlayer_core::agent::lead_support(*h).has_dynamic_models)
-            .map(|h| (format!("{}Loaded", h.as_str()), self.loaded(h, cx)))
+    pub fn loaded_dump(&self, cx: &App) -> Vec<(String, bool)> {
+        std::iter::once(("modelsLoaded".to_string(), self.loaded(Harness::Claude, cx)))
+            .chain(
+                Harness::lead_harnesses()
+                    .filter(|h| hyprlayer_core::agent::lead_support(*h).has_dynamic_models)
+                    .map(|h| (format!("{}Loaded", h.as_str()), self.loaded(h, cx))),
+            )
             .collect()
     }
 }

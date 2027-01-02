@@ -103,6 +103,7 @@ pub struct Picks {
     pub chat_permission: Option<PermissionMode>,
 }
 
+// WHY: a value a newer build wrote reads as no pick, so persist::load keeps the rest of the file.
 fn known_value<T: DeserializeOwned>(value: Option<&serde_json::Value>) -> Option<T> {
     value.and_then(|v| serde_json::from_value(v.clone()).ok())
 }

@@ -93,10 +93,13 @@ pub(crate) fn open_lead(
     signed_in: impl Fn(&mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
-) {
+) -> bool {
     let features = connection.read(cx).server_features();
     match lead_sign_in_step(harness, features.as_ref()) {
-        LeadSignInStep::InAppFlow => open_lead_codex(connection, io, signed_in, window, cx),
+        LeadSignInStep::InAppFlow => {
+            open_lead_codex(connection, io, signed_in, window, cx);
+            true
+        }
         LeadSignInStep::TerminalCommand(command) => {
             let spec = DialogSpec {
                 title: Cow::Owned(format!(
@@ -115,8 +118,26 @@ pub(crate) fn open_lead(
                 window,
                 cx,
             );
+            true
         }
-        LeadSignInStep::HarnessSettings => {}
+        LeadSignInStep::HarnessSettings => {
+            if hyprlayer_core::agent::lead_support(harness).sign_in
+                == hyprlayer_core::agent::LeadSignIn::InAppFlow
+            {
+                show(
+                    connection,
+                    io,
+                    CODEX.into(),
+                    SetupCommand::Shell(CODEX.command.into()),
+                    signed_in,
+                    window,
+                    cx,
+                );
+                true
+            } else {
+                false
+            }
+        }
     }
 }
 
@@ -176,6 +197,7 @@ impl Render for Login {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         div()
+            // WHY: the focused terminal takes Escape, which closes the dialog before xterm sees it.
             .capture_key_down(|e, window, cx| {
                 if e.keystroke.key == "escape" {
                     window.close_dialog(cx);

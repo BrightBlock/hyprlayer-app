@@ -769,6 +769,7 @@ impl Resolved {
                         permission: Some(mode),
                         ..picks.clone()
                     },
+                    // WHY: a session that isn't live still records the mode for its next launch.
                     op: started.then_some(Op::Permission { mode, in_place }),
                 })
             }

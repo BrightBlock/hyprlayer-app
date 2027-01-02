@@ -54,13 +54,14 @@ fn remote_control_provider() -> Harness {
 }
 
 pub fn remote_control_dock(lead: &LeadView) -> RemoteControlDock {
+    let url = lead
+        .remote_control_url
+        .clone()
+        .filter(|_| lead.session_harness.is_some_and(remote_control_supported));
     match lead_support(lead.harness).remote_control {
         LeadRemoteControl::Supported => RemoteControlDock::Toggle {
             on: lead.remote_control,
-            url: lead
-                .remote_control_url
-                .clone()
-                .filter(|_| lead.session_harness.is_some_and(remote_control_supported)),
+            url,
             supported: true,
         },
         LeadRemoteControl::ShownUnavailable => RemoteControlDock::Unavailable {
@@ -68,7 +69,7 @@ pub fn remote_control_dock(lead: &LeadView) -> RemoteControlDock {
         },
         LeadRemoteControl::Hidden if lead.remote_control => RemoteControlDock::Toggle {
             on: true,
-            url: None,
+            url,
             supported: false,
         },
         LeadRemoteControl::Hidden => RemoteControlDock::Hidden,

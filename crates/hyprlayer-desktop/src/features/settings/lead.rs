@@ -683,10 +683,6 @@ impl Tab for Lead {
                     json!({ LIVE: self.live.read(cx).dump(cx) }),
                 ),
                 (
-                    "modelsLoaded".into(),
-                    json!(self.probes.static_models_loaded(cx)),
-                ),
-                (
                     "draft".into(),
                     json!(self.draft.as_ref().map(|d| {
                         let (title, text) = d.values(cx);
@@ -703,7 +699,7 @@ impl Tab for Lead {
             .into_iter()
             .chain(
                 self.probes
-                    .dynamic_loaded(cx)
+                    .loaded_dump(cx)
                     .into_iter()
                     .map(|(key, loaded)| (key, json!(loaded))),
             )
