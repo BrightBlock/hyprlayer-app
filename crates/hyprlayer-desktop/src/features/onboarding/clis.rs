@@ -22,11 +22,11 @@ use hyprlayer_ui::track::tracked;
 use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::view::{
-    Shell, brand_for, button, card, check_dot, empty_dot, error_note, failed_dot, primary_action,
-    spinner, terminal_box,
+    Shell, button, card, check_dot, empty_dot, error_note, failed_dot, primary_action, spinner,
+    terminal_box,
 };
 use super::{InstallFailure, Onboarding};
-use crate::format::plural;
+use crate::format::{harness_brand, plural};
 
 fn method_key(id: CliInstallMethodId) -> String {
     format!("{id:?}").to_lowercase()
@@ -782,7 +782,7 @@ impl Onboarding {
                     } else {
                         t.ink
                     })
-                    .child(mark(brand_for(agent.harness), IconSize::Sm)),
+                    .child(mark(harness_brand(agent.harness.as_str()), IconSize::Sm)),
             )
             .child(
                 div()

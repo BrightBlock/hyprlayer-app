@@ -337,10 +337,12 @@ pub fn status(entry: Option<&SessionEntry>, clock: &Clock, ctx: Ctx) -> Option<A
         return Some(streaming(entry, clock, ctx.naming));
     }
     let last = clock.last?;
-    // Held until the follow-up turn ends, not until the task does, so it doesn't flash "done".
-    // Codex opens no follow-up, so there the wait ends with the task.
-    let held = entry.harness != Some(Harness::Codex) || Pending::of(&clock.tasks).is_some();
-    if let Some(waiting) = last.waiting.filter(|_| clock.wait_since.is_some() && held) {
+    let hold_waiting = entry.harness.is_none_or(Harness::follows_up_on_tasks)
+        || Pending::of(&clock.tasks).is_some();
+    if let Some(waiting) = last
+        .waiting
+        .filter(|_| clock.wait_since.is_some() && hold_waiting)
+    {
         return Some(quiet(waiting.label(), None));
     }
     let shells = clock

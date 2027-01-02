@@ -24,6 +24,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
 };
 use hyprlayer_client::client::RpcClient;
+use hyprlayer_core::Harness;
 use hyprlayer_core::process::binaries::{BinaryKind, BinaryState, BinaryStatus};
 use hyprlayer_core::settings::ProviderSettings;
 use hyprlayer_proto::WireError;
@@ -40,20 +41,31 @@ use serde_json::{Value, json};
 use super::binaries::BinaryCard;
 use super::reauth;
 use super::ui::{self, Click, Pick};
-use super::{Ctx, HarnessTab, Section, Tab};
+use super::{Ctx, HarnessTab, Section, Tab, live_features};
 use crate::effects::{self, Effect};
 use crate::error::UiError;
 use crate::events::Topic;
 use crate::query::{Query, fetch};
 use crate::settings_store::disconnected;
 
-const TABS: [(HarnessTab, &str, &str); 5] = [
-    (HarnessTab::Claude, "claude", "Claude Code"),
-    (HarnessTab::Codex, "codex", "Codex"),
-    (HarnessTab::Antigravity, "antigravity", "Antigravity"),
-    (HarnessTab::Opencode, "opencode", "OpenCode"),
-    (HarnessTab::Ollama, "ollama", "Ollama"),
-];
+fn harness_tabs() -> impl Iterator<Item = (HarnessTab, &'static str, &'static str, Option<Harness>)>
+{
+    Harness::ALL
+        .into_iter()
+        .map(|h| (HarnessTab::from(h), h.as_str(), h.full_name(), Some(h)))
+        .chain(std::iter::once((
+            HarnessTab::Ollama,
+            "ollama",
+            "Ollama",
+            None,
+        )))
+}
+
+fn tab_from_slug(key: &str) -> HarnessTab {
+    harness_tabs()
+        .find(|&(_, slug, ..)| slug == key)
+        .map_or_else(HarnessTab::default, |(tab, ..)| tab)
+}
 
 pub struct Harnesses {
     ctx: Ctx,
@@ -90,7 +102,7 @@ impl Harnesses {
     fn reauth_callout(&self, cx: &mut Context<Self>) -> Option<Div> {
         let page = self.ctx.page.upgrade()?;
         let harness = page.read(cx).reauth.as_ref()?.harness;
-        let label = TABS.iter().find(|(tab, ..)| *tab == harness)?.2;
+        let label = harness_tabs().find(|&(tab, ..)| tab == harness)?.2;
         let back = ui::click(move |_, cx| page.update(cx, |p, cx| p.return_from_reauth(cx)));
         let body = div()
             .flex()
@@ -147,11 +159,8 @@ impl Harnesses {
 impl Render for Harnesses {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
-        let antigravity_supported = self.ctx.connection.read(cx).antigravity_supported();
-        let active = match self.tab(cx) {
-            HarnessTab::Antigravity if !antigravity_supported => HarnessTab::Claude,
-            tab => tab,
-        };
+        let features = live_features(&self.ctx.connection, cx);
+        let active = tab_from_slug(features.or_claude(slug(self.tab(cx))));
         let strip = div()
             .flex()
             .items_center()
@@ -160,13 +169,13 @@ impl Render for Harnesses {
             .border_b_1()
             .border_color(t.edge)
             .children(
-                TABS.iter()
-                    .filter(|&&(tab, ..)| antigravity_supported || tab != HarnessTab::Antigravity)
-                    .map(|&(tab, slug, label)| {
+                harness_tabs()
+                    .filter(|&(_, slug, ..)| features.supports_harness(slug))
+                    .map(|(tab, slug, label, harness)| {
                         let id: SharedString = format!("settings:harness:{slug}").into();
                         let page = self.ctx.page.clone();
                         let label = div().flex().items_center().gap(zpx(6.0)).child(label).when(
-                            tab == HarnessTab::Antigravity,
+                            harness.is_some_and(Harness::is_new),
                             |el| {
                                 el.child(
                                     div()
@@ -770,23 +779,20 @@ fn auth_section(choices: [Stateful<Div>; 2], panel: Div, cx: &App) -> Div {
         .child(panel)
 }
 
-/// `providers.default_harness` as `changes::commit::launch_opts` reads it: unset or unknown is
-/// Claude.
 fn default_harness(ctx: &Ctx, cx: &App) -> HarnessTab {
-    let antigravity_supported = ctx.connection.read(cx).antigravity_supported();
-    match providers(ctx, cx).default_harness.as_deref() {
-        Some("codex") => HarnessTab::Codex,
-        Some("antigravity") if antigravity_supported => HarnessTab::Antigravity,
-        Some("opencode") => HarnessTab::Opencode,
-        Some("ollama") => HarnessTab::Ollama,
-        _ => HarnessTab::Claude,
+    let raw = providers(ctx, cx).default_harness;
+    if raw.as_deref() == Some("ollama") {
+        return HarnessTab::Ollama;
     }
+    let features = live_features(&ctx.connection, cx);
+    let harness = Harness::from_default_setting(raw.as_deref());
+    tab_from_slug(features.or_claude(harness.as_str()))
 }
 
 fn slug(harness: HarnessTab) -> &'static str {
-    TABS.iter()
-        .find(|(tab, ..)| *tab == harness)
-        .map_or("claude", |(_, slug, _)| slug)
+    harness_tabs()
+        .find(|&(tab, ..)| tab == harness)
+        .map_or("", |(_, slug, ..)| slug)
 }
 
 /// Commit & Ship runs only on the default harness, so only its tab edits the row; the others

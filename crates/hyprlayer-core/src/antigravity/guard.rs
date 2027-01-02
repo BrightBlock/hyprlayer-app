@@ -1,15 +1,16 @@
 use std::path::{Component, Path, PathBuf};
 
-use hyprlayer_models::agent::{Harness, PermissionMode, Stage};
+use hyprlayer_models::agent::{PermissionMode, Stage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::agent_protections::{RuleVerdict, evaluate_rules, evaluate_rules_for_harness};
+use crate::agent_protections::{RuleVerdict, evaluate_rules, evaluate_rules_for_reading};
 use crate::contract::rules::AgentRule;
 use crate::contract::support::{LeadGuardConfig, ShellCheck};
 use crate::error::Result;
 use crate::mcp_tools;
 use crate::process::sh_quote;
+use crate::shell::{command_base_name, git_subcommand};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -663,13 +664,13 @@ pub fn evaluate_permission_ask(
         return AskAction::AutoDeny(reason);
     }
     let live_mode = policy.dont_ask.then_some(PermissionMode::DontAsk);
-    if let Some(verdict) = evaluate_rules_for_harness(
+    if let Some(verdict) = evaluate_rules_for_reading(
         &policy.rules,
         tool_name,
         args,
         cwd,
         live_mode,
-        Some(Harness::Antigravity),
+        super::support::SUPPORT.shell_reading,
     ) {
         return match verdict {
             RuleVerdict::Deny(reason) => AskAction::AutoDeny(reason),
@@ -761,45 +762,6 @@ pub fn denied_command(policy: &AgyGuardPolicy, program: &str, args: &[&str]) -> 
         AgyStageGuard::Commit => (base == "gh").then(|| "gh is disabled in Commit".into()),
         AgyStageGuard::None => None,
     }
-}
-
-pub fn command_base_name(program: &str) -> String {
-    let name = program
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(program)
-        .to_ascii_lowercase();
-    let stripped = [".exe", ".com", ".bat", ".cmd"]
-        .iter()
-        .find_map(|ext| name.strip_suffix(ext))
-        .map(str::to_string);
-    stripped.unwrap_or(name)
-}
-
-pub fn git_subcommand<'a>(args: &[&'a str]) -> Option<&'a str> {
-    let mut i = 0;
-    while let Some(&arg) = args.get(i) {
-        if arg == "--" {
-            return args.get(i + 1).copied();
-        }
-        if !arg.starts_with('-') {
-            return Some(arg);
-        }
-        if matches!(
-            arg,
-            "-C" | "-c"
-                | "--git-dir"
-                | "--work-tree"
-                | "--namespace"
-                | "--super-prefix"
-                | "--config-env"
-        ) {
-            i += 2;
-        } else {
-            i += 1;
-        }
-    }
-    None
 }
 
 fn is_thoughts_sync(args: &[&str]) -> bool {

@@ -32,6 +32,7 @@ pub fn limit_support(limit: AgentLimit<'_>) -> LimitSupport {
         | AgentLimit::Mcp
         | AgentLimit::RestrictSkills
         | AgentLimit::Delegates
+        | AgentLimit::DelegatesToggle
         | AgentLimit::SandboxDefaultMode
         | AgentLimit::Rule { .. } => LimitSupport::Supported,
     }

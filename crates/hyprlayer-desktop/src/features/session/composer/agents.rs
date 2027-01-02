@@ -581,9 +581,9 @@ impl Composer {
             return self.panel.is_none();
         }
         let Some(row) = self.session_row.as_ref() else {
-            return self.harness_for(cx) == Harness::Claude;
+            return self.harness_for(cx).runs_helper_agents();
         };
-        if row.harness != Harness::Claude {
+        if !row.harness.runs_helper_agents() {
             return false;
         }
         row.agent_helpers.as_ref().is_none_or(|h| h.agent_tool)

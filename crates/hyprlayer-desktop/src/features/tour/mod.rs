@@ -15,7 +15,8 @@ use gpui::{
     Task, WeakEntity, Window,
 };
 use gpui_component::WindowExt as _;
-use hyprlayer_core::process::binaries::{BinaryKind, BinaryState, BinaryStatus};
+use hyprlayer_client::setup::harness_of_binary;
+use hyprlayer_core::process::binaries::{BinaryState, BinaryStatus};
 use hyprlayer_core::runtime::projects::{BootstrapResult, ConfigSummary};
 use hyprlayer_models::Session;
 use hyprlayer_ui::track::AnchorRect;
@@ -145,15 +146,8 @@ pub fn first_unmet(needs: &[Need], met: impl Fn(Need) -> bool) -> Option<Unmet> 
 
 pub fn has_engine(binaries: Option<&[BinaryStatus]>) -> bool {
     binaries.is_none_or(|list| {
-        list.iter().any(|b| {
-            matches!(
-                b.kind,
-                BinaryKind::Claude
-                    | BinaryKind::Codex
-                    | BinaryKind::OpenCode
-                    | BinaryKind::Antigravity
-            ) && b.state == BinaryState::Ok
-        })
+        list.iter()
+            .any(|b| harness_of_binary(b.kind).is_some() && b.state == BinaryState::Ok)
     })
 }
 

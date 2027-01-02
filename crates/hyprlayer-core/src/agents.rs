@@ -1569,13 +1569,18 @@ pub fn export_agent(agent: &AgentFile, overlay: &AgentOverlay, dir: &Path) -> Re
     let effort = effective_effort(agent, overlay);
     let permission_mode =
         effective_permission_mode(agent, overlay).filter(|m| harness.takes_mode(*m));
-    let tools = (harness != Harness::Codex && (agent.tools_explicit || !agent.tools.is_empty()))
-        .then(|| agent.tools.clone());
-    let disallowed_tools = (harness != Harness::Codex && !agent.disallowed_tools.is_empty())
-        .then(|| agent.disallowed_tools.clone());
-    let skills =
-        (harness == Harness::Claude && !agent.skills.is_empty()).then(|| agent.skills.clone());
-    let memory = (harness == Harness::Claude)
+    let supports = |limit: crate::agent::AgentLimit<'_>| {
+        crate::agent::limit_support(harness, limit).is_supported()
+    };
+    let tools = (supports(crate::agent::AgentLimit::Tools)
+        && (agent.tools_explicit || !agent.tools.is_empty()))
+    .then(|| agent.tools.clone());
+    let disallowed_tools = (supports(crate::agent::AgentLimit::Tools)
+        && !agent.disallowed_tools.is_empty())
+    .then(|| agent.disallowed_tools.clone());
+    let skills = (supports(crate::agent::AgentLimit::SkillsPreload) && !agent.skills.is_empty())
+        .then(|| agent.skills.clone());
+    let memory = supports(crate::agent::AgentLimit::Memory)
         .then(|| agent.memory.clone())
         .flatten();
     let exported_overlay = AgentOverlay {
@@ -1585,21 +1590,24 @@ pub fn export_agent(agent: &AgentFile, overlay: &AgentOverlay, dir: &Path) -> Re
         status: overlay.status,
         permission_mode: None,
         rules: overlay.rules.clone(),
-        network: matches!(harness, Harness::Claude | Harness::Codex)
+        network: supports(crate::agent::AgentLimit::NetworkOff { is_windows: false })
             .then_some(overlay.network)
             .flatten(),
-        outside_worktree: matches!(harness, Harness::Claude | Harness::Codex)
-            .then_some(overlay.outside_worktree)
-            .flatten(),
+        outside_worktree: supports(crate::agent::AgentLimit::OutsideWorktree {
+            is_windows: false,
+            network_off: true,
+        })
+        .then_some(overlay.outside_worktree)
+        .flatten(),
         context: overlay.context.clone(),
-        delegates: if harness != Harness::Antigravity {
+        delegates: if supports(crate::agent::AgentLimit::DelegatesToggle) {
             overlay.delegates.clone()
         } else {
             Vec::new()
         },
         visibility: overlay.visibility.clone(),
         collaborators: overlay.collaborators.clone(),
-        restrict_skills: matches!(harness, Harness::Claude | Harness::Opencode)
+        restrict_skills: supports(crate::agent::AgentLimit::RestrictSkills)
             .then_some(overlay.restrict_skills)
             .flatten(),
         harness_models: BTreeMap::new(),

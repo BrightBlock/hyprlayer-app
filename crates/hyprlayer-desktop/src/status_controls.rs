@@ -104,11 +104,11 @@ impl ContextUse {
         NonZeroU32::new(window).map(|window| Self::Share { tokens, window })
     }
 
-    // WHY: claude compacts at a limit below its model's window, so a share of that window contradicts its own percent.
     pub fn of_chat(harness: Harness, tokens: u32, window: Option<u32>) -> Option<Self> {
-        match harness {
-            Harness::Claude | Harness::Antigravity => Some(Self::Tokens(tokens)),
-            _ => Self::share(tokens, window?),
+        if harness.compacts_below_window() {
+            Some(Self::Tokens(tokens))
+        } else {
+            Self::share(tokens, window?)
         }
     }
 
@@ -270,12 +270,6 @@ pub enum Menu {
     Effort,
 }
 
-/// `effectiveHarnessKey`.
 pub fn default_harness(settings: Option<&AppSettings>) -> Harness {
-    match settings.and_then(|s| s.providers.default_harness.as_deref()) {
-        Some("opencode" | "ollama") => Harness::Opencode,
-        Some("codex") => Harness::Codex,
-        Some("antigravity") => Harness::Antigravity,
-        _ => Harness::Claude,
-    }
+    Harness::from_default_setting(settings.and_then(|s| s.providers.default_harness.as_deref()))
 }
