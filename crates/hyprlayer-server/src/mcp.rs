@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hyprlayer_core::models::session::QuestionAnswers;
-use hyprlayer_core::runtime::agent_control::inject::READ_TOOLS;
+use hyprlayer_core::runtime::agent_control::inject::{ACTION_TOOLS, READ_TOOLS};
 use hyprlayer_core::runtime::goals::{GoalTarget, StartGoalRequest};
 use hyprlayer_core::runtime::reviews::AddReviewCommentRequest;
 use hyprlayer_core::{ScriptKind, Stage, WorktreeMode};
@@ -331,7 +331,7 @@ const TOOLS: [Tool; 52] = [
         schema: agent_arg,
     },
     Tool {
-        name: "answer_prompt",
+        name: ACTION_TOOLS[0],
         description: "Answers a permission prompt of an agent this agent spawned, as read_prompt showed it; the person can still answer first, and then this is refused as already answered. A session takes request_id and allow (message says why on a deny); a PTY agent takes prompt_id and the option's number. Read the command first and never approve a destructive one unchecked. You can deny anything, but approve only what your own permission mode would run unasked: nothing in plan or default, file edits in acceptEdits, any tool in auto or bypassPermissions. \"Don't ask again\" options and ExitPlanMode stay the user's. Questions go to answer_question.",
         read_only: false,
         schema: || {
@@ -348,7 +348,7 @@ const TOOLS: [Tool; 52] = [
         },
     },
     Tool {
-        name: "spawn_agent",
+        name: ACTION_TOOLS[1],
         description: "Starts a background agent in this project: a PTY agent when the user runs app actions in a CLI, else a composer session. Set harness to pick a provider while following that setting; leave it unset for the user's default engine. Use terminal_engine only to force a PTY agent. Use stage validate for every agent that reviews, validates or checks finished work, also when a named skill runs it. The result names a sessionId or a terminalId; wait on a terminalId with wake_when. It runs no higher than this agent's own permission mode.",
         read_only: false,
         schema: || {
@@ -368,43 +368,43 @@ const TOOLS: [Tool; 52] = [
         },
     },
     Tool {
-        name: "wait_agent",
+        name: ACTION_TOOLS[2],
         description: "Waits for a session or hooked PTY agent to finish its turn, ask for a person, or exit, and returns its last reply whole; lastReplyStale marks one from an earlier turn. Returns early as stalled when an idle agent does not move.",
         read_only: false,
         schema: || with_props(agent_arg(), wait_props()),
     },
     Tool {
-        name: "message_agent",
+        name: ACTION_TOOLS[3],
         description: "Sends a message to a session in this project, or to a PTY agent this agent spawned, marked as from this agent. An exited PTY agent this agent spawned (list_agents' stoppedPtyAgents) resumes in place, in its own tab and conversation, with the message as its first turn. A message opening with a slash command to a PTY agent that is mid-turn, and any message sent after it, waits for the agent's next idle: the result is then `queued`.",
         read_only: false,
         schema: || with_props(agent_arg(), text_prop()),
     },
     Tool {
-        name: "prompt_and_wait",
+        name: ACTION_TOOLS[4],
         description: "message_agent, then wait_agent: use it rather than polling.",
         read_only: false,
         schema: || with_props(with_props(agent_arg(), text_prop()), wait_props()),
     },
     Tool {
-        name: "stop_agent",
+        name: ACTION_TOOLS[5],
         description: "Interrupts the turn of a session or PTY agent this agent spawned; a PTY agent gets Esc.",
         read_only: false,
         schema: agent_arg,
     },
     Tool {
-        name: "kill_agent",
+        name: ACTION_TOOLS[6],
         description: "Ends a session or PTY agent this agent spawned.",
         read_only: false,
         schema: agent_arg,
     },
     Tool {
-        name: "archive_agent",
+        name: ACTION_TOOLS[7],
         description: "Archives an idle session this agent spawned.",
         read_only: false,
         schema: session_arg,
     },
     Tool {
-        name: "archive_workstream",
+        name: ACTION_TOOLS[8],
         description: "Archives another workstream in this project, as the user's archive does: its agents stop and its worktree moves aside. Only once the user has said to archive it. Never this agent's own workstream, main, or the Lead's. The result lists the workstream's active child workstreams (made by its subagents) with their changed files; they stay active unless include_children is true.",
         read_only: false,
         schema: || {
@@ -415,7 +415,7 @@ const TOOLS: [Tool; 52] = [
         },
     },
     Tool {
-        name: "answer_question",
+        name: ACTION_TOOLS[9],
         description: "Answers a question a session this agent spawned is asking (read_prompt shows it), keyed by question text. Refused when the request is not a pending question.",
         read_only: false,
         schema: || {
@@ -427,7 +427,7 @@ const TOOLS: [Tool; 52] = [
         },
     },
     Tool {
-        name: "set_agent_title",
+        name: ACTION_TOOLS[10],
         description: "Renames this agent's own session, or a session or running PTY agent it spawned.",
         read_only: false,
         schema: || {
@@ -439,7 +439,7 @@ const TOOLS: [Tool; 52] = [
         },
     },
     Tool {
-        name: "lead_memory",
+        name: ACTION_TOOLS[11],
         description: "Reads and changes the project memory the Lead shares across engines: claude's memory folder, with its MEMORY.md index kept in step. `list` before you `read`. `write` takes the whole file: frontmatter with name, description and metadata.type (user, feedback, project or reference), then the fact.",
         read_only: false,
         schema: || {
@@ -452,13 +452,13 @@ const TOOLS: [Tool; 52] = [
         },
     },
     Tool {
-        name: "list_leads",
+        name: ACTION_TOOLS[12],
         description: "Lists the other projects that have a Lead: the project's name, its engine, whether it is running, and your threads with it.",
         read_only: false,
         schema: no_args,
     },
     Tool {
-        name: "read_lead_thread",
+        name: ACTION_TOOLS[13],
         description: "Reads one thread with another project's Lead in order, with what waits for the user marked `waiting` in its place.",
         read_only: false,
         schema: || {
@@ -468,19 +468,19 @@ const TOOLS: [Tool; 52] = [
         },
     },
     Tool {
-        name: "message_lead",
+        name: ACTION_TOOLS[14],
         description: "Writes to another project's Lead: a question, an answer or a follow-up. It goes straight through when both Leads run in bypass mode; otherwise the user reviews it first, and the result says so. A Lead that isn't running is started. Never ask that Lead to do work this way; use hand_over.",
         read_only: false,
         schema: || to_a_lead(false),
     },
     Tool {
-        name: "hand_over",
+        name: ACTION_TOOLS[15],
         description: "Asks another project's Lead to do work. That Lead checks it, then accepts it into its queue, declines it, or sends it back for the user to check; you hear each, and hear when it is done or blocked.",
         read_only: false,
         schema: || to_a_lead(true),
     },
     Tool {
-        name: "update_handover",
+        name: ACTION_TOOLS[16],
         description: "Answers a handover another project's Lead gave you, or reports on one you accepted. `needs_user` sends it back for the user to check. `needs_user`, `declined` and `blocked` need a reason. Repeating the same answer changes nothing.",
         read_only: false,
         schema: || {
@@ -492,7 +492,7 @@ const TOOLS: [Tool; 52] = [
         },
     },
     Tool {
-        name: "commit_workstream",
+        name: ACTION_TOOLS[17],
         description: "Commits your own change in a workstream you created and still own, on its branch. Name `paths` to commit those, new files included; leave them out to commit every tracked change.",
         read_only: false,
         schema: || {
@@ -504,7 +504,7 @@ const TOOLS: [Tool; 52] = [
         },
     },
     Tool {
-        name: "queue_add",
+        name: ACTION_TOOLS[18],
         description: "Adds planned work to the end of this project's Lead queue, which the user sees and can edit.",
         read_only: false,
         schema: || {
@@ -515,13 +515,13 @@ const TOOLS: [Tool; 52] = [
         },
     },
     Tool {
-        name: "queue_list",
+        name: ACTION_TOOLS[19],
         description: "Lists this project's Lead queue in order: queued and running items. The user may have removed or reordered items since you last read it.",
         read_only: false,
         schema: no_args,
     },
     Tool {
-        name: "queue_start",
+        name: ACTION_TOOLS[20],
         description: "Marks a queued item running in the workstream it became. Refused when the item is no longer queued, for example because the user removed it.",
         read_only: false,
         schema: || {
@@ -532,25 +532,25 @@ const TOOLS: [Tool; 52] = [
         },
     },
     Tool {
-        name: "queue_done",
+        name: ACTION_TOOLS[21],
         description: "Marks a queue item done, which takes it off the queue.",
         read_only: false,
         schema: queue_item_arg,
     },
     Tool {
-        name: "queue_remove",
+        name: ACTION_TOOLS[22],
         description: "Removes an item from the queue without running it.",
         read_only: false,
         schema: queue_item_arg,
     },
     Tool {
-        name: "merge_line",
+        name: ACTION_TOOLS[23],
         description: "Lists this project's merge queues, one per target branch: the workstreams in the queue in order, the ones that went out with the reason, and why a stopped queue stopped.",
         read_only: false,
         schema: no_args,
     },
     Tool {
-        name: "merge_line_join",
+        name: ACTION_TOOLS[24],
         description: "Puts a workstream's open pull request in the queue to be tested and merged. A pull request from a fork, or with someone else's commits, is the user's to put in the queue.",
         read_only: false,
         schema: || {
@@ -562,7 +562,7 @@ const TOOLS: [Tool; 52] = [
         },
     },
     Tool {
-        name: "merge_line_move",
+        name: ACTION_TOOLS[25],
         description: "Moves a waiting workstream in its merge queue. One being checked keeps its place, and one never goes above the pull request it sits on.",
         read_only: false,
         schema: || {
@@ -573,7 +573,7 @@ const TOOLS: [Tool; 52] = [
         },
     },
     Tool {
-        name: "merge_line_take_out",
+        name: ACTION_TOOLS[26],
         description: "Takes a workstream out of its merge queue, with the ones stacked on it. A check it is part of stops.",
         read_only: false,
         schema: || {
@@ -583,7 +583,7 @@ const TOOLS: [Tool; 52] = [
         },
     },
     Tool {
-        name: "merge_line_resume",
+        name: ACTION_TOOLS[27],
         description: "Starts a stopped merge queue again, in bypass mode only. Read why it stopped with `merge_line` and fix that first. A changed check, a merge into another branch and GitHub's own merge queue are the user's to look at.",
         read_only: false,
         schema: || {
@@ -593,7 +593,7 @@ const TOOLS: [Tool; 52] = [
         },
     },
     Tool {
-        name: "create_workstream",
+        name: ACTION_TOOLS[28],
         description: "Creates a workstream in this project and runs its setup script, sandboxed for a Lead; if that script was refused, `setupRefused` says why and what to do.",
         read_only: false,
         schema: || {
@@ -606,7 +606,7 @@ const TOOLS: [Tool; 52] = [
         },
     },
     Tool {
-        name: "approve_plan",
+        name: ACTION_TOOLS[29],
         description: "Approves a plan and starts a background implement agent that builds it; the result names a sessionId or a terminalId.",
         read_only: false,
         schema: || {
@@ -617,13 +617,13 @@ const TOOLS: [Tool; 52] = [
         },
     },
     Tool {
-        name: "validate_plan",
+        name: ACTION_TOOLS[30],
         description: "Starts a background validate agent against a plan; the result names a sessionId or a terminalId.",
         read_only: false,
         schema: plan_args,
     },
     Tool {
-        name: "start_goal",
+        name: ACTION_TOOLS[31],
         description: "Starts a goal: work repeats until its checks pass or a limit is hit. It runs on this agent's own session, a session it spawned, or a new one.",
         read_only: false,
         schema: || {
@@ -638,7 +638,7 @@ const TOOLS: [Tool; 52] = [
         },
     },
     Tool {
-        name: "stop_goal",
+        name: ACTION_TOOLS[32],
         description: "Stops a goal on this agent's own session or one it spawned.",
         read_only: false,
         schema: || {
@@ -648,7 +648,7 @@ const TOOLS: [Tool; 52] = [
         },
     },
     Tool {
-        name: "run_script",
+        name: ACTION_TOOLS[33],
         description: "Runs a workstream's setup or run script in the background; read it with script_output. A Lead's runs in an OS sandbox that writes only the worktree and opens no reachable port.",
         read_only: false,
         schema: || {
@@ -659,13 +659,13 @@ const TOOLS: [Tool; 52] = [
         },
     },
     Tool {
-        name: "stop_script",
+        name: ACTION_TOOLS[34],
         description: "Stops a workstream's running run script.",
         read_only: false,
         schema: workstream_arg,
     },
     Tool {
-        name: "comment",
+        name: ACTION_TOOLS[35],
         description: "Adds a review comment on a changed file's line, or replies to one.",
         read_only: false,
         schema: || {
@@ -681,7 +681,7 @@ const TOOLS: [Tool; 52] = [
         },
     },
     Tool {
-        name: "resolve_comment",
+        name: ACTION_TOOLS[36],
         description: "Resolves a review comment.",
         read_only: false,
         schema: || {
@@ -692,7 +692,7 @@ const TOOLS: [Tool; 52] = [
         },
     },
     Tool {
-        name: "reveal",
+        name: ACTION_TOOLS[37],
         description: "Opens a document, file or diff in a background tab of this agent's workstream on the user's desktops.",
         read_only: false,
         schema: || {

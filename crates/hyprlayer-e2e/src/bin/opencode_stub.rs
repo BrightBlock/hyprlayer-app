@@ -1199,8 +1199,13 @@ impl Stub {
                 "options": [{ "value": "yes", "label": "Yes" }],
             }] })
         } else {
-            let cmd = control.ask_command.as_deref().unwrap_or("echo stub");
-            json!({ "id": ask, "sessionID": owner, "action": "shell", "resources": [cmd],
+            let action = control.ask_action.as_deref().unwrap_or("shell");
+            let resources = if action == "shell" {
+                vec![control.ask_command.as_deref().unwrap_or("echo stub")]
+            } else {
+                vec!["*"]
+            };
+            json!({ "id": ask, "sessionID": owner, "action": action, "resources": resources,
                     "source": { "type": "tool", "messageID": assistant,
                         "id": subagent.map_or_else(|| format!("call_{ask}"), |(_, call)| call.to_string()) } })
         };
@@ -1491,6 +1496,7 @@ impl Stub {
             reply: ms("reply"),
             abort_delay: ms("abortDelay"),
             ask: on("ask"),
+            ask_action: control["askAction"].as_str().map(str::to_string),
             ask_command: control["askCommand"].as_str().map(str::to_string),
             question: on("question"),
             aside: on("aside"),
@@ -1579,6 +1585,7 @@ struct Control {
     reply: Duration,
     abort_delay: Duration,
     ask: bool,
+    ask_action: Option<String>,
     ask_command: Option<String>,
     question: bool,
     aside: bool,

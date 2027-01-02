@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hyprlayer_core::{Harness, SessionEvent, Stage};
+use hyprlayer_core::{Harness, PermissionMode, SessionEvent, Stage};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, agy_stub, eventually, json, text};
 use hyprlayer_server::client::{EventStream, RpcClient};
@@ -345,6 +345,62 @@ async fn rewind_reaches_agent() {
         json!({ "shown": shown, "remembers": remembers }),
     );
 
+    j.step("codex in auto keeps user reviewer across start and rewind fork");
+    let reviewers_log = codex("reviewers");
+    let _ = std::fs::remove_file(&reviewers_log);
+    let _ = std::fs::remove_file(codex("paginated"));
+    let (auto_session, _, _, auto_events) = client
+        .start_stage_session_stream(
+            ws.clone(),
+            Stage::General,
+            "ALPHA".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Codex),
+                permission_mode: Some(PermissionMode::Auto),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start codex auto session");
+    j.call(
+        &client,
+        Request::LaunchAndConverse {
+            session_id: auto_session.id.clone(),
+        },
+    )
+    .await
+    .expect("launch codex auto");
+    until(auto_events, |event| {
+        matches!(event, SessionEvent::TurnDone { .. })
+    })
+    .await;
+    ask(&client, &auto_session.id, "BRAVO").await;
+    client
+        .kill_session(auto_session.id.clone())
+        .await
+        .expect("kill codex auto");
+    let forked = rewind_with_mode(&client, &auto_session.id, 2, Some(PermissionMode::Auto)).await;
+    let forked_remembers = ask(&client, &auto_session.id, "CHARLIE").await;
+    let recorded: Vec<String> = std::fs::read_to_string(&reviewers_log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    j.guard(
+        "codex auto start and rewind fork both get user reviewer",
+        forked.agent
+            && forked_remembers == ["ALPHA"]
+            && recorded.iter().any(|r| r == "thread/start:user")
+            && recorded.iter().any(|r| r == "thread/fork:user")
+            && !recorded.iter().any(|r| r.ends_with(":auto_review")),
+        json!({
+            "answered": forked.json(),
+            "remembers": forked_remembers,
+            "reviewers": recorded,
+        }),
+    );
+
     server.shutdown(&client).await;
     j.finish();
 }
@@ -402,10 +458,19 @@ async fn said(
 }
 
 async fn rewind(client: &RpcClient, id: &str, user_turn: u32) -> Answer {
+    rewind_with_mode(client, id, user_turn, None).await
+}
+
+async fn rewind_with_mode(
+    client: &RpcClient,
+    id: &str,
+    user_turn: u32,
+    permission_mode: Option<PermissionMode>,
+) -> Answer {
     let request = StreamRequest::RewindSession {
         session_id: id.to_string(),
         user_turn,
-        permission_mode: None,
+        permission_mode,
         echo_user_messages: true,
         with_meta: false,
         all_partials: false,

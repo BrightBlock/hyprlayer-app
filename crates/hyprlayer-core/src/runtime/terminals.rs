@@ -708,6 +708,7 @@ impl TerminalService<'_> {
             None => None,
         };
         let hooked = injected.is_some();
+        let has_hyprlayer_mcp = injected.as_ref().is_some_and(|i| i.hyprlayer_mcp);
         let hooked_codex = hooked && engine.id == "codex";
         let screen_read = engine.id == ANTIGRAVITY_ENGINE;
 
@@ -994,6 +995,7 @@ impl TerminalService<'_> {
             record,
             nudge_owed,
             mode_held: hooked,
+            has_hyprlayer_mcp,
             dead_task_ids,
             claude_tasks,
         });
@@ -1415,10 +1417,6 @@ impl TerminalService<'_> {
             endpoint,
         )
         .await
-        .map(|args| Injected {
-            args,
-            env: Vec::new(),
-        })
     }
 
     /// The plugin that pipes opencode's events to its hook, and the config that loads it with
@@ -1470,28 +1468,25 @@ impl TerminalService<'_> {
                 .find(|(k, _)| k == key)
                 .map(|(_, v)| v.as_str())
         };
-        let permissions = if spawned {
-            let var = |key: &str| {
-                existing(key)
-                    .map(PathBuf::from)
-                    .or_else(|| self.runtime.environment.var(key).map(PathBuf::from))
-            };
-            let config_home = var("XDG_CONFIG_HOME").unwrap_or_else(|| self.home().join(".config"));
-            let files = crate::opencode::permissions::config_files(
-                &config_home,
-                var("OPENCODE_CONFIG"),
-                cwd,
-            );
-            crate::opencode::permissions::spawn_rules(
-                mode,
-                &files,
-                existing("OPENCODE_CONFIG_CONTENT"),
-            )
+        let var = |key: &str| {
+            existing(key)
+                .map(PathBuf::from)
+                .or_else(|| self.runtime.environment.var(key).map(PathBuf::from))
+        };
+        let config_home = var("XDG_CONFIG_HOME").unwrap_or_else(|| self.home().join(".config"));
+        let files =
+            crate::opencode::permissions::config_files(&config_home, var("OPENCODE_CONFIG"), cwd);
+        let inline = existing("OPENCODE_CONFIG_CONTENT");
+        let mut permissions = if spawned {
+            crate::opencode::permissions::spawn_rules(mode, &files, inline)
         } else {
             Vec::new()
         };
+        permissions.extend(crate::opencode::permissions::hyprlayer_mcp_rules(
+            &files, inline,
+        ));
         let config = inject::opencode_config_content(
-            existing("OPENCODE_CONFIG_CONTENT"),
+            inline,
             &plugin_dir,
             ctl,
             identity_env,
@@ -1506,6 +1501,7 @@ impl TerminalService<'_> {
                 ("OPENCODE_CONFIG_CONTENT".into(), config),
                 ("OPENCODE_FLAGS".into(), flags),
             ],
+            hyprlayer_mcp: true,
         })
     }
 
@@ -1521,7 +1517,7 @@ impl TerminalService<'_> {
         gate: &CodexGateCell,
         ctl: &Path,
         endpoint: &AgentControlEndpoint,
-    ) -> Option<Vec<String>> {
+    ) -> Option<Injected> {
         if engine
             .args
             .iter()
@@ -1592,6 +1588,7 @@ impl TerminalService<'_> {
                 Path::new("agent-worktree"),
                 Path::new(&ws.worktree_path),
             );
+            let hyprlayer_mcp = hooks_ok.is_ok() && mcp_ok.is_ok() && worktree_alias.is_ok();
             match (hooks_ok, mcp_ok, worktree_alias) {
                 (Ok(hooks_path), Ok(_), Ok(alias)) => {
                     if let Some(agy_dir) = hooks_path.parent().and_then(Path::parent) {
@@ -1606,7 +1603,11 @@ impl TerminalService<'_> {
                     );
                 }
             }
-            return Some(args);
+            return Some(Injected {
+                args,
+                env: Vec::new(),
+                hyprlayer_mcp,
+            });
         }
         if engine.id == "codex" {
             if !self
@@ -1629,12 +1630,31 @@ impl TerminalService<'_> {
                     tracing::info!("codex launches without MCP: a value cannot be a TOML literal");
                     Vec::new()
                 });
+            let hyprlayer_mcp = !args.is_empty();
             args.extend(hooks);
             // The plan tool is what fills a codex agent's Tasks; codex leaves it off by default.
             args.extend(["-c", crate::codex::driver::UPDATE_PLAN_CONFIG].map(String::from));
-            return Some(args);
+            return Some(Injected {
+                args,
+                env: Vec::new(),
+                hyprlayer_mcp,
+            });
         }
-        let settings = inject::claude_settings(ctl).to_string();
+        let mcp = inject::claude_mcp_config(ctl, identity_env).to_string();
+        let mcp_path =
+            match self
+                .runtime
+                .pty_agents
+                .write_launch_file(terminal_id, "mcp.json", mcp.as_bytes())
+            {
+                Ok(path) => Some(path),
+                Err(e) => {
+                    tracing::warn!("claude launches without MCP: cannot write its config: {e}");
+                    None
+                }
+            };
+        let hyprlayer_mcp = mcp_path.is_some();
+        let settings = inject::claude_settings(ctl, hyprlayer_mcp).to_string();
         let settings = match self.runtime.pty_agents.write_launch_file(
             terminal_id,
             "settings.json",
@@ -1646,23 +1666,15 @@ impl TerminalService<'_> {
                 return None;
             }
         };
-        let mcp = inject::claude_mcp_config(ctl, identity_env).to_string();
         // `--mcp-config` is variadic: our single-value `--settings` must follow it.
-        let mut args =
-            match self
-                .runtime
-                .pty_agents
-                .write_launch_file(terminal_id, "mcp.json", mcp.as_bytes())
-            {
-                Ok(path) => vec![
+        let mut args = mcp_path
+            .map(|path| {
+                vec![
                     "--mcp-config".to_string(),
                     path.to_string_lossy().into_owned(),
-                ],
-                Err(e) => {
-                    tracing::warn!("claude launches without MCP: cannot write its config: {e}");
-                    Vec::new()
-                }
-            };
+                ]
+            })
+            .unwrap_or_default();
         args.extend([
             "--settings".to_string(),
             settings.to_string_lossy().into_owned(),
@@ -1673,7 +1685,11 @@ impl TerminalService<'_> {
                 plugin.to_string_lossy().into_owned(),
             ]);
         }
-        Some(args)
+        Some(Injected {
+            args,
+            env: Vec::new(),
+            hyprlayer_mcp,
+        })
     }
 
     async fn runnable(&self, command: String) -> String {
@@ -2400,6 +2416,7 @@ pub(crate) fn login_command(line: &str) -> LoginCommand {
 struct Injected {
     args: Vec<String>,
     env: Vec<(String, String)>,
+    hyprlayer_mcp: bool,
 }
 
 /// Each pair replaces any the env already holds for its key.

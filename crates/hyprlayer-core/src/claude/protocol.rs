@@ -49,6 +49,7 @@ pub enum ParsedLine {
         tool_name: String,
         input: Value,
         tool_use_id: Option<String>,
+        agent_id: Option<String>,
         rule_forced: bool,
     },
     Result {
@@ -95,6 +96,7 @@ pub enum ParsedLine {
     },
     ControlResponse {
         request_id: String,
+        ok: bool,
         payload: Value,
     },
     Unknown {
@@ -382,6 +384,7 @@ fn parse_control_response(v: &Value) -> ParsedLine {
     {
         Some(id) => ParsedLine::ControlResponse {
             request_id: id.to_string(),
+            ok: resp.and_then(|r| r.get("subtype")).and_then(Value::as_str) == Some("success"),
             payload: resp
                 .and_then(|r| r.get("response"))
                 .cloned()
@@ -430,6 +433,7 @@ fn parse_can_use_tool(v: &Value) -> Option<ParsedLine> {
         tool_name: request_field(request, "tool_name")?.to_string(),
         input: request.get("input").cloned().unwrap_or(Value::Null),
         tool_use_id: str_field(request, "tool_use_id"),
+        agent_id: str_field(request, "agent_id"),
         rule_forced: claude_rule_forced(request),
     })
 }
