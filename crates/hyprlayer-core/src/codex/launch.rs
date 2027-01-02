@@ -1,25 +1,22 @@
 use std::path::{Path, PathBuf};
 
 use hyprlayer_models::{Harness, PermissionMode, Stage};
-use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::agent_protections::{AgentLimitConfig, ProtectionPolicy, resolve_confined_paths};
-use crate::contract::launch::{ControlLink, Conversation};
-use crate::contract::rules::AgentRule;
+use crate::contract::launch::{
+    ControlLink, Conversation, SANDBOX_CARGO_ENV, combine_prompt_sections,
+};
+use crate::contract::rules::HelperGuardPolicy;
 use crate::error::{CoreError, Result};
-use crate::mcp_tools::{AGENT_CTL_ENV, MCP_SERVER};
 use crate::pipeline;
 use crate::shell::toml_literal;
 
 use super::driver::{AgentSandbox, CodexDriver, LeadSandbox, SpawnConfig};
-use super::limits::{disable_agents, disable_subagents_args, mcp_servers as filtered_mcp_servers};
+use super::inject::{codex_helper_guard_command, codex_lead_guard_command, codex_mcp_args};
+use super::limits::{disable_subagents_args, mcp_servers as filtered_mcp_servers};
 use super::protocol::{CodexPosture, CollabMode};
 use super::{FILE_SIGN_IN, PriorTurns};
-
-const MCP_TOOL_TIMEOUT_SECS: u32 = 610;
-const SANDBOX_CARGO_ENV: [(&str, &str); 2] =
-    [("RUSTC_WRAPPER", ""), ("RUSTC_WORKSPACE_WRAPPER", "")];
 
 pub struct McpArgsInputs<'a> {
     pub session_id: &'a str,
@@ -106,16 +103,6 @@ struct RoleParts {
     mcp_servers: Option<Map<String, Value>>,
     disabled_mcp_servers: Vec<String>,
     subagent_args: Vec<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct CodexGuardPolicy<'a> {
-    helper_name: &'a str,
-    parent_mode: PermissionMode,
-    rules: &'a [AgentRule],
-    strict_mcp: bool,
-    harness: Harness,
 }
 
 pub fn mcp_args(inputs: McpArgsInputs<'_>) -> Result<Vec<String>> {
@@ -314,7 +301,7 @@ fn build_chat_agent_parts(agent: AgentInputs) -> RoleParts {
         .then(|| filtered_mcp_servers(&agent.limits, agent.mcp_servers.as_ref()))
         .flatten();
     let subagent_args = match unprotected {
-        true => disable_subagents_args(disable_agents(&agent.limits)),
+        true => disable_subagents_args(!agent.limits.has_agent_tool),
         false => Vec::new(),
     };
     RoleParts {
@@ -368,13 +355,10 @@ fn join_developer_instructions(input: DeveloperInstructions) -> Option<String> {
             user_has_own_instructions,
             agent_prompt,
         } => {
+            // WHY: review notes ride along only for Implement, never over a user's own instructions.
             let review_notes = (stage == Stage::Implement && !user_has_own_instructions)
                 .then(|| pipeline::review_notes_instruction(&workstream_id));
-            let sections: Vec<String> = [memory, review_notes, agent_prompt]
-                .into_iter()
-                .flatten()
-                .collect();
-            (!sections.is_empty()).then(|| sections.join("\n\n"))
+            combine_prompt_sections(combine_prompt_sections(memory, review_notes), agent_prompt)
         }
     }
 }
@@ -406,12 +390,22 @@ fn build_agent_guard(
         harness: Harness::Codex,
         detail: "the rule guard hook binary is unavailable".into(),
     })?;
-    let guard_policy = CodexGuardPolicy {
-        helper_name: agent_name,
+    let guard_policy = HelperGuardPolicy {
+        helper_name: agent_name.to_string(),
+        permission_mode: None,
         parent_mode: permission_mode,
-        rules: &chat_policy.rules,
+        allowed_delegates: None,
+        allowed_skills: None,
+        safe_delegates: None,
+        deny_all: false,
+        rules: chat_policy.rules.clone(),
+        confined_write_roots: None,
+        confined_read_roots: None,
+        protected_write_paths: Vec::new(),
+        protected_read_paths: Vec::new(),
+        network_off: false,
         strict_mcp: true,
-        harness: Harness::Codex,
+        harness: Some(Harness::Codex),
     };
     let policy_json = serde_json::to_string(&guard_policy)
         .map_err(|e| CoreError::Io(std::io::Error::other(e)))?;
@@ -429,78 +423,6 @@ fn build_agent_guard(
         });
     }
     Ok((Some(cmd), Some(launch_dir)))
-}
-
-fn mcp_env(identity_env: &[(String, String)]) -> impl Iterator<Item = &(String, String)> {
-    identity_env.iter().filter(|(k, _)| k != AGENT_CTL_ENV)
-}
-
-fn codex_mcp_args(
-    ctl: &Path,
-    identity_env: &[(String, String)],
-    read_only: bool,
-) -> Option<Vec<String>> {
-    let args = if read_only {
-        "['mcp','--read-only']"
-    } else {
-        "['mcp']"
-    };
-    let env = mcp_env(identity_env)
-        .map(|(k, v)| Some(format!("{k}={}", toml_literal(v)?)))
-        .collect::<Option<Vec<_>>>()?
-        .join(",");
-    let key = format!("mcp_servers.{MCP_SERVER}");
-    let pairs = [
-        format!("{key}.command={}", toml_literal(ctl.to_str()?)?),
-        format!("{key}.args={args}"),
-        format!("{key}.env={{{env}}}"),
-        format!("{key}.default_tools_approval_mode='approve'"),
-        format!("{key}.tool_timeout_sec={MCP_TOOL_TIMEOUT_SECS}"),
-    ];
-    Some(
-        pairs
-            .into_iter()
-            .flat_map(|pair| ["-c".to_string(), pair])
-            .collect(),
-    )
-}
-
-fn codex_shell_quote(s: &str) -> String {
-    #[cfg(windows)]
-    {
-        format!("'{}'", s.replace('\'', "''"))
-    }
-    #[cfg(not(windows))]
-    {
-        crate::process::sh_quote(s)
-    }
-}
-
-fn codex_invoke(ctl: &str) -> String {
-    #[cfg(windows)]
-    {
-        format!("& {}", codex_shell_quote(ctl))
-    }
-    #[cfg(not(windows))]
-    {
-        codex_shell_quote(ctl)
-    }
-}
-
-fn codex_lead_guard_command(ctl: &Path, checkout: &str) -> String {
-    format!(
-        "{} lead-guard {} --codex",
-        codex_invoke(&ctl.to_string_lossy()),
-        codex_shell_quote(checkout)
-    )
-}
-
-fn codex_helper_guard_command(ctl: &Path, policy_path: &Path) -> String {
-    format!(
-        "{} helper-guard {} --codex",
-        codex_invoke(&ctl.to_string_lossy()),
-        codex_shell_quote(&policy_path.to_string_lossy())
-    )
 }
 
 fn write_private_launch_file(dir: &Path, name: &str, contents: &[u8]) -> Result<PathBuf> {

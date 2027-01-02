@@ -7,14 +7,15 @@ use serde_json::{Map, Value, json};
 
 use crate::agent_protections::{AgentLimitConfig, ProtectionPolicy, resolve_confined_paths};
 use crate::contract::driver::AgentDriver;
-use crate::contract::launch::{ControlLink, Conversation, Started};
+use crate::contract::launch::{ControlLink, Conversation, Started, combine_prompt_sections};
+use crate::contract::rules::HelperGuardPolicy;
 use crate::error::{CoreError, Result};
 use crate::mcp_tools::mcp_allow_rules;
 use crate::pipeline::{self, SessionAgent};
 use crate::process::{sh_quote, sh_quoted_ctl};
 
 use super::driver::{self as claude_driver, ClaudeDriver, Leftover, SpawnConfig};
-use super::helpers::{HelperGuardPolicy, ResolvedHelper};
+use super::helpers::ResolvedHelper;
 use super::history::{self, Aside, Start};
 use super::lead::{AUTO_COMPACT_WINDOW, MIN_LEAD_VERSION};
 use super::limits;
@@ -435,13 +436,4 @@ pub(crate) async fn start(
         mode: Some(permission_mode),
         watch: None,
     })
-}
-
-fn combine_prompt_sections(first: Option<String>, second: Option<String>) -> Option<String> {
-    match (first, second) {
-        (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
-    }
 }

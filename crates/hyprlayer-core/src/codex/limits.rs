@@ -113,10 +113,6 @@ fn merge_mcp_server_overrides(params: &mut Value, overrides: Vec<(String, Value)
         .extend(overrides);
 }
 
-pub fn disable_agents(limits: &AgentLimitConfig) -> bool {
-    !limits.has_agent_tool
-}
-
 pub fn mcp_servers(
     limits: &AgentLimitConfig,
     servers: Option<&Map<String, Value>>,

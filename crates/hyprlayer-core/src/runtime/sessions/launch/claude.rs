@@ -13,12 +13,12 @@ use crate::claude::launch::{
     self as claude_launch, ChatAgentInputs, CheckedLimits, LaunchInputs, LimitInputs,
     PreflightInputs, Retry, TranscriptAt,
 };
+use crate::contract::launch::SANDBOX_CARGO_ENV;
 use crate::error::Result;
 use crate::lead;
 use crate::pipeline::{self, SessionAgent};
 use crate::process::binaries::{BinaryKind, parse_semver};
 use crate::runtime::HyprlayerRuntime;
-use crate::runtime::agent_control::lead_sandbox::SANDBOX_CARGO_ENV;
 use crate::settings::{AgentLibrarySettings, ClaudeSettings};
 
 use super::super::service::blocking;

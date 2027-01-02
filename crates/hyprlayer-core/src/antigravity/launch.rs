@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::agent_protections::AgentLimitConfig;
 use crate::contract::driver::OwedCut;
+use crate::contract::launch::combine_prompt_sections;
 use crate::contract::support::{LeadGuardConfig, ShellCheck};
 use crate::error::{CoreError, Result};
 use crate::pipeline;
@@ -161,11 +162,6 @@ fn chat_guard_policy(chat: &ChatLaunch, thoughts_roots: Vec<PathBuf>) -> AgyGuar
             .map(|agent| agent.denied_delegates.clone())
             .unwrap_or_default(),
     }
-}
-
-fn combine_prompt_sections(first: Option<String>, second: Option<String>) -> Option<String> {
-    let sections: Vec<String> = [first, second].into_iter().flatten().collect();
-    (!sections.is_empty()).then(|| sections.join("\n\n"))
 }
 
 fn prepare_chat_launch(ctx: LaunchContext<'_>, chat: ChatLaunch) -> Result<LaunchParts> {
