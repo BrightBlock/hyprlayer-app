@@ -1,7 +1,7 @@
 # Formal verification uses klaw, never TLA+
 
 Models of this repo's concurrent protocols are Rust modules in `crates/hyprlayer-verify`, checked by klaw. This overrides any
-skill that names another tool: where `/pstack:create-formal-verification-skill` or `/pstack:maintain-formal-verification-skill`
+skill that names another tool: where `/hstack:create-formal-verification-skill` or `/hstack:maintain-formal-verification-skill`
 says TLA+, TLC, a spec, a `.cfg` file or `/statechart`, do what this page says. Add no `.tla` or `.cfg` file and no Java.
 
 ## A new model
