@@ -109,6 +109,8 @@ pub struct PendingPermission {
     pub request_id: String,
     pub tool_name: String,
     pub input: String,
+    #[serde(skip_serializing_if = "is_false")]
+    pub always_ask: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -165,6 +167,8 @@ pub enum ItemKind {
         input: String,
         tool_use_id: Option<String>,
         decision: Option<PermissionDecision>,
+        #[serde(skip_serializing_if = "is_false")]
+        always_ask: bool,
     },
     Error {
         detail: String,
@@ -508,9 +512,28 @@ fn settle_subagent_ask(view: &mut SessionView, tool_use_id: &str) {
         .as_ref()
         .is_some_and(|p| p.request_id == request_id)
     {
-        view.pending_permission = None;
+        view.pending_permission = next_open_permission(&view.items);
     }
     view.state = parked_state(view);
+}
+
+fn next_open_permission(items: &[TranscriptItem]) -> Option<PendingPermission> {
+    items.iter().rev().find_map(|it| match &it.kind {
+        ItemKind::Permission {
+            request_id,
+            tool_name,
+            input,
+            decision: None,
+            always_ask,
+            ..
+        } => Some(PendingPermission {
+            request_id: request_id.clone(),
+            tool_name: tool_name.clone(),
+            input: input.clone(),
+            always_ask: *always_ask,
+        }),
+        _ => None,
+    })
 }
 
 fn settle_answered_prompt(view: &mut SessionView, tool_name: &str, tool_use_id: &str) {
@@ -982,6 +1005,7 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
             tool_name,
             input,
             tool_use_id,
+            always_ask,
         } => {
             let subagent = is_subagent_tool(&view.items, tool_use_id.as_deref());
             append(
@@ -992,6 +1016,7 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
                     input: input.clone(),
                     tool_use_id: tool_use_id.clone(),
                     decision: None,
+                    always_ask: *always_ask,
                 },
                 false,
                 seq,
@@ -1002,6 +1027,7 @@ fn reduce_inner(view: &mut SessionView, event: &SessionEvent, seq: Option<i64>) 
                 request_id: request_id.clone(),
                 tool_name: tool_name.clone(),
                 input: input.clone(),
+                always_ask: *always_ask,
             });
             true
         }
@@ -1460,7 +1486,7 @@ fn close_ask(view: &mut SessionView, request_id: &str, decision: PermissionDecis
         .as_ref()
         .is_some_and(|p| p.request_id == request_id)
     {
-        view.pending_permission = None;
+        view.pending_permission = next_open_permission(&view.items);
     }
     view.state = parked_state(view);
 }
@@ -1508,7 +1534,7 @@ pub fn settle_unwaited_asks(view: &mut SessionView, open: &HashSet<String>) {
         .as_ref()
         .is_some_and(|p| !open.contains(&p.request_id))
     {
-        view.pending_permission = None;
+        view.pending_permission = next_open_permission(&view.items);
     }
     view.state = parked_state(view);
 }
@@ -1537,6 +1563,7 @@ fn expire_pending_in_place(view: &mut SessionView) {
                 input,
                 tool_use_id: None,
                 decision: Some(PermissionDecision::Expired),
+                always_ask: false,
             },
         });
         view.counter += 1;

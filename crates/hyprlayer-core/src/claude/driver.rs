@@ -668,6 +668,12 @@ enum SubagentChain {
     Unknown,
 }
 
+enum AskCaller<'a> {
+    Main,
+    Helper(&'a [String]),
+    Unknown,
+}
+
 #[derive(Default)]
 struct SubagentTracker {
     chains: HashMap<String, SubagentChain>,
@@ -745,7 +751,8 @@ impl SubagentTracker {
                 let is_bg_agent = self.chains.contains_key(tool_use_id)
                     && (self.background_tasks.contains(tool_use_id)
                         || content.contains("agentId")
-                        || content.contains("background"));
+                        || content.contains("background")
+                        || content.contains("Async agent launched"));
                 if is_bg_agent {
                     self.background_tasks.insert(tool_use_id.clone());
                 } else {
@@ -792,6 +799,20 @@ impl SubagentTracker {
         tool_use_id
             .and_then(|id| self.subagent_tools.get(id).map(String::as_str))
             .or_else(|| agent_id.and_then(|aid| self.task_to_parent.get(aid).map(String::as_str)))
+    }
+
+    fn caller_for(&self, tool_use_id: Option<&str>, agent_id: Option<&str>) -> AskCaller<'_> {
+        let parent_id = self.parent_for(tool_use_id, agent_id);
+        let maybe_unseen_subagent =
+            !self.chains.is_empty() && tool_use_id.is_none_or(|id| !self.main_tools.contains(id));
+        if parent_id.is_some() || agent_id.is_some() || maybe_unseen_subagent {
+            match parent_id.and_then(|pid| self.chains.get(pid)) {
+                Some(SubagentChain::Known(chain)) => AskCaller::Helper(chain),
+                Some(SubagentChain::Unknown) | None => AskCaller::Unknown,
+            }
+        } else {
+            AskCaller::Main
+        }
     }
 }
 
@@ -922,21 +943,17 @@ impl PlanAutoApprove {
             return false;
         }
         if !self.helpers.is_empty() {
-            let parent_id = tracker.parent_for(tool_use_id, agent_id);
-            let maybe_unseen_subagent = !tracker.chains.is_empty()
-                && tool_use_id.is_none_or(|id| !tracker.main_tools.contains(id));
-            if parent_id.is_some() || agent_id.is_some() || maybe_unseen_subagent {
-                let Some(SubagentChain::Known(chain)) =
-                    parent_id.and_then(|pid| tracker.chains.get(pid))
-                else {
-                    return false;
-                };
-                if chain.iter().any(|name| {
-                    self.helpers
-                        .get(name)
-                        .is_some_and(|h| self.helper_blocks(h, tool_name, input))
-                }) {
-                    return false;
+            match tracker.caller_for(tool_use_id, agent_id) {
+                AskCaller::Main => {}
+                AskCaller::Unknown => return false,
+                AskCaller::Helper(chain) => {
+                    if chain.iter().any(|name| {
+                        self.helpers
+                            .get(name)
+                            .is_some_and(|h| self.helper_blocks(h, tool_name, input))
+                    }) {
+                        return false;
+                    }
                 }
             }
         }
@@ -946,6 +963,43 @@ impl PlanAutoApprove {
             &self.managed_settings_files,
             tool_name,
         )
+    }
+
+    fn has_any_rules(&self) -> bool {
+        !self.chat_rules.is_empty() || self.helpers.values().any(|h| !h.rules.is_empty())
+    }
+
+    fn rule_forced_ask(
+        &self,
+        tool_name: &str,
+        input: &Value,
+        tool_use_id: Option<&str>,
+        agent_id: Option<&str>,
+        tracker: &SubagentTracker,
+    ) -> bool {
+        use crate::agent_protections::rule_forced_ask;
+
+        let eval = |rules: &[crate::agents::AgentRule]| {
+            !rules.is_empty()
+                && rule_forced_ask(
+                    rules,
+                    tool_name,
+                    Some(input),
+                    &self.cwd,
+                    None,
+                    crate::agent::Harness::Claude,
+                )
+        };
+        match tracker.caller_for(tool_use_id, agent_id) {
+            AskCaller::Main => eval(&self.chat_rules),
+            AskCaller::Helper(chain) => {
+                eval(&self.chat_rules)
+                    || chain
+                        .iter()
+                        .any(|name| self.helpers.get(name).is_some_and(|h| eval(&h.rules)))
+            }
+            AskCaller::Unknown => self.has_any_rules(),
+        }
     }
 }
 
@@ -2036,6 +2090,7 @@ async fn read_and_wait(
                         input,
                         tool_use_id,
                         agent_id,
+                        ..
                     } => {
                         if plan_approve.allows(
                             tool_name,
@@ -2166,7 +2221,27 @@ async fn read_and_wait(
                         let _ = stdin.send(line);
                     }
                 }
-                for event in parsed_to_events(parsed) {
+                let always_ask = match &parsed {
+                    ParsedLine::CanUseTool {
+                        tool_name,
+                        input,
+                        tool_use_id,
+                        agent_id,
+                        rule_forced,
+                        ..
+                    } => {
+                        *rule_forced
+                            || plan_approve.rule_forced_ask(
+                                tool_name,
+                                input,
+                                tool_use_id.as_deref(),
+                                agent_id.as_deref(),
+                                &subagents,
+                            )
+                    }
+                    _ => false,
+                };
+                for event in parsed_to_events_with_ask(parsed, always_ask) {
                     let settled = match &event {
                         SessionEvent::ToolResult {
                             tool_use_id,
@@ -2229,6 +2304,17 @@ async fn read_and_wait(
 }
 
 pub(crate) fn parsed_to_events(parsed: ParsedLine) -> Vec<SessionEvent> {
+    let always_ask = matches!(
+        &parsed,
+        ParsedLine::CanUseTool {
+            rule_forced: true,
+            ..
+        }
+    );
+    parsed_to_events_with_ask(parsed, always_ask)
+}
+
+fn parsed_to_events_with_ask(parsed: ParsedLine, always_ask: bool) -> Vec<SessionEvent> {
     match parsed {
         ParsedLine::Init {
             claude_session_id,
@@ -2326,6 +2412,7 @@ pub(crate) fn parsed_to_events(parsed: ParsedLine) -> Vec<SessionEvent> {
                 tool_name,
                 input: input.to_string(),
                 tool_use_id,
+                always_ask,
             }],
         },
         ParsedLine::Result {

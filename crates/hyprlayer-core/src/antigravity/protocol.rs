@@ -1245,7 +1245,7 @@ impl Translator {
                 out.replies
                     .push(permission_selected_reply(id, &deny_option_id));
             }
-            AskAction::AskUser => {
+            AskAction::AskUser { always_ask } => {
                 self.flush_buffers(&mut out.events);
                 let request_id = self.unique_permission_request_id(call_id.as_deref(), id);
                 self.pending_permissions.insert(
@@ -1267,6 +1267,7 @@ impl Translator {
                     tool_name,
                     input: input.to_string(),
                     tool_use_id: call_id,
+                    always_ask,
                 });
             }
         }

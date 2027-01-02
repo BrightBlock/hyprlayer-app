@@ -685,6 +685,7 @@ impl Translator {
                     tool_use_id: self.gated_call(p),
                     tool_name: "Bash".into(),
                     input: Value::Object(input).to_string(),
+                    always_ask: false,
                 }]
             }
             "item/fileChange/requestApproval" => {
@@ -703,6 +704,7 @@ impl Translator {
                     tool_use_id: self.gated_call(p),
                     tool_name: "Edit".into(),
                     input: Value::Object(input).to_string(),
+                    always_ask: false,
                 }]
             }
             "item/permissions/requestApproval" => {
@@ -727,6 +729,7 @@ impl Translator {
                         "permissions": requested,
                     })
                     .to_string(),
+                    always_ask: false,
                 }]
             }
             "execCommandApproval" | "applyPatchApproval" => {
@@ -756,6 +759,7 @@ impl Translator {
                     tool_use_id: None,
                     tool_name: tool_name.into(),
                     input: input.to_string(),
+                    always_ask: false,
                 }]
             }
             "item/tool/requestUserInput" => {
@@ -827,6 +831,7 @@ impl Translator {
                         .cloned()
                         .unwrap_or(json!({}))
                         .to_string(),
+                    always_ask: false,
                 }]
             }
             _ => Vec::new(),
