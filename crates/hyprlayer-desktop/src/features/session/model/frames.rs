@@ -266,8 +266,16 @@ impl SessionModel {
                 if matches!(purpose, store::ReadFor::Resume { .. }) && epoch != self.epoch => {}
             Msg::Read(_, purpose, Ok(fetched)) => {
                 let refresh = purpose == store::ReadFor::Refresh;
-                self.step(cx, |e, ctx| store::read_landed(e, purpose, fetched, ctx));
+                let mut failed = false;
+                self.step(cx, |e, ctx| {
+                    let effects = store::read_landed(e, purpose, fetched, ctx);
+                    failed = effects
+                        .iter()
+                        .any(|ef| matches!(ef, store::Effect::Failed(_)));
+                    effects
+                });
                 if refresh
+                    && !failed
                     && self
                         .entry
                         .as_ref()

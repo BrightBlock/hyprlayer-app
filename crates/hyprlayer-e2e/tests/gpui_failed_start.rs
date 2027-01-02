@@ -66,6 +66,19 @@ fn disable_tab_titles(io: &Io, client: &RpcClient) {
         .expect("set_app_settings");
 }
 
+fn set_lead_enabled(io: &Io, client: &RpcClient, enabled: bool) {
+    let mut settings = io
+        .handle()
+        .block_on(client.get_app_settings())
+        .expect("get_app_settings");
+    let mut lead = settings.agent_control.lead();
+    lead.enabled = enabled;
+    settings.agent_control.lead = Some(lead);
+    io.handle()
+        .block_on(client.set_app_settings(settings))
+        .expect("set_app_settings");
+}
+
 fn set_lead_harness(io: &Io, client: &RpcClient, project: &str, harness: Harness) {
     io.handle()
         .block_on(client.set_lead_harness(project.to_string(), Some(harness)))
@@ -259,24 +272,106 @@ fn gpui_failed_start() {
         }),
     );
 
-    j.step("switching the Lead engine to Claude and clicking Retry delivers the message once");
+    let lead_s1 = text(&d, "/shell/lead/session");
+    j.step("sending a second message on a failed start returns it to the box without duplicating it in the log");
+    shell.click("composer:input");
+    shell.type_text("SECOND_LEAD_MSG");
+    shell.key("enter");
+    let (second_returned, d) = shell.wait(START, |d| {
+        let cards = exit_cards(lead_rows(d));
+        cards.len() == 1
+            && cards[0]["auth"] == json!(true)
+            && text(cards[0], "/id") != card_reopen_id
+            && text(d, "/shell/lead/view/composer/text") == "SECOND_LEAD_MSG"
+    });
+    let card_after_b_id = exit_cards(lead_rows(&d))
+        .first()
+        .map(|c| text(c, "/id"))
+        .unwrap_or_default();
+    let s1_first_count = stored_user_count(&io, &client, &lead_s1, "FIRST_LEAD_MSG");
+    let s1_second_count = stored_user_count(&io, &client, &lead_s1, "SECOND_LEAD_MSG");
+    j.guard(
+        "second message returns to the composer box, stays out of S1's log, and keeps one failed-start card",
+        second_returned
+            && exit_cards(lead_rows(&d)).len() == 1
+            && s1_first_count == 1
+            && s1_second_count == 0
+            && text(&d, "/shell/lead/view/composer/text") == "SECOND_LEAD_MSG"
+            && lead_composer(&d)["error"].is_null(),
+        json!({
+            "cards": exit_cards(lead_rows(&d)).len(),
+            "s1First": s1_first_count,
+            "s1Second": s1_second_count,
+            "boxText": text(&d, "/shell/lead/view/composer/text"),
+            "boxError": lead_composer(&d)["error"],
+        }),
+    );
+
+    j.step("a Retry error that saves no new failed-start card shows on the prompt-box line");
     set_lead_harness(&io, &client, &project, Harness::Claude);
-    let retried_switch = shell.click(&format!("auth:{card_reopen_id}:retry"));
+    set_lead_enabled(&io, &client, false);
+    let retried_disabled = shell.click(&format!("auth:{card_after_b_id}:retry"));
+    let (shown_box_err, d) = shell.wait(Duration::from_secs(10), |d| {
+        !lead_composer(d)["error"].is_null()
+            && exit_cards(lead_rows(d)).len() == 1
+            && text(exit_cards(lead_rows(d))[0], "/id") == card_after_b_id
+    });
+    let hidden_err_text = lead_composer(&d)["error"].clone();
+    j.guard(
+        "when Retry fails without adding a newer failed-start item, the prompt-box error line shows it",
+        retried_disabled
+            && shown_box_err
+            && !hidden_err_text.is_null()
+            && exit_cards(lead_rows(&d)).len() == 1
+            && text(exit_cards(lead_rows(&d))[0], "/id") == card_after_b_id
+            && text(&d, "/shell/lead/view/composer/text") == "SECOND_LEAD_MSG",
+        json!({
+            "cards": exit_cards(lead_rows(&d)).len(),
+            "sameCard": exit_cards(lead_rows(&d))
+                .first()
+                .is_some_and(|c| text(c, "/id") == card_after_b_id),
+            "hasBoxError": !hidden_err_text.is_null(),
+            "boxText": text(&d, "/shell/lead/view/composer/text"),
+        }),
+    );
+
+    j.step("switching the Lead engine to Claude and clicking Retry delivers the first message once and keeps the second in the box");
+    set_lead_enabled(&io, &client, true);
+    let retried_switch = shell.click(&format!("auth:{card_after_b_id}:retry"));
     let (switched, d) = shell.wait(START, |d| {
         lead_rows(d).iter().any(|r| r["kind"] == "assistant") && lead(d)["busy"] == json!(false)
     });
     let lead_session = text(&d, "/shell/lead/session");
     let stored_once = stored_user_count(&io, &client, &lead_session, "FIRST_LEAD_MSG");
+    let second_not_auto_sent = stored_user_count(&io, &client, &lead_session, "SECOND_LEAD_MSG");
+    let box_kept_second = text(&d, "/shell/lead/view/composer/text");
+    let box_err_cleared = lead_composer(&d)["error"].clone();
+    shell.click("composer:input");
+    shell.key("enter");
+    let (second_delivered, d) = shell.wait(START, |d| {
+        user_count(lead_rows(d), "SECOND_LEAD_MSG") == 1 && lead(d)["busy"] == json!(false)
+    });
+    let stored_second_once = stored_user_count(&io, &client, &lead_session, "SECOND_LEAD_MSG");
     j.guard(
-        "switching engine and clicking Retry launches Claude and sends FIRST_LEAD_MSG once",
+        "switching engine and clicking Retry launches Claude, sends FIRST_LEAD_MSG once, keeps SECOND_LEAD_MSG in the box, and sends it once on Enter",
         retried_switch
             && switched
             && !lead_session.is_empty()
             && stored_once == 1
+            && second_not_auto_sent == 0
+            && box_kept_second == "SECOND_LEAD_MSG"
+            && box_err_cleared.is_null()
+            && second_delivered
+            && stored_second_once == 1
+            && text(&d, "/shell/lead/view/composer/text").is_empty()
             && exit_cards(lead_rows(&d)).is_empty(),
         json!({
             "switched": switched,
             "storedOnce": stored_once,
+            "secondNotAutoSent": second_not_auto_sent,
+            "boxKeptSecond": box_kept_second,
+            "boxErrCleared": box_err_cleared,
+            "storedSecondOnce": stored_second_once,
             "cards": exit_cards(lead_rows(&d)).len(),
         }),
     );

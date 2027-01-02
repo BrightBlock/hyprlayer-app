@@ -181,6 +181,7 @@ pub fn restore(meta: Meta, read: &Read, live: bool, ctx: &Ctx) -> (SessionEntry,
         flushing: false,
         deferred: Vec::new(),
         divider: None,
+        pending_card_error: None,
     };
     stamp(&mut entry, ctx.now);
     let mut effects = fold_loaded(&mut entry, read, ctx);
@@ -216,6 +217,7 @@ pub fn read_landed(
     ctx: &Ctx,
 ) -> Vec<Effect> {
     if purpose == ReadFor::Refresh && entry.link != Link::Detached {
+        entry.pending_card_error = None;
         return finish_reload(entry, ctx);
     }
     let (folded, read) = match fetched {
@@ -244,6 +246,13 @@ pub fn read_landed(
             entry.live = false;
             let mut effects = fold_loaded(entry, &read, ctx);
             effects.extend(settle_folded(entry, false, ctx));
+            if let Some((before_id, error)) = entry.pending_card_error.take() {
+                let after_id =
+                    open_failed_start(&entry.view).or_else(|| open_auth_prompt(&entry.view));
+                if after_id.is_none_or(|id| id == before_id) {
+                    effects.push(Effect::Failed(error));
+                }
+            }
             effects.extend(finish_reload(entry, ctx));
             effects
         }
@@ -259,12 +268,20 @@ pub fn read_failed(
     ctx: &Ctx,
 ) -> Vec<Effect> {
     let mut effects = Vec::new();
-    if let ReadFor::Resume { .. } = purpose {
-        entry.link = Link::Detached;
-        effects.extend(abandon_resumed(entry, false));
-        effects.extend(settle_owed(entry));
-    }
-    effects.push(Effect::Failed(error));
+    let shown = match purpose {
+        ReadFor::Resume { .. } => {
+            entry.link = Link::Detached;
+            entry.pending_card_error = None;
+            effects.extend(abandon_resumed(entry, false));
+            effects.extend(settle_owed(entry));
+            error
+        }
+        ReadFor::Refresh => entry
+            .pending_card_error
+            .take()
+            .map_or(error, |(_, original)| original),
+    };
+    effects.push(Effect::Failed(shown));
     effects.extend(finish_reload(entry, ctx));
     effects
 }
@@ -291,6 +308,7 @@ pub fn attached(
     entry.link = Link::Attached;
     entry.live = true;
     entry.hold = Hold::None;
+    entry.pending_card_error = None;
     show_open_turn(entry, attach.turn_started_at);
     let mut effects: Vec<Effect> = replayed
         .into_iter()
@@ -364,28 +382,30 @@ pub fn attach_failed(
     let mut effects = abandon_resumed(entry, keep);
     effects.extend(settle_owed(entry));
     if error.code == "session_stopped" {
+        entry.pending_card_error = None;
         effects.extend(finish_reload(entry, ctx));
         return effects;
     }
-    let card_owns = (open_failed_start(&entry.view).is_some()
-        || open_auth_prompt(&entry.view).is_some())
-        && !matches!(
-            error.code.as_str(),
-            "disconnected"
-                | "server_unavailable"
-                | "timeout"
-                | "protocol"
-                | "rewind_refused"
-                | "lead_codex_signed_out"
-        );
-    if card_owns {
-        if !entry.reloading {
-            effects.push(Effect::ReadLog {
-                fold: Fold::CatchUp,
-                purpose: ReadFor::Refresh,
-            });
-        }
+    let immediate = matches!(
+        error.code.as_str(),
+        "disconnected"
+            | "server_unavailable"
+            | "timeout"
+            | "protocol"
+            | "rewind_refused"
+            | "lead_codex_signed_out"
+    );
+    let card_id = open_failed_start(&entry.view)
+        .or_else(|| open_auth_prompt(&entry.view))
+        .map(str::to_string);
+    if let Some(card_id) = card_id.filter(|_| !immediate && !entry.reloading) {
+        entry.pending_card_error = Some((card_id, error));
+        effects.push(Effect::ReadLog {
+            fold: Fold::CatchUp,
+            purpose: ReadFor::Refresh,
+        });
     } else {
+        entry.pending_card_error = None;
         effects.push(Effect::Failed(error));
     }
     effects.extend(finish_reload(entry, ctx));

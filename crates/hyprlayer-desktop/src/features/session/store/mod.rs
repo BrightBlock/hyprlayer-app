@@ -259,6 +259,7 @@ pub struct SessionEntry {
     pub deferred: Vec<Deferred>,
     /// Where the last pull's turns from another device begin.
     pub divider: Option<Divider>,
+    pub pending_card_error: Option<(String, WireError)>,
 }
 
 impl SessionEntry {

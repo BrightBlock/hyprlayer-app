@@ -246,6 +246,7 @@ fn cancel_resuming(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
     entry.link = Link::Detached;
     entry.live = false;
     entry.stop_unsettled = None;
+    entry.pending_card_error = None;
     entry.view.streaming = false;
     entry.view.state = failed_state(&entry.view);
     stamp(entry, ctx.now);
@@ -428,6 +429,7 @@ pub(super) fn restart(
     let detach = (entry.link == Link::Attached).then_some(Effect::Detach);
     entry.link = Link::Resuming;
     entry.live = true;
+    entry.pending_card_error = None;
     entry.auto_allow.clear();
     entry.view.state = SessionState::Starting;
     detach

@@ -66,15 +66,50 @@
       "guards": [
         {
           "evidence": {
-            "cards": 0,
-            "storedOnce": 1,
-            "switched": true
+            "boxError": null,
+            "boxText": "SECOND_LEAD_MSG",
+            "cards": 1,
+            "s1First": 1,
+            "s1Second": 0
           },
-          "guard": "switching engine and clicking Retry launches Claude and sends FIRST_LEAD_MSG once",
+          "guard": "second message returns to the composer box, stays out of S1's log, and keeps one failed-start card",
           "ok": true
         }
       ],
-      "step": "switching the Lead engine to Claude and clicking Retry delivers the message once"
+      "step": "sending a second message on a failed start returns it to the box without duplicating it in the log"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "boxText": "SECOND_LEAD_MSG",
+            "cards": 1,
+            "hasBoxError": true,
+            "sameCard": true
+          },
+          "guard": "when Retry fails without adding a newer failed-start item, the prompt-box error line shows it",
+          "ok": true
+        }
+      ],
+      "step": "a Retry error that saves no new failed-start card shows on the prompt-box line"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "boxErrCleared": null,
+            "boxKeptSecond": "SECOND_LEAD_MSG",
+            "cards": 0,
+            "secondNotAutoSent": 0,
+            "storedOnce": 1,
+            "storedSecondOnce": 1,
+            "switched": true
+          },
+          "guard": "switching engine and clicking Retry launches Claude, sends FIRST_LEAD_MSG once, keeps SECOND_LEAD_MSG in the box, and sends it once on Enter",
+          "ok": true
+        }
+      ],
+      "step": "switching the Lead engine to Claude and clicking Retry delivers the first message once and keeps the second in the box"
     },
     {
       "guards": [
