@@ -299,6 +299,9 @@ write one only when a name or a type cannot carry the reason.
 | No private names, signing values, `thoughts/`, env or key files | `cargo xtask lint` (check-private) |
 | No `thoughts/` or secrets in any commit of a PR | `Lint` in CI (gitleaks) |
 | No comment without a `WHY:` / `SAFETY:` marker | `cargo xtask lint` (check-comments) |
+| No new provider code in shared files | `cargo xtask lint` (check-providers) |
+| No new provider-folder uses of shared app modules or other providers | `cargo xtask lint` (check-provider-deps) |
+| No new function over 100 lines, and no function over 100 lines gets longer | `cargo xtask lint` (check-fn-length) |
 | `affected.toml` names real files and scenarios | `cargo xtask lint` (affected-map) |
 | Every E2E platform gate names its blocker, and no item gate leaves a platform without assertions | `cargo xtask lint` (platform-gates) |
 | The app's RPCs exist at `MIN_SERVER_VERSION` | `cargo xtask lint` (check-server-compat) |
@@ -334,6 +337,12 @@ let names: Vec<String> = branches
     .filter(|name| !name.ends_with("/HEAD"))
     .collect();
 ```
+
+### Provider code stays with its provider
+
+Shared code never branches on which provider runs (`Harness::X`, provider-named helpers or literals): put provider behavior in `crates/hyprlayer-core/src/{claude,codex,opencode,antigravity}/` behind `AgentDriver`, provider facts on `Harness` in `crates/hyprlayer-models/src/agent.rs`, stage policy in `crates/hyprlayer-core/src/capability.rs`, and wire feature flags in `crates/hyprlayer-proto/src/lib.rs`.
+
+**The crate test:** every provider folder must be able to compile as its own crate, using only neutral shared contracts and never adding imports or paths into `crate::{runtime,store,settings,index,skills,chat_agent}` or another provider's folder. Pass what a provider needs in as an argument, or move shared logic into neutral code.
 
 ## ADRs
 

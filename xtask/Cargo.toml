@@ -12,10 +12,13 @@ base64 = "0.22"
 fancy-regex = "0.14"
 indexmap = { version = "2", features = ["serde"] }
 minisign = "=0.7.3"
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
 regex = "1"
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.10"
+syn = { version = "2", features = ["full", "visit"] }
 toml = "0.8"
 
 [target.'cfg(unix)'.dependencies]
