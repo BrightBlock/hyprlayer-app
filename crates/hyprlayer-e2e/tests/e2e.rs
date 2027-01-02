@@ -80,6 +80,7 @@ mod ship_reports_after_describe;
 mod skill_sources;
 mod ssh_sign_in;
 mod stale_session_rows;
+mod stop_then_resume;
 mod streaming_attach;
 mod sync_on_stop;
 mod terminal_resume;

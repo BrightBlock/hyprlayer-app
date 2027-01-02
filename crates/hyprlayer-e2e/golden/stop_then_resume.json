@@ -1,0 +1,192 @@
+{
+  "scenario": "stop_then_resume",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "activeAfterKill": false,
+            "dyingEndedWithExited": true,
+            "effort": "high",
+            "killFast": true,
+            "launches": 2,
+            "mode": "acceptEdits",
+            "model": "claude-stop-m2",
+            "overlapped": false,
+            "permissionMode": "acceptEdits",
+            "reply": "REPLY:claude-stop-m2:high:acceptEdits:AFTER_STOP",
+            "sawExitedOnResumed": false,
+            "sawFinalWords": true,
+            "sawFinalWordsOnStream": true
+          },
+          "guard": "stop returns immediately, active list drops it, and immediate resume waits, keeps chosen options, answers, and never overlaps",
+          "ok": true
+        }
+      ],
+      "step": "stop then resume at once with new model, effort, and permission mode"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "deltaLaunches": 1,
+            "overlapped": false,
+            "reply1": "REPLY:claude-stop-m2:high:default:TWO_WINDOWS",
+            "reply2": "REPLY:claude-stop-m2:high:default:TWO_WINDOWS"
+          },
+          "guard": "both clients attach to one fresh process and see the reply",
+          "ok": true
+        }
+      ],
+      "step": "two concurrent resumes during stop launch only one process and both see the reply"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "code": "session_stopped",
+            "deltaLaunches": 0,
+            "liveAfter": false,
+            "stop2Ok": true
+          },
+          "guard": "second stop cancels the waiting resume and no new process starts",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "reply": "REPLY:claude-stop-m2:high:default:AFTER_CANCEL"
+          },
+          "guard": "a later resume succeeds and answers",
+          "ok": true
+        }
+      ],
+      "step": "resume then stop again while waiting cancels the resume without launching"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "archivedAfterExit": true,
+            "busyCode": "session_busy"
+          },
+          "guard": "archive is refused while stopping and succeeds once exited",
+          "ok": true
+        }
+      ],
+      "step": "archive during stop refuses while process runs, then succeeds after exit"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "deltaLaunches": 1,
+            "overlapped": false,
+            "sameLead": true
+          },
+          "guard": "messaging a stopping Lead waits for exit, relaunches once, and answers",
+          "ok": true
+        }
+      ],
+      "step": "Lead Engineer: stop then message at once"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "childDone": true,
+            "overlapped": false,
+            "refusedPersonStop": true,
+            "revivedOk": true
+          },
+          "guard": "agent respects person-stop during stopping window, and revives cleanly after force-stop",
+          "ok": true
+        }
+      ],
+      "step": "agent calling the server directly during stop"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "goalMet": true,
+            "overlapped": false,
+            "relaunched": true
+          },
+          "guard": "goal runner waits out stopping session and completes without overlap",
+          "ok": true
+        }
+      ],
+      "step": "starting a goal right after stopping its session waits out exit and completes"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answered": true,
+            "harness": "codex"
+          },
+          "guard": "codex: resumed right after stop and answered",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "answered": true,
+            "harness": "opencode"
+          },
+          "guard": "opencode: resumed right after stop and answered",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "answered": true,
+            "harness": "antigravity"
+          },
+          "guard": "antigravity: resumed right after stop and answered",
+          "ok": true
+        }
+      ],
+      "step": "each provider (codex, opencode, antigravity): stop then resume at once"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "overlapped": false,
+            "reply": "REPLY:claude-e2e-default:none:default:AFTER_FORCE_KILL",
+            "termSeen": true
+          },
+          "guard": "process ignoring SIGTERM is force-killed and resumed cleanly",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "code": "harness_still_running"
+          },
+          "guard": "process that outlives force-kill ends the wait with harness_still_running",
+          "ok": true
+        }
+      ],
+      "step": "a process that ignores stop is force-killed, and one holding stdout times out cleanly"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "reply": "REPLY:claude-e2e-default:none:default:AFTER_SERVER_RESTART"
+          },
+          "guard": "resuming after server restart launches cleanly and answers",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "exit": 0,
+            "listening": false
+          },
+          "guard": "shutdown stops the server cleanly",
+          "ok": true
+        }
+      ],
+      "step": "server restart between stop and resume"
+    }
+  ]
+}
