@@ -34,14 +34,6 @@ struct Keep {
     effort: Option<String>,
 }
 
-/// `engineBypassArgs(..).length > 0`.
-fn has_bypass(engine: &str) -> bool {
-    matches!(
-        engine,
-        "claude-code" | "gemini" | "codex" | "antigravity" | "opencode"
-    )
-}
-
 /// The focused tab's agent: its view when this tab launched it, and the server's row.
 #[derive(Clone)]
 pub struct Focused {
@@ -153,7 +145,7 @@ struct Snapshot {
     drivable: bool,
     toggle: String,
     controllable: bool,
-    claude: bool,
+    switches_mode_in_place: bool,
 }
 
 fn snapshot(f: &Focused) -> Snapshot {
@@ -164,7 +156,8 @@ fn snapshot(f: &Focused) -> Snapshot {
         && reported
             .as_deref()
             .is_some_and(|r| PermissionMode::try_parse(r).is_some());
-    let toggles = !driven && (status.is_none() || reported.is_some()) && has_bypass(&f.engine);
+    let toggles =
+        !driven && (status.is_none() || reported.is_some()) && engines::has_bypass(&f.engine);
     let bypass = f.launch.as_ref().is_some_and(|l| l.bypass);
     let toggle = match reported.as_deref() {
         Some(r @ ("default" | BYPASS)) => r.to_string(),
@@ -189,7 +182,7 @@ fn snapshot(f: &Focused) -> Snapshot {
         drivable,
         toggle,
         controllable,
-        claude: harness_of(&f.engine) == Some(Harness::Claude),
+        switches_mode_in_place: engines::switches_mode_in_place(&f.engine),
     }
 }
 
@@ -419,7 +412,7 @@ impl PtyControls {
         if let (Some(terminal), true, false) = (
             f.terminal.clone(),
             s.controllable,
-            s.claude && key == BYPASS && !bypass,
+            s.switches_mode_in_place && key == BYPASS && !bypass,
         ) {
             let mode = key.to_string();
             self.call(
