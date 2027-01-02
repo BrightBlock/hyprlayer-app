@@ -255,16 +255,16 @@ impl Clients {
             .is_some_and(|c| c.outbound.size_owner())
     }
 
-    pub fn antigravity_harness(&self, conn: u64) -> bool {
+    pub fn supports_harness(&self, conn: u64, harness: hyprlayer_models::Harness) -> bool {
         self.lock()
             .get(&conn)
-            .is_some_and(|c| c.outbound.antigravity_harness())
+            .is_some_and(|c| c.outbound.supports_harness(harness))
     }
 
-    pub fn antigravity_lead(&self, conn: u64) -> bool {
+    pub fn supports_lead_harness(&self, conn: u64, harness: hyprlayer_models::Harness) -> bool {
         self.lock()
             .get(&conn)
-            .is_some_and(|c| c.outbound.antigravity_lead())
+            .is_some_and(|c| c.outbound.supports_lead_harness(harness))
     }
 
     pub fn terminal_theme(&self, conn: u64) -> Option<TerminalTheme> {

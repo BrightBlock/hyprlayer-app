@@ -16,10 +16,7 @@ use crate::agent::{self, AgentDriver, Harness, LiveRewind, Message, OwedCut};
 use crate::agent_protections::{
     check_claude_sandbox_settings, check_provider_protections_for_mode, resolve_confined_paths,
 };
-use crate::antigravity::{
-    AgyDriver, AgyGuardPolicy, AgyLeadGuardConfig, AgyPosture, Debt, LeadAskEvaluator,
-    SpawnConfig as AgySpawnConfig, guard as agy_guard, stop_note::debt_after,
-};
+use crate::antigravity::{AgyDriver, Debt, stop_note::debt_after};
 use crate::capability::{LaunchPolicy, launch_policy};
 use crate::chat_agent::{
     ChatAgentResolveInput, ChatAgentSnapshot, agent_exists_in_list, is_linked_git_worktree,
@@ -2231,29 +2228,42 @@ impl SessionService<'_> {
         format!("{prompt}\n{}{memory}", lead::CODEX_NOTES)
     }
 
-    async fn antigravity_lead_instructions(&self, prompt: &str, project_path: &str) -> String {
+    async fn lead_instructions(
+        &self,
+        harness: Harness,
+        prompt: &str,
+        project_path: &str,
+    ) -> String {
+        let notes = agent::lead_support(harness)
+            .prompt_notes
+            .unwrap_or_default();
         let memory = self
             .lead_memory_index(project_path)
             .await
             .map_or_else(String::new, |index| {
                 format!("\n## Project memory\n\nThe index of what is saved:\n\n{index}\n")
             });
-        format!("{prompt}\n{}{memory}", lead::ANTIGRAVITY_NOTES)
+        format!("{prompt}\n{notes}{memory}")
     }
 
-    async fn require_lead_antigravity_version(&self) -> Result<()> {
-        let status = self.runtime.binaries.status(BinaryKind::Antigravity).await;
+    async fn require_lead_version(&self, harness: Harness) -> Result<()> {
+        let Some(min) = agent::lead_support(harness).min_version else {
+            return Ok(());
+        };
+        let status = self
+            .runtime
+            .binaries
+            .status(agent::binary_kind(harness))
+            .await;
         let version = status.version.as_deref().and_then(parse_semver);
-        if !version.is_some_and(|v| v >= inject::ANTIGRAVITY_LEAD_MIN) {
+        if !version.is_some_and(|v| v >= min) {
             return Err(CoreError::BinaryTooOld {
-                name: "antigravity".into(),
+                name: harness.as_str().into(),
                 found: version
                     .map(|v| v.map(|part| part.to_string()).join("."))
                     .or(status.version)
                     .unwrap_or_else(|| "unknown".into()),
-                min: inject::ANTIGRAVITY_LEAD_MIN
-                    .map(|part| part.to_string())
-                    .join("."),
+                min: min.map(|part| part.to_string()).join("."),
             });
         }
         Ok(())
@@ -4626,7 +4636,7 @@ impl SessionService<'_> {
                     .binaries
                     .require(BinaryKind::Antigravity)
                     .await?;
-                let mut add_dirs = self.thoughts_add_dirs(project_path).await?;
+                let add_dirs = self.thoughts_add_dirs(project_path).await?;
                 let thoughts_roots = add_dirs.clone();
                 let LaunchPolicy::Antigravity {
                     permission_mode,
@@ -4649,201 +4659,89 @@ impl SessionService<'_> {
                 let mut env = self.runtime.child_env().await;
                 env.extend(identity_env);
 
-                let plugin_dir = endpoint.and_then(|e| e.plugin_dir.as_deref());
-                struct AgyLaunchParts {
-                    posture: AgyPosture,
-                    guard_policy: AgyGuardPolicy,
-                    shell_check: Option<crate::antigravity::ShellCheck>,
-                    launch_dir: Option<PathBuf>,
-                    lead_ask: Option<LeadAskEvaluator>,
-                    append_system_prompt: Option<String>,
-                    lead_system_prompt: Option<String>,
-                }
-                let parts = if session.lead {
-                    self.require_lead_antigravity_version().await?;
-                    let ctl_endpoint =
-                        self.runtime
-                            .agent_control_endpoint
-                            .as_ref()
-                            .ok_or_else(|| CoreError::OutputParse {
-                                program: "antigravity".into(),
-                                detail:
-                                    "Antigravity Lead guard requires the hyprlayer-server binary"
-                                        .into(),
-                            })?;
+                let plugin_dir = endpoint.and_then(|e| e.plugin_dir.clone());
+                let ctl_bin = self
+                    .runtime
+                    .agent_control_endpoint
+                    .as_ref()
+                    .map(|e| e.ctl.clone());
+                let (lead_scratch, lead_ask_factory, lead_system_prompt) = if session.lead {
+                    self.require_lead_version(session.harness).await?;
                     let scratch = self
                         .runtime
                         .agent_control()
                         .write_scope_of(&session.id, project_path)
                         .await?
                         .scratch;
-                    add_dirs.push(scratch.clone());
-                    env.push((
-                        lead::LEAD_SCRATCH_ENV.into(),
-                        scratch.to_string_lossy().into_owned(),
-                    ));
-                    let posture = AgyPosture::for_lead(permission_mode);
-                    let dir = self.runtime.pty_agents.chat_launch_dir();
-                    let lead_guard_config = AgyLeadGuardConfig {
-                        checkout: PathBuf::from(project_path),
-                        protected_roots: vec![dir.clone()],
-                    };
-                    let launch_dir = match agy_guard::write_lead_guard_dir(
-                        &dir,
-                        &ctl_endpoint.ctl,
-                        &lead_guard_config,
-                        plugin_dir,
-                    ) {
-                        Ok(agy_dir) => {
-                            add_dirs.push(agy_dir);
-                            Some(dir)
-                        }
-                        Err(e) => {
-                            let _ = std::fs::remove_dir_all(&dir);
-                            return Err(e);
-                        }
-                    };
-                    let rt = self.runtime.handle.clone();
-                    let sid = session.id.clone();
-                    let project = project_path.to_string();
-                    let check = ctl_endpoint.lead_ask_check;
-                    let lead_ask: LeadAskEvaluator = Arc::new(move |tool_name, args, cwd| {
-                        let rt = rt.clone();
-                        let sid = sid.clone();
-                        let project = project.clone();
-                        let config = lead_guard_config.clone();
-                        Box::pin(async move {
-                            let scope = match rt.upgrade() {
-                                Some(rt) => {
-                                    rt.agent_control().write_scope_of(&sid, &project).await.ok()
-                                }
-                                None => None,
-                            };
-                            match tokio::task::spawn_blocking(move || {
-                                (check)(&config, scope.as_ref(), &tool_name, args.as_ref(), &cwd)
-                            })
-                            .await
-                            {
-                                Ok(refusal) => refusal,
-                                Err(_) => Some(
-                                    "The Lead's guard could not run, so it refused this tool call."
-                                        .into(),
-                                ),
-                            }
-                        })
+                    let factory = self.runtime.agent_control_endpoint.as_ref().map(|ep| {
+                        let rt = self.runtime.handle.clone();
+                        let sid = session.id.clone();
+                        let project = project_path.to_string();
+                        let check = ep.lead_ask_check;
+                        let f: crate::antigravity::launch::LeadAskFactory =
+                            Box::new(move |config| {
+                                Arc::new(move |tool_name, args, cwd| {
+                                    let rt = rt.clone();
+                                    let sid = sid.clone();
+                                    let project = project.clone();
+                                    let config = config.clone();
+                                    Box::pin(async move {
+                                        let scope = match rt.upgrade() {
+                                            Some(rt) => rt
+                                                .agent_control()
+                                                .write_scope_of(&sid, &project)
+                                                .await
+                                                .ok(),
+                                            None => None,
+                                        };
+                                        match tokio::task::spawn_blocking(move || {
+                                            (check)(
+                                                &config,
+                                                scope.as_ref(),
+                                                &tool_name,
+                                                args.as_ref(),
+                                                &cwd,
+                                            )
+                                        })
+                                        .await
+                                        {
+                                            Ok(refusal) => refusal,
+                                            Err(_) => Some(
+                                                "The Lead's guard could not run, so it refused this tool call."
+                                                    .into(),
+                                            ),
+                                        }
+                                    })
+                                })
+                            });
+                        f
                     });
-                    let lead_system_prompt = match lead_prompt {
+                    let prompt = match lead_prompt {
                         Some(prompt) => Some(
-                            self.antigravity_lead_instructions(prompt, project_path)
+                            self.lead_instructions(session.harness, prompt, project_path)
                                 .await,
                         ),
                         None => None,
                     };
-                    AgyLaunchParts {
-                        posture,
-                        guard_policy: AgyGuardPolicy::default(),
-                        shell_check: None,
-                        launch_dir,
-                        lead_ask: Some(lead_ask),
-                        append_system_prompt: None,
-                        lead_system_prompt,
-                    }
+                    (
+                        Some((lead::LEAD_SCRATCH_ENV.into(), scratch)),
+                        factory,
+                        prompt,
+                    )
                 } else {
-                    let (agy_allowed_tools, agy_disallowed_tools) = chat_agent
-                        .map(ChatAgentSnapshot::agy_tool_restrictions)
-                        .unwrap_or((None, Vec::new()));
-                    let agy_rules = chat_agent
-                        .map(|snap| snap.rules.clone())
-                        .unwrap_or_default();
-                    let mut guard_policy = AgyGuardPolicy {
-                        stage_guard: posture.stage_guard(),
-                        dont_ask: posture.dont_ask,
-                        report_only: *report_only,
-                        thoughts_roots,
-                        protected_roots: Vec::new(),
-                        allowed_tools: agy_allowed_tools,
-                        disallowed_tools: agy_disallowed_tools,
-                        rules: agy_rules,
-                        allowed_delegates: chat_agent
-                            .and_then(|snap| snap.resolved_delegates.clone()),
-                        denied_delegates: chat_agent
-                            .map(|snap| snap.denied_delegates.clone())
-                            .unwrap_or_default(),
-                    };
-                    let posture = posture.with_tool_guard(guard_policy.has_tool_restrictions());
-                    let launch_dir = if posture.needs_hook() {
-                        let guard_detail = if posture.stage_guard()
-                            != crate::antigravity::AgyStageGuard::None
-                            || posture.dont_ask
-                        {
-                            "Antigravity stage guard requires the hyprlayer-server binary"
-                        } else {
-                            "Antigravity agent tool guard requires the hyprlayer-server binary"
-                        };
-                        let ctl_endpoint = self
-                            .runtime
-                            .agent_control_endpoint
-                            .as_ref()
-                            .ok_or_else(|| CoreError::OutputParse {
-                                program: "antigravity".into(),
-                                detail: guard_detail.into(),
-                            })?;
-                        let dir = self.runtime.pty_agents.chat_launch_dir();
-                        guard_policy.protected_roots.push(dir.clone());
-                        match agy_guard::write_stage_guard_dir(
-                            &dir,
-                            &ctl_endpoint.ctl,
-                            &guard_policy,
-                            plugin_dir,
-                        ) {
-                            Ok(agy_dir) => {
-                                add_dirs.push(agy_dir);
-                                Some(dir)
-                            }
-                            Err(e) => {
-                                let _ = std::fs::remove_dir_all(&dir);
-                                return Err(e);
-                            }
-                        }
-                    } else if let Some(plugin_dir) = plugin_dir {
-                        let dir = self.runtime.pty_agents.chat_launch_dir();
-                        match agy_guard::write_plugin_dir(&dir, plugin_dir) {
-                            Ok(agy_dir) => {
-                                add_dirs.push(agy_dir);
-                                Some(dir)
-                            }
-                            Err(e) => {
-                                tracing::warn!(
-                                    "antigravity session {} launches without plugin dir: {e}",
-                                    session.id
-                                );
-                                let _ = std::fs::remove_dir_all(&dir);
-                                None
-                            }
-                        }
-                    } else {
-                        None
-                    };
-                    let base_prompt = review_notes
-                        .then(|| pipeline::review_notes_instruction(&session.workstream_id));
-                    let agent_prompt =
-                        chat_agent.and_then(|snap| snap.system_prompt_appendix(false));
-                    AgyLaunchParts {
-                        posture,
-                        guard_policy,
-                        shell_check: (self.runtime.agent_control_endpoint.as_ref())
-                            .map(|endpoint| endpoint.stage_shell_check),
-                        launch_dir,
-                        lead_ask: None,
-                        append_system_prompt: combine_prompt_sections(base_prompt, agent_prompt),
-                        lead_system_prompt: None,
-                    }
+                    (None, None, None)
                 };
+                let (allowed_tools, disallowed_tools) = chat_agent
+                    .map(ChatAgentSnapshot::agy_tool_restrictions)
+                    .unwrap_or((None, Vec::new()));
+                let base_prompt = review_notes
+                    .then(|| pipeline::review_notes_instruction(&session.workstream_id));
+                let agent_prompt = chat_agent.and_then(|snap| snap.system_prompt_appendix(false));
 
                 let resume_session = resumed_id;
                 if resume && !starts_over && resume_session.is_none() {
                     tracing::warn!(
-                        "antigravity session {} has no recorded conversation id; starting a new one",
+                        "session {} has no recorded conversation id; starting a new one",
                         session.id
                     );
                 }
@@ -4890,36 +4788,52 @@ impl SessionService<'_> {
                     })
                 };
 
-                let (driver, rx) = AgyDriver::spawn(AgySpawnConfig {
-                    agy_bin: bin,
-                    cwd: PathBuf::from(&session.cwd),
-                    stage: session.stage,
-                    permission_mode,
-                    posture: parts.posture,
-                    policy: parts.guard_policy,
-                    shell_check: parts.shell_check,
-                    agy_settings_paths: agy_guard::antigravity_settings_paths(
-                        &self.runtime.environment.home_dir,
-                        Some(Path::new(project_path)),
-                        Path::new(&session.cwd),
-                    ),
-                    prior_thread_tokens,
-                    owed,
-                    add_dirs,
-                    mcp_servers,
-                    resume: resume_session,
-                    owed_cut,
-                    model,
-                    effort,
-                    append_system_prompt: parts.append_system_prompt,
-                    lead_system_prompt: parts.lead_system_prompt,
-                    lead_ask: parts.lead_ask,
-                    env,
-                    launch_dir: parts.launch_dir,
-                    on_title: Some(on_title),
-                    created_session_id: None,
-                })
-                .await?;
+                let pty_agents = self.runtime.pty_agents.clone();
+                let spawn_config = crate::antigravity::launch::build_spawn_config(
+                    crate::antigravity::launch::LaunchInputs {
+                        agy_bin: bin,
+                        session_id: session.id.clone(),
+                        cwd: PathBuf::from(&session.cwd),
+                        project_path: PathBuf::from(project_path),
+                        home_dir: self.runtime.environment.home_dir.clone(),
+                        stage: session.stage,
+                        permission_mode,
+                        base_posture: posture,
+                        lead: session.lead,
+                        report_only: *report_only,
+                        thoughts_roots,
+                        add_dirs,
+                        env,
+                        ctl_bin,
+                        plugin_dir,
+                        make_launch_dir: Box::new(move || pty_agents.chat_launch_dir()),
+                        lead_scratch,
+                        lead_ask_factory,
+                        shell_check: (self.runtime.agent_control_endpoint.as_ref())
+                            .map(|endpoint| endpoint.stage_shell_check),
+                        allowed_tools,
+                        disallowed_tools,
+                        rules: chat_agent
+                            .map(|snap| snap.rules.clone())
+                            .unwrap_or_default(),
+                        allowed_delegates: chat_agent
+                            .and_then(|snap| snap.resolved_delegates.clone()),
+                        denied_delegates: chat_agent
+                            .map(|snap| snap.denied_delegates.clone())
+                            .unwrap_or_default(),
+                        append_system_prompt: combine_prompt_sections(base_prompt, agent_prompt),
+                        lead_system_prompt,
+                        mcp_servers,
+                        resume: resume_session,
+                        prior_thread_tokens,
+                        owed,
+                        owed_cut,
+                        model,
+                        effort,
+                        on_title: Some(on_title),
+                    },
+                )?;
+                let (driver, rx) = AgyDriver::spawn(spawn_config).await?;
                 let driver: Arc<dyn AgentDriver> = Arc::new(driver);
                 Ok((driver, rx, Some(permission_mode), None))
             }

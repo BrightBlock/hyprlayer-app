@@ -15,8 +15,8 @@ use super::guard::{
 };
 use super::stop_note::Debt;
 
-pub type LeadAskFactory = Box<dyn FnOnce(AgyLeadGuardConfig) -> LeadAskEvaluator>;
-pub type LaunchDirFactory = Box<dyn FnOnce() -> PathBuf>;
+pub type LeadAskFactory = Box<dyn FnOnce(AgyLeadGuardConfig) -> LeadAskEvaluator + Send>;
+pub type LaunchDirFactory = Box<dyn FnOnce() -> PathBuf + Send>;
 
 pub struct LaunchInputs {
     pub agy_bin: PathBuf,

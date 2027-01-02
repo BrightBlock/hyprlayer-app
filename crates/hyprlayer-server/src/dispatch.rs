@@ -353,46 +353,52 @@ impl Server {
         )
     }
 
-    fn peer_supports_antigravity(&self) -> bool {
+    fn peer_supports_harness(&self, harness: Harness) -> bool {
         self.viewer()
-            .is_none_or(|conn| self.clients.antigravity_harness(conn))
+            .is_none_or(|conn| self.clients.supports_harness(conn, harness))
     }
 
-    fn peer_supports_antigravity_lead(&self) -> bool {
+    fn peer_supports_lead_harness(&self, harness: Harness) -> bool {
         self.viewer()
-            .is_none_or(|conn| self.clients.antigravity_lead(conn))
+            .is_none_or(|conn| self.clients.supports_lead_harness(conn, harness))
     }
 
     fn compat_lead_view(&self, mut view: LeadView) -> LeadView {
-        if !self.peer_supports_antigravity() {
-            if view.harness == Harness::Antigravity {
-                view.harness = Harness::Claude;
-            }
-            if view.session_harness == Some(Harness::Antigravity) {
-                view.session_harness = None;
-                view.session_id = None;
-            }
+        if !self.peer_supports_harness(view.harness) {
+            view.harness = Harness::default();
+        }
+        if view
+            .session_harness
+            .is_some_and(|h| !self.peer_supports_harness(h))
+        {
+            view.session_harness = None;
+            view.session_id = None;
         }
         view
     }
 
     fn compat_setup_status(&self, mut status: SetupStatus) -> SetupStatus {
-        if !self.peer_supports_antigravity() {
-            status
-                .agents
-                .retain(|agent| agent.harness != Harness::Antigravity);
-            if status.lead.harness == Some(Harness::Antigravity) {
-                status.lead.harness = None;
-                status.lead.needs = None;
-            }
+        status
+            .agents
+            .retain(|agent| self.peer_supports_harness(agent.harness));
+        if status
+            .lead
+            .harness
+            .is_some_and(|h| !self.peer_supports_harness(h))
+        {
+            status.lead.harness = None;
+            status.lead.needs = None;
         }
         status
     }
 
     fn compat_binaries(&self, mut binaries: Vec<BinaryStatus>) -> Vec<BinaryStatus> {
-        if !self.peer_supports_antigravity() {
-            binaries.retain(|b| b.kind != BinaryKind::Antigravity);
-        }
+        binaries.retain(|b| {
+            Harness::ALL
+                .into_iter()
+                .find(|h| hyprlayer_core::agent::binary_kind(*h) == b.kind)
+                .is_none_or(|h| self.peer_supports_harness(h))
+        });
         binaries
     }
 
@@ -402,25 +408,20 @@ impl Server {
     }
 
     fn compat_sessions(&self, mut sessions: Vec<Session>) -> Vec<Session> {
-        if !self.peer_supports_antigravity() {
-            sessions.retain(|s| s.harness != Harness::Antigravity);
-        }
+        sessions.retain(|s| self.peer_supports_harness(s.harness));
         sessions
     }
 
     fn compat_active_sessions(&self, mut sessions: Vec<ActiveSession>) -> Vec<ActiveSession> {
-        if !self.peer_supports_antigravity() {
-            sessions.retain(|a| a.session.harness != Harness::Antigravity);
-        }
+        sessions.retain(|a| self.peer_supports_harness(a.session.harness));
         sessions
     }
 
     fn compat_doc_meta(&self, mut meta: DocMeta) -> DocMeta {
-        if !self.peer_supports_antigravity()
-            && meta
-                .agent
-                .as_ref()
-                .is_some_and(|a| a.harness == Harness::Antigravity)
+        if meta
+            .agent
+            .as_ref()
+            .is_some_and(|a| !self.peer_supports_harness(a.harness))
         {
             meta.agent = None;
         }
@@ -428,13 +429,11 @@ impl Server {
     }
 
     fn compat_query_result(&self, mut result: QueryResult) -> QueryResult {
-        if !self.peer_supports_antigravity() {
-            result.items = result
-                .items
-                .into_iter()
-                .map(|meta| self.compat_doc_meta(meta))
-                .collect();
-        }
+        result.items = result
+            .items
+            .into_iter()
+            .map(|meta| self.compat_doc_meta(meta))
+            .collect();
         result
     }
 
@@ -2531,19 +2530,15 @@ impl Dispatch for Server {
         let before = self.runtime.settings().get().await;
         hyprlayer_core::storage_path::check_changed(&before, &settings, self.runtime.home_dir())
             .wire()?;
-        if !self.peer_supports_antigravity() {
+        if !self.peer_supports_harness(Harness::Antigravity) {
             settings.providers.antigravity = before.providers.antigravity.clone();
         }
-        if !self.peer_supports_antigravity_lead()
-            && before
-                .agent_control
-                .lead
-                .as_ref()
-                .is_some_and(|lead| lead.harness == Some(Harness::Antigravity))
+        if let Some(prev) = before.agent_control.lead.as_ref().and_then(|l| l.harness)
+            && !self.peer_supports_lead_harness(prev)
             && let Some(lead) = settings.agent_control.lead.as_mut()
             && lead.harness.is_none()
         {
-            lead.harness = Some(Harness::Antigravity);
+            lead.harness = Some(prev);
         }
         self.runtime.settings().set(settings).await.wire()?;
         Ok(self.runtime.settings().get().await)

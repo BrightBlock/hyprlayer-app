@@ -6,8 +6,8 @@ use hyprlayer_models::Harness;
 use serde::{Deserialize, Serialize};
 
 use super::HyprlayerRuntime;
-use super::agent_control::inject::{ANTIGRAVITY_LEAD_MIN, CLAUDE_HOOK_FAILURE_MIN, CODEX_LEAD_MIN};
 use super::projects::thoughts_location;
+use crate::agent;
 use crate::agent_bundle::{self, AgentConflict};
 use crate::config::BackendConfig;
 use crate::error::{CoreError, Result};
@@ -118,23 +118,19 @@ fn dotted([major, minor, patch]: [u64; 3]) -> String {
 fn lead_status(
     lead: &LeadSettings,
     has_projects: bool,
-    claude: &BinaryStatus,
-    codex: &BinaryStatus,
-    antigravity: &BinaryStatus,
+    binaries: &[(Harness, BinaryStatus)],
 ) -> LeadStatus {
-    let needs = |harness: Harness| match harness {
-        Harness::Claude => lead_need(harness, claude),
-        Harness::Codex => lead_need(harness, codex),
-        Harness::Antigravity => lead_need(harness, antigravity),
-        Harness::Opencode => Some(LeadNeed::Install),
+    let needs = |harness: Harness| {
+        binaries
+            .iter()
+            .find(|(h, _)| *h == harness)
+            .map_or(Some(LeadNeed::Install), |(_, bin)| lead_need(harness, bin))
     };
     let chosen = lead.harness.is_some() || !lead.enabled || has_projects;
     let harness = if chosen {
         Some(lead.harness.unwrap_or_default())
     } else {
-        [Harness::Claude, Harness::Codex, Harness::Antigravity]
-            .into_iter()
-            .find(|harness| needs(*harness).is_none())
+        Harness::lead_harnesses().find(|harness| needs(*harness).is_none())
     };
     LeadStatus {
         harness,
@@ -144,11 +140,8 @@ fn lead_status(
 }
 
 pub fn lead_need(harness: Harness, binary: &BinaryStatus) -> Option<LeadNeed> {
-    let min = match harness {
-        Harness::Claude => CLAUDE_HOOK_FAILURE_MIN,
-        Harness::Codex => CODEX_LEAD_MIN,
-        Harness::Antigravity => ANTIGRAVITY_LEAD_MIN,
-        Harness::Opencode => return Some(LeadNeed::Install),
+    let Some(min) = agent::lead_support(harness).min_version else {
+        return Some(LeadNeed::Install);
     };
     match binary.state {
         BinaryState::Missing => Some(LeadNeed::Install),
@@ -208,39 +201,40 @@ impl SetupService<'_> {
         let conflicts = self.conflicts_in(links.clone()).await;
         let has_projects = !self.runtime.db.list_projects()?.is_empty();
         let lead = self.runtime.settings.get().await.agent_control.lead();
-        let lead = lead_status(&lead, has_projects, &claude, &codex, &antigravity);
-        let codex_needs_command = binaries.needs_command(BinaryKind::Codex).await;
-        let agents = [
+        let agent_binaries = [
             (Harness::Claude, claude),
             (Harness::Codex, codex),
             (Harness::Antigravity, antigravity),
             (Harness::Opencode, opencode),
-        ]
-        .into_iter()
-        .map(|(harness, binary)| AgentStatus {
-            harness,
-            binary,
-            needs_command: harness == Harness::Codex && codex_needs_command,
-            linked: links
-                .as_ref()
-                .is_some_and(|links| agent_bundle::is_linked(links, harness)),
-            conflicts: conflicts
-                .iter()
-                .filter(|found| found.affects.iter().any(|id| id == harness.as_str()))
-                .map(|found| found.conflict.clone())
-                .collect(),
-            edited: links
-                .as_ref()
-                .and_then(|links| links.edited.as_ref())
-                .map(|edited| {
-                    edited
-                        .iter()
-                        .filter(|file| file.affects.iter().any(|id| id == harness.as_str()))
-                        .map(|file| file.path.clone())
-                        .collect()
-                }),
-        })
-        .collect();
+        ];
+        let lead = lead_status(&lead, has_projects, &agent_binaries);
+        let codex_needs_command = binaries.needs_command(BinaryKind::Codex).await;
+        let agents = agent_binaries
+            .into_iter()
+            .map(|(harness, binary)| AgentStatus {
+                harness,
+                binary,
+                needs_command: harness == Harness::Codex && codex_needs_command,
+                linked: links
+                    .as_ref()
+                    .is_some_and(|links| agent_bundle::is_linked(links, harness)),
+                conflicts: conflicts
+                    .iter()
+                    .filter(|found| found.affects.iter().any(|id| id == harness.as_str()))
+                    .map(|found| found.conflict.clone())
+                    .collect(),
+                edited: links
+                    .as_ref()
+                    .and_then(|links| links.edited.as_ref())
+                    .map(|edited| {
+                        edited
+                            .iter()
+                            .filter(|file| file.affects.iter().any(|id| id == harness.as_str()))
+                            .map(|file| file.path.clone())
+                            .collect()
+                    }),
+            })
+            .collect();
         Ok(SetupStatus {
             cli: ToolStatus {
                 binary: cli,

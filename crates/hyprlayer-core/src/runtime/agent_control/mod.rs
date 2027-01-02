@@ -41,7 +41,7 @@ use hyprlayer_models::{
 use super::HyprlayerRuntime;
 use super::attribution::DocWriter;
 use super::scripts::StartedBy;
-use crate::antigravity::{LeadAskCheck, ShellCheck};
+use crate::agent::{LeadAskCheck, ShellCheck};
 use crate::error::{CoreError, Result};
 use crate::settings::AgentControlSettings;
 pub use lead_sandbox::Unconfined;

@@ -8,6 +8,7 @@ pub use hyprlayer_models::agent::Harness;
 use hyprlayer_models::session::{ClientRef, PriorTurns, QuestionAnswers, WITHDRAWN};
 
 use crate::antigravity::AgyDriver;
+pub use crate::antigravity::{AgyLeadGuardConfig as LeadGuardConfig, LeadAskCheck, ShellCheck};
 use crate::claude::{ClaudeDriver, ExitOutcome, PermissionMode, SessionEvent};
 use crate::codex::{CodexDriver, CollabMode};
 use crate::error::{CoreError, Result};

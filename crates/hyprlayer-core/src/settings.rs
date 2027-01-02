@@ -364,31 +364,12 @@ impl LeadSettings {
         }
     }
 
-    /// What a new Lead on `harness` launches with: the Lead's own choice, and for codex the
-    /// user's codex defaults behind it.
     pub fn launch_model(
         &self,
         harness: Harness,
         providers: &ProviderSettings,
     ) -> LeadModelSettings {
-        let own = self.model_settings(harness);
-        match harness {
-            Harness::Codex => LeadModelSettings {
-                model: own.model.or_else(|| providers.codex.preferred_model()),
-                effort: own
-                    .effort
-                    .or_else(|| providers.codex.default_effort.clone()),
-            },
-            Harness::Antigravity => LeadModelSettings {
-                model: own
-                    .model
-                    .or_else(|| providers.antigravity.preferred_model()),
-                effort: own
-                    .effort
-                    .or_else(|| providers.antigravity.default_effort.clone()),
-            },
-            Harness::Claude | Harness::Opencode => own,
-        }
+        crate::agent::provider_model_defaults(harness, self.model_settings(harness), providers)
     }
 
     pub fn harness(&self, project_path: &str) -> Harness {
@@ -466,25 +447,22 @@ impl Default for LeadSettingsWire {
 }
 
 fn parse_lead_engine(raw: &str) -> Option<Harness> {
-    match raw {
-        "claude" => Some(Harness::Claude),
-        "codex" => Some(Harness::Codex),
-        "antigravity" => Some(Harness::Antigravity),
-        _ => None,
-    }
+    Harness::parse_strict(raw).filter(|h| h.supports_lead())
 }
 
 impl From<LeadSettings> for LeadSettingsWire {
     fn from(lead: LeadSettings) -> Self {
         let (harness, engine) = match lead.harness {
-            Some(Harness::Antigravity) => (None, Some(Harness::Antigravity.as_str().into())),
+            Some(chosen) if chosen.requires_compat_engine_field() => {
+                (None, Some(chosen.as_str().into()))
+            }
             other => (other, None),
         };
         let mut project_harnesses = BTreeMap::new();
         let mut project_engines = BTreeMap::new();
         for (path, chosen) in lead.project_harnesses {
-            if chosen == Harness::Antigravity {
-                project_engines.insert(path, Harness::Antigravity.as_str().into());
+            if chosen.requires_compat_engine_field() {
+                project_engines.insert(path, chosen.as_str().into());
             } else {
                 project_harnesses.insert(path, chosen);
             }
