@@ -1,11 +1,28 @@
 use std::path::Path;
 
+use hyprlayer_models::agent::{PermissionMode, Stage};
+
 use crate::contract::support::Support;
 use crate::error::Result;
+
+fn mode_in_place(
+    _stage: Stage,
+    _is_lead: bool,
+    _from: PermissionMode,
+    _to: PermissionMode,
+) -> bool {
+    false
+}
+
+fn stage_rules(_stage: Stage) -> &'static str {
+    "Follows your OpenCode permission settings"
+}
 
 pub static SUPPORT: Support = Support {
     lead: super::lead::lead_support(),
     limits: super::permissions::limit_support,
+    mode_in_place,
+    stage_rules,
 };
 
 pub(crate) const UNSUPPORTED_OPENCODE_PROVIDER_IDS: &[&str] = &["github-copilot"];

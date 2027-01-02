@@ -3,7 +3,6 @@ use hyprlayer_models::agent::{PermissionMode, Stage};
 
 pub use crate::contract::*;
 
-use crate::antigravity::AgyPosture;
 use crate::error::{CoreError, Result};
 
 pub const fn support(harness: Harness) -> &'static Support {
@@ -84,17 +83,7 @@ pub fn permission_change_in_place(
     from: PermissionMode,
     to: PermissionMode,
 ) -> bool {
-    match harness {
-        Harness::Claude => true,
-        Harness::Antigravity => {
-            if is_lead {
-                !AgyPosture::for_lead(from).needs_relaunch(AgyPosture::for_lead(to))
-            } else {
-                !AgyPosture::for_stage(stage, from).needs_relaunch(AgyPosture::for_stage(stage, to))
-            }
-        }
-        Harness::Codex | Harness::Opencode => false,
-    }
+    (support(harness).mode_in_place)(stage, is_lead, from, to)
 }
 
 pub fn limit_support(harness: Harness, limit: AgentLimit<'_>) -> LimitSupport {

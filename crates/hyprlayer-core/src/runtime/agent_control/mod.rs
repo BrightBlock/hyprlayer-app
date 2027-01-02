@@ -227,7 +227,7 @@ impl AgentControlService<'_> {
         }
         // codex approves every hyprlayer tool unasked, so only bypass, which asks nothing anyway, may
         // mutate; the Lead's launch allows them unasked on either engine.
-        if identity.harness == Some(Harness::Codex)
+        if identity.harness.is_some_and(|h| !h.asks_before_app_tools())
             && !identity.lead
             && mode != Some(PermissionMode::BypassPermissions)
         {

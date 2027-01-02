@@ -210,11 +210,7 @@ impl Default for TabTitleSettings {
 
 impl TabTitleSettings {
     pub fn default_model_for(default_harness: Option<&str>) -> &'static str {
-        match default_harness {
-            Some("codex") => DEFAULT_CODEX_TAB_TITLE_MODEL,
-            Some("antigravity") => DEFAULT_ANTIGRAVITY_TAB_TITLE_MODEL,
-            _ => DEFAULT_TAB_TITLE_MODEL,
-        }
+        Harness::from_default_setting(default_harness).title_model()
     }
 
     pub fn effective_model<'a>(&'a self, providers: &ProviderSettings) -> &'a str {

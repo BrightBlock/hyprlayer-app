@@ -223,8 +223,7 @@ impl ChatAgentSnapshot {
     }
 
     pub fn permission_mode_for(&self, harness: Harness) -> Option<PermissionMode> {
-        self.permission_mode
-            .filter(|m| !(harness == Harness::Opencode && *m == PermissionMode::Auto))
+        self.permission_mode.filter(|m| harness.takes_mode(*m))
     }
 
     pub fn system_prompt_appendix(&self, include_skills: bool) -> Option<String> {

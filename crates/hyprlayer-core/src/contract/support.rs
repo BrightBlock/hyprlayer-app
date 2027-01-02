@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use hyprlayer_models::LeadWriteScope;
-use hyprlayer_models::agent::Harness;
+use hyprlayer_models::agent::{Harness, PermissionMode, Stage};
 use serde::{Deserialize, Serialize};
 
 use super::rules::{AgentRuleAction, RuleTarget};
@@ -150,4 +150,6 @@ impl LimitSupport {
 pub struct Support {
     pub lead: LeadSupport,
     pub limits: fn(AgentLimit<'_>) -> LimitSupport,
+    pub mode_in_place: fn(Stage, bool, PermissionMode, PermissionMode) -> bool,
+    pub stage_rules: fn(Stage) -> &'static str,
 }

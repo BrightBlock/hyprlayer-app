@@ -1133,7 +1133,7 @@ impl SessionService<'_> {
         if let Some(model_id) = model.as_deref() {
             self.check_model(harness, model_id).await?;
         }
-        let clear_agent_auto = harness == Harness::Opencode
+        let clear_agent_auto = !harness.takes_mode(PermissionMode::Auto)
             && row.as_ref().is_some_and(|s| {
                 s.requested_permission_mode == Some(PermissionMode::Auto)
                     && s.permission_mode_origin == Some(PermissionModeOrigin::Agent)

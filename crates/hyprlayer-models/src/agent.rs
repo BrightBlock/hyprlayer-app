@@ -102,6 +102,254 @@ impl Harness {
             [head @ .., last] => format!("{}, or {last}", head.join(", ")),
         }
     }
+
+    pub const fn has_own_process(self) -> bool {
+        match self {
+            Harness::Claude | Harness::Codex | Harness::Antigravity => true,
+            Harness::Opencode => false,
+        }
+    }
+
+    pub const fn takes_mode(self, mode: PermissionMode) -> bool {
+        match self {
+            Harness::Claude | Harness::Codex | Harness::Antigravity => true,
+            Harness::Opencode => !matches!(mode, PermissionMode::Auto),
+        }
+    }
+
+    pub const fn title_model(self) -> &'static str {
+        match self {
+            Harness::Claude | Harness::Opencode => "claude:haiku",
+            Harness::Codex => "codex:gpt-5.4-mini",
+            Harness::Antigravity => "antigravity:gemini-helium",
+        }
+    }
+
+    pub const fn agent_file_ext(self) -> &'static str {
+        match self {
+            Harness::Codex => "toml",
+            Harness::Claude | Harness::Opencode | Harness::Antigravity => "md",
+        }
+    }
+
+    pub const fn linked_by(self) -> LinkedBy {
+        match self {
+            Harness::Claude | Harness::Codex => LinkedBy::Platform,
+            Harness::Opencode | Harness::Antigravity => LinkedBy::BothRequired,
+        }
+    }
+
+    pub const fn full_name(self) -> &'static str {
+        match self {
+            Harness::Claude => "Claude Code",
+            Harness::Codex => "Codex",
+            Harness::Opencode => "OpenCode",
+            Harness::Antigravity => "Antigravity",
+        }
+    }
+
+    pub const fn terminal_name(self) -> &'static str {
+        match self {
+            Harness::Claude => "Claude Code",
+            Harness::Codex => "Codex",
+            Harness::Opencode => "OpenCode",
+            Harness::Antigravity => "Antigravity",
+        }
+    }
+
+    pub const fn budget_unit(self) -> BudgetUnit {
+        match self {
+            Harness::Claude | Harness::Opencode => BudgetUnit::Usd,
+            Harness::Codex | Harness::Antigravity => BudgetUnit::Tokens,
+        }
+    }
+
+    pub const fn caps_own_spend(self) -> bool {
+        match self {
+            Harness::Claude => true,
+            Harness::Codex | Harness::Opencode | Harness::Antigravity => false,
+        }
+    }
+
+    pub const fn subagents_report_back(self) -> bool {
+        match self {
+            Harness::Claude => true,
+            Harness::Codex | Harness::Opencode | Harness::Antigravity => false,
+        }
+    }
+
+    pub const fn asks_before_app_tools(self) -> bool {
+        match self {
+            Harness::Claude | Harness::Opencode | Harness::Antigravity => true,
+            Harness::Codex => false,
+        }
+    }
+
+    pub const fn wraps_shell_calls(self) -> bool {
+        match self {
+            Harness::Codex => true,
+            Harness::Claude | Harness::Opencode | Harness::Antigravity => false,
+        }
+    }
+
+    pub const fn is_new(self) -> bool {
+        match self {
+            Harness::Antigravity => true,
+            Harness::Claude | Harness::Codex | Harness::Opencode => false,
+        }
+    }
+
+    pub const fn install_page(self) -> (&'static str, &'static str) {
+        match self {
+            Harness::Claude => ("claude.ai", "https://claude.ai/code"),
+            Harness::Codex => (
+                "developers.openai.com",
+                "https://developers.openai.com/codex/cli",
+            ),
+            Harness::Opencode => ("opencode.ai", "https://opencode.ai"),
+            Harness::Antigravity => ("antigravity.google", "https://antigravity.google"),
+        }
+    }
+
+    pub const fn unsupported_version_note(self) -> Option<&'static str> {
+        match self {
+            Harness::Opencode => {
+                Some("Hyprlayer runs OpenCode 2. Install @opencode/cli 2.4 or later.")
+            }
+            Harness::Claude | Harness::Codex | Harness::Antigravity => None,
+        }
+    }
+
+    pub fn from_default_setting(value: Option<&str>) -> Self {
+        match value {
+            Some("opencode" | "ollama") => Harness::Opencode,
+            Some("codex") => Harness::Codex,
+            Some("antigravity") => Harness::Antigravity,
+            _ => Harness::Claude,
+        }
+    }
+
+    pub const fn pick_follows_row(self) -> bool {
+        match self {
+            Harness::Opencode => true,
+            Harness::Claude | Harness::Codex | Harness::Antigravity => false,
+        }
+    }
+
+    pub fn model_vendor<'a>(self, model: Option<&'a str>) -> Option<&'a str> {
+        match self {
+            Harness::Claude => Some("claude"),
+            Harness::Codex => Some("codex"),
+            Harness::Antigravity => Some("antigravity"),
+            Harness::Opencode => model
+                .and_then(|m| m.split('/').next())
+                .filter(|p| !p.is_empty()),
+        }
+    }
+
+    pub const fn relaunches_on_model_switch(self) -> bool {
+        match self {
+            Harness::Claude => true,
+            Harness::Codex | Harness::Opencode | Harness::Antigravity => false,
+        }
+    }
+
+    pub const fn takes_permission_mode(self) -> bool {
+        match self {
+            Harness::Claude | Harness::Codex | Harness::Antigravity => true,
+            Harness::Opencode => false,
+        }
+    }
+
+    pub const fn stop_cancels_asks(self) -> bool {
+        match self {
+            Harness::Opencode | Harness::Antigravity => true,
+            Harness::Claude | Harness::Codex => false,
+        }
+    }
+
+    pub const fn can_cut_turn(self) -> bool {
+        match self {
+            Harness::Claude | Harness::Codex | Harness::Opencode => true,
+            Harness::Antigravity => false,
+        }
+    }
+
+    pub const fn withdraw(self) -> Withdraw {
+        match self {
+            Harness::Claude | Harness::Opencode => Withdraw::Always,
+            Harness::Codex => Withdraw::WithSendNow,
+            Harness::Antigravity => Withdraw::Never,
+        }
+    }
+
+    pub const fn follows_up_on_tasks(self) -> bool {
+        match self {
+            Harness::Claude | Harness::Opencode | Harness::Antigravity => true,
+            Harness::Codex => false,
+        }
+    }
+
+    pub const fn compacts_below_window(self) -> bool {
+        match self {
+            Harness::Claude | Harness::Antigravity => true,
+            Harness::Codex | Harness::Opencode => false,
+        }
+    }
+
+    pub fn skill_sigil(self, model: Option<&str>) -> &'static str {
+        match self {
+            Harness::Claude | Harness::Antigravity => "/",
+            Harness::Codex => "$",
+            Harness::Opencode => {
+                let claude_family = model.is_some_and(|m| {
+                    let id = m.to_lowercase();
+                    id.starts_with("anthropic/") || id.contains("claude")
+                });
+                if claude_family { "/" } else { "$" }
+            }
+        }
+    }
+
+    pub const fn gets_control_plugin(self) -> bool {
+        match self {
+            Harness::Claude | Harness::Codex | Harness::Antigravity => true,
+            Harness::Opencode => false,
+        }
+    }
+
+    pub const fn runs_command_files(self) -> bool {
+        match self {
+            Harness::Claude | Harness::Opencode | Harness::Antigravity => true,
+            Harness::Codex => false,
+        }
+    }
+
+    pub const fn runs_helper_agents(self) -> bool {
+        match self {
+            Harness::Claude => true,
+            Harness::Codex | Harness::Opencode | Harness::Antigravity => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkedBy {
+    Platform,
+    BothRequired,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BudgetUnit {
+    Usd,
+    Tokens,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Withdraw {
+    Always,
+    WithSendNow,
+    Never,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

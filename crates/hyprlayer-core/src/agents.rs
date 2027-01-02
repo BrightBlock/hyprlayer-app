@@ -80,7 +80,7 @@ pub fn harness_counts(platforms: &[AiPlatformStatus], home: &Path) -> Vec<Harnes
         .iter()
         .filter_map(|p| {
             let root = crate::repos::expand_user_path(p.location.as_deref()?, Some(home)).ok()?;
-            let ext = if p.id == "codex" { "toml" } else { "md" };
+            let ext = Harness::parse_strict(&p.id).map_or("md", Harness::agent_file_ext);
             Some(HarnessCounts {
                 platform_id: p.id.clone(),
                 agents: count_files(&root.join("agents"), ext),
@@ -152,13 +152,7 @@ where
     D: Deserializer<'de>,
 {
     let raw = serde_json::Value::deserialize(deserializer)?;
-    Ok(match raw.as_str() {
-        Some("claude") => Some(Harness::Claude),
-        Some("codex") => Some(Harness::Codex),
-        Some("opencode") => Some(Harness::Opencode),
-        Some("antigravity" | "agy") => Some(Harness::Antigravity),
-        _ => None,
-    })
+    Ok(raw.as_str().and_then(Harness::parse_strict))
 }
 
 fn deserialize_opt_status<'de, D>(
@@ -1573,8 +1567,8 @@ pub fn export_agent(agent: &AgentFile, overlay: &AgentOverlay, dir: &Path) -> Re
         other => overlay.harness_model(other).map(str::to_string),
     };
     let effort = effective_effort(agent, overlay);
-    let permission_mode = effective_permission_mode(agent, overlay)
-        .filter(|m| !(harness == Harness::Opencode && *m == PermissionMode::Auto));
+    let permission_mode =
+        effective_permission_mode(agent, overlay).filter(|m| harness.takes_mode(*m));
     let tools = (harness != Harness::Codex && (agent.tools_explicit || !agent.tools.is_empty()))
         .then(|| agent.tools.clone());
     let disallowed_tools = (harness != Harness::Codex && !agent.disallowed_tools.is_empty())
