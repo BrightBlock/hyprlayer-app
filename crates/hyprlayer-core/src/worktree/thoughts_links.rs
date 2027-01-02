@@ -116,6 +116,20 @@ pub fn inspect_thoughts(
     })
 }
 
+pub fn same_thoughts_root(worktree: &Path, effective: &EffectiveConfig, home: &Path) -> bool {
+    let Some(root) = effective.backend.thoughts_root(home) else {
+        return false;
+    };
+    let thoughts_dir = worktree.join(super::THOUGHTS_DIR);
+    match (
+        std::fs::canonicalize(&root),
+        std::fs::canonicalize(&thoughts_dir),
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => root == thoughts_dir,
+    }
+}
+
 pub fn has_foreign_thoughts_entries(worktree: &Path) -> bool {
     let thoughts_dir = worktree.join(super::THOUGHTS_DIR);
     let Ok(entries) = std::fs::read_dir(&thoughts_dir) else {
@@ -141,7 +155,7 @@ pub fn has_foreign_thoughts_entries(worktree: &Path) -> bool {
 }
 
 fn is_system_file(name: &std::ffi::OsStr) -> bool {
-    name.eq_ignore_ascii_case(".DS_Store")
+    name == ".DS_Store"
         || name.eq_ignore_ascii_case("Thumbs.db")
         || name.eq_ignore_ascii_case("desktop.ini")
 }

@@ -75,7 +75,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     if arg_refs.as_slice() == ["--version"] {
-        println!("hyprlayer 1.6.6 (racy-e2e)");
+        println!("hyprlayer 1.6.7 (racy-e2e)");
         return ExitCode::SUCCESS;
     }
 
@@ -96,7 +96,7 @@ fn main() -> ExitCode {
         ["ai", "status", "--json", "--read-only"] => {
             append_line(&events, "ai_status_ro:start");
             let cfg = load_config(&cfg_path);
-            println!("{}", ai_status_json(&cfg, "1.6.6"));
+            println!("{}", ai_status_json(&cfg, "1.6.7"));
             append_line(&events, "ai_status_ro:end");
             ExitCode::SUCCESS
         }
@@ -112,9 +112,9 @@ fn main() -> ExitCode {
                 eprintln!("simulated offline agent install failure");
                 return ExitCode::from(1);
             }
-            cfg["agentsInstalledVersion"] = json!("1.6.6");
+            cfg["agentsInstalledVersion"] = json!("1.6.7");
             save_config(&cfg_path, &cfg);
-            println!("{}", ai_status_json(&cfg, "1.6.6"));
+            println!("{}", ai_status_json(&cfg, "1.6.7"));
             append_line(&events, "ai_status_install:end");
             ExitCode::SUCCESS
         }
@@ -130,9 +130,9 @@ fn main() -> ExitCode {
                 eprintln!("simulated offline agent reinstall failure");
                 return ExitCode::from(1);
             }
-            cfg["agentsInstalledVersion"] = json!("1.6.6");
+            cfg["agentsInstalledVersion"] = json!("1.6.7");
             save_config(&cfg_path, &cfg);
-            println!("Installed agent files 1.6.6");
+            println!("Installed agent files 1.6.7");
             append_line(&events, "reinstall:end");
             ExitCode::SUCCESS
         }
@@ -150,7 +150,7 @@ fn main() -> ExitCode {
                     thread::sleep(Duration::from_millis(25));
                 }
             }
-            cfg["agentsInstalledVersion"] = json!("1.6.6");
+            cfg["agentsInstalledVersion"] = json!("1.6.7");
             save_config(&cfg_path, &cfg);
             println!(
                 "{}",
@@ -179,7 +179,7 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             };
             let canonical = dunce::canonicalize(&cwd).unwrap_or(cwd);
-            let _ = fs::create_dir_all(canonical.join("thoughts").join("shared"));
+            let _ = fs::create_dir_all(canonical.join("thoughts"));
 
             let clobber_once = state_dir.join("clobber_once.flag");
             let clobber_always = state_dir.join("clobber_always.flag");
@@ -311,7 +311,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         ["self-update", "--check"] => {
-            println!("hyprlayer is up to date (1.6.6).");
+            println!("hyprlayer is up to date (1.6.7).");
             ExitCode::SUCCESS
         }
         _ => ExitCode::SUCCESS,
