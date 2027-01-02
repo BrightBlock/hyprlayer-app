@@ -333,9 +333,9 @@ impl BinaryResolver {
             },
             None => None,
         };
-        Ok(Some(self.finish_cli_config_hold(
-            in_process, file_lock, activity,
-        )))
+        Ok(Some(
+            self.finish_cli_config_hold(in_process, file_lock, activity),
+        ))
     }
 
     pub fn current_cli_config_activity(&self) -> Option<String> {

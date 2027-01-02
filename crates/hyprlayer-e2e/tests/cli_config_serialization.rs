@@ -850,8 +850,7 @@ async fn real_cli_166_config_serialization() {
     let client = server.client();
 
     j.step("real CLI 1.6.6 adds two projects concurrently on an empty notes folder alongside agent reinstall");
-    let (c_reinstall, c_import_a, c_import_b) =
-        (server.client(), server.client(), server.client());
+    let (c_reinstall, c_import_a, c_import_b) = (server.client(), server.client(), server.client());
     let (reinstall_res, import_a, import_b) = tokio::join!(
         c_reinstall.update_agent_bundle(),
         c_import_a.import_project(
