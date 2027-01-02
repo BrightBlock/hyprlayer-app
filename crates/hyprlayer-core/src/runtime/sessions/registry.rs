@@ -23,7 +23,10 @@ pub(crate) enum LiveState {
 }
 
 pub(crate) enum MarkStopping {
-    Killing(Arc<dyn AgentDriver>),
+    Killing {
+        driver: Arc<dyn AgentDriver>,
+        was_running: bool,
+    },
     CancelledWaiting,
     NotFound,
 }
@@ -72,15 +75,19 @@ struct LiveSession {
     state: RunState,
     exited: watch::Sender<bool>,
     permission_mode: Option<PermissionMode>,
+    /// Nonces of the held messages this harness has been given.
     handed: HashSet<String>,
+    /// Whether a background task was open when the log ended at this sequence.
     background: Option<(i64, bool)>,
     lead: Option<LeadLaunch>,
 }
 
+/// What a Lead's harness was launched with, so a change relaunches it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LeadLaunch {
     pub project_path: String,
     pub prompt: String,
+    /// A person's Restart that came mid-turn, waiting for the next one.
     pub restart_asked: bool,
 }
 
@@ -224,16 +231,29 @@ impl SessionRegistry {
     pub(crate) async fn mark_stopping(&self, id: &str) -> MarkStopping {
         let mut state = self.state.lock().await;
         if let Some(session) = state.live.get_mut(id) {
+            let was_running = session.state == RunState::Running;
             session.state = RunState::Stopping;
             let driver = session.driver.clone();
             state.bump_stop(id);
-            return MarkStopping::Killing(driver);
+            return MarkStopping::Killing {
+                driver,
+                was_running,
+            };
         }
         if state.waiting.get(id).copied().unwrap_or(0) > 0 {
             state.bump_stop(id);
             return MarkStopping::CancelledWaiting;
         }
         MarkStopping::NotFound
+    }
+
+    pub(crate) async fn restore_running(&self, id: &str, driver: &Arc<dyn AgentDriver>) {
+        let mut state = self.state.lock().await;
+        if let Some(session) = state.live.get_mut(id)
+            && Arc::ptr_eq(&session.driver, driver)
+        {
+            session.state = RunState::Running;
+        }
     }
 
     pub(crate) async fn mark_stopping_any(
@@ -326,6 +346,8 @@ impl SessionRegistry {
             .map(|s| s.driver.clone())
     }
 
+    /// Gives `nonce` to `driver`; false when that harness already has it. One the registry no
+    /// longer holds claims nothing: its send fails or is recovered.
     pub(crate) async fn claim(&self, id: &str, driver: &Arc<dyn AgentDriver>, nonce: &str) -> bool {
         self.state
             .lock()
@@ -344,6 +366,7 @@ impl SessionRegistry {
         (self.state.lock().await.live.values()).any(|s| s.handed.contains(nonce))
     }
 
+    /// For a message the harness refused or dropped, so it may be given it again.
     pub(crate) async fn unclaim(&self, id: &str, nonce: &str) {
         if let Some(session) = self.state.lock().await.live.get_mut(id) {
             session.handed.remove(nonce);
@@ -436,6 +459,14 @@ impl SessionRegistry {
             .collect()
     }
 
+    pub async fn process_ids(&self) -> Vec<String> {
+        self.state.lock().await.live.keys().cloned().collect()
+    }
+
+    pub async fn has_any_process(&self) -> bool {
+        !self.state.lock().await.live.is_empty()
+    }
+
     pub async fn live_drivers(&self) -> Vec<(String, Arc<dyn AgentDriver>)> {
         let state = self.state.lock().await;
         state
@@ -454,6 +485,7 @@ impl SessionRegistry {
             .map(|(id, _)| id.clone())
     }
 
+    /// How many were killed, or `None` when the registry was busy and none were.
     pub fn kill_all_blocking(&self) -> Option<usize> {
         let Ok(mut state) = self.state.try_lock() else {
             tracing::warn!("session registry busy at shutdown; its agents were not killed");

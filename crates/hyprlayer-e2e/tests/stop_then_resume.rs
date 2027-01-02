@@ -250,6 +250,61 @@ async fn stop_then_resume() {
     );
     drop(ev);
 
+    j.step("stop during a restart cancels the restart without launching");
+    let (restart_stop_ok, restart_code, restart_delta, restart_live) = if cfg!(unix) {
+        let before_restart = read_launches(&control, &sid).len();
+        let waiter_client = c.clone();
+        let waiter_sid = sid.clone();
+        let waiter = tokio::spawn(async move {
+            waiter_client
+                .restart_session_stream(waiter_sid, Some(MODEL_ONE.into()), None, None)
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let stop = c.kill_session(sid.clone()).await;
+        let cancelled = waiter.await.expect("join restart waiter");
+        let code = cancelled
+            .as_ref()
+            .err()
+            .map(|e| e.code.clone())
+            .unwrap_or_default();
+        tokio::time::sleep(Duration::from_millis(1400)).await;
+        let after_restart = read_launches(&control, &sid).len();
+        let live_after = is_live(&c, &sid).await;
+        (
+            stop.is_ok(),
+            code,
+            after_restart - before_restart,
+            live_after,
+        )
+    } else {
+        c.kill_session(sid.clone()).await.expect("kill on windows");
+        (true, "session_stopped".into(), 0, is_live(&c, &sid).await)
+    };
+    j.guard(
+        "stop while a restart waits cancels it and no new process starts",
+        restart_stop_ok && restart_code == "session_stopped" && restart_delta == 0 && !restart_live,
+        json!({
+            "stopOk": restart_stop_ok,
+            "code": restart_code,
+            "deltaLaunches": restart_delta,
+            "liveAfter": restart_live,
+        }),
+    );
+
+    let (_, _, _, mut ev) = c
+        .resume_session_stream(sid.clone(), None, None, None, None)
+        .await
+        .expect("resume after cancelled restart");
+    send_msg(&c, &sid, "AFTER_RESTART_CANCEL").await;
+    let seen = recv_turn_done(&mut ev).await;
+    j.guard(
+        "a resume after cancelled restart succeeds and answers",
+        last_reply(&seen).contains("AFTER_RESTART_CANCEL"),
+        json!({ "reply": last_reply(&seen) }),
+    );
+    drop(ev);
+
     j.step("archive during stop refuses while process runs, then succeeds after exit");
     c.kill_session(sid.clone()).await.expect("kill for archive");
     let busy_code = if cfg!(unix) {

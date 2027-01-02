@@ -1031,6 +1031,8 @@ pub(crate) async fn prepare_stream(
                 .await
                 .map_err(wire_error)?;
             let sessions = runtime.sessions();
+            // Two clients resuming an exited session at once would each spawn a
+            // harness on the same conversation; the second must see the first's.
             let (_wait, mut stop) = sessions.begin_resume(&session_id).await;
             let op = sessions.op_lock(&session_id).await;
             let _resuming = op.lock().await;
@@ -1039,6 +1041,7 @@ pub(crate) async fn prepare_stream(
             }
 
             if sessions.is_live(&session_id).await {
+                // Another client may be mid-turn; changing modes is restart_session's job.
                 let (mut replay, live, rev, turn_started_at) = match cursor {
                     Some(c) => {
                         let a = sessions
@@ -1161,9 +1164,16 @@ pub(crate) async fn prepare_stream(
                 .await
                 .map_err(wire_error)?;
             let sessions = runtime.sessions();
+            let (_wait, mut stop) = sessions.begin_resume(&session_id).await;
             let op = sessions.op_lock(&session_id).await;
             let _restarting = op.lock().await;
-            sessions.kill_and_await_exit(&session_id).await.wire()?;
+            if stop.was_stopped() {
+                return Err(wire_error(CoreError::SessionStopped { session_id }));
+            }
+            sessions
+                .kill_and_await_exit_or_stop(&session_id, &mut stop)
+                .await
+                .wire()?;
             sessions.retry_start(&session_id).await;
 
             let workstream = runtime
@@ -1178,21 +1188,25 @@ pub(crate) async fn prepare_stream(
             let stream_id = server.streams().next_id();
             sessions.note_mode_asked(&session, permission_mode).await;
             sessions
-                .launch(LaunchSessionParams {
-                    session: session.clone(),
-                    project_path: workstream.project_path,
-                    model,
-                    effort,
-                    permission_mode,
-                    resume: true,
-                    boundary_on_relaunch: true,
-                    max_budget_usd: None,
-                    extra_allowed_tools: Vec::new(),
-                    extra_disallowed_tools: Vec::new(),
-                    report_only: false,
-                })
+                .launch_checked(
+                    LaunchSessionParams {
+                        session: session.clone(),
+                        project_path: workstream.project_path,
+                        model,
+                        effort,
+                        permission_mode,
+                        resume: true,
+                        boundary_on_relaunch: true,
+                        max_budget_usd: None,
+                        extra_allowed_tools: Vec::new(),
+                        extra_disallowed_tools: Vec::new(),
+                        report_only: false,
+                    },
+                    Some(stop.seq()),
+                )
                 .await
                 .wire()?;
+            let session = sessions.get(&session_id).await.wire()?.unwrap_or(session);
             let running = sessions.permission_mode(&session_id).await;
             Ok((
                 StreamResponse::Session {

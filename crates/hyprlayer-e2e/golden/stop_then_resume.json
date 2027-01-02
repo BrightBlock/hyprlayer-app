@@ -66,6 +66,28 @@
       "guards": [
         {
           "evidence": {
+            "code": "session_stopped",
+            "deltaLaunches": 0,
+            "liveAfter": false,
+            "stopOk": true
+          },
+          "guard": "stop while a restart waits cancels it and no new process starts",
+          "ok": true
+        },
+        {
+          "evidence": {
+            "reply": "REPLY:claude-stop-m2:high:default:AFTER_RESTART_CANCEL"
+          },
+          "guard": "a resume after cancelled restart succeeds and answers",
+          "ok": true
+        }
+      ],
+      "step": "stop during a restart cancels the restart without launching"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
             "archivedAfterExit": true,
             "busyCode": "session_busy"
           },

@@ -25,7 +25,7 @@ pub struct Consts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Op {
     Idle,
-    RestartWaits,
+    RestartWaits { stop_at: u8 },
     ResumeWaits { stop_at: u8 },
     Launches { stop_at: Option<u8> },
 }
@@ -83,7 +83,7 @@ impl OldHarness {
     fn is_waiting(&self) -> bool {
         self.ops
             .iter()
-            .any(|op| matches!(op, Op::RestartWaits | Op::ResumeWaits { .. }))
+            .any(|op| matches!(op, Op::RestartWaits { .. } | Op::ResumeWaits { .. }))
     }
 
     fn restart(&mut self, consts: &Consts, person: usize) -> Option<()> {
@@ -96,7 +96,9 @@ impl OldHarness {
                 self.leaving.insert(self.live);
                 self.stopping = true;
             }
-            self.ops[person] = Op::RestartWaits;
+            self.ops[person] = Op::RestartWaits {
+                stop_at: self.stop_seq,
+            };
         })
     }
 
@@ -150,8 +152,24 @@ impl OldHarness {
 
     fn gone(&mut self, consts: &Consts, person: usize) -> Option<()> {
         match self.ops[person] {
-            Op::RestartWaits if self.live == NOBODY => {
-                self.ops[person] = Op::Launches { stop_at: None };
+            Op::RestartWaits { stop_at } if self.stop_seq > stop_at => {
+                if consts.design == Design::StopMissedDuringWait {
+                    if self.live != NOBODY {
+                        return None;
+                    }
+                    self.ops[person] = Op::Launches {
+                        stop_at: Some(stop_at),
+                    };
+                } else {
+                    self.ops[person] = Op::Idle;
+                    self.refused = true;
+                }
+                Some(())
+            }
+            Op::RestartWaits { stop_at } if self.live == NOBODY => {
+                self.ops[person] = Op::Launches {
+                    stop_at: (consts.max_kills > 0).then_some(stop_at),
+                };
                 Some(())
             }
             Op::ResumeWaits { stop_at } if self.stop_seq > stop_at => {
@@ -180,7 +198,11 @@ impl OldHarness {
 
     fn give_up(&mut self, consts: &Consts, person: usize) -> Option<()> {
         match self.ops[person] {
-            Op::RestartWaits if self.live != NOBODY => {
+            Op::RestartWaits { stop_at }
+                if self.live != NOBODY
+                    && (self.stop_seq == stop_at
+                        || consts.design == Design::StopMissedDuringWait) =>
+            {
                 self.ops[person] = if consts.design.launches_gone_or_not() {
                     Op::Launches { stop_at: None }
                 } else {
@@ -334,8 +356,17 @@ impl Model for OldHarness {
                         out.push(Action::Resume { person });
                     }
                 }
-                Op::RestartWaits if self.live == NOBODY => out.push(Action::Gone { person }),
-                Op::RestartWaits => out.push(Action::GivesUp { person }),
+                Op::RestartWaits { stop_at } => {
+                    if self.live == NOBODY
+                        || (self.stop_seq > *stop_at
+                            && consts.design != Design::StopMissedDuringWait)
+                    {
+                        out.push(Action::Gone { person });
+                    }
+                    if self.live != NOBODY {
+                        out.push(Action::GivesUp { person });
+                    }
+                }
                 Op::ResumeWaits { stop_at } => {
                     if self.live == NOBODY
                         || (self.stop_seq > *stop_at
@@ -418,7 +449,7 @@ impl Model for OldHarness {
             .iter()
             .map(|op| match op {
                 Op::Idle => "",
-                Op::RestartWaits => ", a Restart waits",
+                Op::RestartWaits { .. } => ", a Restart waits",
                 Op::ResumeWaits { .. } => ", a Resume waits",
                 Op::Launches { .. } => ", a launch starts",
             })
