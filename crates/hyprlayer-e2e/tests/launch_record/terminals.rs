@@ -6,7 +6,7 @@ use hyprlayer_core::settings::Engine;
 use hyprlayer_e2e::agent_stub::{set_level, update_settings};
 use hyprlayer_e2e::{Journey, Value, eventually, json, launch_capture};
 
-use super::support::{IO, RecordEnv};
+use super::support::{IO, RecordEnv, compact_launches_in};
 
 const GOLDEN: &str = match cfg!(windows) {
     true => "launch_record_terminals_windows",
@@ -199,16 +199,17 @@ async fn record_claude_terminals(env: &RecordEnv, j: &mut Journey) {
     let unhooked = launch_and_capture(env, "claude-code", "claude-terminal", plain_session()).await;
     set_level(j, &env.client, AgentControlLevel::Full).await;
 
+    let base = fresh["launches"][0].clone();
     j.guard(
         "recorded claude-code terminal launches",
         true,
         json!({
             "fresh": fresh,
-            "resumeById": resume_id,
-            "resumeLatest": resume_latest,
-            "bypassAndFlags": bypass_and_flags,
-            "stageImplement": stage_implement,
-            "unhooked": unhooked,
+            "resumeById": compact_launches_in(&base, resume_id),
+            "resumeLatest": compact_launches_in(&base, resume_latest),
+            "bypassAndFlags": compact_launches_in(&base, bypass_and_flags),
+            "stageImplement": compact_launches_in(&base, stage_implement),
+            "unhooked": compact_launches_in(&base, unhooked),
         }),
     );
 }
@@ -258,15 +259,16 @@ async fn record_codex_terminals(env: &RecordEnv, j: &mut Journey) {
     )));
     set_level(j, &env.client, AgentControlLevel::Full).await;
 
+    let base = fresh["launches"][0].clone();
     j.guard(
         "recorded codex terminal launches including unhooked exec mint",
         true,
         json!({
             "fresh": fresh,
-            "resumeById": resume_id,
-            "resumeLatest": resume_latest,
-            "bypassModel": bypass_model,
-            "unhooked": unhooked,
+            "resumeById": compact_launches_in(&base, resume_id),
+            "resumeLatest": compact_launches_in(&base, resume_latest),
+            "bypassModel": compact_launches_in(&base, bypass_model),
+            "unhooked": compact_launches_in(&base, unhooked),
             "unhookedExecMint": exec_mint,
         }),
     );
@@ -310,15 +312,16 @@ async fn record_opencode_terminals(env: &RecordEnv, j: &mut Journey) {
     let unhooked = launch_and_capture(env, "opencode", "opencode-terminal", plain_session()).await;
     set_level(j, &env.client, AgentControlLevel::Full).await;
 
+    let base = fresh["launches"][0].clone();
     j.guard(
         "recorded opencode terminal launches",
         true,
         json!({
             "fresh": fresh,
-            "resumeById": resume_id,
-            "resumeLatest": resume_latest,
-            "bypass": bypass,
-            "unhooked": unhooked,
+            "resumeById": compact_launches_in(&base, resume_id),
+            "resumeLatest": compact_launches_in(&base, resume_latest),
+            "bypass": compact_launches_in(&base, bypass),
+            "unhooked": compact_launches_in(&base, unhooked),
         }),
     );
 }
@@ -375,16 +378,17 @@ async fn record_antigravity_terminals(env: &RecordEnv, j: &mut Journey) {
         launch_and_capture(env, "antigravity", "antigravity-terminal", plain_session()).await;
     set_level(j, &env.client, AgentControlLevel::Full).await;
 
+    let base = fresh["launches"][0].clone();
     j.guard(
         "recorded antigravity terminal launches",
         true,
         json!({
             "fresh": fresh,
-            "resumeById": resume_id,
-            "resumeLatest": resume_latest,
-            "modeAndFlags": mode_and_flags,
-            "bypass": bypass,
-            "unhooked": unhooked,
+            "resumeById": compact_launches_in(&base, resume_id),
+            "resumeLatest": compact_launches_in(&base, resume_latest),
+            "modeAndFlags": compact_launches_in(&base, mode_and_flags),
+            "bypass": compact_launches_in(&base, bypass),
+            "unhooked": compact_launches_in(&base, unhooked),
         }),
     );
 }
@@ -438,19 +442,21 @@ async fn record_gemini_and_custom_terminals(env: &RecordEnv, j: &mut Journey) {
     )
     .await;
 
+    let gemini_base = gemini_fresh["launches"][0].clone();
+    let custom_base = custom_fresh["launches"][0].clone();
     j.guard(
         "recorded gemini and custom program terminal launches",
         true,
         json!({
             "gemini": {
                 "fresh": gemini_fresh,
-                "resumeById": gemini_resume_id,
-                "resumeLatest": gemini_resume_latest,
-                "bypass": gemini_bypass,
+                "resumeById": compact_launches_in(&gemini_base, gemini_resume_id),
+                "resumeLatest": compact_launches_in(&gemini_base, gemini_resume_latest),
+                "bypass": compact_launches_in(&gemini_base, gemini_bypass),
             },
             "custom": {
                 "fresh": custom_fresh,
-                "resumeBypass": custom_resume,
+                "resumeBypass": compact_launches_in(&custom_base, custom_resume),
             },
         }),
     );

@@ -11,6 +11,7 @@ use hyprlayer_e2e::{
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 
+use super::diff::diff_against;
 use super::support::{
     AgentFixtures, IO, RecordEnv, db_session_state, leftover_dirs, resume_and_complete,
     rewind_session, start_and_complete,
@@ -542,15 +543,27 @@ async fn record_claude_refuses_resume_at(env: &RecordEnv, j: &mut Journey) {
             _ => None,
         })
         .collect();
+    let scrubbed_launches = env.scrub(json!(launches));
+    let compact_launches = match scrubbed_launches.as_array().map(Vec::as_slice) {
+        Some([first, rest @ ..]) => {
+            let mut items = Vec::with_capacity(1 + rest.len());
+            items.push(first.clone());
+            for item in rest {
+                items.push(diff_against(first, item));
+            }
+            Value::Array(items)
+        }
+        _ => scrubbed_launches,
+    };
     j.guard(
         "claude runs twice in separate launch dirs and logs one protocol error",
         launches.len() == 2 && errors.len() == 1,
-        env.scrub(json!({
-            "rewind": rewound,
+        json!({
+            "rewind": env.scrub(rewound),
             "launchCount": launches.len(),
-            "protocolErrors": errors,
-            "launches": launches,
-        })),
+            "protocolErrors": env.scrub(json!(errors)),
+            "launches": compact_launches,
+        }),
     );
 }
 

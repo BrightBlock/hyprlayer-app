@@ -3,8 +3,9 @@ use hyprlayer_e2e::{Journey, Value, goal_stub, json, launch_capture};
 use hyprlayer_server::streams::StreamStartOpts;
 
 use super::support::{
-    AgentFixtures, MODES, RecordEnv, STAGES, clear_provider_session_id, resume_and_complete,
-    rewind_session, run_goal_with_budget_and_validate, start_and_complete,
+    AgentFixtures, MODES, RecordEnv, STAGES, clear_provider_session_id, compact_http_in,
+    record_mode_switch, resume_and_complete, rewind_session, run_goal_with_budget_and_validate,
+    start_and_complete,
 };
 
 const GOLDEN: &str = "launch_record_opencode";
@@ -20,11 +21,12 @@ async fn opencode() {
         r#"{"verdict":"pass","summary":"ok","issues":[]}"#,
     );
 
-    record_modes(&env, &mut j).await;
-    record_stages(&env, &mut j).await;
-    record_resumes(&env, &mut j).await;
-    record_agents(&env, &mut j, &agents).await;
-    record_goal(&env, &mut j).await;
+    let base = record_modes(&env, &mut j).await;
+    record_stages(&env, &mut j, &base).await;
+    record_resumes(&env, &mut j, &base).await;
+    record_agents(&env, &mut j, &agents, &base).await;
+    record_goal(&env, &mut j, &base).await;
+    record_mode_switch_step(&env, &mut j, &agents, &base).await;
 
     j.finish();
 }
@@ -40,9 +42,10 @@ async fn run_one(env: &RecordEnv, stage: Stage, opts: StreamStartOpts) -> Value 
     }
 }
 
-async fn record_modes(env: &RecordEnv, j: &mut Journey) {
+async fn record_modes(env: &RecordEnv, j: &mut Journey) -> Value {
     j.step("opencode shared server and permission modes in general stage");
     let mut map = serde_json::Map::new();
+    let mut base = Value::Null;
     for mode in MODES {
         let rec = run_one(
             env,
@@ -55,7 +58,13 @@ async fn record_modes(env: &RecordEnv, j: &mut Journey) {
             },
         )
         .await;
-        map.insert(mode.as_str().into(), rec);
+        let stored = if base.is_null() {
+            base = rec["http"].clone();
+            rec
+        } else {
+            compact_http_in(&base, rec)
+        };
+        map.insert(mode.as_str().into(), stored);
     }
     let server_launch = env.scrub(json!(launch_capture::read_launches(
         &env.sandbox,
@@ -63,12 +72,13 @@ async fn record_modes(env: &RecordEnv, j: &mut Journey) {
     )));
     j.guard(
         "recorded shared opencode server and all 6 permission modes",
-        map.len() == MODES.len(),
+        map.len() == MODES.len() && !base.is_null(),
         json!({ "server": server_launch, "modes": Value::Object(map) }),
     );
+    base
 }
 
-async fn record_stages(env: &RecordEnv, j: &mut Journey) {
+async fn record_stages(env: &RecordEnv, j: &mut Journey, base: &Value) {
     j.step("opencode stages in each stage default mode");
     let mut map = serde_json::Map::new();
     for stage in STAGES {
@@ -82,7 +92,7 @@ async fn record_stages(env: &RecordEnv, j: &mut Journey) {
             },
         )
         .await;
-        map.insert(stage.as_str().into(), rec);
+        map.insert(stage.as_str().into(), compact_http_in(base, rec));
     }
     j.guard(
         "recorded all 8 stages on opencode",
@@ -91,7 +101,7 @@ async fn record_stages(env: &RecordEnv, j: &mut Journey) {
     );
 }
 
-async fn record_resumes(env: &RecordEnv, j: &mut Journey) {
+async fn record_resumes(env: &RecordEnv, j: &mut Journey, base: &Value) {
     j.step("opencode resume, rewind, start over, and missing id");
     let s = start_and_complete(
         &env.client,
@@ -112,7 +122,10 @@ async fn record_resumes(env: &RecordEnv, j: &mut Journey) {
     resume_and_complete(&env.client, &s.id, "turn two")
         .await
         .expect("normal resume");
-    let resumed = env.scrub(json!({ "http": launch_capture::read_http(&env.sandbox) }));
+    let resumed = compact_http_in(
+        base,
+        env.scrub(json!({ "http": launch_capture::read_http(&env.sandbox) })),
+    );
     let _ = env.client.kill_session(s.id.clone()).await;
 
     launch_capture::clear_http(&env.sandbox);
@@ -120,10 +133,13 @@ async fn record_resumes(env: &RecordEnv, j: &mut Journey) {
     resume_and_complete(&env.client, &s.id, "turn two replacement")
         .await
         .expect("resume after rewind");
-    let after_rewind = env.scrub(json!({
-        "rewind": rewound_mid,
-        "http": launch_capture::read_http(&env.sandbox),
-    }));
+    let after_rewind = compact_http_in(
+        base,
+        env.scrub(json!({
+            "rewind": rewound_mid,
+            "http": launch_capture::read_http(&env.sandbox),
+        })),
+    );
     let _ = env.client.kill_session(s.id.clone()).await;
 
     launch_capture::clear_http(&env.sandbox);
@@ -131,10 +147,13 @@ async fn record_resumes(env: &RecordEnv, j: &mut Journey) {
     resume_and_complete(&env.client, &s.id, "started over")
         .await
         .expect("resume started over");
-    let started_over = env.scrub(json!({
-        "rewind": rewound_all,
-        "http": launch_capture::read_http(&env.sandbox),
-    }));
+    let started_over = compact_http_in(
+        base,
+        env.scrub(json!({
+            "rewind": rewound_all,
+            "http": launch_capture::read_http(&env.sandbox),
+        })),
+    );
     let _ = env.client.kill_session(s.id.clone()).await;
 
     let s2 = start_and_complete(
@@ -156,7 +175,10 @@ async fn record_resumes(env: &RecordEnv, j: &mut Journey) {
     resume_and_complete(&env.client, &s2.id, "after missing id")
         .await
         .expect("resume with missing id");
-    let missing_id = env.scrub(json!({ "http": launch_capture::read_http(&env.sandbox) }));
+    let missing_id = compact_http_in(
+        base,
+        env.scrub(json!({ "http": launch_capture::read_http(&env.sandbox) })),
+    );
     let _ = env.client.kill_session(s2.id.clone()).await;
 
     j.guard(
@@ -171,7 +193,7 @@ async fn record_resumes(env: &RecordEnv, j: &mut Journey) {
     );
 }
 
-async fn record_agents(env: &RecordEnv, j: &mut Journey, agents: &AgentFixtures) {
+async fn record_agents(env: &RecordEnv, j: &mut Journey, agents: &AgentFixtures, base: &Value) {
     j.step("opencode configured and protected agents");
     let cases = [
         ("toolList", &agents.tools_key),
@@ -192,7 +214,7 @@ async fn record_agents(env: &RecordEnv, j: &mut Journey, agents: &AgentFixtures)
             },
         )
         .await;
-        map.insert(name.into(), rec);
+        map.insert(name.into(), compact_http_in(base, rec));
     }
     let resumed_rules_sess = start_and_complete(
         &env.client,
@@ -216,7 +238,10 @@ async fn record_agents(env: &RecordEnv, j: &mut Journey, agents: &AgentFixtures)
     let _ = env.client.kill_session(resumed_rules_sess.id).await;
     map.insert(
         "rulesResumed".into(),
-        env.scrub(json!({ "http": launch_capture::read_http(&env.sandbox) })),
+        compact_http_in(
+            base,
+            env.scrub(json!({ "http": launch_capture::read_http(&env.sandbox) })),
+        ),
     );
 
     j.guard(
@@ -226,12 +251,33 @@ async fn record_agents(env: &RecordEnv, j: &mut Journey, agents: &AgentFixtures)
     );
 }
 
-async fn record_goal(env: &RecordEnv, j: &mut Journey) {
+async fn record_goal(env: &RecordEnv, j: &mut Journey, base: &Value) {
     j.step("opencode goal with budget and report-only validation");
-    let rec = run_goal_with_budget_and_validate(env, Harness::Opencode, Some(MODEL)).await;
+    let rec = compact_http_in(
+        base,
+        run_goal_with_budget_and_validate(env, Harness::Opencode, Some(MODEL)).await,
+    );
     j.guard(
         "recorded goal and validation launch on opencode",
         rec["done"] == json!(true),
         rec,
     );
+}
+
+async fn record_mode_switch_step(
+    env: &RecordEnv,
+    j: &mut Journey,
+    agents: &AgentFixtures,
+    base: &Value,
+) {
+    j.step("opencode permission mode switch in place and with relaunch");
+    let rec = record_mode_switch(
+        env,
+        Harness::Opencode,
+        Some(MODEL),
+        Some(&agents.rules_key),
+        base,
+    )
+    .await;
+    j.guard("recorded opencode permission mode switch", true, rec);
 }

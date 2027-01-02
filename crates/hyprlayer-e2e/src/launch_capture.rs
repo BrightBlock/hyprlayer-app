@@ -43,16 +43,97 @@ pub fn enable(sandbox: &Sandbox) {
     let dir = sandbox.root.join(DIR);
     fs::create_dir_all(&dir).expect("create launch-record dir");
     fs::write(dir.join("enabled"), "1\n").expect("write enabled marker");
-    let baseline: BTreeMap<String, String> = sandbox
+    let mut baseline: BTreeMap<String, String> = sandbox
         .server_env()
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string_lossy().into_owned()))
         .collect();
+    #[cfg(unix)]
+    merge_unix_login_baseline(&mut baseline);
+    #[cfg(windows)]
+    merge_windows_host_baseline(&mut baseline);
     fs::write(
         dir.join("server-env.json"),
         serde_json::to_vec_pretty(&baseline).expect("encode server-env"),
     )
     .expect("write server-env.json");
+}
+
+fn is_recorded_env_key(key: &str) -> bool {
+    const RESERVED_PREFIXES: &[&str] = &[
+        "HYPRLAYER_",
+        "OPENCODE_",
+        "CLAUDE_",
+        "CODEX_",
+        "AGY_",
+        "ANTIGRAVITY_",
+        "RUSTC_",
+        "ANTHROPIC_",
+        "OPENAI_",
+        "GEMINI_",
+        "GIT_",
+    ];
+    const RESERVED_EXACT: &[&str] = &[
+        "TERM",
+        "PATH",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "ALL_PROXY",
+    ];
+    let upper = key.to_ascii_uppercase();
+    RESERVED_EXACT.contains(&upper.as_str())
+        || RESERVED_PREFIXES
+            .iter()
+            .any(|prefix| upper.starts_with(prefix))
+}
+
+#[cfg(unix)]
+fn merge_unix_login_baseline(baseline: &mut BTreeMap<String, String>) {
+    let shell = baseline
+        .get("SHELL")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("SHELL").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("/bin/sh"));
+    let cmd = hyprlayer_core::process::login_shell::login_command(&shell, "env -0", false);
+    let Ok(output) = std::process::Command::new(&cmd.program)
+        .args(&cmd.args)
+        .env_clear()
+        .envs(baseline.iter())
+        .output()
+    else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+    for chunk in output.stdout.split(|b| *b == 0) {
+        let Ok(entry) = std::str::from_utf8(chunk) else {
+            continue;
+        };
+        let Some((key, val)) = entry.split_once('=') else {
+            continue;
+        };
+        if is_recorded_env_key(key) {
+            continue;
+        }
+        baseline
+            .entry(key.to_string())
+            .or_insert_with(|| val.to_string());
+    }
+}
+
+#[cfg(windows)]
+fn merge_windows_host_baseline(baseline: &mut BTreeMap<String, String>) {
+    for (key, val) in std::env::vars() {
+        if is_recorded_env_key(&key) {
+            continue;
+        }
+        if baseline.keys().any(|k| k.eq_ignore_ascii_case(&key)) {
+            continue;
+        }
+        baseline.insert(key, val);
+    }
 }
 
 pub fn set_flag(sandbox: &Sandbox, name: &str, contents: &str) {
@@ -301,7 +382,14 @@ fn capture_env(
         if NOISE_ENV.contains(&key.as_str()) {
             continue;
         }
-        if baseline.get(&key).is_some_and(|base| base == &value) {
+        let matches_baseline = if cfg!(windows) {
+            baseline
+                .iter()
+                .any(|(bk, bv)| bk.eq_ignore_ascii_case(&key) && bv == &value)
+        } else {
+            baseline.get(&key).is_some_and(|base| base == &value)
+        };
+        if matches_baseline {
             continue;
         }
         if key.eq_ignore_ascii_case("PATH") {

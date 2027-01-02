@@ -1,8 +1,11 @@
+use std::collections::BTreeMap;
+
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_e2e::agent_stub::update_settings;
 use hyprlayer_e2e::{Journey, Request, Value, eventually, goal_stub, json, launch_capture};
 use hyprlayer_server::streams::StreamStartOpts;
 
+use super::diff::diff_against;
 use super::support::{IO, RecordEnv, start_and_complete};
 
 const GOLDEN: &str = match cfg!(windows) {
@@ -48,15 +51,16 @@ async fn oneshot() {
     .expect("create source session for recaps");
     let _ = env.client.kill_session(source_session.id.clone()).await;
 
-    record_titles(&env, &mut j).await;
-    record_summaries(&env, &mut j, &source_session.id).await;
+    let bases = record_titles(&env, &mut j).await;
+    record_summaries(&env, &mut j, &source_session.id, &bases).await;
 
     j.finish();
 }
 
-async fn record_titles(env: &RecordEnv, j: &mut Journey) {
+async fn record_titles(env: &RecordEnv, j: &mut Journey) -> BTreeMap<&'static str, Value> {
     j.step("one-shot titles on all four providers");
     let mut out = serde_json::Map::new();
+    let mut bases = BTreeMap::new();
     for (provider, tag, capture_key) in PROVIDERS {
         let tag_owned = tag.to_string();
         update_settings(j, &env.client, move |s| {
@@ -86,9 +90,10 @@ async fn record_titles(env: &RecordEnv, j: &mut Journey) {
         .await
         .expect("start host session for title");
 
-        let captured = wait_oneshot_capture(env, provider, capture_key).await;
+        let captured = env.scrub(wait_oneshot_capture(env, provider, capture_key).await);
         let _ = env.client.kill_session(sess.id).await;
-        out.insert(provider.as_str().into(), env.scrub(captured));
+        bases.insert(provider.as_str(), captured.clone());
+        out.insert(provider.as_str().into(), captured);
     }
 
     update_settings(j, &env.client, |s| {
@@ -102,9 +107,15 @@ async fn record_titles(env: &RecordEnv, j: &mut Journey) {
         out.len() == PROVIDERS.len(),
         Value::Object(out),
     );
+    bases
 }
 
-async fn record_summaries(env: &RecordEnv, j: &mut Journey, source_session_id: &str) {
+async fn record_summaries(
+    env: &RecordEnv,
+    j: &mut Journey,
+    source_session_id: &str,
+    bases: &BTreeMap<&'static str, Value>,
+) {
     j.step("one-shot summaries (recap and validation summary) on all four providers");
     let mut out = serde_json::Map::new();
     for (provider, tag, capture_key) in PROVIDERS {
@@ -127,13 +138,14 @@ async fn record_summaries(env: &RecordEnv, j: &mut Journey, source_session_id: &
             .await
             .expect("recap_session");
 
-        let captured = read_oneshot_capture(env, provider, capture_key);
+        let captured = env.scrub(read_oneshot_capture(env, provider, capture_key));
+        let diff = diff_against(&bases[provider.as_str()], &captured);
         out.insert(
             provider.as_str().into(),
-            env.scrub(json!({
-                "reply": reply,
-                "capture": captured,
-            })),
+            json!({
+                "reply": env.scrub(json!(reply)),
+                "capture": diff,
+            }),
         );
     }
 
@@ -145,13 +157,14 @@ async fn record_summaries(env: &RecordEnv, j: &mut Journey, source_session_id: &
         })
         .await
         .expect("summarize_validation_report");
-    let val_capture = read_oneshot_capture(env, Harness::Claude, "claude-oneshot");
+    let val_capture = env.scrub(read_oneshot_capture(env, Harness::Claude, "claude-oneshot"));
+    let val_diff = diff_against(&bases["claude"], &val_capture);
     out.insert(
         "validationSummaryClaude".into(),
-        env.scrub(json!({
-            "reply": val_reply,
-            "capture": val_capture,
-        })),
+        json!({
+            "reply": env.scrub(json!(val_reply)),
+            "capture": val_diff,
+        }),
     );
 
     j.guard(

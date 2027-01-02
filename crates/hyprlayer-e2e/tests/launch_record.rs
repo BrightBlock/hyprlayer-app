@@ -1,3 +1,6 @@
+#[path = "launch_record/diff.rs"]
+mod diff;
+
 #[path = "launch_record/support.rs"]
 mod support;
 

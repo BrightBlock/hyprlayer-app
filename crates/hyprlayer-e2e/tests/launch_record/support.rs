@@ -17,6 +17,8 @@ use hyprlayer_e2e::{
 use hyprlayer_server::client::{EventStream, RpcClient};
 use hyprlayer_server::streams::{StreamRequest, StreamResponse, StreamStartOpts};
 
+use super::diff::{diff_against, diff_launches};
+
 pub const IO: Duration = Duration::from_secs(30);
 
 pub const MODES: [PermissionMode; 6] = [
@@ -320,8 +322,17 @@ pub async fn resume_and_complete(
     session_id: &str,
     prompt: &str,
 ) -> Result<(), hyprlayer_proto::WireError> {
+    resume_with_mode_and_complete(client, session_id, None, prompt).await
+}
+
+pub async fn resume_with_mode_and_complete(
+    client: &RpcClient,
+    session_id: &str,
+    mode: Option<PermissionMode>,
+    prompt: &str,
+) -> Result<(), hyprlayer_proto::WireError> {
     let (_, _, _, mut events) = client
-        .resume_session_stream(session_id.into(), None, None, None, None)
+        .resume_session_stream(session_id.into(), None, None, mode, None)
         .await?;
     client
         .send_user_message(
@@ -335,6 +346,170 @@ pub async fn resume_and_complete(
         .await?;
     wait_turn_done(&mut events).await;
     Ok(())
+}
+
+pub fn compact_launches_in(base: &Value, mut rec: Value) -> Value {
+    if let Some(arr) = rec.get("launches").and_then(Value::as_array).cloned() {
+        rec["launches"] = diff_launches(base, &arr);
+    }
+    rec
+}
+
+pub fn compact_http_in(base: &Value, mut rec: Value) -> Value {
+    if let Some(http) = rec.get("http").cloned() {
+        rec["http"] = diff_against(base, &http);
+    }
+    rec
+}
+
+async fn wait_launch_message<F>(sandbox: &Sandbox, provider: &str, label: &str, predicate: F)
+where
+    F: Fn(&Value) -> bool,
+{
+    let ok = eventually(IO, || {
+        launch_capture::read_launches(sandbox, provider)
+            .iter()
+            .any(|l| {
+                l.get("messages")
+                    .and_then(Value::as_array)
+                    .is_some_and(|msgs| msgs.iter().any(&predicate))
+            })
+    })
+    .await;
+    assert!(ok, "captured {label} message for {provider}");
+}
+
+async fn try_in_place_mode_switch(
+    env: &RecordEnv,
+    harness: Harness,
+    session_id: &str,
+    base: &Value,
+) -> Value {
+    let provider = harness.as_str();
+    if harness == Harness::Opencode {
+        launch_capture::clear_http(&env.sandbox);
+    }
+    match env
+        .client
+        .set_session_permission_mode(session_id.to_string(), Some(PermissionMode::AcceptEdits))
+        .await
+    {
+        Ok(()) => match harness {
+            Harness::Opencode => env.scrub(json!({
+                "http": launch_capture::read_http(&env.sandbox),
+            })),
+            Harness::Claude => {
+                wait_launch_message(&env.sandbox, provider, "set_permission_mode", |m| {
+                    m.pointer("/request/subtype") == Some(&json!("set_permission_mode"))
+                        && m.pointer("/request/mode") == Some(&json!("acceptEdits"))
+                })
+                .await;
+                compact_launches_in(
+                    base,
+                    env.scrub(json!({
+                        "launches": launch_capture::read_launches(&env.sandbox, provider),
+                    })),
+                )
+            }
+            Harness::Antigravity => {
+                wait_launch_message(&env.sandbox, provider, "session/set_mode", |m| {
+                    m.get("method") == Some(&json!("session/set_mode"))
+                        && m.pointer("/params/modeId") == Some(&json!("accept-edits"))
+                })
+                .await;
+                compact_launches_in(
+                    base,
+                    env.scrub(json!({
+                        "launches": launch_capture::read_launches(&env.sandbox, provider),
+                    })),
+                )
+            }
+            Harness::Codex => compact_launches_in(
+                base,
+                env.scrub(json!({
+                    "launches": launch_capture::read_launches(&env.sandbox, provider),
+                })),
+            ),
+        },
+        Err(e) => env.scrub(json!({ "refused": { "code": e.code, "message": e.message } })),
+    }
+}
+
+pub async fn record_mode_switch(
+    env: &RecordEnv,
+    harness: Harness,
+    model: Option<&str>,
+    agent_key: Option<&str>,
+    base: &Value,
+) -> Value {
+    let provider = harness.as_str();
+    launch_capture::clear_records(&env.sandbox, provider);
+    if harness == Harness::Opencode {
+        launch_capture::clear_http(&env.sandbox);
+    }
+    let sess = start_and_complete(
+        &env.client,
+        &env.workstream,
+        Stage::General,
+        "before mode switch",
+        StreamStartOpts {
+            harness: Some(harness),
+            model: model.map(str::to_string),
+            agent_key: agent_key.map(str::to_string),
+            permission_mode: Some(PermissionMode::Default),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("start session for mode switch");
+
+    let mut out = serde_json::Map::new();
+    out.insert(
+        "inPlaceAcceptEdits".into(),
+        try_in_place_mode_switch(env, harness, &sess.id, base).await,
+    );
+    if harness == Harness::Antigravity {
+        let bypass_err = env
+            .client
+            .set_session_permission_mode(sess.id.clone(), Some(PermissionMode::BypassPermissions))
+            .await
+            .expect_err("antigravity bypass switch requires restart");
+        out.insert(
+            "inPlaceBypass".into(),
+            env.scrub(
+                json!({ "refused": { "code": bypass_err.code, "message": bypass_err.message } }),
+            ),
+        );
+    }
+
+    kill_and_wait_inactive(env, &sess.id).await;
+    launch_capture::clear_records(&env.sandbox, provider);
+    if harness == Harness::Opencode {
+        launch_capture::clear_http(&env.sandbox);
+    }
+    resume_with_mode_and_complete(
+        &env.client,
+        &sess.id,
+        Some(PermissionMode::BypassPermissions),
+        "after mode relaunch",
+    )
+    .await
+    .expect("relaunch in bypass mode");
+    let relaunch = match harness {
+        Harness::Opencode => compact_http_in(
+            base,
+            env.scrub(json!({ "http": launch_capture::read_http(&env.sandbox) })),
+        ),
+        Harness::Claude | Harness::Codex | Harness::Antigravity => compact_launches_in(
+            base,
+            env.scrub(json!({
+                "launches": launch_capture::read_launches(&env.sandbox, provider),
+            })),
+        ),
+    };
+    kill_and_wait_inactive(env, &sess.id).await;
+    out.insert("relaunchBypass".into(), relaunch);
+    Value::Object(out)
 }
 
 pub async fn wait_turn_done(events: &mut EventStream<SessionEvent>) {
@@ -580,49 +755,58 @@ pub struct Scrubber {
 impl Scrubber {
     pub fn new(env: &RecordEnv) -> Self {
         let mut fixed = Vec::new();
-        let mut add = |lit: String, rep: &str| {
+        let add = |fixed: &mut Vec<(String, String)>, lit: String, rep: &str| {
             if !lit.is_empty() {
                 fixed.push((lit, rep.to_string()));
             }
         };
-        add(env.worktree.clone(), "$WORKTREE");
-        if cfg!(windows) {
-            add(env.worktree.replace('\\', "/"), "$WORKTREE");
-        }
-        add(env.workstream.clone(), "$WORKSTREAM");
-        add(env.branch.clone(), "$BRANCH");
-        add(env.ctl.display().to_string(), "$CTL");
-        if cfg!(windows) {
-            add(env.ctl.display().to_string().replace('\\', "/"), "$CTL");
-        }
-        let raw_ctl = server_binary();
-        add(raw_ctl.display().to_string(), "$CTL");
-        add(env.sandbox.socket().display().to_string(), "$SOCKET");
-        add(
+        let add_path = |fixed: &mut Vec<(String, String)>, raw: String, rep: &str| {
+            if raw.is_empty() {
+                return;
+            }
+            if cfg!(windows) {
+                fixed.push((raw.replace('\\', "\\\\"), rep.to_string()));
+                fixed.push((raw.replace('\\', "/"), rep.to_string()));
+            }
+            fixed.push((raw, rep.to_string()));
+        };
+        add_path(&mut fixed, env.worktree.clone(), "$WORKTREE");
+        add(&mut fixed, env.workstream.clone(), "$WORKSTREAM");
+        add(&mut fixed, env.branch.clone(), "$BRANCH");
+        add_path(&mut fixed, env.ctl.display().to_string(), "$CTL");
+        add_path(&mut fixed, server_binary().display().to_string(), "$CTL");
+        add_path(
+            &mut fixed,
+            env.sandbox.socket().display().to_string(),
+            "$SOCKET",
+        );
+        add_path(
+            &mut fixed,
             env.sandbox.cli_config().display().to_string(),
             "$CLI_CONFIG",
         );
-        add(env.sandbox.root.display().to_string(), "$SANDBOX");
-        add(env.sandbox.given.display().to_string(), "$SANDBOX");
-        if cfg!(windows) {
-            add(
-                env.sandbox.root.display().to_string().replace('\\', "/"),
-                "$SANDBOX",
-            );
-            add(
-                env.sandbox.given.display().to_string().replace('\\', "/"),
-                "$SANDBOX",
-            );
-        }
+        add_path(
+            &mut fixed,
+            env.sandbox.root.display().to_string(),
+            "$SANDBOX",
+        );
+        add_path(
+            &mut fixed,
+            env.sandbox.given.display().to_string(),
+            "$SANDBOX",
+        );
         add(
+            &mut fixed,
             hyprlayer_server::socket::profile_hash(&env.sandbox.app_data),
             "$PROFILE_HASH",
         );
         add(
+            &mut fixed,
             format!("plugins/{}", env!("CARGO_PKG_VERSION")),
             "plugins/$VERSION",
         );
         add(
+            &mut fixed,
             format!("plugins\\{}", env!("CARGO_PKG_VERSION")),
             "plugins/$VERSION",
         );
@@ -666,8 +850,10 @@ impl Scrubber {
                 Value::Array(out)
             }
             Value::Object(map) => {
+                let mut entries: Vec<(String, Value)> = map.into_iter().collect();
+                entries.sort_by(|a, b| a.0.cmp(&b.0));
                 let mut out = serde_json::Map::new();
-                for (k, v) in map {
+                for (k, v) in entries {
                     let nk = self.scrub_str(&k);
                     let nv = self.scrub_with_key(Some(nk.as_str()), v);
                     out.insert(nk, nv);
