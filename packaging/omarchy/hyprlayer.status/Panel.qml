@@ -400,7 +400,7 @@ Panel {
   }
 
   // ---- bar button ---------------------------------------------------------
-  BarIconButton {
+  WidgetButton {
     id: button
     visible: root.visible
     anchors.horizontalCenter: root.vertical ? parent.horizontalCenter : undefined
@@ -408,16 +408,22 @@ Panel {
     height: root.vertical ? implicitHeight : root.height
     bar: root.bar
     tooltipText: root.heroMeta
-    iconComponent: Component {
-      Mark {
-        size: 16
-        tint: button.foreground
-        topTint: root.asking ? root.urgent : tint
-        topLift: root.asking ? 3 : 0
-        dim: root.iconDim
-      }
-    }
+    labelVisible: false
+    hasVisualContent: true
+    fixedWidth: vertical ? -1 : Style.bar.iconSlot
+    fixedHeight: vertical ? Style.bar.iconSlot : -1
     onPressed: root.toggle()
+
+    Mark {
+      x: (parent.width - width) / 2
+      y: (parent.height - height) / 2
+      scale: button.pressScale
+      paintedHeight: Style.bar.iconSize
+      tint: button.foreground
+      topTint: root.asking ? root.urgent : tint
+      topLift: root.asking ? 3 : 0
+      dim: root.iconDim
+    }
   }
 
   // ---- UI parts -----------------------------------------------------------
