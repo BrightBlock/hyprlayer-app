@@ -15,6 +15,7 @@ pub mod flows;
 pub mod goal_stub;
 mod journey;
 mod keeper;
+pub mod launch_capture;
 pub mod leads;
 pub mod link;
 pub mod mid_turn;

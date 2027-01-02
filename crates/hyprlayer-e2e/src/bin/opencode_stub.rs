@@ -111,6 +111,8 @@ struct Live {
 
 struct Stub {
     root: PathBuf,
+    sandbox_root: PathBuf,
+    reverted: AtomicBool,
     subscribers: Mutex<Vec<TcpStream>>,
     unanswered: Mutex<Vec<TcpStream>>,
     publishing: Mutex<()>,
@@ -131,6 +133,24 @@ fn main() {
         println!("opencode v{VERSION}");
         return;
     }
+    let sandbox_root = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().and_then(Path::parent).map(Path::to_path_buf))
+        .unwrap_or_default();
+    if args.first().map(String::as_str) != Some("serve") {
+        let _ = hyprlayer_e2e::launch_capture::begin_launch(
+            &sandbox_root,
+            "opencode-terminal",
+            &args,
+            None,
+        );
+        return;
+    }
+    let _ =
+        hyprlayer_e2e::launch_capture::begin_launch(&sandbox_root, "opencode-server", &args, None);
+    if hyprlayer_e2e::launch_capture::has_flag(&sandbox_root, "opencode-exit-early") {
+        std::process::exit(1);
+    }
     let port: u16 = args
         .windows(2)
         .find(|pair| pair[0] == "--port")
@@ -145,6 +165,8 @@ fn main() {
     exit_with_parent();
     let stub = Arc::new(Stub {
         root,
+        sandbox_root,
+        reverted: AtomicBool::new(false),
         subscribers: Mutex::new(Vec::new()),
         unanswered: Mutex::new(Vec::new()),
         publishing: Mutex::new(()),
@@ -190,6 +212,24 @@ impl Stub {
         }
         let path = request.path.strip_prefix("/api").unwrap_or("");
         let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+        if matches!(
+            (request.method.as_str(), segments.as_slice()),
+            ("POST", ["session"])
+                | ("GET", ["session", _])
+                | ("PATCH", ["session", _])
+                | ("DELETE", ["session", _])
+                | ("POST", ["session", _, "synthetic"])
+                | ("POST", ["session", _, "revert", "stage" | "commit"])
+                | ("DELETE", ["session", _, "revert"])
+                | ("POST", ["session", _, "prompt"])
+        ) {
+            hyprlayer_e2e::launch_capture::record_http_request(
+                &self.sandbox_root,
+                &request.method,
+                path,
+                &request.body,
+            );
+        }
         match (request.method.as_str(), segments.as_slice()) {
             ("GET", ["info"]) => respond(
                 stream,
@@ -337,6 +377,26 @@ impl Stub {
                 }
             }
             ("GET", ["session", id, "message"]) => {
+                if self.reverted.swap(false, Ordering::SeqCst)
+                    && hyprlayer_e2e::launch_capture::has_flag(
+                        &self.sandbox_root,
+                        "opencode-hold-after-revert",
+                    )
+                {
+                    let held = self
+                        .sandbox_root
+                        .join("launch-record")
+                        .join("opencode-held-after-revert");
+                    let _ = std::fs::write(&held, "1\n");
+                    let deadline = Instant::now() + Duration::from_secs(30);
+                    while hyprlayer_e2e::launch_capture::has_flag(
+                        &self.sandbox_root,
+                        "opencode-hold-after-revert",
+                    ) && Instant::now() < deadline
+                    {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                }
                 let Some(session) = self.load(id) else {
                     return not_found(stream, id);
                 };
@@ -371,6 +431,7 @@ impl Stub {
                 }
             }
             ("POST", ["session", id, "revert", "commit"]) => {
+                self.reverted.store(true, Ordering::SeqCst);
                 self.edit(id, |session| {
                     let first = session["revert"].take();
                     let messages = list(session, "messages");

@@ -23,8 +23,23 @@ fn main() {
         Some("models") => run_models(),
         Some("login") => run_login(&args[1..]),
         Some("acp") => run_acp(&args[1..]),
-        Some("conversations") => run_conversations(&args[1..]),
-        _ => {}
+        Some("conversations") => {
+            let _ = hyprlayer_e2e::launch_capture::begin_launch(
+                &root(),
+                "antigravity-clean",
+                &args,
+                None,
+            );
+            run_conversations(&args[1..]);
+        }
+        _ => {
+            let _ = hyprlayer_e2e::launch_capture::begin_launch(
+                &root(),
+                "antigravity-terminal",
+                &args,
+                None,
+            );
+        }
     }
 }
 
@@ -111,19 +126,46 @@ fn run_acp(args: &[String]) {
     let control = control_dir();
     let _ = fs::create_dir_all(control.join("sessions"));
     let (bypass, add_dirs) = parse_acp_args(args);
+    let full_args: Vec<String> = std::env::args().skip(1).collect();
+    let capture =
+        hyprlayer_e2e::launch_capture::begin_launch(&root(), "antigravity", &full_args, None);
     record_launch(&control, args, bypass, &add_dirs);
+    if control.join("exit-early").is_file() {
+        std::process::exit(1);
+    }
 
     let (tx, rx) = mpsc::channel::<Value>();
     let req_log = control.join("requests.jsonl");
     std::thread::spawn(move || {
+        let mut recorded_prompt = false;
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
             if !line.trim().is_empty() {
                 append_locked(&req_log, &line);
             }
-            if let Ok(value) = serde_json::from_str::<Value>(&line)
-                && tx.send(value).is_err()
-            {
-                break;
+            if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                if let Some(handle) = &capture
+                    && let Some(method) = value.get("method").and_then(Value::as_str)
+                {
+                    let keep = matches!(
+                        method,
+                        "initialize"
+                            | "session/new"
+                            | "session/load"
+                            | "session/fork"
+                            | "session/set_mode"
+                            | "session/set_model"
+                            | "session/set_config_option"
+                    ) || (method == "session/prompt" && !recorded_prompt);
+                    if keep {
+                        if method == "session/prompt" {
+                            recorded_prompt = true;
+                        }
+                        handle.record_message(&value);
+                    }
+                }
+                if tx.send(value).is_err() {
+                    break;
+                }
             }
         }
     });
