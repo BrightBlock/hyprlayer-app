@@ -977,17 +977,17 @@ impl PlanAutoApprove {
         agent_id: Option<&str>,
         tracker: &SubagentTracker,
     ) -> bool {
-        use crate::agent_protections::rule_forced_ask;
+        use crate::agent_protections::rule_forced_ask_for_reading;
 
         let eval = |rules: &[AgentRule]| {
             !rules.is_empty()
-                && rule_forced_ask(
+                && rule_forced_ask_for_reading(
                     rules,
                     tool_name,
                     Some(input),
                     &self.cwd,
                     None,
-                    hyprlayer_models::Harness::Claude,
+                    super::support::SUPPORT.shell_reading,
                 )
         };
         match tracker.caller_for(tool_use_id, agent_id) {

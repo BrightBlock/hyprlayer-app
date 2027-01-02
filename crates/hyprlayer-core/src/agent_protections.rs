@@ -192,17 +192,6 @@ pub struct AgentLaunch<'a> {
     pub system_prompt: Option<String>,
 }
 
-pub fn rule_supported_on(target: &RuleTarget, harness: Harness) -> bool {
-    crate::agent::limit_support(
-        harness,
-        AgentLimit::Rule {
-            target,
-            action: AgentRuleAction::Deny,
-        },
-    )
-    .is_supported()
-}
-
 fn unsupported_rule_detail(
     support: LimitSupport,
     action: AgentRuleAction,
@@ -230,6 +219,7 @@ fn normalize_rule(
     rule: &AgentRule,
     harness: Harness,
     agent_name: &str,
+    limits: fn(AgentLimit<'_>) -> LimitSupport,
 ) -> Result<Option<NormalizedRule>> {
     let target = parse_rule_pattern(&rule.pattern).map_err(|reason| {
         CoreError::ChatAgentRuleUntranslatable {
@@ -242,13 +232,10 @@ fn normalize_rule(
             ),
         }
     })?;
-    let support = crate::agent::limit_support(
-        harness,
-        AgentLimit::Rule {
-            target: &target,
-            action: rule.action,
-        },
-    );
+    let support = limits(AgentLimit::Rule {
+        target: &target,
+        action: rule.action,
+    });
     if !support.is_supported() {
         return match unsupported_rule_detail(
             support,
@@ -274,15 +261,16 @@ fn normalize_rule(
     }))
 }
 
-pub fn validate_and_normalize_rules(
+pub fn validate_and_normalize_rules_with(
     rules: &[AgentRule],
     harness: Harness,
     agent_name: &str,
+    limits: fn(AgentLimit<'_>) -> LimitSupport,
 ) -> Result<Vec<NormalizedRule>> {
     let by_key = rules.iter().try_fold(
         BTreeMap::<String, NormalizedRule>::new(),
         |mut acc, rule| -> Result<_> {
-            let Some(entry) = normalize_rule(rule, harness, agent_name)? else {
+            let Some(entry) = normalize_rule(rule, harness, agent_name, limits)? else {
                 return Ok(acc);
             };
             let dominated = acc
@@ -303,25 +291,15 @@ pub fn validate_and_normalize_rules(
     Ok(out)
 }
 
-pub fn check_provider_protections(
-    agent_name: &str,
-    policy: &ProtectionPolicy,
-    harness: Harness,
-    server_os: &str,
-) -> Result<Vec<NormalizedRule>> {
-    check_provider_protections_for_mode(agent_name, policy, harness, None, server_os)
-}
-
 fn require_protection(
     active: bool,
     limit: AgentLimit<'_>,
     protection: AgentProtectionKind,
     agent_name: &str,
     harness: Harness,
+    limits: fn(AgentLimit<'_>) -> LimitSupport,
 ) -> Result<()> {
-    let refusal = active
-        .then(|| crate::agent::limit_support(harness, limit).refusal())
-        .flatten();
+    let refusal = active.then(|| limits(limit).refusal()).flatten();
     match refusal {
         Some(detail) => Err(CoreError::ChatAgentProtectionUnsupported {
             name: agent_name.to_string(),
@@ -333,12 +311,13 @@ fn require_protection(
     }
 }
 
-pub fn check_provider_protections_for_mode(
+pub fn check_provider_protections_with(
     agent_name: &str,
     policy: &ProtectionPolicy,
     harness: Harness,
     permission_mode: Option<PermissionMode>,
     server_os: &str,
+    limits: fn(AgentLimit<'_>) -> LimitSupport,
 ) -> Result<Vec<NormalizedRule>> {
     let is_windows = server_os.eq_ignore_ascii_case("windows");
     require_protection(
@@ -347,6 +326,7 @@ pub fn check_provider_protections_for_mode(
         AgentProtectionKind::Network,
         agent_name,
         harness,
+        limits,
     )?;
     require_protection(
         policy.confined,
@@ -357,6 +337,7 @@ pub fn check_provider_protections_for_mode(
         AgentProtectionKind::OutsideWorktree,
         agent_name,
         harness,
+        limits,
     )?;
     require_protection(
         policy.has_sandbox() && permission_mode == Some(PermissionMode::Default),
@@ -364,8 +345,9 @@ pub fn check_provider_protections_for_mode(
         AgentProtectionKind::OutsideWorktree,
         agent_name,
         harness,
+        limits,
     )?;
-    validate_and_normalize_rules(&policy.rules, harness, agent_name)
+    validate_and_normalize_rules_with(&policy.rules, harness, agent_name, limits)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -387,10 +369,9 @@ fn require_capability(
     pattern: &str,
     agent_name: &str,
     harness: Harness,
+    limits: fn(AgentLimit<'_>) -> LimitSupport,
 ) -> Result<()> {
-    let refusal = active
-        .then(|| crate::agent::limit_support(harness, limit).refusal())
-        .flatten();
+    let refusal = active.then(|| limits(limit).refusal()).flatten();
     match refusal {
         Some(detail) => Err(CoreError::ChatAgentRuleUntranslatable {
             name: agent_name.to_string(),
@@ -402,20 +383,22 @@ fn require_capability(
     }
 }
 
-pub fn check_agent_limits_for_mode(
+pub fn check_agent_limits_with(
     agent_name: &str,
     policy: &ProtectionPolicy,
     caps: WorkshopCapabilities,
     harness: Harness,
     permission_mode: Option<PermissionMode>,
     server_os: &str,
+    limits: fn(AgentLimit<'_>) -> LimitSupport,
 ) -> Result<Vec<NormalizedRule>> {
-    let normalized = check_provider_protections_for_mode(
+    let normalized = check_provider_protections_with(
         agent_name,
         policy,
         harness,
         permission_mode,
         server_os,
+        limits,
     )?;
     require_capability(
         caps.restrict_skills,
@@ -423,6 +406,7 @@ pub fn check_agent_limits_for_mode(
         "restrict_skills",
         agent_name,
         harness,
+        limits,
     )?;
     require_capability(
         caps.has_delegates && caps.has_agent_tool,
@@ -430,6 +414,7 @@ pub fn check_agent_limits_for_mode(
         "delegates",
         agent_name,
         harness,
+        limits,
     )?;
     Ok(normalized)
 }
@@ -501,27 +486,16 @@ pub fn shell_dialect_for_reading(
     }
 }
 
-pub fn shell_dialect_for_tool(
-    harness: Option<Harness>,
-    tool_name: &str,
-    windows: bool,
-) -> shell::ShellDialect {
-    let reading = harness.map_or(ShellReading::DEFAULT, |h| {
-        crate::agent::support(h).shell_reading
-    });
-    shell_dialect_for_reading(reading, tool_name, windows)
-}
-
-pub fn rule_forced_ask(
+pub fn rule_forced_ask_for_reading(
     rules: &[AgentRule],
     tool_name: &str,
     tool_input: Option<&Value>,
     cwd: &Path,
     live_mode: Option<PermissionMode>,
-    harness: Harness,
+    reading: ShellReading,
 ) -> bool {
     matches!(
-        evaluate_rules_for_harness(rules, tool_name, tool_input, cwd, live_mode, Some(harness)),
+        evaluate_rules_for_reading(rules, tool_name, tool_input, cwd, live_mode, reading),
         Some(RuleVerdict::Ask(_))
     )
 }
@@ -563,25 +537,6 @@ pub fn evaluate_rules_for_reading(
     )
 }
 
-pub fn evaluate_rules_for_harness(
-    rules: &[AgentRule],
-    tool_name: &str,
-    tool_input: Option<&Value>,
-    cwd: &Path,
-    live_mode: Option<PermissionMode>,
-    harness: Option<Harness>,
-) -> Option<RuleVerdict> {
-    evaluate_rules_for_harness_on_platform(
-        rules,
-        tool_name,
-        tool_input,
-        cwd,
-        live_mode,
-        harness,
-        cfg!(windows),
-    )
-}
-
 #[derive(Clone, Copy)]
 struct ShellEvalContext {
     dialect: shell::ShellDialect,
@@ -600,23 +555,6 @@ fn explicit_shell_override(tool_input: Option<&Value>) -> Option<(shell::ShellDi
         "cmd" => Some((shell::ShellDialect::PowerShell, true)),
         _ => None,
     }
-}
-
-pub fn evaluate_rules_for_harness_on_platform(
-    rules: &[AgentRule],
-    tool_name: &str,
-    tool_input: Option<&Value>,
-    cwd: &Path,
-    live_mode: Option<PermissionMode>,
-    harness: Option<Harness>,
-    windows: bool,
-) -> Option<RuleVerdict> {
-    let reading = harness.map_or(ShellReading::DEFAULT, |h| {
-        crate::agent::support(h).shell_reading
-    });
-    evaluate_rules_for_reading_on_platform(
-        rules, tool_name, tool_input, cwd, live_mode, reading, windows,
-    )
 }
 
 pub fn evaluate_rules_for_reading_on_platform(

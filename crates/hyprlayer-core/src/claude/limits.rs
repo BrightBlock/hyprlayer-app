@@ -4,7 +4,7 @@ use hyprlayer_models::{Harness, PermissionMode};
 use serde_json::{Map, Value, json};
 
 use crate::agent_protections::{
-    AgentLimitConfig, ConfinedPaths, ProtectionPolicy, validate_and_normalize_rules,
+    AgentLimitConfig, ConfinedPaths, ProtectionPolicy, validate_and_normalize_rules_with,
 };
 use crate::contract::rules::{AgentRuleAction, RuleTarget};
 use crate::contract::support::{AgentLimit, LimitSupport};
@@ -262,8 +262,13 @@ fn build_permissions_section(
             };
             format!("Read({rule_path})")
         });
-    let normalized = validate_and_normalize_rules(&policy.rules, Harness::Claude, agent_name)
-        .unwrap_or_default();
+    let normalized = validate_and_normalize_rules_with(
+        &policy.rules,
+        Harness::Claude,
+        agent_name,
+        limit_support,
+    )
+    .unwrap_or_default();
     let rules_for = |want: AgentRuleAction| -> Vec<String> {
         normalized
             .iter()

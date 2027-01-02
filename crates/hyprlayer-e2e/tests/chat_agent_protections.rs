@@ -2,10 +2,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use hyprlayer_core::agent::{
+    check_provider_protections, evaluate_rules_for_harness_on_platform, shell_dialect_for_tool,
+};
 use hyprlayer_core::agent_protections::{
-    ProtectionPolicy, RuleVerdict, check_provider_protections, evaluate_rules,
-    evaluate_rules_for_harness_on_platform, evaluate_shell_rules, evaluate_shell_rules_in_dialect,
-    evaluate_windows_floor, shell_dialect_for_tool,
+    ProtectionPolicy, RuleVerdict, evaluate_rules, evaluate_shell_rules,
+    evaluate_shell_rules_in_dialect, evaluate_windows_floor,
 };
 use hyprlayer_core::agents::{AgentOverlay, AgentRule, AgentRuleAction};
 use hyprlayer_core::models::{AgentControlLevel, AgentProtectionKind, PermissionMode};
@@ -1348,7 +1350,7 @@ async fn chat_agent_protections() {
         && codex_ask_rpc_err
             .message
             .contains("Codex can't ask before the commands this agent's rules name")
-        && hyprlayer_core::agent_protections::check_provider_protections_for_mode(
+        && hyprlayer_core::agent::check_provider_protections_for_mode(
             "ask-agent",
             &ProtectionPolicy {
                 network_off: false,
@@ -1367,35 +1369,33 @@ async fn chat_agent_protections() {
             e.to_string()
                 .contains("Codex can't ask before the commands this agent's rules name")
         });
-    let codex_default_sandbox_refused =
-        hyprlayer_core::agent_protections::check_provider_protections_for_mode(
-            "offline-agent",
-            &ProtectionPolicy {
-                network_off: true,
-                confined: false,
-                rules: Vec::new(),
-            },
-            Harness::Codex,
-            Some(PermissionMode::Default),
-            "macos",
-        )
-        .is_err_and(|e| {
-            e.to_string()
-                .contains("Codex can't ask first and keep this agent's limits")
-        });
-    let codex_accept_sandbox_ok =
-        hyprlayer_core::agent_protections::check_provider_protections_for_mode(
-            "offline-agent",
-            &ProtectionPolicy {
-                network_off: true,
-                confined: false,
-                rules: Vec::new(),
-            },
-            Harness::Codex,
-            Some(PermissionMode::AcceptEdits),
-            "macos",
-        )
-        .is_ok();
+    let codex_default_sandbox_refused = hyprlayer_core::agent::check_provider_protections_for_mode(
+        "offline-agent",
+        &ProtectionPolicy {
+            network_off: true,
+            confined: false,
+            rules: Vec::new(),
+        },
+        Harness::Codex,
+        Some(PermissionMode::Default),
+        "macos",
+    )
+    .is_err_and(|e| {
+        e.to_string()
+            .contains("Codex can't ask first and keep this agent's limits")
+    });
+    let codex_accept_sandbox_ok = hyprlayer_core::agent::check_provider_protections_for_mode(
+        "offline-agent",
+        &ProtectionPolicy {
+            network_off: true,
+            confined: false,
+            rules: Vec::new(),
+        },
+        Harness::Codex,
+        Some(PermissionMode::AcceptEdits),
+        "macos",
+    )
+    .is_ok();
     let ask_only_rules = vec![AgentRule {
         id: "ask-rm".into(),
         action: AgentRuleAction::Ask,

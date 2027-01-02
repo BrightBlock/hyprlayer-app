@@ -5,10 +5,12 @@ use std::path::{Component, Path, PathBuf};
 use hyprlayer_models::{Harness, PermissionMode};
 use serde_json::{Map, Value, json};
 
-use crate::agent::{HelperGuardVerdict, ResolvedHelper, push_unique};
+use crate::agent::{
+    HelperGuardVerdict, ResolvedHelper, check_provider_protections, evaluate_rules_for_harness,
+    push_unique,
+};
 use crate::agent_protections::{
-    ProtectionPolicy, RuleVerdict, check_provider_protections, evaluate_rules_for_harness,
-    extract_file_paths, path_within_roots, weaker_protection_reason,
+    ProtectionPolicy, RuleVerdict, extract_file_paths, path_within_roots, weaker_protection_reason,
 };
 use crate::agents::{
     self, AgentFile, AgentOverlay, MAX_AGENT_BYTES, canonical_claude_model, claude_agent_name,

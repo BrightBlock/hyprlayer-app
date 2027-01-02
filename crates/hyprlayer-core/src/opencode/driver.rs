@@ -863,13 +863,13 @@ impl Core {
                 self.permission_mode,
             )
         }) || calls.iter().any(|(tool, input)| {
-            crate::agent_protections::rule_forced_ask(
+            crate::agent_protections::rule_forced_ask_for_reading(
                 &self.agent_rules,
                 tool,
                 Some(input),
                 &self.cwd,
                 self.permission_mode,
-                Harness::Opencode,
+                super::support::SUPPORT.shell_reading,
             )
         })
     }

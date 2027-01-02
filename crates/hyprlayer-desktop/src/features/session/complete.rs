@@ -6,7 +6,8 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use hyprlayer_core::Harness;
-use hyprlayer_core::agent_protections::{ProtectionPolicy, check_provider_protections};
+use hyprlayer_core::agent::check_provider_protections;
+use hyprlayer_core::agent_protections::ProtectionPolicy;
 use hyprlayer_core::agents::{AgentFile, AgentOverlay, claude_agent_name, overlay_lookup_keys};
 use hyprlayer_core::settings::CustomPrompt;
 use hyprlayer_core::skills::{SlashCommand, SlashKind};

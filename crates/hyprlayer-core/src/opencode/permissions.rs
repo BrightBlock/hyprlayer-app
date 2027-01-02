@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde_json::{Value, json};
 
-use crate::agent_protections::{AgentLimitConfig, validate_and_normalize_rules};
+use crate::agent_protections::{AgentLimitConfig, validate_and_normalize_rules_with};
 use crate::contract::rules::{AgentRule, AgentRuleAction, RuleTarget};
 use crate::contract::support::{AgentLimit, LimitSupport};
 
@@ -441,8 +441,12 @@ fn agent_rule_permissions(
     mode: Option<PermissionMode>,
     config_files: &[PathBuf],
 ) -> Vec<Value> {
-    let Ok(normalized) = validate_and_normalize_rules(&agent.rules, Harness::Opencode, &agent.name)
-    else {
+    let Ok(normalized) = validate_and_normalize_rules_with(
+        &agent.rules,
+        Harness::Opencode,
+        &agent.name,
+        limit_support,
+    ) else {
         return Vec::new();
     };
     if normalized.is_empty() {

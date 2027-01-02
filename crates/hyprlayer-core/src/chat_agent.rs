@@ -7,14 +7,13 @@ use hyprlayer_models::{AgentProtectionKind, Harness, PermissionMode, SessionAgen
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::agent::push_unique;
+use crate::agent::{check_agent_limits_for_mode, push_unique};
 use crate::agent_helpers::{
     NeededGitVars, delegate_matches, expand_helper_prompt, load_context_appendix,
     read_agent_file_safe,
 };
 use crate::agent_protections::{
-    AgentLimitConfig, ProtectionPolicy, WorkshopCapabilities, check_agent_limits_for_mode,
-    weaker_protection_reason,
+    AgentLimitConfig, ProtectionPolicy, WorkshopCapabilities, weaker_protection_reason,
 };
 use crate::agents::{
     self, AgentFile, AgentOverlay, AgentRule, canonical_claude_model, claude_agent_name,

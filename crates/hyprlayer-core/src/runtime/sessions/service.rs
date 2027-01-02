@@ -13,8 +13,8 @@ use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::agent::{
     self, AgentDriver, CollabMode, EventWatch, Harness, Leftover, LiveRewind, Message, Started,
+    check_agent_limits_for_mode,
 };
-use crate::agent_protections::check_agent_limits_for_mode;
 use crate::capability::launch_policy;
 use crate::chat_agent::{
     ChatAgentResolveInput, ChatAgentSnapshot, agent_exists_in_list, is_linked_git_worktree,
