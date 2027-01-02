@@ -15,6 +15,7 @@ const ALLOWED_PREFIXES: &[&str] = &[
     "crates/hyprlayer-core/src/codex/",
     "crates/hyprlayer-core/src/opencode/",
     "crates/hyprlayer-core/src/antigravity/",
+    "crates/hyprlayer-core/src/runtime/sessions/launch/",
     "crates/hyprlayer-e2e/",
     "crates/hyprlayer-verify/",
 ];
