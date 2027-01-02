@@ -54,22 +54,25 @@ fn remote_control_provider() -> Harness {
 }
 
 pub fn remote_control_dock(lead: &LeadView) -> RemoteControlDock {
-    let url = lead
-        .remote_control_url
-        .clone()
-        .filter(|_| lead.session_harness.is_some_and(remote_control_supported));
+    let sitting_supports = lead.session_harness.is_some_and(remote_control_supported);
+    let url = lead.remote_control_url.clone().filter(|_| sitting_supports);
     match lead_support(lead.harness).remote_control {
         LeadRemoteControl::Supported => RemoteControlDock::Toggle {
             on: lead.remote_control,
             url,
             supported: true,
         },
+        _ if lead.remote_control && sitting_supports => RemoteControlDock::Toggle {
+            on: true,
+            url,
+            supported: false,
+        },
         LeadRemoteControl::ShownUnavailable => RemoteControlDock::Unavailable {
             tooltip: remote_control_unavailable_detail(lead.harness),
         },
         LeadRemoteControl::Hidden if lead.remote_control => RemoteControlDock::Toggle {
             on: true,
-            url,
+            url: None,
             supported: false,
         },
         LeadRemoteControl::Hidden => RemoteControlDock::Hidden,
@@ -85,6 +88,7 @@ pub fn remote_control_setting(lead: Option<&LeadView>) -> RemoteControlSetting {
             copy: format!("Reach this Lead from the {} app.", provider.display_name()),
         };
     };
+    let live_on = lead.remote_control && lead.session_harness.is_some_and(remote_control_supported);
     match lead_support(lead.harness).remote_control {
         LeadRemoteControl::Supported => RemoteControlSetting {
             on: lead.remote_control,
@@ -92,13 +96,13 @@ pub fn remote_control_setting(lead: Option<&LeadView>) -> RemoteControlSetting {
             copy: format!("Reach this Lead from the {} app.", provider.display_name()),
         },
         LeadRemoteControl::ShownUnavailable => RemoteControlSetting {
-            on: false,
-            available: false,
+            on: live_on,
+            available: live_on,
             copy: remote_control_unavailable_detail(lead.harness),
         },
         LeadRemoteControl::Hidden => RemoteControlSetting {
-            on: false,
-            available: false,
+            on: live_on,
+            available: live_on,
             copy: format!(
                 "Needs the {} harness. This Lead runs on {}.",
                 crate::format::harness_name(provider),

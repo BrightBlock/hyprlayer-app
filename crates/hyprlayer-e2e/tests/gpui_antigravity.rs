@@ -2300,14 +2300,8 @@ fn gpui_antigravity_lead() {
     io.handle()
         .block_on(client.set_lead_harness(project.clone(), Some(Harness::Antigravity)))
         .expect("switch running lead back to antigravity");
-    let (agy_pending, d_agy_pending) = shell.wait(SETTLE, |d| {
-        painted(d, "lead-dock-harness-pending") && lead_dock(d)["harness"] == json!("antigravity")
-    });
-    let agy_pending_disables_remote = painted(&d_agy_pending, "lead-dock-remote")
-        && !painted(&d_agy_pending, "lead-dock-open")
-        && !painted(&d_agy_pending, "lead-dock-copy")
-        && lead_dock(&d_agy_pending)["remoteControl"] == json!(false)
-        && lead_dock(&d_agy_pending)["remoteUrl"].is_null();
+    let (agy_pending, agy_pending_keeps_live_remote) =
+        verify_pending_antigravity_live_remote(&io, &client, &mut shell, &project);
     shell.click("lead-dock-input");
     shell.type_text("E2E_SWITCH_BACK_AGY");
     shell.click("lead-ask-send");
@@ -2328,11 +2322,11 @@ fn gpui_antigravity_lead() {
         && lead_dock(&d_agy_back)["error"].is_null()
         && d_agy_back["shell"]["toast"].is_null();
     j.guard(
-        "both Antigravity -> Claude and Claude -> Antigravity hand off cleanly while preserving and disabling Remote Control appropriately",
+        "both Antigravity -> Claude and Claude -> Antigravity hand off cleanly while keeping live Remote Control controllable until handoff",
         claude_pending
             && claude_open
             && agy_pending
-            && agy_pending_disables_remote
+            && agy_pending_keeps_live_remote
             && agy_back_open
             && agy_back_clean,
         json!({
@@ -2341,7 +2335,7 @@ fn gpui_antigravity_lead() {
             "claudeRemoteRestored": lead_dock(&d_claude)["remoteControl"],
             "claudeHasRemoteUrl": lead_dock(&d_claude)["remoteUrl"].is_string(),
             "agyPending": agy_pending,
-            "agyPendingDisablesRemote": agy_pending_disables_remote,
+            "agyPendingKeepsLiveRemote": agy_pending_keeps_live_remote,
             "agyBackHarness": controls(&d_agy_back)["harness"],
             "agyBackClean": agy_back_clean,
         }),
@@ -2381,6 +2375,100 @@ fn gpui_antigravity_lead() {
     shell.quit();
     drop(server);
     j.finish();
+}
+
+fn verify_pending_antigravity_live_remote(
+    io: &Io,
+    client: &hyprlayer_server::client::RpcClient,
+    shell: &mut Shell,
+    project: &str,
+) -> (bool, bool) {
+    let (agy_pending, d_pending) = shell.wait(SETTLE, |d| {
+        painted(d, "lead-dock-harness-pending") && lead_dock(d)["harness"] == json!("antigravity")
+    });
+    let dock_keeps_live = painted(&d_pending, "lead-dock-remote")
+        && painted(&d_pending, "lead-dock-open")
+        && painted(&d_pending, "lead-dock-copy")
+        && lead_dock(&d_pending)["remoteControl"] == json!(true)
+        && lead_dock(&d_pending)["remoteUrl"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("https://claude.ai/code/"));
+
+    let ps_path = project.to_string();
+    shell.nav(move |n, window, cx| n.project_settings(&ps_path, window, cx));
+    shell.wait(SETTLE, |d| painted(d, "psettings-nav:lead"));
+    shell.click("psettings-nav:lead");
+    let (ps_shows_on, _) = shell.wait(SETTLE, |d| {
+        painted(d, "psettings-lead:remote") && psettings(d)["lead"]["remoteControl"] == json!(true)
+    });
+    shell.click("psettings-lead:remote");
+    let (ps_turned_off, _) = shell.wait(SETTLE, |d| {
+        psettings(d)["lead"]["remoteControl"] == json!(false)
+    });
+    shell.click("psettings-close");
+    shell.wait(PAINT, |d| psettings(d).is_null());
+
+    io.handle().block_on(async {
+        client
+            .set_lead_harness(project.to_string(), Some(Harness::Claude))
+            .await
+            .expect("switch to claude to re-enable remote control");
+        client
+            .set_lead_remote_control(project.to_string(), true)
+            .await
+            .expect("re-enable remote control");
+        client
+            .set_lead_harness(project.to_string(), Some(Harness::Antigravity))
+            .await
+            .expect("switch back to antigravity pending");
+    });
+    let (dock_live_again, _) = shell.wait(SETTLE, |d| {
+        painted(d, "lead-dock-harness-pending")
+            && painted(d, "lead-dock-open")
+            && painted(d, "lead-dock-remote")
+            && lead_dock(d)["remoteControl"] == json!(true)
+    });
+    shell.click("lead-dock-remote");
+    let (dock_turned_off, d_off) = shell.wait(SETTLE, |d| {
+        lead_dock(d)["remoteControl"] == json!(false)
+            && lead_dock(d)["remoteUrl"].is_null()
+            && !painted(d, "lead-dock-open")
+            && !painted(d, "lead-dock-copy")
+            && painted(d, "lead-dock-remote")
+    });
+    let off_tip = hover_tips(shell, "lead-dock-remote");
+    let off_is_unavailable = off_tip
+        .iter()
+        .any(|t| t == "Antigravity can't share a chat that runs inside Hyprlayer yet.")
+        && d_off["shell"]["toast"].is_null();
+
+    io.handle().block_on(async {
+        client
+            .set_lead_harness(project.to_string(), Some(Harness::Claude))
+            .await
+            .expect("switch to claude for handoff check");
+        client
+            .set_lead_remote_control(project.to_string(), true)
+            .await
+            .expect("enable remote control before handoff");
+        client
+            .set_lead_harness(project.to_string(), Some(Harness::Antigravity))
+            .await
+            .expect("switch to antigravity before handoff");
+    });
+    shell.wait(SETTLE, |d| {
+        painted(d, "lead-dock-harness-pending") && lead_dock(d)["harness"] == json!("antigravity")
+    });
+
+    (
+        agy_pending,
+        dock_keeps_live
+            && ps_shows_on
+            && ps_turned_off
+            && dock_live_again
+            && dock_turned_off
+            && off_is_unavailable,
+    )
 }
 
 #[cfg(feature = "render-capture")]

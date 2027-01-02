@@ -69,13 +69,13 @@
             "agyBackClean": true,
             "agyBackHarness": "antigravity",
             "agyPending": true,
-            "agyPendingDisablesRemote": true,
+            "agyPendingKeepsLiveRemote": true,
             "claudeHarness": "claude",
             "claudeHasRemoteUrl": true,
             "claudePending": true,
             "claudeRemoteRestored": true
           },
-          "guard": "both Antigravity -> Claude and Claude -> Antigravity hand off cleanly while preserving and disabling Remote Control appropriately",
+          "guard": "both Antigravity -> Claude and Claude -> Antigravity hand off cleanly while keeping live Remote Control controllable until handoff",
           "ok": true
         }
       ],
