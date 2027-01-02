@@ -663,12 +663,16 @@ struct HelperPlanGuard {
 
 const DEFAULT_SUBAGENT_TYPE: &str = "general-purpose";
 
+enum SubagentChain {
+    Known(Vec<String>),
+    Unknown,
+}
+
 #[derive(Default)]
 struct SubagentTracker {
-    active_subagents: HashSet<String>,
+    chains: HashMap<String, SubagentChain>,
     background_tasks: HashSet<String>,
     task_to_parent: HashMap<String, String>,
-    subagent_types: HashMap<String, String>,
     subagent_tools: HashMap<String, String>,
     main_tools: HashSet<String>,
 }
@@ -683,7 +687,6 @@ impl SubagentTracker {
                     self.main_tools.insert(id.clone());
                 }
                 if matches!(name.as_str(), "Agent" | "Task") {
-                    self.active_subagents.insert(id.clone());
                     let kind = match input.get("subagent_type") {
                         None | Some(Value::Null) => Some(DEFAULT_SUBAGENT_TYPE),
                         Some(Value::String(s)) => {
@@ -692,9 +695,20 @@ impl SubagentTracker {
                         }
                         Some(_) => None,
                     };
-                    if let Some(kind) = kind {
-                        self.subagent_types.insert(id.clone(), kind.to_string());
-                    }
+                    let chain = match (kind, parent_id) {
+                        (Some(k), None) => SubagentChain::Known(vec![k.to_string()]),
+                        (Some(k), Some(pid)) => match self.chains.get(pid) {
+                            Some(SubagentChain::Known(parent_chain)) => {
+                                let mut full = Vec::with_capacity(parent_chain.len() + 1);
+                                full.push(k.to_string());
+                                full.extend(parent_chain.iter().cloned());
+                                SubagentChain::Known(full)
+                            }
+                            Some(SubagentChain::Unknown) | None => SubagentChain::Unknown,
+                        },
+                        (None, _) => SubagentChain::Unknown,
+                    };
+                    self.chains.insert(id.clone(), chain);
                     if input.get("run_in_background").and_then(Value::as_bool) == Some(true) {
                         self.background_tasks.insert(id.clone());
                     }
@@ -705,7 +719,9 @@ impl SubagentTracker {
 
     fn on_task_started(&mut self, task_id: &str, tool_use_id: &str) {
         self.background_tasks.insert(tool_use_id.to_string());
-        self.active_subagents.insert(tool_use_id.to_string());
+        self.chains
+            .entry(tool_use_id.to_string())
+            .or_insert(SubagentChain::Unknown);
         if !task_id.is_empty() {
             self.task_to_parent
                 .insert(task_id.to_string(), tool_use_id.to_string());
@@ -726,7 +742,7 @@ impl SubagentTracker {
                 ..
             } = block
             {
-                let is_bg_agent = self.active_subagents.contains(tool_use_id)
+                let is_bg_agent = self.chains.contains_key(tool_use_id)
                     && (self.background_tasks.contains(tool_use_id)
                         || content.contains("agentId")
                         || content.contains("background"));
@@ -735,9 +751,7 @@ impl SubagentTracker {
                 } else {
                     self.main_tools.remove(tool_use_id);
                     self.subagent_tools.remove(tool_use_id);
-                    if self.active_subagents.contains(tool_use_id) {
-                        self.finish_parent(tool_use_id);
-                    }
+                    self.finish_parent(tool_use_id);
                 }
             }
         }
@@ -755,34 +769,23 @@ impl SubagentTracker {
 
     fn on_result(&mut self) {
         self.main_tools.clear();
-        let mut keep = self.background_tasks.clone();
-        let mut stack: Vec<String> = keep.iter().cloned().collect();
-        while let Some(id) = stack.pop() {
-            if let Some(parent) = self.subagent_tools.get(&id)
-                && keep.insert(parent.clone())
-            {
-                stack.push(parent.clone());
-            }
-        }
         let stale: Vec<String> = self
-            .active_subagents
-            .iter()
-            .filter(|id| !keep.contains(*id))
+            .chains
+            .keys()
+            .filter(|id| !self.background_tasks.contains(*id))
             .cloned()
             .collect();
         for id in stale {
             self.finish_parent(&id);
         }
+        self.subagent_tools
+            .retain(|_, p| self.chains.contains_key(p));
     }
 
     fn finish_parent(&mut self, parent_id: &str) {
         self.background_tasks.remove(parent_id);
-        self.active_subagents.remove(parent_id);
-        self.subagent_types.remove(parent_id);
-        self.main_tools.remove(parent_id);
-        self.subagent_tools.remove(parent_id);
+        self.chains.remove(parent_id);
         self.task_to_parent.retain(|_, p| p != parent_id);
-        self.subagent_tools.retain(|_, p| p != parent_id);
     }
 
     fn parent_for(&self, tool_use_id: Option<&str>, agent_id: Option<&str>) -> Option<&str> {
@@ -920,30 +923,20 @@ impl PlanAutoApprove {
         }
         if !self.helpers.is_empty() {
             let parent_id = tracker.parent_for(tool_use_id, agent_id);
-            let maybe_unseen_subagent = !tracker.active_subagents.is_empty()
+            let maybe_unseen_subagent = !tracker.chains.is_empty()
                 && tool_use_id.is_none_or(|id| !tracker.main_tools.contains(id));
             if parent_id.is_some() || agent_id.is_some() || maybe_unseen_subagent {
-                let Some(mut cur_parent) = parent_id else {
+                let Some(SubagentChain::Known(chain)) =
+                    parent_id.and_then(|pid| tracker.chains.get(pid))
+                else {
                     return false;
                 };
-                let mut visited = HashSet::new();
-                loop {
-                    if !visited.insert(cur_parent) {
-                        return false;
-                    }
-                    let Some(name) = tracker.subagent_types.get(cur_parent) else {
-                        return false;
-                    };
-                    if let Some(helper) = self.helpers.get(name)
-                        && self.helper_blocks(helper, tool_name, input)
-                    {
-                        return false;
-                    }
-                    let Some(next) = tracker.subagent_tools.get(cur_parent).map(String::as_str)
-                    else {
-                        break;
-                    };
-                    cur_parent = next;
+                if chain.iter().any(|name| {
+                    self.helpers
+                        .get(name)
+                        .is_some_and(|h| self.helper_blocks(h, tool_name, input))
+                }) {
+                    return false;
                 }
             }
         }

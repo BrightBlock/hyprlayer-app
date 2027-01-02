@@ -196,6 +196,10 @@
             "bgAfterResultAsks": [
               "mcp__hyprlayer__whoami"
             ],
+            "bgLimitedParentExitedAsks": [
+              "mcp__hyprlayer__whoami"
+            ],
+            "bgUnlimitedParentExitedAsks": 0,
             "defaultSubagentAsks": 0,
             "earlySubagentAsks": [
               "mcp__hyprlayer__queue_add"
@@ -211,7 +215,7 @@
               "mcp__hyprlayer__queue_add"
             ]
           },
-          "guard": "Plan helper stays read-only (direct, nested, early, half-known, and background after result), default helper auto-approves, and non-Plan helpers allow hyprlayer MCP while blocking foreign servers and Workshop rules",
+          "guard": "Plan helper stays read-only (direct, nested, early, half-known, and background after result or parent exit), default and unlimited background helpers auto-approve, and non-Plan helpers allow hyprlayer MCP while blocking foreign servers and Workshop rules",
           "ok": true
         }
       ],

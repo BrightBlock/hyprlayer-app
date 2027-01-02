@@ -186,6 +186,29 @@ while IFS= read -r line; do
     else
       printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_early_child_%s","content":"DENIED:%s","is_error":true}]},"parent_tool_use_id":"toolu_early_parent_%s","session_id":"%s"}\n' "$turn" "$tool" "$turn" "$sid"
     fi
+  elif printf '%s' "$line" | grep -q 'NESTED_BG_AFTER_PARENT:'; then
+    spec=$(printf '%s' "$line" | sed -n 's/.*NESTED_BG_AFTER_PARENT:\([a-zA-Z0-9_:-]*\).*/\1/p')
+    outer="${spec%%:*}"
+    rest="${spec#*:}"
+    inner="${rest%%:*}"
+    tool="${rest#*:}"
+    printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_nba_outer_%s","name":"Agent","input":{"subagent_type":"%s"}}]},"session_id":"%s"}\n' "$turn" "$outer" "$sid"
+    printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_nba_inner_%s","name":"Task","input":{"subagent_type":"%s","run_in_background":true}}]},"parent_tool_use_id":"toolu_nba_outer_%s","session_id":"%s"}\n' "$turn" "$inner" "$turn" "$sid"
+    printf '{"type":"system","subtype":"task_started","task_id":"nba_bg_%s","tool_use_id":"toolu_nba_inner_%s","session_id":"%s"}\n' "$turn" "$turn" "$sid"
+    printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_nba_inner_%s","content":"Async agent launched. agentId: nba_bg_%s","is_error":false}]},"parent_tool_use_id":"toolu_nba_outer_%s","session_id":"%s"}\n' "$turn" "$turn" "$turn" "$sid"
+    printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_nba_outer_%s","content":"Parent finished","is_error":false}]},"session_id":"%s"}\n' "$turn" "$sid"
+    printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"DONE:%s"}]},"session_id":"%s"}\n' "$turn" "$sid"
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"DONE:%s","session_id":"%s","num_turns":1,"total_cost_usd":0.01}\n' "$turn" "$sid"
+    printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_nba_call_%s","name":"%s","input":{}}]},"parent_tool_use_id":"toolu_nba_inner_%s","session_id":"%s"}\n' "$turn" "$tool" "$turn" "$sid"
+    printf '{"type":"control_request","request_id":"req-nba-%s","request":{"subtype":"can_use_tool","tool_name":"%s","input":{},"tool_use_id":"toolu_nba_call_%s","agent_id":"nba_bg_%s"}}\n' "$turn" "$tool" "$turn" "$turn"
+    IFS= read -r resp || exit 0
+    if printf '%s' "$resp" | grep -q '"behavior":"allow"'; then
+      printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_nba_call_%s","content":"OK:%s","is_error":false}]},"parent_tool_use_id":"toolu_nba_inner_%s","session_id":"%s"}\n' "$turn" "$tool" "$turn" "$sid"
+    else
+      printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_nba_call_%s","content":"DENIED:%s","is_error":true}]},"parent_tool_use_id":"toolu_nba_inner_%s","session_id":"%s"}\n' "$turn" "$tool" "$turn" "$sid"
+    fi
+    printf '{"type":"system","subtype":"task_notification","task_id":"nba_bg_%s","tool_use_id":"toolu_nba_inner_%s","status":"completed","session_id":"%s"}\n' "$turn" "$turn" "$sid"
+    continue
   elif printf '%s' "$line" | grep -q 'BG_SUBAGENT:'; then
     spec=$(printf '%s' "$line" | sed -n 's/.*BG_SUBAGENT:\([a-zA-Z0-9_:-]*\).*/\1/p')
     helper="${spec%%:*}"
@@ -931,13 +954,30 @@ async fn hyprlayer_mcp_auto_approve() {
     let sub_default_allowed = collect_turn(&c, &sub_sid, &mut sub_ev).await;
     send_turn(&c, &sub_sid, "BG_SUBAGENT:planner:mcp__hyprlayer__whoami").await;
     let _ = collect_turn(&c, &sub_sid, &mut sub_ev).await;
-    let sub_bg_ask = collect_post_result_ask(&c, &sub_sid, &mut sub_ev).await;
+    let (sub_bg_ask, _) = collect_post_result(&c, &sub_sid, &mut sub_ev).await;
+    send_turn(
+        &c,
+        &sub_sid,
+        "NESTED_BG_AFTER_PARENT:planner:worker:mcp__hyprlayer__whoami",
+    )
+    .await;
+    let _ = collect_turn(&c, &sub_sid, &mut sub_ev).await;
+    let (sub_bg_limited_parent_ask, _) = collect_post_result(&c, &sub_sid, &mut sub_ev).await;
+    send_turn(
+        &c,
+        &sub_sid,
+        "NESTED_BG_AFTER_PARENT:worker:worker:mcp__hyprlayer__queue_add",
+    )
+    .await;
+    let _ = collect_turn(&c, &sub_sid, &mut sub_ev).await;
+    let (sub_bg_unlimited_parent_ask, sub_bg_unlimited_parent_ok) =
+        collect_post_result(&c, &sub_sid, &mut sub_ev).await;
     drop(sub_ev);
     let _ = c.kill_session(sub_sid).await;
     let _ = std::fs::remove_dir_all(&agents_dir);
 
     j.guard(
-        "Plan helper stays read-only (direct, nested, early, half-known, and background after result), default helper auto-approves, and non-Plan helpers allow hyprlayer MCP while blocking foreign servers and Workshop rules",
+        "Plan helper stays read-only (direct, nested, early, half-known, and background after result or parent exit), default and unlimited background helpers auto-approve, and non-Plan helpers allow hyprlayer MCP while blocking foreign servers and Workshop rules",
         helper_checks_ok
             && sub_plan_ask.asks == vec!["mcp__hyprlayer__queue_add"]
             && sub_nested_ask.asks == vec!["mcp__hyprlayer__whoami"]
@@ -945,7 +985,10 @@ async fn hyprlayer_mcp_auto_approve() {
             && sub_half_known_ask.asks == vec!["mcp__hyprlayer__queue_add"]
             && sub_default_allowed.asks.is_empty()
             && sub_default_allowed.ok_results == vec!["OK:mcp__hyprlayer__queue_add"]
-            && sub_bg_ask == vec!["mcp__hyprlayer__whoami"],
+            && sub_bg_ask == vec!["mcp__hyprlayer__whoami"]
+            && sub_bg_limited_parent_ask == vec!["mcp__hyprlayer__whoami"]
+            && sub_bg_unlimited_parent_ask.is_empty()
+            && sub_bg_unlimited_parent_ok == vec!["OK:mcp__hyprlayer__queue_add"],
         json!({
             "helperGuardOk": helper_checks_ok,
             "planSubagentAsks": sub_plan_ask.asks,
@@ -954,6 +997,8 @@ async fn hyprlayer_mcp_auto_approve() {
             "halfKnownSubagentAsks": sub_half_known_ask.asks,
             "defaultSubagentAsks": sub_default_allowed.asks.len(),
             "bgAfterResultAsks": sub_bg_ask,
+            "bgLimitedParentExitedAsks": sub_bg_limited_parent_ask,
+            "bgUnlimitedParentExitedAsks": sub_bg_unlimited_parent_ask.len(),
         }),
     );
 
@@ -1378,12 +1423,13 @@ async fn collect_ask_and_answer(
     out
 }
 
-async fn collect_post_result_ask(
+async fn collect_post_result(
     c: &RpcClient,
     sid: &str,
     events: &mut EventStream<SessionEvent>,
-) -> Vec<String> {
+) -> (Vec<String>, Vec<String>) {
     let mut asks = Vec::new();
+    let mut ok_results = Vec::new();
     let _ = tokio::time::timeout(Duration::from_secs(3), async {
         while let Some(ev) = events.recv().await {
             match ev {
@@ -1396,15 +1442,21 @@ async fn collect_post_result_ask(
                     c.respond_permission(sid.to_string(), request_id, false, None)
                         .await
                         .expect("respond_permission");
+                }
+                SessionEvent::ToolResult {
+                    content, is_error, ..
+                } => {
+                    if !is_error {
+                        ok_results.push(content);
+                    }
                     return;
                 }
-                SessionEvent::ToolResult { .. } => return,
                 _ => {}
             }
         }
     })
     .await;
-    asks
+    (asks, ok_results)
 }
 
 async fn wait_permission_mode(events: &mut EventStream<SessionEvent>, want: PermissionMode) {
