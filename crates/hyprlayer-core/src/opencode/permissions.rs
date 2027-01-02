@@ -117,12 +117,16 @@ fn mcp_allow_collides(rule_server: &str, oc_action: &str, known_servers: &[Strin
     if rule_server.contains(['*', '?']) {
         return true;
     }
+    let literal_prefix = oc_action.find(['*', '?']).map(|pos| &oc_action[..pos]);
     known_servers.iter().any(|other| {
         if other == rule_server {
             return false;
         }
         let prefix = format!("{}_", mcp_segment(other, false));
-        oc_action.starts_with(&prefix) || opencode_wildcard_matches(&prefix, oc_action, false)
+        match literal_prefix {
+            Some(lit) => lit.starts_with(&prefix) || prefix.starts_with(lit),
+            None => oc_action.starts_with(&prefix),
+        }
     })
 }
 
@@ -140,49 +144,6 @@ fn translate_mcp_rule(name: &str, arg: Option<&str>, action: AgentRuleAction) ->
         })
 }
 
-fn normalize_webfetch_raw_url(raw: &str) -> Option<String> {
-    let Some((scheme, after_scheme)) = raw.split_once("://") else {
-        let host_part = raw.split(['/', '?', '#']).next().unwrap_or(raw);
-        return host_part.is_ascii().then(|| raw.to_string());
-    };
-    let auth_end = after_scheme
-        .find(['/', '?', '#'])
-        .unwrap_or(after_scheme.len());
-    let (authority, tail) = after_scheme.split_at(auth_end);
-    let (userinfo, hostport) = match authority.rsplit_once('@') {
-        Some((user, rest)) => (format!("{user}@"), rest),
-        None => (String::new(), authority),
-    };
-    let (host_norm, port) = if let Some(rest) = hostport.strip_prefix('[') {
-        let (addr, after_bracket) = rest.split_once(']')?;
-        if !addr.is_ascii() {
-            return None;
-        }
-        let norm = addr.parse::<std::net::Ipv6Addr>().map_or_else(
-            |_| format!("[{}]", addr.to_ascii_lowercase()),
-            |ip| format!("[{ip}]"),
-        );
-        (norm, after_bracket)
-    } else if let Some((h, p)) = hostport.rsplit_once(':')
-        && p.chars()
-            .all(|c| c.is_ascii_digit() || matches!(c, '*' | '?'))
-    {
-        if !h.is_ascii() {
-            return None;
-        }
-        (h.to_ascii_lowercase(), &hostport[h.len()..])
-    } else {
-        if !hostport.is_ascii() {
-            return None;
-        }
-        (hostport.to_ascii_lowercase(), "")
-    };
-    Some(format!(
-        "{}://{userinfo}{host_norm}{port}{tail}",
-        scheme.to_ascii_lowercase()
-    ))
-}
-
 fn translate_webfetch_rule(arg: Option<&str>, action: AgentRuleAction) -> Option<RulePlan> {
     let Some(arg) = arg else {
         return Some(RulePlan::Direct {
@@ -193,7 +154,11 @@ fn translate_webfetch_rule(arg: Option<&str>, action: AgentRuleAction) -> Option
     };
     let Some(domain_pat) = arg.strip_prefix("domain:") else {
         let deny_patterns = if action == AgentRuleAction::Deny {
-            vec![normalize_webfetch_raw_url(arg)?]
+            let (normalized, ascii_host) = crate::agent_protections::normalize_webfetch_url(arg);
+            if !ascii_host {
+                return None;
+            }
+            vec![normalized]
         } else {
             Vec::new()
         };

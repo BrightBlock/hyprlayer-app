@@ -1605,6 +1605,7 @@ async fn chat_agent_protections() {
             "docs": { "command": "echo" },
             "docs.api": { "command": "echo" },
             "docs_api": { "command": "echo" },
+            "docs_team": { "command": "echo" },
             "linear": { "command": "echo" },
         }
     })
@@ -1770,6 +1771,16 @@ async fn chat_agent_protections() {
                             id: "r-col-linear".into(),
                             action: AgentRuleAction::Allow,
                             pattern: "mcp__linear__get_issue".into(),
+                        },
+                        AgentRule {
+                            id: "r-col-docs-wild".into(),
+                            action: AgentRuleAction::Allow,
+                            pattern: "mcp__docs__*_read".into(),
+                        },
+                        AgentRule {
+                            id: "r-col-linear-wild".into(),
+                            action: AgentRuleAction::Allow,
+                            pattern: "mcp__linear__*_issue".into(),
                         },
                     ],
                     ..AgentOverlay::default()
@@ -2098,8 +2109,66 @@ async fn chat_agent_protections() {
         "E2E_EVAL_REDIRECT:https://raw.test/private/secret",
     )
     .await;
+    let (wfd_raw_init_asked, wfd_raw_init_status, wfd_raw_init_out) = oc_send_eval(
+        &c,
+        &oc_wfd_sess.id,
+        &mut oc_wfd_ev,
+        "E2E_EVAL_TOOL:webfetch|https://Raw.Test/Private/secret",
+    )
+    .await;
+    let (wfd_raw_init_lower_asked, wfd_raw_init_lower_status, _) = oc_send_eval(
+        &c,
+        &oc_wfd_sess.id,
+        &mut oc_wfd_ev,
+        "E2E_EVAL_TOOL:webfetch|https://raw.test/private/secret",
+    )
+    .await;
+    let raw_eval_ok = {
+        let lower_rule = vec![AgentRule {
+            id: "r-raw-lower".into(),
+            action: AgentRuleAction::Deny,
+            pattern: "WebFetch(https://example.com/private*)".into(),
+        }];
+        let upper_rule = vec![AgentRule {
+            id: "r-raw-upper".into(),
+            action: AgentRuleAction::Deny,
+            pattern: "WebFetch(https://EXAMPLE.COM/private*)".into(),
+        }];
+        matches!(
+            evaluate_rules(
+                &lower_rule,
+                "WebFetch",
+                Some(&json!({"url": "https://Example.com/private"})),
+                Path::new("."),
+                None,
+            ),
+            Some(RuleVerdict::Deny(_))
+        ) && matches!(
+            evaluate_rules(
+                &upper_rule,
+                "WebFetch",
+                Some(&json!({"url": "https://Example.com/private"})),
+                Path::new("."),
+                None,
+            ),
+            Some(RuleVerdict::Deny(_))
+        ) && evaluate_rules(
+            &lower_rule,
+            "WebFetch",
+            Some(&json!({"url": "https://Example.com/Private"})),
+            Path::new("."),
+            None,
+        )
+        .is_none()
+    };
     let wfd_raw_url_ok = wfd_redir_raw_match.contains("EVAL_REDIRECT:DENY:")
-        && wfd_redir_raw_case_kept.contains("EVAL_REDIRECT:PASS:");
+        && wfd_redir_raw_case_kept.contains("EVAL_REDIRECT:PASS:")
+        && !wfd_raw_init_asked
+        && (wfd_raw_init_out.contains("EVAL:DENY:")
+            || wfd_raw_init_status.as_deref() == Some("interrupted"))
+        && !wfd_raw_init_lower_asked
+        && wfd_raw_init_lower_status.as_deref() == Some("completed")
+        && raw_eval_ok;
     let (wfd_other_asked, wfd_other_status, wfd_other_out) = oc_send_eval(
         &c,
         &oc_wfd_sess.id,
@@ -2261,8 +2330,10 @@ async fn chat_agent_protections() {
         &json!({
             "permission": {
                 "docs_api_lookup": "ask",
+                "docs_team_report_read": "ask",
                 "clean_lookup": "ask",
                 "linear_get_issue": "ask",
+                "linear_list_issue": "ask",
                 "other_lookup": "ask",
             }
         })
@@ -2300,6 +2371,20 @@ async fn chat_agent_protections() {
         &oc_col_sess.id,
         &mut oc_col_ev,
         "E2E_EVAL_TOOL:linear_get_issue|*",
+    )
+    .await;
+    let (oc_docs_team_wild_asked, _, _) = oc_send_eval(
+        &c,
+        &oc_col_sess.id,
+        &mut oc_col_ev,
+        "E2E_EVAL_TOOL:docs_team_report_read|*",
+    )
+    .await;
+    let (oc_linear_wild_asked, _, oc_linear_wild_out) = oc_send_eval(
+        &c,
+        &oc_col_sess.id,
+        &mut oc_col_ev,
+        "E2E_EVAL_TOOL:linear_list_issue|*",
     )
     .await;
     let _ = c.kill_session(oc_col_sess.id.clone()).await;
@@ -2707,10 +2792,13 @@ async fn chat_agent_protections() {
         && oc_prec_scoped_skill_off.contains("EVAL:DENY:")
         && oc_scoped_task_direct_ok;
     let oc_mcp_collide_ok = oc_col_asked
+        && oc_docs_team_wild_asked
         && !oc_clean_asked
         && oc_clean_out.contains("EVAL:ALLOW:")
         && !oc_linear_asked
         && oc_linear_out.contains("EVAL:ALLOW:")
+        && !oc_linear_wild_asked
+        && oc_linear_wild_out.contains("EVAL:ALLOW:")
         && !oc_dot_alone_asked
         && oc_dot_alone_out.contains("EVAL:ALLOW:");
     let oc_mcp_always_ask_ok =
