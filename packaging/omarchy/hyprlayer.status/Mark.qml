@@ -3,16 +3,20 @@ import QtQuick.Shapes
 
 Item {
   id: root
+  readonly property real artworkWidth: 24
+  readonly property real artworkHeight: 20.5
   property real size: 16
+  property real paintedHeight: 0
   property color tint: "white"
   property color topTint: tint
   property real topLift: 0
   property real dim: 1
-  implicitWidth: size
-  implicitHeight: size
-  width: size
-  height: size
-  readonly property real u: size / 24
+  readonly property bool fitToHeight: paintedHeight > 0
+  readonly property real u: fitToHeight ? paintedHeight / artworkHeight : size / artworkWidth
+  implicitWidth: fitToHeight ? artworkWidth * u : size
+  implicitHeight: fitToHeight ? paintedHeight : size
+  width: implicitWidth
+  height: implicitHeight
 
   component Layer: ShapePath {
     strokeWidth: -1
@@ -24,7 +28,7 @@ Item {
     preferredRendererType: Shape.CurveRenderer
     transform: [
       Scale { xScale: root.u; yScale: root.u },
-      Translate { y: root.u }
+      Translate { y: root.fitToHeight ? 0 : root.u }
     ]
 
     Layer {
