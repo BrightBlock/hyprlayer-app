@@ -3,12 +3,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Bounds, Corners, Div, ElementId, Global, Hsla,
-    IntoElement, ParentElement as _, Pixels, RenderImage, RenderOnce, SharedString, Styled as _,
-    Window, canvas, div, fill, point, px, size,
+    Animation, AnimationExt as _, AnyElement, App, Bounds, Corners, Div, Element, ElementId,
+    Global, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, ParentElement as _,
+    Pixels, RenderImage, RenderOnce, Rgba, SharedString, Style, Styled as _, Svg,
+    TimedTransformation, Transformation, Window, canvas, div, fill, point, px, radians, size, svg,
 };
+use image::codecs::png::PngEncoder;
 use image::imageops::{self, FilterType};
-use image::{Frame, GrayImage, ImageFormat, RgbaImage};
+use image::{ColorType, Frame, GrayImage, ImageEncoder as _, ImageFormat, RgbaImage};
 
 use crate::scale::{device_pixels, zpx};
 use crate::theme::{self, Critters, Tokens};
@@ -27,6 +29,7 @@ const RING_ARC_FEATHER: f32 = 35.0 * std::f32::consts::PI / 180.0;
 
 const CYCLE: Duration = Duration::from_secs(9);
 const STEPS: usize = 45;
+const RING_MAX_FPS: f32 = 60.0;
 const BEAM_OPACITY: [f32; 4] = [0.88, 0.62, 0.38, 0.18];
 const BEAM_HALF_AT_EYE: f32 = 1.0;
 const BEAM_HALF_GROW: f32 = 0.5;
@@ -334,26 +337,8 @@ fn ring_sidebar(spec: SidebarSpec<'_>, cx: &App) -> AnyElement {
         Pose::Rest => still(RingVariant::Rest, spec.hue),
         Pose::Failed => still(RingVariant::Failed, spec.tokens.ink_4),
         Pose::NeedsYou => still(RingVariant::NeedsYou, spec.tokens.bad),
-        Pose::Busy if cx.reduce_motion() => still(RingVariant::Busy(0), spec.hue),
-        Pose::Busy => {
-            let hue = spec.hue;
-            let offset = spec.seed % STEPS;
-            // WHY: steps redraw only when the shared clock ticks, so all busy rows share five a second.
-            let clock = Animation::new(CYCLE).repeat_synced().with_steps(STEPS);
-            div()
-                .flex_none()
-                .with_animation(ElementId::Name(spec.id), clock, move |el, at| {
-                    let step = (at * STEPS as f32).round() as usize;
-                    let at_step = ((step + offset) % STEPS) as u16;
-                    el.child(RingCritter::new(
-                        RingVariant::Busy(at_step),
-                        hue,
-                        light,
-                        RING_SIZE,
-                    ))
-                })
-                .into_any_element()
-        }
+        Pose::Busy if cx.reduce_motion() => still(RingVariant::BusyStatic, spec.hue),
+        Pose::Busy => RingBusy::new(spec.hue, spec.seed, light, RING_SIZE).into_any_element(),
     }
 }
 
@@ -414,9 +399,16 @@ enum Variant {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum RingVariant {
     Rest,
-    Busy(u16),
+    BusyStatic,
+    BusyBase,
     NeedsYou,
     Failed,
+}
+
+#[derive(Clone)]
+struct RingTurningMasks {
+    glow: Arc<[u8]>,
+    arc: Arc<[u8]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -476,6 +468,7 @@ struct CritterCache {
     order: VecDeque<CacheKey>,
     bases: HashMap<BaseKey, RgbaImage>,
     base_order: VecDeque<BaseKey>,
+    ring_masks: HashMap<(bool, u32), RingTurningMasks>,
     sources_light: Option<bool>,
     sources: HashMap<(Role, Part), DecodedPart>,
     #[cfg(any(debug_assertions, feature = "drive-bridge"))]
@@ -490,7 +483,7 @@ impl Global for CritterCache {}
 
 impl CritterCache {
     fn clear_images(&mut self, window: &mut Window) {
-        if self.images.is_empty() && self.bases.is_empty() {
+        if self.images.is_empty() && self.bases.is_empty() && self.ring_masks.is_empty() {
             return;
         }
         #[cfg(any(debug_assertions, feature = "drive-bridge"))]
@@ -503,6 +496,7 @@ impl CritterCache {
         self.order.clear();
         self.bases.clear();
         self.base_order.clear();
+        self.ring_masks.clear();
     }
 
     fn sync_env(&mut self, theme_gen: u64, scale_bits: u32, rem_bits: u32, window: &mut Window) {
@@ -665,6 +659,13 @@ impl CritterCache {
         self.images.insert(key, image.clone());
         image
     }
+
+    fn ring_turning_masks(&mut self, light: bool, device_px: u32) -> RingTurningMasks {
+        self.ring_masks
+            .entry((light, device_px))
+            .or_insert_with(|| render_ring_turning_masks(light, device_px))
+            .clone()
+    }
 }
 
 pub fn sync_cache(active_set: Set, window: &mut Window, cx: &mut App) {
@@ -797,6 +798,193 @@ impl RenderOnce for RingCritter {
     }
 }
 
+#[derive(IntoElement)]
+struct RingBusy {
+    hue: [u8; 3],
+    seed: usize,
+    light: bool,
+    box_px: f32,
+}
+
+impl RingBusy {
+    fn new(hue: Hsla, seed: usize, light: bool, box_px: f32) -> Self {
+        Self {
+            hue: rgb_bytes(hue),
+            seed,
+            light,
+            box_px,
+        }
+    }
+}
+
+impl RenderOnce for RingBusy {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl gpui::IntoElement {
+        let scale = window.scale_factor();
+        let rem = window.rem_size();
+        let theme_gen = theme::generation(cx);
+        let device_px = device_pixels(zpx(self.box_px).to_pixels(rem), window) as u32;
+        let base_key = CacheKey {
+            kind: CacheKind::Ring {
+                variant: RingVariant::BusyBase,
+            },
+            hue: self.hue,
+            light: self.light,
+            device_px,
+        };
+        let (base, masks) = {
+            let cache = cx.default_global::<CritterCache>();
+            let base = cache.get_or_build(
+                base_key,
+                theme_gen,
+                scale.to_bits(),
+                f32::from(rem).to_bits(),
+                window,
+            );
+            let masks = cache.ring_turning_masks(self.light, device_px);
+            (base, masks)
+        };
+        let rgb = ring_tint(self.hue, self.light);
+        let tint: Hsla = Rgba {
+            r: f32::from(rgb[0]) / 255.0,
+            g: f32::from(rgb[1]) / 255.0,
+            b: f32::from(rgb[2]) / 255.0,
+            a: 1.0,
+        }
+        .into();
+        let (_, arc_glow_k, _, _) = ring_busy_params(self.light);
+        let offset = (self.seed % STEPS) as f32 * std::f32::consts::TAU / STEPS as f32;
+        let spin = TimedTransformation::rotation(CYCLE, Transformation::rotate(radians(offset)))
+            .with_max_fps(RING_MAX_FPS);
+        let side = px(device_px as f32 / scale);
+        let glow = svg()
+            .data(&masks.glow)
+            .size(side)
+            .text_color(tint.opacity(arc_glow_k))
+            .with_timed_transformation(spin);
+        let arc = svg()
+            .data(&masks.arc)
+            .size(side)
+            .text_color(tint)
+            .with_timed_transformation(spin);
+        BusyRingElement {
+            base,
+            glow,
+            arc,
+            device_px,
+            scale,
+        }
+    }
+}
+
+struct BusyRingElement {
+    base: Arc<RenderImage>,
+    glow: Svg,
+    arc: Svg,
+    device_px: u32,
+    scale: f32,
+}
+
+impl BusyRingElement {
+    fn snapped(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+        // WHY: snap bounds before paint_image and Svg::paint so the turning center aligns with the still ring.
+        let snapped = point(
+            px((f32::from(bounds.origin.x) * self.scale).round() / self.scale),
+            px((f32::from(bounds.origin.y) * self.scale).round() / self.scale),
+        );
+        let side = px(self.device_px as f32 / self.scale);
+        Bounds::new(snapped, size(side, side))
+    }
+}
+
+impl Element for BusyRingElement {
+    type RequestLayoutState = (
+        <Svg as Element>::RequestLayoutState,
+        <Svg as Element>::RequestLayoutState,
+    );
+    type PrepaintState = (
+        <Svg as Element>::PrepaintState,
+        <Svg as Element>::PrepaintState,
+    );
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let side = px(self.device_px as f32 / self.scale);
+        let style = Style {
+            flex_shrink: 0.0,
+            size: size(side.into(), side.into()),
+            ..Style::default()
+        };
+        let layout_id = window.request_layout(style, None, cx);
+        let (_, glow_state) = self.glow.request_layout(id, inspector_id, window, cx);
+        let (_, arc_state) = self.arc.request_layout(id, inspector_id, window, cx);
+        (layout_id, (glow_state, arc_state))
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let rect = self.snapped(bounds);
+        let glow = self
+            .glow
+            .prepaint(id, inspector_id, rect, &mut request_layout.0, window, cx);
+        let arc = self
+            .arc
+            .prepaint(id, inspector_id, rect, &mut request_layout.1, window, cx);
+        (glow, arc)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let rect = self.snapped(bounds);
+        let _ = window.paint_image(rect, rect, Corners::default(), self.base.clone(), 0, false);
+        self.glow.paint(
+            id,
+            inspector_id,
+            rect,
+            &mut request_layout.0,
+            &mut prepaint.0,
+            window,
+            cx,
+        );
+        self.arc.paint(
+            id,
+            inspector_id,
+            rect,
+            &mut request_layout.1,
+            &mut prepaint.1,
+            window,
+            cx,
+        );
+    }
+}
+
 fn paint_cached_image(key: CacheKey, window: &mut Window, cx: &mut App) -> Div {
     let scale = window.scale_factor();
     let rem = window.rem_size();
@@ -860,22 +1048,41 @@ fn ring_tint(hue: [u8; 3], light_mode: bool) -> [u8; 3] {
     ]
 }
 
+fn ring_busy_params(light: bool) -> (f32, f32, f32, f32) {
+    if light {
+        (0.25, 0.14, 0.06, 1.8)
+    } else {
+        (0.28, 0.22, 0.14, 2.0)
+    }
+}
+
+fn ring_arc_weight(dx: f32, dy: f32, arc_center: f32) -> f32 {
+    let theta = dy.atan2(dx);
+    let mut da = (theta - arc_center).rem_euclid(std::f32::consts::TAU);
+    if da > std::f32::consts::PI {
+        da = std::f32::consts::TAU - da;
+    }
+    1.0 - smoothstep(
+        RING_ARC_CORE_HALF,
+        RING_ARC_CORE_HALF + RING_ARC_FEATHER,
+        da,
+    )
+}
+
 fn render_ring(variant: RingVariant, hue: [u8; 3], light: bool, side: u32) -> RgbaImage {
     let side = side.max(1);
     let mut out = RgbaImage::new(side, side);
     let rgb = match variant {
         RingVariant::Failed => hue,
-        RingVariant::Rest | RingVariant::Busy(_) | RingVariant::NeedsYou => ring_tint(hue, light),
+        RingVariant::Rest
+        | RingVariant::BusyStatic
+        | RingVariant::BusyBase
+        | RingVariant::NeedsYou => ring_tint(hue, light),
     };
     let half = side as f32 * 0.5;
     let unit = side as f32 / RING_SIZE;
     let inv_unit = RING_SIZE / side as f32;
-    let arc_center = match variant {
-        RingVariant::Busy(step) => {
-            -std::f32::consts::FRAC_PI_4 + f32::from(step) * std::f32::consts::TAU / STEPS as f32
-        }
-        _ => 0.0,
-    };
+    let arc_center = -std::f32::consts::FRAC_PI_4;
     for py in 0..side {
         let dy = (py as f32 + 0.5 - half) * inv_unit;
         for px_x in 0..side {
@@ -914,23 +1121,15 @@ fn render_ring(variant: RingVariant, hue: [u8; 3], light: bool, side: u32) -> Rg
                         * edge_fade;
                     cov_ring.max(cov_dot).max(glow.min(0.45))
                 }
-                RingVariant::Busy(_) => {
-                    let (dim_ring, arc_glow_k, dot_glow_k, sigma) = if light {
-                        (0.25, 0.14, 0.06, 1.8)
-                    } else {
-                        (0.28, 0.22, 0.14, 2.0)
-                    };
-                    let theta = dy.atan2(dx);
-                    let mut da = (theta - arc_center).rem_euclid(std::f32::consts::TAU);
-                    if da > std::f32::consts::PI {
-                        da = std::f32::consts::TAU - da;
-                    }
-                    let arc = 1.0
-                        - smoothstep(
-                            RING_ARC_CORE_HALF,
-                            RING_ARC_CORE_HALF + RING_ARC_FEATHER,
-                            da,
-                        );
+                RingVariant::BusyBase => {
+                    let (dim_ring, _, dot_glow_k, sigma) = ring_busy_params(light);
+                    let inv2 = 1.0 / (2.0 * sigma * sigma);
+                    let dot_glow = dot_glow_k * (-g_dot * g_dot * inv2).exp() * edge_fade;
+                    (cov_ring * dim_ring).max(cov_dot).max(dot_glow)
+                }
+                RingVariant::BusyStatic => {
+                    let (dim_ring, arc_glow_k, dot_glow_k, sigma) = ring_busy_params(light);
+                    let arc = ring_arc_weight(dx, dy, arc_center);
                     let ring_a = cov_ring * (dim_ring + (1.0 - dim_ring) * arc);
                     let inv2 = 1.0 / (2.0 * sigma * sigma);
                     let arc_glow = arc_glow_k * arc * (-g_ring * g_ring * inv2).exp() * edge_fade;
@@ -944,6 +1143,112 @@ fn render_ring(variant: RingVariant, hue: [u8; 3], light: bool, side: u32) -> Rg
                 out.put_pixel(px_x, py, image::Rgba([rgb[0], rgb[1], rgb[2], a]));
             }
         }
+    }
+    out
+}
+
+fn render_ring_turning_masks(light: bool, device_px: u32) -> RingTurningMasks {
+    let device_px = device_px.max(1);
+    // WHY: gpui rasterizes SVGs at 2x device pixels (`SMOOTH_SVG_SCALE_FACTOR`), so match that size 1:1.
+    let mask_side = device_px * 2;
+    let mut glow_img = RgbaImage::new(mask_side, mask_side);
+    let mut arc_img = RgbaImage::new(mask_side, mask_side);
+    let (dim_ring, arc_glow_k, dot_glow_k, sigma) = ring_busy_params(light);
+    let inv2 = 1.0 / (2.0 * sigma * sigma);
+    let half = mask_side as f32 * 0.5;
+    let unit_dev = device_px as f32 / RING_SIZE;
+    let inv_unit_mask = RING_SIZE / mask_side as f32;
+    let arc_center = -std::f32::consts::FRAC_PI_4;
+    for py in 0..mask_side {
+        let dy = (py as f32 + 0.5 - half) * inv_unit_mask;
+        for px_x in 0..mask_side {
+            let dx = (px_x as f32 + 0.5 - half) * inv_unit_mask;
+            let r = dx.hypot(dy);
+            if r >= RING_GLOW_EDGE {
+                continue;
+            }
+            let edge_fade = 1.0 - smoothstep(RING_GLOW_EDGE - 1.6, RING_GLOW_EDGE, r);
+            let sd_ring = ((r - RING_RADIUS).abs() - RING_HALF_STROKE) * unit_dev;
+            let cov_ring = smoothstep(0.6, -0.6, sd_ring);
+            let sd_dot = (r - DOT_RADIUS) * unit_dev;
+            let cov_dot = smoothstep(0.6, -0.6, sd_dot);
+            let g_ring = ((r - RING_RADIUS).abs() - RING_HALF_STROKE).max(0.0);
+            let g_dot = (r - DOT_RADIUS).max(0.0);
+            let dot_glow = dot_glow_k * (-g_dot * g_dot * inv2).exp() * edge_fade;
+            let a_still = (cov_ring * dim_ring).max(cov_dot).max(dot_glow);
+            if a_still >= 1.0 {
+                continue;
+            }
+            let arc = ring_arc_weight(dx, dy, arc_center);
+            if arc <= 0.0 {
+                continue;
+            }
+            let ring_a = cov_ring * (dim_ring + (1.0 - dim_ring) * arc);
+            let arc_glow = arc_glow_k * arc * (-g_ring * g_ring * inv2).exp() * edge_fade;
+            let glow_total = (arc_glow + dot_glow).min(0.35);
+            let target = ring_a.max(cov_dot).max(glow_total);
+            if target <= a_still {
+                continue;
+            }
+            // WHY: split glow and arc so Linux/Windows monochrome text-contrast shaders never boost the soft glow.
+            let glow_want = glow_total.max(a_still).min(target);
+            let glow_alpha = ((glow_want - a_still) / (1.0 - a_still)).clamp(0.0, arc_glow_k);
+            let glow_mask = (glow_alpha / arc_glow_k).clamp(0.0, 1.0);
+            let after_glow = a_still + (1.0 - a_still) * glow_alpha;
+            let arc_mask = if after_glow >= 1.0 {
+                0.0
+            } else {
+                ((target - after_glow) / (1.0 - after_glow)).clamp(0.0, 1.0)
+            };
+            let ga = (glow_mask * 255.0).round() as u8;
+            if ga > 0 {
+                glow_img.put_pixel(px_x, py, image::Rgba([255, 255, 255, ga]));
+            }
+            let aa = (arc_mask * 255.0).round() as u8;
+            if aa > 0 {
+                arc_img.put_pixel(px_x, py, image::Rgba([255, 255, 255, aa]));
+            }
+        }
+    }
+    RingTurningMasks {
+        glow: encode_alpha_mask_svg(&glow_img),
+        arc: encode_alpha_mask_svg(&arc_img),
+    }
+}
+
+fn encode_alpha_mask_svg(mask: &RgbaImage) -> Arc<[u8]> {
+    let (w, h) = mask.dimensions();
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(mask.as_raw(), w, h, ColorType::Rgba8.into())
+        .expect("encode ring mask PNG");
+    let encoded = encode_base64(&png);
+    let markup = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><image width="{w}" height="{h}" href="data:image/png;base64,{encoded}"/></svg>"#
+    );
+    Arc::from(markup.into_bytes())
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
