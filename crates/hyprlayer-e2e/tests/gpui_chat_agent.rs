@@ -222,8 +222,7 @@ fn verify_claude_default_model_override() {
         antigravity: &[],
         opencode: &[],
         binaries: &[],
-        antigravity_supported: false,
-        antigravity_lead_supported: false,
+        features: hyprlayer_proto::Features::default(),
     };
     let live_sources = Sources {
         claude: &live,

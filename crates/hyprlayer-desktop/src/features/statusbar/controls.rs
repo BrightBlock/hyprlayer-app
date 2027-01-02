@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use hyprlayer_client::session::transcript::is_terminal;
+use hyprlayer_client::setup::resolve_lead_choice;
 use hyprlayer_core::antigravity::{AgyPosture, AntigravityModel};
 use hyprlayer_core::codex::CodexModel;
 use hyprlayer_core::models::Session as Row;
@@ -13,6 +14,7 @@ use hyprlayer_core::opencode::support::opencode_model_is_supported;
 use hyprlayer_core::process::binaries::{BinaryKind, BinaryState, BinaryStatus};
 use hyprlayer_core::settings::{AppSettings, LeadSettings};
 use hyprlayer_core::{Harness, PermissionMode, SessionState, Stage};
+use hyprlayer_proto::Features;
 use hyprlayer_ui::brand::Brand;
 
 use crate::catalog::{
@@ -60,8 +62,7 @@ pub struct Sources<'a> {
     pub opencode: &'a [CatalogProvider],
     /// The bootstrap's binaries; empty before it is read.
     pub binaries: &'a [BinaryStatus],
-    pub antigravity_supported: bool,
-    pub antigravity_lead_supported: bool,
+    pub features: Features,
 }
 
 /// What an empty group says: its binary is missing, or it is there and reports no models. An
@@ -152,6 +153,33 @@ fn next_permission(
         .or_else(|| plans_by_default.then_some(PermissionMode::Plan))
 }
 
+fn effective_chat_harness(
+    picks: &Picks,
+    facts: Facts,
+    sources: Sources,
+    never_launched: bool,
+    row_harness: Option<Harness>,
+    agent: Option<&ResolvedChatAgent>,
+) -> Harness {
+    let chosen = match never_launched {
+        true => picks.harness.or(row_harness),
+        false => row_harness.or(picks.harness),
+    }
+    .or_else(|| agent.and_then(|a| a.harness))
+    .or(facts.lead_harness)
+    .unwrap_or_else(|| default_harness(sources.settings));
+    if facts.started {
+        return chosen;
+    }
+    if facts.starts_lead {
+        resolve_lead_choice(Some(chosen), &sources.features).shown
+    } else if sources.features.supports_harness(chosen.as_str()) {
+        chosen
+    } else {
+        Harness::default()
+    }
+}
+
 pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
     let settings = sources.settings;
     let providers = settings.map(|s| &s.providers);
@@ -188,23 +216,7 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
         .or_else(|| agent.and_then(|a| a.effort.clone()))
         .or_else(|| providers.and_then(|p| p.claude.default_effort.clone()));
     let effort = effective_effort(claude_effort.as_deref(), &model);
-    let harness = match never_launched {
-        true => picks.harness.or(row_harness),
-        false => row_harness.or(picks.harness),
-    }
-    .or_else(|| agent.and_then(|a| a.harness))
-    .or(facts.lead_harness)
-    .unwrap_or_else(|| default_harness(settings));
-    let agy_allowed = if facts.starts_lead {
-        sources.antigravity_lead_supported
-    } else {
-        sources.antigravity_supported
-    };
-    let harness = if !agy_allowed && !started && harness == Harness::Antigravity {
-        Harness::Claude
-    } else {
-        harness
-    };
+    let harness = effective_chat_harness(picks, facts, sources, never_launched, row_harness, agent);
 
     let requested = match (started, facts.entry) {
         (true, entry) => entry
@@ -420,7 +432,7 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
                 note => note,
             },
         }),
-        sources.antigravity_supported.then(|| Group {
+        sources.features.antigravity_harness.then(|| Group {
             key: "antigravity",
             label: "Antigravity",
             brand: Brand::Antigravity,
@@ -638,10 +650,7 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
 
 pub fn lead_picks(picks: &Picks, lead: &LeadSettings, project: &str, sources: Sources) -> Picks {
     let providers = (sources.settings).map_or_else(Default::default, |s| s.providers.clone());
-    let harness = match lead.harness(project) {
-        Harness::Antigravity if !sources.antigravity_lead_supported => Harness::Claude,
-        h => h,
-    };
+    let harness = resolve_lead_choice(Some(lead.harness(project)), &sources.features).shown;
     let chosen = lead.launch_model(harness, &providers);
     let default_model = if harness == Harness::default() {
         chosen.model.map(|m| claude_model_key(&m, sources.claude))
@@ -732,6 +741,30 @@ pub struct Plan {
     pub op: Option<Op>,
 }
 
+fn permission_in_place(
+    harness: Harness,
+    current: PermissionMode,
+    mode: PermissionMode,
+    facts: Facts,
+) -> bool {
+    match harness {
+        Harness::Claude => true,
+        Harness::Antigravity => {
+            let is_lead = facts.lead_harness.is_some()
+                || facts.starts_lead
+                || facts.row.is_some_and(|r| r.lead);
+            if is_lead {
+                !AgyPosture::for_lead(current).needs_relaunch(AgyPosture::for_lead(mode))
+            } else {
+                let stage = facts.row.map_or(facts.stage, |r| r.stage);
+                !AgyPosture::for_stage(stage, current)
+                    .needs_relaunch(AgyPosture::for_stage(stage, mode))
+            }
+        }
+        Harness::Codex | Harness::Opencode => false,
+    }
+}
+
 impl Resolved {
     /// `onPickModel`, `handlePermissionModeChange` and the effort handlers; `None` changes nothing.
     pub fn plan(&self, picks: &Picks, facts: Facts, pick: Pick) -> Option<Plan> {
@@ -741,24 +774,8 @@ impl Resolved {
         let harness = self.controls.harness.unwrap_or_default();
         match pick {
             Pick::Permission(mode) => {
-                let in_place = match harness {
-                    Harness::Claude => true,
-                    Harness::Antigravity => {
-                        let current = self.controls.permission.map_or(mode, |p| p.mode);
-                        let is_lead = facts.lead_harness.is_some()
-                            || facts.starts_lead
-                            || facts.row.is_some_and(|r| r.lead);
-                        if is_lead {
-                            !AgyPosture::for_lead(current)
-                                .needs_relaunch(AgyPosture::for_lead(mode))
-                        } else {
-                            let stage = facts.row.map_or(facts.stage, |r| r.stage);
-                            !AgyPosture::for_stage(stage, current)
-                                .needs_relaunch(AgyPosture::for_stage(stage, mode))
-                        }
-                    }
-                    Harness::Codex | Harness::Opencode => false,
-                };
+                let current = self.controls.permission.map_or(mode, |p| p.mode);
+                let in_place = permission_in_place(harness, current, mode, facts);
                 let changes = facts.entry.and_then(|e| e.permission_mode) != Some(mode);
                 Some(Plan {
                     confirm: (busy && !in_place && changes).then(|| Confirm {
