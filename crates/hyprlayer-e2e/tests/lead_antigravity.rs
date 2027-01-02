@@ -4898,6 +4898,127 @@ async fn assert_old_client_session_and_stream_blocked(
     }
 }
 
+async fn wait_question_request_id(c: &RpcClient, session_id: &str) -> String {
+    let deadline = tokio::time::Instant::now() + IO;
+    while tokio::time::Instant::now() < deadline {
+        let log = c
+            .get_session_log(session_id.to_string())
+            .await
+            .expect("get_session_log");
+        if let Some(id) = log.iter().rev().find_map(|entry| match &entry.event {
+            SessionEvent::QuestionAsk { request_id, .. } => Some(request_id.clone()),
+            _ => None,
+        }) {
+            return id;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("timed out waiting for QuestionAsk on {session_id}");
+}
+
+async fn verify_older_client_on_sitting_claude_lead(
+    sandbox: &Sandbox,
+    c: &RpcClient,
+    project: &str,
+    claude_sid: &str,
+    want: &str,
+) {
+    goal_stub::control_for(sandbox, claude_sid, "ask-question", "");
+    let _ = c
+        .send_chat_message(
+            claude_sid.to_string(),
+            "E2E_CLAUDE_QUESTION".into(),
+            Vec::new(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("prompt Claude Lead to ask question");
+    let req_id = wait_question_request_id(c, claude_sid).await;
+    goal_stub::clear_for(sandbox, claude_sid, "ask-question");
+
+    c.set_lead_harness(project.to_string(), Some(Harness::Antigravity))
+        .await
+        .expect("set Antigravity while Claude sits");
+
+    let partial_features = Features {
+        flow_control: false,
+        link_credit: false,
+        antigravity_harness: true,
+        antigravity_lead: false,
+        ..Features::ALL
+    }
+    .names();
+    let (mut rd2, mut wr2) = connect_raw_client(&sandbox.socket(), partial_features).await;
+
+    let handoff_err = raw_call_err(
+        &mut rd2,
+        &mut wr2,
+        1,
+        json!({ "send_chat_message": { "session_id": claude_sid, "text": "must not hand off", "attached_docs": [] } }),
+        "send_chat_message_handoff",
+    )
+    .await;
+    assert_eq!(handoff_err, want);
+
+    let now_err = raw_call_err(
+        &mut rd2,
+        &mut wr2,
+        2,
+        json!({ "send_message_now": { "session_id": claude_sid, "text": "must not hand off now", "attached_docs": [] } }),
+        "send_message_now_handoff",
+    )
+    .await;
+    assert_eq!(now_err, want);
+
+    let _answered = raw_call(
+        &mut rd2,
+        &mut wr2,
+        3,
+        json!({
+            "answer_question": {
+                "session_id": claude_sid,
+                "request_id": req_id,
+                "answers": { "Ship it?": "Yes" }
+            }
+        }),
+        "answer_question",
+    )
+    .await;
+    turns_done(c, claude_sid, 2).await;
+    wait_idle(c, claude_sid).await;
+
+    let restarted = raw_call(
+        &mut rd2,
+        &mut wr2,
+        4,
+        json!({ "restart_lead": { "project_path": project } }),
+        "restart_lead",
+    )
+    .await;
+    assert_eq!(
+        restarted,
+        json!(true),
+        "older client can restart sitting Claude Lead"
+    );
+
+    let still_claude = c
+        .list_leads()
+        .await
+        .expect("list_leads")
+        .into_iter()
+        .find(|l| l.project_path == project)
+        .expect("lead view");
+    assert_eq!(
+        still_claude.session_id.as_deref(),
+        Some(claude_sid),
+        "sitting Claude Lead stays seated"
+    );
+    assert_eq!(still_claude.session_harness, Some(Harness::Claude));
+    drop((rd2, wr2));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lead_antigravity_older_client_blocked() {
     let sandbox = Sandbox::new();
@@ -4934,10 +5055,6 @@ async fn lead_antigravity_older_client_blocked() {
             "send_to_lead",
             json!({ "send_to_lead": { "project_path": project, "send": { "text": "retry from old client" } } }),
         ),
-        (
-            "restart_lead",
-            json!({ "restart_lead": { "project_path": project } }),
-        ),
     ];
     for (idx, (label, body)) in project_checks.into_iter().enumerate() {
         let err = raw_call_err(&mut rd, &mut wr, 1 + idx as u64, body, label).await;
@@ -4961,6 +5078,16 @@ async fn lead_antigravity_older_client_blocked() {
         .await
         .expect("newer client talks to Antigravity Lead");
     turns_done(&c, &agy_sid, 1).await;
+
+    let restart_err = raw_call_err(
+        &mut rd,
+        &mut wr,
+        5,
+        json!({ "restart_lead": { "project_path": project } }),
+        "restart_lead",
+    )
+    .await;
+    assert_eq!(restart_err, want, "restart_lead error message");
     assert_old_client_session_and_stream_blocked(&mut rd, &mut wr, &agy_sid, want).await;
 
     set_harness(&mut j, &c, &project, Harness::Claude).await;
@@ -4968,40 +5095,8 @@ async fn lead_antigravity_older_client_blocked() {
         .await
         .expect("start Claude Lead");
     turns_done(&c, &claude_sid, 1).await;
-    set_harness(&mut j, &c, &project, Harness::Antigravity).await;
+    verify_older_client_on_sitting_claude_lead(&sandbox, &c, &project, &claude_sid, want).await;
 
-    let partial_features = Features {
-        flow_control: false,
-        link_credit: false,
-        antigravity_harness: true,
-        antigravity_lead: false,
-        ..Features::ALL
-    }
-    .names();
-    let (mut rd2, mut wr2) = connect_raw_client(&sandbox.socket(), partial_features).await;
-    let handoff_err = raw_call_err(
-        &mut rd2,
-        &mut wr2,
-        1,
-        json!({ "send_chat_message": { "session_id": claude_sid, "text": "must not hand off", "attached_docs": [] } }),
-        "send_chat_message_handoff",
-    )
-    .await;
-    assert_eq!(handoff_err, want);
-
-    let still_claude = c
-        .list_leads()
-        .await
-        .expect("list_leads")
-        .into_iter()
-        .find(|l| l.project_path == project)
-        .expect("lead view");
-    assert_eq!(
-        still_claude.session_id.as_deref(),
-        Some(claude_sid.as_str()),
-        "blocked handoff must keep the sitting Claude Lead untouched"
-    );
-
-    drop((rd, wr, rd2, wr2));
+    drop((rd, wr));
     server.shutdown(&c).await;
 }
