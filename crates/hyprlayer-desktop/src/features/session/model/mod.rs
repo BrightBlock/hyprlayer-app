@@ -178,9 +178,9 @@ pub(super) type Job = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 pub(super) enum Msg {
     Opened(Result<Opened, WireError>),
-    Read(ReadFor, Result<Fetched, WireError>),
-    Attached(u8, Result<Attach, WireError>),
-    Restarted(Option<QueuedMessage>, Result<Attach, WireError>),
+    Read(u64, ReadFor, Result<Fetched, WireError>),
+    Attached(u64, u8, Result<Attach, WireError>),
+    Restarted(u64, Option<QueuedMessage>, Result<Attach, WireError>),
     /// The user turn rewound to, and whether the harness's own memory was cut too.
     Rewound(u32, Result<Answered<RewindReach>, WireError>),
     Frame(u64, SessionFrame),

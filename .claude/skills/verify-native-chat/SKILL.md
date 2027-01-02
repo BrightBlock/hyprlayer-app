@@ -268,12 +268,14 @@ names, so each rule is checked per provider.
   three messages, typed for now or for the turn's end, a handed-back one whose reply is late, and the read
   ending up to date, with more to come, or failing. `-place` is the code before the fix: a message goes back in by
   its place in the queue, not by when it was typed (finding 56).
-- `old_harness.rs` covers a Restart while the harness it replaces is slow to die or ignores
-  its first signal: `kill_and_await_exit`, the registry's one entry per session and its
+- `old_harness.rs` covers a Restart or a Stop-then-Resume while the harness it replaces is slow to die or ignores
+  its first signal: `kill_and_await_exit`, `kill_as` / `wait_for_stopping_exit` / `stop_seq`, the registry's one entry per session and its
   removal by the old harness's relay, and the op lock. `-gone` launches after the wait
   whether or not the old one ended, `-own` also removes the entry by session id alone (the
-  code before the fix), `-lock` leaves the lock out, and `-who` force-kills by pid alone, after
-  the pid may have gone to another program.
+  code before the fix), `-lock` leaves the lock out, `-who` force-kills by pid alone, after
+  the pid may have gone to another program, `-resume-stop` lets `Resume` treat a stopping
+  harness as live (the #812 bug), and `-stop-wait` ignores a Stop that lands while a Resume
+  is waiting for the stopping harness to exit.
 - `rewind_owed.rs` covers what a rewind leaves the log and the harness holding: one taken in
   place, refused at once or halfway, or never answered; the log's cut, whose `Rewound.owed`
   remembers what the harness still held; the launch that carries the cut out, or fails, and its
@@ -361,6 +363,8 @@ harness" is claude, codex, OpenCode or agy.
 | `OldHarness.OneHarness` | One session never has two harnesses running. | Two agents work in one worktree. |
 | `OldHarness.Reachable` | A harness that runs, and was not told to end, is the one the registry holds. | You press Restart, and every send fails with "No live session". |
 | `OldHarness.StrangersLive` | Hyprlayer force-kills only the process it told to end. | The old agent ended, its pid went to your editor, and hyprlayer kills your editor. |
+| `OldHarness.ResumeReachesLive` | A Resume that succeeds after a Stop leaves a live (non-stopping) harness in the registry, never attached to the dying one. | You stop a chat and resume it right away, and it attaches to the dying process and drops back to stopped (#812). |
+| `OldHarness.StoppedStaysStopped` | A Stop that lands while a Resume is waiting cancels that Resume so no new harness launches for it. | You stop, hit send, then hit Stop again while it is still starting, and the agent starts anyway. |
 | `RewindOwed.NothingHangs` | Until the agent runs and the chat knows its conversation, the server has a next step that needs neither a person nor a failure. | A rewind or a Restart never ends, and the chat takes no message. |
 | `RewindOwed.AgentForgets` | An agent that can take a message knows no turn a rewind removed. | You rewind a mistake away in a chat that was closed, and the agent still acts on it. |
 | `RewindOwed.AgentKeeps` | Nor has it lost a turn the chat still shows. | The agent refuses halfway through a rewind, and has forgotten a message you still see. |
@@ -534,7 +538,7 @@ States of each config:
 | `CutReply` | 1,261,129 |
 | `KeptSends` | 13,563, `-overtaken` 27,676, `-passed` 55,556, `-unflushed` 27,844, `-ahead` 24,500, `-ask` 6,594, `-cutonly` 14,219, `-early` 151,893, `-forgets` 680,982, `-gate` 22,051, `-held` 164,807, `-late` 24,339, `-mark` 17,237, `-newid` 483,665, `-removed` 64,603, `-reply` 39,254, `-row` 269,955, `-spent` 46,703, `-stop` 17,497, `-twostep` 80,332, `-unlogged` 39,646, `-unshown` 43,962, `-unstored` 231,613 |
 | `ParkedSends` | 1,726, `-place` 11,693 |
-| `OldHarness` | 260, `-gone` 878, `-lock` 1,384, `-own` 1,358, `-who` 456 |
+| `OldHarness` | 260, `-gone` 878, `-lock` 1,384, `-own` 1,358, `-who` 456, `-stop-resume` 822, `-resume-stop` 1,035, `-stop-wait` 1,048 |
 | `RewindOwed` | 242,215, `-again` 242,610, `-early` 432,367, `-echo` 340,812, `-first` 239,097, `-gap` 288,733, `-half` 254,676, `-main` 210,225, `-revert` 269,282, `-uncut` 377,494, `-undo` 344,037 |
 
 `session_turns.rs` and `lead_notices.rs` drop values nothing reads again (`without_dead_values`), and
@@ -1682,7 +1686,9 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 | Model action | Code |
 |---|---|
 | `Restart` | `RestartSession` under the op lock → `kill_for_relaunch` → `end_harness` |
-| `Gone`, `GivesUp` | `await_exit` true, or false after both waits: `HarnessStillRunning`, and nothing starts |
+| `Kill` | `kill_as` → `SessionRegistry::mark_stopping`, which bumps `stop_seq`, marks the entry `Stopping`, and signals the process without waiting |
+| `Resume` | `ResumeSession` / `launch_if_exited_held` → `begin_resume` (snapshots `stop_seq`), `wait_for_stopping_exit`, and `launch_checked` (`insert_if_unstopped`) |
+| `Gone`, `GivesUp` | `await_exit` / `wait_for_stopping_exit` true, or false after both waits: `HarnessStillRunning`, and nothing starts |
 | `Launch` | `launch_driver`, which registers its driver |
 | `Force` | `end_harness`, `CodexRemote::stop` and `kill_now`, `reap_orphans`: `force_kill_group` compares the pid's start time (`Identity`) right before the kill; `reap_orphans` the command line too |
 | `PidReused` | the system gives a dead process's pid to another. On Windows a harness is ended through its job's handle, so no pid is involved |
