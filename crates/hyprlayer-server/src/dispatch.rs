@@ -258,6 +258,9 @@ impl Server {
     /// The one entry point for requests: an agent connection is checked against its allowlist first.
     pub(crate) async fn dispatch_checked(&self, mut body: Request) -> Result<Response, WireError> {
         let Some(token) = self.agent_token() else {
+            if let Some(target) = request_lead_target(&body) {
+                self.require_peer_lead_target(target).await?;
+            }
             return self.dispatch(body).await;
         };
         let control = self.runtime.agent_control();
@@ -361,6 +364,82 @@ impl Server {
     fn peer_supports_lead_harness(&self, harness: Harness) -> bool {
         self.viewer()
             .is_none_or(|conn| self.clients.supports_lead_harness(conn, harness))
+    }
+
+    fn peer_supports_all_lead_harnesses(&self) -> bool {
+        Harness::lead_harnesses().all(|h| self.peer_supports_lead_harness(h))
+    }
+
+    fn check_peer_lead_harness(&self, harness: Harness) -> Result<(), WireError> {
+        if self.peer_supports_lead_harness(harness) {
+            return Ok(());
+        }
+        Err(WireError {
+            code: "lead_harness_unsupported".into(),
+            message: format!(
+                "This project's Lead runs on {}. Update Hyprlayer on this device to talk to it.",
+                harness.display_name()
+            ),
+            remedy: None,
+            stale_transcript: None,
+        })
+    }
+
+    async fn configured_lead_harness(&self, project_path: &str) -> Harness {
+        self.runtime
+            .settings()
+            .get()
+            .await
+            .agent_control
+            .lead()
+            .harness(project_path)
+    }
+
+    pub(crate) async fn require_peer_lead_target(
+        &self,
+        target: LeadTarget<'_>,
+    ) -> Result<(), WireError> {
+        if self.agent_token().is_some() || self.peer_supports_all_lead_harnesses() {
+            return Ok(());
+        }
+        match target {
+            LeadTarget::Project(project_path) => {
+                let configured = self.configured_lead_harness(project_path).await;
+                self.check_peer_lead_harness(configured)
+            }
+            LeadTarget::ProjectRestart(project_path) => {
+                let configured = self.configured_lead_harness(project_path).await;
+                self.check_peer_lead_harness(configured)?;
+                if let Ok(leads) = self.runtime.agent_control().list_leads().await
+                    && let Some(sitting) = leads
+                        .into_iter()
+                        .find(|l| l.project_path == project_path)
+                        .and_then(|l| l.session_harness)
+                {
+                    self.check_peer_lead_harness(sitting)?;
+                }
+                Ok(())
+            }
+            LeadTarget::Session(session_id) => {
+                let Some(row) = self
+                    .runtime
+                    .sessions()
+                    .get(session_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .filter(|row| row.lead)
+                else {
+                    return Ok(());
+                };
+                self.check_peer_lead_harness(row.harness)?;
+                if let Ok(ws) = self.runtime.workstreams().find(&row.workstream_id).await {
+                    let configured = self.configured_lead_harness(&ws.project_path).await;
+                    self.check_peer_lead_harness(configured)?;
+                }
+                Ok(())
+            }
+        }
     }
 
     fn compat_lead_view(&self, mut view: LeadView) -> LeadView {
@@ -4124,6 +4203,36 @@ impl Dispatch for Server {
             self.streams.watch().set_open(conn, stream_id, open);
         }
         Ok(())
+    }
+}
+
+pub(crate) enum LeadTarget<'a> {
+    Project(&'a str),
+    ProjectRestart(&'a str),
+    Session(&'a str),
+}
+
+fn request_lead_target(body: &Request) -> Option<LeadTarget<'_>> {
+    match body {
+        Request::MessageLead { project_path, .. } | Request::SendToLead { project_path, .. } => {
+            Some(LeadTarget::Project(project_path))
+        }
+        Request::RestartLead { project_path } => Some(LeadTarget::ProjectRestart(project_path)),
+        Request::SendUserMessage { session_id, .. }
+        | Request::SendChatMessage { session_id, .. }
+        | Request::SendMessageNow { session_id, .. }
+        | Request::SendQueuedNow { session_id }
+        | Request::RespondPermission { session_id, .. }
+        | Request::AnswerQuestion { session_id, .. }
+        | Request::ClearLead { session_id }
+        | Request::LaunchAndConverse { session_id }
+        | Request::SetSessionModel { session_id, .. }
+        | Request::SetSessionEffort { session_id, .. }
+        | Request::SetSessionHarness { session_id, .. }
+        | Request::SetSessionPermissionMode { session_id, .. } => {
+            Some(LeadTarget::Session(session_id))
+        }
+        _ => None,
     }
 }
 

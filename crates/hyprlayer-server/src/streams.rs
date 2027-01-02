@@ -715,6 +715,32 @@ async fn load_session(runtime: &HyprlayerRuntime, id: &str) -> Result<Session, C
         })
 }
 
+fn stream_lead_target(body: &StreamRequest) -> Option<crate::dispatch::LeadTarget<'_>> {
+    match body {
+        StreamRequest::ResumeSession { session_id, .. }
+        | StreamRequest::RestartSession { session_id, .. }
+        | StreamRequest::RewindSession { session_id, .. } => {
+            Some(crate::dispatch::LeadTarget::Session(session_id))
+        }
+        _ => None,
+    }
+}
+
+async fn authorize_stream(server: &Server, body: &StreamRequest) -> Result<(), WireError> {
+    if server.agent_token().is_some() {
+        return Err(wire_error(CoreError::AgentControlDenied {
+            detail: format!(
+                "{} is a stream, and streams are not open to agents",
+                body.command()
+            ),
+        }));
+    }
+    if let Some(target) = stream_lead_target(body) {
+        server.require_peer_lead_target(target).await?;
+    }
+    Ok(())
+}
+
 /// Performs the streaming command's work and, on success, mints the stream id
 /// its response carries. Does **not** start forwarding — the caller
 /// (`lib.rs::read_requests`) must send the response first and only then call
@@ -724,14 +750,7 @@ pub(crate) async fn prepare_stream(
     server: &Server,
     body: StreamRequest,
 ) -> Result<(StreamResponse, Option<StreamSource>), WireError> {
-    if server.agent_token().is_some() {
-        return Err(wire_error(CoreError::AgentControlDenied {
-            detail: format!(
-                "{} is a stream, and streams are not open to agents",
-                body.command()
-            ),
-        }));
-    }
+    authorize_stream(server, &body).await?;
     let runtime = server.runtime();
     match body {
         StreamRequest::TerminalOpen {
