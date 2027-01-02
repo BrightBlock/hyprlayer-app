@@ -3,7 +3,7 @@ use std::path::Path;
 use hyprlayer_models::agent::{PermissionMode, Stage};
 
 use super::AgyPosture;
-use crate::contract::support::{OrphanCheck, StagePrompts, Support};
+use crate::contract::support::{OrphanCheck, ShellReading, StagePrompts, Support};
 
 fn orphan_matches(cmdline: &str, _session_id: &str) -> bool {
     cmdline.split_whitespace().any(|token| {
@@ -57,4 +57,5 @@ pub static SUPPORT: Support = Support {
     effort: normalize_effort,
     mode_in_place,
     stage_rules,
+    shell_reading: ShellReading::DEFAULT,
 };

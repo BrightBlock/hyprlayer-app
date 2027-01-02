@@ -113,12 +113,7 @@ pub struct InstallPlan {
     pub can_self_update_cli: bool,
 }
 
-pub const AGENT_ORDER: [Harness; 4] = [
-    Harness::Claude,
-    Harness::Codex,
-    Harness::Antigravity,
-    Harness::Opencode,
-];
+pub const AGENT_ORDER: [Harness; 4] = Harness::ALL;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LeadChoice {
@@ -163,20 +158,28 @@ pub fn parse_lead_harness(raw: &str, features: &Features) -> Option<Harness> {
 
 pub use hyprlayer_core::agent::binary_kind as harness_kind;
 
+pub fn harness_of_binary(kind: BinaryKind) -> Option<Harness> {
+    Harness::ALL.into_iter().find(|&h| harness_kind(h) == kind)
+}
+
 pub fn tool_name(kind: BinaryKind) -> &'static str {
+    if let Some(harness) = harness_of_binary(kind) {
+        return harness.full_name();
+    }
     match kind {
         BinaryKind::Hyprlayer => "Hyprlayer CLI",
         BinaryKind::Git => "Git",
-        BinaryKind::Claude => "Claude Code",
-        BinaryKind::Codex => "Codex",
-        BinaryKind::Antigravity => "Antigravity",
-        BinaryKind::OpenCode => "OpenCode",
         BinaryKind::Gh => "GitHub CLI",
         BinaryKind::Ollama => "Ollama",
+        other => other.command_name(),
     }
 }
 
 pub fn tool_link(kind: BinaryKind) -> ToolLink {
+    if let Some(harness) = harness_of_binary(kind) {
+        let (label, url) = harness.install_page();
+        return ToolLink { label, url };
+    }
     match kind {
         BinaryKind::Hyprlayer => ToolLink {
             label: "hyprlayer.dev",
@@ -186,22 +189,6 @@ pub fn tool_link(kind: BinaryKind) -> ToolLink {
             label: "git-scm.com",
             url: "https://git-scm.com/downloads",
         },
-        BinaryKind::Claude => ToolLink {
-            label: "claude.ai",
-            url: "https://claude.ai/code",
-        },
-        BinaryKind::Codex => ToolLink {
-            label: "developers.openai.com",
-            url: "https://developers.openai.com/codex/cli",
-        },
-        BinaryKind::Antigravity => ToolLink {
-            label: "antigravity.google",
-            url: "https://antigravity.google",
-        },
-        BinaryKind::OpenCode => ToolLink {
-            label: "opencode.ai",
-            url: "https://opencode.ai",
-        },
         BinaryKind::Gh => ToolLink {
             label: "cli.github.com",
             url: "https://cli.github.com",
@@ -209,6 +196,10 @@ pub fn tool_link(kind: BinaryKind) -> ToolLink {
         BinaryKind::Ollama => ToolLink {
             label: "ollama.com",
             url: "https://ollama.com",
+        },
+        _ => ToolLink {
+            label: "hyprlayer.dev",
+            url: "https://hyprlayer.dev",
         },
     }
 }

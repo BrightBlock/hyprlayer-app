@@ -1,6 +1,6 @@
 use hyprlayer_models::agent::{PermissionMode, Stage};
 
-use crate::contract::support::{OrphanCheck, StagePrompts, Support};
+use crate::contract::support::{OrphanCheck, ShellReading, StagePrompts, Support};
 use crate::pipeline::COMMIT_PROMPT_DEFAULT;
 
 fn orphan_matches(cmdline: &str, session_id: &str) -> bool {
@@ -61,4 +61,8 @@ pub static SUPPORT: Support = Support {
     effort: normalize_effort,
     mode_in_place,
     stage_rules,
+    shell_reading: ShellReading {
+        bash_is_posix_on_windows: true,
+        ..ShellReading::DEFAULT
+    },
 };

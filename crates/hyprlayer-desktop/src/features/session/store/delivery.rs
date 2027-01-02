@@ -327,25 +327,17 @@ fn steers_into(entry: &SessionEntry) -> bool {
         && !runs_agy_builtin(entry)
 }
 
-// WHY: agy's session/cancel kills running commands, so its chat has no send that cuts the turn.
 pub fn can_cut_to_send(entry: &SessionEntry) -> bool {
-    entry.harness != Some(Harness::Antigravity)
+    entry.harness.is_none_or(Harness::can_cut_turn)
 }
 
-// WHY: agy is only known to run a `/` command that opens a turn. Codex declines its own during
-// one, while a message sent after it would join that turn.
 fn opens_its_own_turn(entry: &SessionEntry, message: &QueuedMessage) -> bool {
-    match entry.harness {
-        Some(Harness::Antigravity) => message.text.trim_start().starts_with('/'),
-        Some(Harness::Codex) => {
-            message.prompt_name.is_none()
-                && hyprlayer_core::agent::support(Harness::Codex)
-                    .slash
-                    .protocol(&message.text)
-                    .is_some()
-        }
-        _ => false,
-    }
+    entry.harness.is_some_and(|harness| {
+        (hyprlayer_core::agent::support(harness).slash.own_turn)(
+            &message.text,
+            message.prompt_name.is_some(),
+        )
+    })
 }
 
 // WHY: a harness can decline a message after the turn it missed, so later ones wait for its answer.

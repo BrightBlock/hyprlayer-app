@@ -1903,3 +1903,42 @@ pub fn reads_script_from_stdin(command: &Command) -> bool {
                 .all(|arg| arg.starts_with('-') && !is_command_flag(arg))
     })
 }
+
+pub fn command_base_name(program: &str) -> String {
+    let name = program
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(program)
+        .to_ascii_lowercase();
+    let stripped = [".exe", ".com", ".bat", ".cmd"]
+        .iter()
+        .find_map(|ext| name.strip_suffix(ext))
+        .map(str::to_string);
+    stripped.unwrap_or(name)
+}
+
+pub fn git_subcommand<'a>(args: &[&'a str]) -> Option<&'a str> {
+    let mut i = 0;
+    while let Some(&arg) = args.get(i) {
+        if arg == "--" {
+            return args.get(i + 1).copied();
+        }
+        if !arg.starts_with('-') {
+            return Some(arg);
+        }
+        if matches!(
+            arg,
+            "-C" | "-c"
+                | "--git-dir"
+                | "--work-tree"
+                | "--namespace"
+                | "--super-prefix"
+                | "--config-env"
+        ) {
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}

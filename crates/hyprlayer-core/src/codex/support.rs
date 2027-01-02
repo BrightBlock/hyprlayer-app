@@ -1,6 +1,6 @@
 use hyprlayer_models::agent::{PermissionMode, Stage};
 
-use crate::contract::support::{OrphanCheck, StagePrompts, Support};
+use crate::contract::support::{OrphanCheck, ShellReading, StagePrompts, Support};
 
 const COMMIT_PROMPT_PLAN: &str = "/commit\n\nThis is a planning turn: do not \
 stage, commit, or modify anything — no `git add`, no `git commit`, no file writes. Review \
@@ -100,4 +100,9 @@ pub static SUPPORT: Support = Support {
     effort: normalize_effort,
     mode_in_place,
     stage_rules,
+    shell_reading: ShellReading {
+        may_be_cmd_on_windows: true,
+        cannot_ask_provider: Some("Codex"),
+        ..ShellReading::DEFAULT
+    },
 };

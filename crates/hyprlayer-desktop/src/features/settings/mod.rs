@@ -51,21 +51,26 @@ use crate::settings_store::Settings;
 use crate::workshop_state::Section as WorkshopSection;
 use ui::Menus;
 
-/// `DEFAULT_HARNESS_OPTIONS`: General's radio row and quick settings' dropdown.
-pub const DEFAULT_HARNESSES: [(&str, &str); 5] = [
-    ("claude", "Claude Code"),
-    ("codex", "Codex"),
-    ("antigravity", "Antigravity"),
-    ("opencode", "OpenCode"),
-    ("ollama", "Ollama"),
-];
-
 pub fn default_harnesses(
-    antigravity_supported: bool,
+    features: &hyprlayer_proto::Features,
 ) -> impl Iterator<Item = (&'static str, &'static str)> {
-    DEFAULT_HARNESSES
+    let features = *features;
+    hyprlayer_models::Harness::ALL
         .into_iter()
-        .filter(move |(key, _)| antigravity_supported || *key != "antigravity")
+        .map(|h| (h.as_str(), h.full_name()))
+        .chain(std::iter::once(("ollama", "Ollama")))
+        .filter(move |(key, _)| features.supports_harness(key))
+}
+
+pub(super) fn live_features(
+    connection: &Entity<Connection>,
+    cx: &App,
+) -> hyprlayer_proto::Features {
+    connection
+        .read(cx)
+        .client()
+        .map(|c| c.server_features())
+        .unwrap_or_default()
 }
 
 pub use crate::navigation::SettingsSection as Section;

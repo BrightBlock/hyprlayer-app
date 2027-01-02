@@ -6,6 +6,7 @@ use gpui::{App, Context};
 use hyprlayer_client::session::transcript::{ItemKind, ToolResult};
 use hyprlayer_core::Harness;
 use hyprlayer_models::LeadMessageReceipt;
+use hyprlayer_models::agent::Withdraw;
 use hyprlayer_proto::WireError;
 use hyprlayer_ui::markdown;
 
@@ -174,10 +175,10 @@ impl Transcript {
         }
         self.divider_seq = divider_seq;
         self.queued = entry.queued.clone();
-        self.can_withdraw = match entry.harness {
-            Some(Harness::Antigravity) => false,
-            Some(Harness::Codex) => sends_now,
-            _ => true,
+        self.can_withdraw = match entry.harness.map(Harness::withdraw) {
+            Some(Withdraw::Never) => false,
+            Some(Withdraw::WithSendNow) => sends_now,
+            Some(Withdraw::Always) | None => true,
         };
         let mounted = rows::mounted_ids(&built.rows);
         let queued_len = self.queued.len();

@@ -15,7 +15,7 @@ pub(crate) use sessions::Identity;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -34,6 +34,21 @@ pub use sessions::{record_runs, recorded_runs};
 
 pub fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+// WHY: double-quoted, bash turns `\\server` into `\server`; MSYS runs `C:/…` and `//server/share/…`.
+pub(crate) fn msys_program(path: &str) -> String {
+    path.replace('\\', "/")
+}
+
+// WHY: claude runs hooks and the statusLine through Git Bash on Windows, and `sh` elsewhere.
+pub(crate) fn sh_quoted_ctl(ctl: &Path) -> String {
+    let ctl = ctl.to_string_lossy();
+    if cfg!(windows) {
+        sh_quote(&msys_program(&ctl))
+    } else {
+        sh_quote(&ctl)
+    }
 }
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);

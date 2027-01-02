@@ -15,6 +15,7 @@ pub fn limit_support(limit: AgentLimit<'_>) -> LimitSupport {
         | AgentLimit::SkillsPreload
         | AgentLimit::RestrictSkills
         | AgentLimit::Delegates
+        | AgentLimit::DelegatesToggle
         | AgentLimit::Memory
         | AgentLimit::AutoMode
         | AgentLimit::NetworkOff { is_windows: false }

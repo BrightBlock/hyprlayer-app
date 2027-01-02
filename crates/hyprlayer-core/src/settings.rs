@@ -193,12 +193,6 @@ pub struct TabTitleSettings {
     pub model: Option<String>,
 }
 
-pub const DEFAULT_TAB_TITLE_MODEL: &str = "claude:haiku";
-
-pub const DEFAULT_CODEX_TAB_TITLE_MODEL: &str = "codex:gpt-5.4-mini";
-
-pub const DEFAULT_ANTIGRAVITY_TAB_TITLE_MODEL: &str = "antigravity:gemini-helium";
-
 impl Default for TabTitleSettings {
     fn default() -> Self {
         Self {

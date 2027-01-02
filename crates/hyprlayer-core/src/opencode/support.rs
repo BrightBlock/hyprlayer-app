@@ -2,7 +2,7 @@ use std::path::Path;
 
 use hyprlayer_models::agent::{PermissionMode, Stage};
 
-use crate::contract::support::{OrphanCheck, StagePrompts, Support};
+use crate::contract::support::{OrphanCheck, ShellReading, StagePrompts, Support};
 use crate::error::Result;
 
 fn orphan_matches(_cmdline: &str, _session_id: &str) -> bool {
@@ -43,6 +43,7 @@ pub static SUPPORT: Support = Support {
     effort: normalize_effort,
     mode_in_place,
     stage_rules,
+    shell_reading: ShellReading::DEFAULT,
 };
 
 pub(crate) const UNSUPPORTED_OPENCODE_PROVIDER_IDS: &[&str] = &["github-copilot"];
