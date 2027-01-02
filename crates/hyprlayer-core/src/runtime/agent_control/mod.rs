@@ -1,7 +1,6 @@
 //! Caller identity and the control-level policy for agents that call back into the runtime.
 
 pub mod antigravity;
-pub mod claude_tasks;
 pub(crate) mod codex_remote;
 mod commit_sandbox;
 mod commit_signing;
@@ -15,14 +14,12 @@ mod lead_worktrees;
 pub(crate) mod leads;
 pub(crate) mod links;
 pub(crate) mod notices;
-mod opencode_store;
 pub(crate) mod permission_holds;
 pub mod prompts;
 pub mod pty_agents;
 pub mod pty_controls;
 mod queue;
 pub(crate) mod resume;
-mod rollout;
 pub mod spawn;
 pub mod tokens;
 pub(crate) mod wake;

@@ -3,6 +3,7 @@ pub mod config;
 mod driver;
 pub mod permissions;
 pub mod runtime;
+pub(crate) mod store;
 pub mod support;
 mod translate;
 

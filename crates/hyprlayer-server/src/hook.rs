@@ -782,8 +782,6 @@ fn claude_post_tool_tasks(
     tool_name: Option<&str>,
     payload: &serde_json::Map<String, Value>,
 ) -> (Option<AgentTask>, Option<String>) {
-    use hyprlayer_core::runtime::agent_control::claude_tasks::task_label;
-
     let input = payload.get("tool_input");
     let response = payload.get("tool_response");
     match tool_name {
@@ -800,7 +798,7 @@ fn claude_post_tool_tasks(
             (
                 id.map(|id| AgentTask {
                     id,
-                    label: task_label("Bash", input),
+                    label: hyprlayer_core::claude::task_log::task_label("Bash", input),
                 }),
                 None,
             )
@@ -813,7 +811,7 @@ fn claude_post_tool_tasks(
             (
                 id.map(|id| AgentTask {
                     id,
-                    label: task_label("Monitor", input),
+                    label: hyprlayer_core::claude::task_log::task_label("Monitor", input),
                 }),
                 None,
             )

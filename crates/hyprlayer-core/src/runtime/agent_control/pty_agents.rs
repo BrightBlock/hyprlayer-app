@@ -14,14 +14,12 @@ use hyprlayer_models::{
 use tokio::sync::broadcast;
 
 use super::TokenGuard;
-use super::claude_tasks::ClaudeTaskTail;
 use super::codex_remote::CodexRemote;
 use super::links::AgentLinks;
 use super::permission_holds::{self, Call, HeldAsk, Hold};
 use super::pty_controls::{
     codex_dialog, codex_open_elsewhere, codex_ready, covered, folder_trust, footer_mode, ready,
 };
-use super::rollout::RolloutTail;
 use crate::codex::protocol::{is_auto_reviewer, plan_events};
 use crate::runtime::HyprlayerRuntime;
 use crate::runtime::terminal_registry::TerminalRegistry;
@@ -84,7 +82,7 @@ pub(crate) struct PtyLaunchEntry {
     /// Pre-restart background task ids already dead before this process started.
     pub dead_task_ids: HashSet<String>,
     /// Incremental Claude transcript reader, seeded at EOF on resume.
-    pub claude_tasks: Option<ClaudeTaskTail>,
+    pub claude_tasks: Option<crate::claude::task_log::ClaudeTaskTail>,
 }
 
 /// What a launch's codex supports.
@@ -130,9 +128,9 @@ struct Entry {
     title_busy: bool,
     title_tries: u8,
     /// Shared with the blocking reader, which holds it for the whole read so reads stay in order.
-    rollout: Arc<Mutex<RolloutTail>>,
+    rollout: Arc<Mutex<crate::codex::rollout::RolloutTail>>,
     /// Hooked claude only: incremental background-task reader over the session `.jsonl`.
-    claude_tasks: Arc<Mutex<ClaudeTaskTail>>,
+    claude_tasks: Arc<Mutex<crate::claude::task_log::ClaudeTaskTail>>,
     /// Live background tasks started by this process that have not completed yet.
     pending_tasks: Vec<AgentTask>,
     /// Pre-restart background task ids that died with an earlier process and must never resurface.
@@ -1484,7 +1482,7 @@ impl PtyAgents {
     fn read_rollout(
         self: &Arc<Self>,
         terminal_id: &str,
-        tail: Arc<Mutex<RolloutTail>>,
+        tail: Arc<Mutex<crate::codex::rollout::RolloutTail>>,
         path: PathBuf,
         session: Option<String>,
     ) {
@@ -1579,7 +1577,7 @@ impl PtyAgents {
     fn read_claude_tasks(
         self: &Arc<Self>,
         terminal_id: &str,
-        tail: Arc<Mutex<ClaudeTaskTail>>,
+        tail: Arc<Mutex<crate::claude::task_log::ClaudeTaskTail>>,
         path: PathBuf,
         session: Option<String>,
         turn_end: bool,

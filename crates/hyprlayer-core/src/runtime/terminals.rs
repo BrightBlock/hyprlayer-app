@@ -23,7 +23,6 @@ use crate::terminal::engines;
 use crate::terminal::{PtySession, RingReader, SpawnTerminal};
 
 use super::HyprlayerRuntime;
-use super::agent_control::claude_tasks::ClaudeTaskTail;
 #[cfg(unix)]
 use super::agent_control::codex_remote;
 use super::agent_control::codex_remote::CodexRemote;
@@ -886,7 +885,7 @@ impl TerminalService<'_> {
                 let claude_tail = (engine_id == CLAUDE_ENGINE)
                     .then(|| {
                         claude_session_path(&claude_dir, Some(&wt), &sid)
-                            .map(|p| ClaudeTaskTail::from_existing(&p))
+                            .map(|p| crate::claude::task_log::ClaudeTaskTail::from_existing(&p))
                     })
                     .flatten();
                 let reply = rowless

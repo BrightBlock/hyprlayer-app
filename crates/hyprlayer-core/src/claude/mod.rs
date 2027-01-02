@@ -5,6 +5,7 @@ pub(crate) mod history;
 pub mod memory;
 pub mod probe;
 pub mod protocol;
+pub mod task_log;
 pub mod workflow;
 
 pub use driver::{ClaudeDriver, PermissionMode, SpawnConfig};

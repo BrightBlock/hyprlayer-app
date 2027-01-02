@@ -25,7 +25,6 @@ mod unix {
 
     use super::super::permission_holds::HOLD_LIMIT;
     use super::super::pty_agents::PtyAgents;
-    use super::super::rollout::codex_used_percent;
     use crate::codex::probe::parse_models;
     use crate::error::{CoreError, Result};
     use crate::process::login_shell::LoginCommand;
@@ -625,7 +624,9 @@ mod unix {
                             status.context = Some(PtyAgentContext {
                                 tokens,
                                 window,
-                                percent: Some(codex_used_percent(tokens, window)),
+                                percent: Some(crate::codex::rollout::codex_used_percent(
+                                    tokens, window,
+                                )),
                             });
                         });
                     }
