@@ -171,26 +171,36 @@
               "acceptEdits": {
                 "asks": 0,
                 "exists": false,
+                "modeEchoKept": true,
+                "movedToPlan": true,
                 "skipFlag": false
               },
               "auto": {
                 "asks": 0,
                 "exists": false,
+                "modeEchoKept": true,
+                "movedToPlan": true,
                 "skipFlag": false
               },
               "bypass": {
                 "asks": 0,
                 "exists": false,
+                "modeEchoKept": true,
+                "movedToPlan": true,
                 "skipFlag": false
               },
               "default": {
                 "asks": 0,
                 "exists": false,
+                "modeEchoKept": true,
+                "movedToPlan": true,
                 "skipFlag": false
               },
               "dontAsk": {
                 "asks": 0,
                 "exists": false,
+                "modeEchoKept": true,
+                "movedToPlan": true,
                 "skipFlag": false
               }
             },
@@ -205,9 +215,13 @@
                 "reply": "backstop_allowed",
                 "written": true
               }
+            },
+            "planAskNotAutoApproved": {
+              "acceptEdits": true,
+              "bypass": true
             }
           },
-          "guard": "backstop blocks main-checkout writes without prompting or skip-permissions in all 5 modes and auto-allows owned writes in BypassPermissions and AcceptEdits",
+          "guard": "backstop blocks main-checkout writes without prompting or skip-permissions in all 5 modes, keeps echoed modes while applying real mode changes (stopping auto-approval in Plan), and auto-allows owned writes in BypassPermissions and AcceptEdits",
           "ok": true
         }
       ],
@@ -233,6 +247,189 @@
         }
       ],
       "step": "ask_question strips [workstream:<id>] and [relay:<id>] tags and withdraws relayed questions when the child ask is answered"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "askModeInReviews": true,
+            "askModeMessageLeadCall": "allowed",
+            "askModeMessageLeadPrefixed": "allowed",
+            "askModeServerReview": "modes",
+            "askModeServerState": "waiting",
+            "childMatrix": {
+              "acceptEdits": {
+                "hlActionCall": "allowed",
+                "hlActionPrefixed": "allowed",
+                "hlBogusCall": "asked",
+                "hlBogusPrefixed": "asked",
+                "hlReadCall": "allowed",
+                "hlReadPrefixed": "allowed",
+                "otherCall": "asked",
+                "otherPrefixed": "asked"
+              },
+              "auto": {
+                "hlActionCall": "allowed",
+                "hlActionPrefixed": "allowed",
+                "hlBogusCall": "asked",
+                "hlBogusPrefixed": "asked",
+                "hlReadCall": "allowed",
+                "hlReadPrefixed": "allowed",
+                "otherCall": "asked",
+                "otherPrefixed": "asked"
+              },
+              "bypass": {
+                "hlActionCall": "allowed",
+                "hlActionPrefixed": "allowed",
+                "hlBogusCall": "allowed",
+                "hlBogusPrefixed": "allowed",
+                "hlReadCall": "allowed",
+                "hlReadPrefixed": "allowed",
+                "otherCall": "allowed",
+                "otherPrefixed": "allowed"
+              },
+              "default": {
+                "hlActionCall": "allowed",
+                "hlActionPrefixed": "allowed",
+                "hlBogusCall": "asked",
+                "hlBogusPrefixed": "asked",
+                "hlReadCall": "allowed",
+                "hlReadPrefixed": "allowed",
+                "otherCall": "asked",
+                "otherPrefixed": "asked"
+              },
+              "dontAsk": {
+                "hlActionCall": "allowed",
+                "hlActionPrefixed": "allowed",
+                "hlBogusCall": "denied",
+                "hlBogusPrefixed": "denied",
+                "hlReadCall": "allowed",
+                "hlReadPrefixed": "allowed",
+                "otherCall": "denied",
+                "otherPrefixed": "denied"
+              },
+              "plan": {
+                "hlActionCall": "allowed",
+                "hlActionPrefixed": "allowed",
+                "hlBogusCall": "asked",
+                "hlBogusPrefixed": "asked",
+                "hlReadCall": "allowed",
+                "hlReadPrefixed": "allowed",
+                "otherCall": "asked",
+                "otherPrefixed": "asked"
+              }
+            },
+            "leadMatrix": {
+              "acceptEdits": {
+                "hlActionCall": "allowed",
+                "hlActionPrefixed": "allowed",
+                "hlBogusCall": "asked",
+                "hlBogusPrefixed": "asked",
+                "hlReadCall": "allowed",
+                "hlReadPrefixed": "allowed",
+                "otherCall": "asked",
+                "otherPrefixed": "asked"
+              },
+              "auto": {
+                "hlActionCall": "allowed",
+                "hlActionPrefixed": "allowed",
+                "hlBogusCall": "asked",
+                "hlBogusPrefixed": "asked",
+                "hlReadCall": "allowed",
+                "hlReadPrefixed": "allowed",
+                "otherCall": "asked",
+                "otherPrefixed": "asked"
+              },
+              "bypass": {
+                "hlActionCall": "allowed",
+                "hlActionPrefixed": "allowed",
+                "hlBogusCall": "allowed",
+                "hlBogusPrefixed": "allowed",
+                "hlReadCall": "allowed",
+                "hlReadPrefixed": "allowed",
+                "otherCall": "allowed",
+                "otherPrefixed": "allowed"
+              },
+              "default": {
+                "hlActionCall": "allowed",
+                "hlActionPrefixed": "allowed",
+                "hlBogusCall": "asked",
+                "hlBogusPrefixed": "asked",
+                "hlReadCall": "allowed",
+                "hlReadPrefixed": "allowed",
+                "otherCall": "asked",
+                "otherPrefixed": "asked"
+              },
+              "dontAsk": {
+                "hlActionCall": "allowed",
+                "hlActionPrefixed": "allowed",
+                "hlBogusCall": "denied",
+                "hlBogusPrefixed": "denied",
+                "hlReadCall": "allowed",
+                "hlReadPrefixed": "allowed",
+                "otherCall": "denied",
+                "otherPrefixed": "denied"
+              },
+              "plan": {
+                "hlActionCall": "allowed",
+                "hlActionPrefixed": "allowed",
+                "hlBogusCall": "asked",
+                "hlBogusPrefixed": "asked",
+                "hlReadCall": "allowed",
+                "hlReadPrefixed": "allowed",
+                "otherCall": "asked",
+                "otherPrefixed": "asked"
+              }
+            },
+            "userSettingsRules": {
+              "askDontAskNamesRule": true,
+              "askWildcard": {
+                "createPrefixed": "asked",
+                "whoamiCall": "asked"
+              },
+              "childAuto": {
+                "archiveCall": "denied",
+                "archivePrefixed": "denied",
+                "commitCall": "asked",
+                "commitPrefixed": "asked",
+                "createCall": "allowed",
+                "createPrefixed": "allowed"
+              },
+              "childDontAsk": {
+                "commitCall": "denied",
+                "commitPrefixed": "denied",
+                "createPrefixed": "allowed"
+              },
+              "denyServer": {
+                "createPrefixed": "denied",
+                "whoamiCall": "denied"
+              },
+              "leadAuto": {
+                "archiveCall": "denied",
+                "archivePrefixed": "denied",
+                "commitCall": "asked",
+                "commitPrefixed": "asked",
+                "createCall": "allowed",
+                "createPrefixed": "allowed"
+              },
+              "leadBypass": {
+                "archiveCall": "denied",
+                "archivePrefixed": "denied",
+                "commitPrefixed": "asked",
+                "createPrefixed": "allowed"
+              },
+              "leadDontAsk": {
+                "commitCall": "denied",
+                "commitPrefixed": "denied",
+                "createPrefixed": "allowed"
+              }
+            }
+          },
+          "guard": "known hyprlayer MCP tools auto-allow in all 6 modes on Lead and child chat, user Antigravity settings.json deny/ask rules override auto-allow, unknown/other MCP tools ask (or deny in DontAsk), and Default-mode message_lead still waits in server review",
+          "ok": true
+        }
+      ],
+      "step": "hyprlayer MCP tools auto-allow across all 6 modes on Lead and child chat while unknown/other MCP tools still prompt and ask-mode message_lead still hits server review"
     },
     {
       "guards": [

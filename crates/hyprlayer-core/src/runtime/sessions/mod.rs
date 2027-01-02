@@ -34,6 +34,7 @@ pub use delivery::{LiveReceiver, SessionAttachment, SessionStreamError};
 pub use forwarder::ActorRevState;
 pub(crate) use forwarder::{Answers, OnCut};
 pub use held::MessageSender;
+pub use registry::{ResumeWaitGuard, StopWatch};
 pub(crate) use sent_docs::SentDocs;
 pub use service::{
     ActiveSession, LaunchAndConverseParams, LaunchSessionParams, RewindSessionOutcome,

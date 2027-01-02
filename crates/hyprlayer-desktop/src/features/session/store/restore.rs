@@ -289,6 +289,7 @@ pub fn attached(
     ctx: &Ctx,
 ) -> Vec<Effect> {
     entry.link = Link::Attached;
+    entry.live = true;
     entry.hold = Hold::None;
     show_open_turn(entry, attach.turn_started_at);
     let mut effects: Vec<Effect> = replayed
@@ -329,7 +330,7 @@ pub fn attached(
     effects
 }
 
-fn failed_state(view: &SessionView) -> SessionState {
+pub(super) fn failed_state(view: &SessionView) -> SessionState {
     match view.items.last().map(|it| &it.kind) {
         Some(ItemKind::Exit {
             outcome: ExitOutcome::SpawnFailed,

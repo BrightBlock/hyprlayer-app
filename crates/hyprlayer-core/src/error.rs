@@ -128,6 +128,9 @@ pub enum CoreError {
     #[error(fmt = fmt_start_crashes)]
     HarnessCrashedAtStart { binary: String, crashes: u32 },
 
+    #[error("The session was stopped before it resumed.")]
+    SessionStopped { session_id: String },
+
     #[error("The session's last {binary} process is still running, so no new one was started.")]
     HarnessStillRunning { binary: String },
 
@@ -1388,6 +1391,7 @@ impl CoreError {
             CoreError::OpencodeModelUnavailable { .. } => "opencode_model_unavailable",
             CoreError::UserTurnNotFound { .. } => "user_turn_not_found",
             CoreError::SessionNotFound { .. } => "session_not_found",
+            CoreError::SessionStopped { .. } => "session_stopped",
             CoreError::HarnessCrashedAtStart { .. } => "harness_crashed_at_start",
             CoreError::HarnessStillRunning { .. } => "harness_still_running",
             CoreError::RewindRefused { .. } => "rewind_refused",

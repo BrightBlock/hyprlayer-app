@@ -829,6 +829,7 @@ impl ProviderService<'_> {
             posture,
             policy,
             shell_check: None,
+            agy_settings_paths: Vec::new(),
             prior_thread_tokens: 0,
             owed: Debt::None,
             add_dirs,

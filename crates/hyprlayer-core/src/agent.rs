@@ -617,6 +617,18 @@ impl AgentDriver for AgyDriver {
     fn decline_unread(&self) -> Vec<SessionEvent> {
         self.decline_unread()
     }
+    fn set_remote_control<'a>(
+        &'a self,
+        _enabled: bool,
+        _name: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<String>>> + Send + 'a>> {
+        Box::pin(async {
+            Err(CoreError::OutputParse {
+                program: "antigravity".into(),
+                detail: "Antigravity can't share a chat that runs inside Hyprlayer yet.".into(),
+            })
+        })
+    }
     fn kill(&self) {
         self.kill()
     }

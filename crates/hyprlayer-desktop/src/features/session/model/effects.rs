@@ -287,6 +287,7 @@ impl SessionModel {
         let Some(entry) = &self.entry else {
             return;
         };
+        let epoch = self.epoch;
         let (id, synced) = (self.id.clone(), self.synced(cx));
         let from = entry.sync.as_ref().map(|s| (entry.cursor, s.reset_rev));
         let catch_up = (fold == Fold::CatchUp && synced).then_some(from).flatten();
@@ -303,11 +304,12 @@ impl SessionModel {
                 }
                 read_whole(&client, &id, synced).await.map(Fetched::Whole)
             },
-            move |result| Msg::Read(purpose, result),
+            move |result| Msg::Read(epoch, purpose, result),
         );
     }
 
     fn attach(&mut self, attempt: u8, cx: &mut Context<Self>) {
+        let epoch = self.epoch;
         if let Some(pre) = self.pre_opened.take() {
             let attached = Attached {
                 harness: pre.harness,
@@ -315,6 +317,7 @@ impl SessionModel {
                 turn_started_at: Some(now_ms()),
             };
             let _ = self.tx.send(Msg::Attached(
+                epoch,
                 attempt,
                 Ok((attached, pre.stream_id, pre.events, pre.client)),
             ));
@@ -333,7 +336,7 @@ impl SessionModel {
             with_meta: self.synced(cx),
             all_partials: false,
         };
-        let done = move |result| Msg::Attached(attempt, result);
+        let done = move |result| Msg::Attached(epoch, attempt, result);
         self.open_stream(request, attached_answer, done, cx);
     }
 
@@ -356,6 +359,7 @@ impl SessionModel {
         })
         .flatten();
         let session_id = self.id.clone();
+        let epoch = self.epoch;
         let request = StreamRequest::RestartSession {
             session_id: session_id.clone(),
             model: relaunch.model,
@@ -420,15 +424,15 @@ impl SessionModel {
                         answered, stream_id, events, client,
                     )))
                 },
-                |result| match result {
-                    Ok(RetryOutcome::LeadSwitched(id)) => Msg::LeadRetried(Ok(id)),
-                    Ok(RetryOutcome::Attached(attach)) => Msg::Restarted(None, Ok(attach)),
-                    Err(err) => Msg::Restarted(None, Err(err)),
+                move |result| match result {
+                    Ok(RetryOutcome::LeadSwitched(id)) => Msg::LeadRetried(epoch, Ok(id)),
+                    Ok(RetryOutcome::Attached(attach)) => Msg::Restarted(epoch, None, Ok(attach)),
+                    Err(err) => Msg::Restarted(epoch, None, Err(err)),
                 },
             );
             return;
         }
-        let done = move |result| Msg::Restarted(resend, result);
+        let done = move |result| Msg::Restarted(epoch, resend, result);
         self.open_stream(request, attached_answer, done, cx);
     }
 

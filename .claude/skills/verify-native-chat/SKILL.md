@@ -111,7 +111,7 @@ names, so each rule is checked per provider.
   a cut request left open in its history, and exit); another client that ends the
   session (`Exit::EndedByPerson`) or restarts it under the op lock (`Exit::Restarted`, `OtherRelaunch`); and the
   shared relay, actor and desktop. `AgyTurns-stops` trades the ask, the agent message and the
-  reload for a second message, one of agy's own commands and a second stop. Six more each show what no other
+  reload for a second message, one of agy's own commands and a second stop. Seven more each show what no other
   config does:
 
   | Config | What only it shows |
@@ -122,6 +122,7 @@ names, so each rule is checked per provider.
   | `-nosender` | The same with no sender to tell. `NoLostAgentMessage` fails (finding 50). |
   | `-late` | A Stop between two relaunches, with a message of each kind: its note is owed across the second once `launch_driver` settles `Relaunched` before `session_registry.insert` (finding 53). |
   | `-earlypublish` | The old `launch_driver` registration order (`publish_before_relaunch_settles`): publishing the driver before `Relaunched` settles lets a lockless `keep_for_relaunch` notice and a Stop land ahead of `Relaunched`. `StoppedStaysStopped` fails (finding 53). |
+  | `-unpaced` | The old unpaced `session/prompt` path (`pace_prompts: false`): two concurrent prompts in `agy 1.6.7`'s pipe can run out of order (`AgyReadLatePrompt`), breaking `NoDoubleSend`, `NoEarlyTurnEnd` and `StoppedStaysStopped`. |
 
 - `restart_wake.rs` covers one session cut off mid-turn by server restarts:
   `settle_stale_sessions` queuing its wake, `wake::check` and `wake_one`, the
@@ -267,12 +268,14 @@ names, so each rule is checked per provider.
   three messages, typed for now or for the turn's end, a handed-back one whose reply is late, and the read
   ending up to date, with more to come, or failing. `-place` is the code before the fix: a message goes back in by
   its place in the queue, not by when it was typed (finding 56).
-- `old_harness.rs` covers a Restart while the harness it replaces is slow to die or ignores
-  its first signal: `kill_and_await_exit`, the registry's one entry per session and its
+- `old_harness.rs` covers a Restart or a Stop-then-Resume while the harness it replaces is slow to die or ignores
+  its first signal: `kill_and_await_exit`, `kill_as` / `wait_for_stopping_exit` / `stop_seq`, the registry's one entry per session and its
   removal by the old harness's relay, and the op lock. `-gone` launches after the wait
   whether or not the old one ended, `-own` also removes the entry by session id alone (the
-  code before the fix), `-lock` leaves the lock out, and `-who` force-kills by pid alone, after
-  the pid may have gone to another program.
+  code before the fix), `-lock` leaves the lock out, `-who` force-kills by pid alone, after
+  the pid may have gone to another program, `-resume-stop` lets `Resume` treat a stopping
+  harness as live (the #812 bug), and `-stop-wait` ignores a Stop that lands while a Resume
+  is waiting for the stopping harness to exit.
 - `rewind_owed.rs` covers what a rewind leaves the log and the harness holding: one taken in
   place, refused at once or halfway, or never answered; the log's cut, whose `Rewound.owed`
   remembers what the harness still held; the launch that carries the cut out, or fails, and its
@@ -360,6 +363,8 @@ harness" is claude, codex, OpenCode or agy.
 | `OldHarness.OneHarness` | One session never has two harnesses running. | Two agents work in one worktree. |
 | `OldHarness.Reachable` | A harness that runs, and was not told to end, is the one the registry holds. | You press Restart, and every send fails with "No live session". |
 | `OldHarness.StrangersLive` | Hyprlayer force-kills only the process it told to end. | The old agent ended, its pid went to your editor, and hyprlayer kills your editor. |
+| `OldHarness.ResumeReachesLive` | A Resume that succeeds after a Stop leaves a live (non-stopping) harness in the registry, never attached to the dying one. | You stop a chat and resume it right away, and it attaches to the dying process and drops back to stopped (#812). |
+| `OldHarness.StoppedStaysStopped` | A Stop that lands while a Resume is waiting cancels that Resume so no new harness launches for it. | You stop, hit send, then hit Stop again while it is still starting, and the agent starts anyway. |
 | `RewindOwed.NothingHangs` | Until the agent runs and the chat knows its conversation, the server has a next step that needs neither a person nor a failure. | A rewind or a Restart never ends, and the chat takes no message. |
 | `RewindOwed.AgentForgets` | An agent that can take a message knows no turn a rewind removed. | You rewind a mistake away in a chat that was closed, and the agent still acts on it. |
 | `RewindOwed.AgentKeeps` | Nor has it lost a turn the chat still shows. | The agent refuses halfway through a rewind, and has forgotten a message you still see. |
@@ -533,7 +538,7 @@ States of each config:
 | `CutReply` | 1,261,129 |
 | `KeptSends` | 13,563, `-overtaken` 27,676, `-passed` 55,556, `-unflushed` 27,844, `-ahead` 24,500, `-ask` 6,594, `-cutonly` 14,219, `-early` 151,893, `-forgets` 680,982, `-gate` 22,051, `-held` 164,807, `-late` 24,339, `-mark` 17,237, `-newid` 483,665, `-removed` 64,603, `-reply` 39,254, `-row` 269,955, `-spent` 46,703, `-stop` 17,497, `-twostep` 80,332, `-unlogged` 39,646, `-unshown` 43,962, `-unstored` 231,613 |
 | `ParkedSends` | 1,726, `-place` 11,693 |
-| `OldHarness` | 260, `-gone` 878, `-lock` 1,384, `-own` 1,358, `-who` 456 |
+| `OldHarness` | 260, `-gone` 878, `-lock` 1,384, `-own` 1,358, `-who` 456, `-stop-resume` 822, `-resume-stop` 1,035, `-stop-wait` 1,048 |
 | `RewindOwed` | 242,215, `-again` 242,610, `-early` 432,367, `-echo` 340,812, `-first` 239,097, `-gap` 288,733, `-half` 254,676, `-main` 210,225, `-revert` 269,282, `-uncut` 377,494, `-undo` 344,037 |
 
 `session_turns.rs` and `lead_notices.rs` drop values nothing reads again (`without_dead_values`), and
@@ -1681,7 +1686,9 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 | Model action | Code |
 |---|---|
 | `Restart` | `RestartSession` under the op lock → `kill_for_relaunch` → `end_harness` |
-| `Gone`, `GivesUp` | `await_exit` true, or false after both waits: `HarnessStillRunning`, and nothing starts |
+| `Kill` | `kill_as` → `SessionRegistry::mark_stopping`, which bumps `stop_seq`, marks the entry `Stopping`, and signals the process without waiting |
+| `Resume` | `ResumeSession` / `launch_if_exited_held` → `begin_resume` (snapshots `stop_seq`), `wait_for_stopping_exit`, and `launch_checked` (`insert_if_unstopped`) |
+| `Gone`, `GivesUp` | `await_exit` / `wait_for_stopping_exit` true, or false after both waits: `HarnessStillRunning`, and nothing starts |
 | `Launch` | `launch_driver`, which registers its driver |
 | `Force` | `end_harness`, `CodexRemote::stop` and `kill_now`, `reap_orphans`: `force_kill_group` compares the pid's start time (`Identity`) right before the kill; `reap_orphans` the command line too |
 | `PidReused` | the system gives a dead process's pid to another. On Windows a harness is ended through its job's handle, so no pid is involved |
@@ -1780,7 +1787,7 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 
 | Model action | Code |
 |---|---|
-| `send`, `record` (in `ClientSend`, `Land` and `AgentHold`) | `AgyDriver::send_user_turn`, antigravity/driver.rs:395 -> `Translator::enqueue_user_turn`, protocol.rs:348 (refuses once `ended`, queues in `held_back` while `has_pending_asks()`, `has_unread_note()` or it is not empty, echoes immediately when `active_prompts` is empty, otherwise holds the echo on its `PromptSlot`) |
+| `send`, `record` (in `ClientSend`, `Land` and `AgentHold`) | `AgyDriver::send_user_turn`, antigravity/driver.rs -> `Translator::enqueue_user_turn`, protocol.rs (refuses once `ended`, queues in `held_back` while `!can_send_prompt()` or `held_back` is non-empty so at most one unacknowledged prompt sits on the wire, echoes immediately when `active_prompts` is empty, otherwise holds the echo on its `PromptSlot`) |
 | `send_prompt` | `Translator::send_prompt`, protocol.rs:393 (writes `session/prompt`, the note its own first block when `take_debt`, 431, owes one; `stop_note::is_own_command` goes alone and leaves the debt) |
 | `ClientAnswer` | `AgyDriver::respond_permission` / `answer_question`, driver.rs:537/558 -> `Translator::respond_permission` / `answer_question`, protocol.rs:729/764 (`flush_when_clear`, 967, flushes `held_back` into `active_prompts` once the last ask closes and `has_stopped_prompt()` is false, up to an unread note) |
 | `AgentAnswer` | `AgyDriver::reply_as`, driver.rs:573 -> `Translator::reply_as`, protocol.rs:784 (takes the ask only while pending and flushes `held_back` the same way) |
@@ -1788,9 +1795,9 @@ sets or clears `Stop.stands`, or counts as a new instruction.
 | `store_stop` | `ActorState::cut` -> `record_stop`, forwarder.rs:1722, ahead of the interrupt or the kill: `open_prompts`, protocol.rs:869, into `session_stops` at the actor's next `seq` |
 | `ClientQueue`, `ClientFlushMoving`, `Land` | the desktop's `send_message` while `stop_unsettled`, `flush_queued_message` and `deliver_message` (store/delivery.rs), and `SessionService::send` waiting on the session's op lock |
 | `AgyExit` with `Exit::EndedByPerson` or `Exit::Restarted`, `OtherRelaunch` | `kill_session` / `kill_and_await_exit` and `launch_driver`, for another client |
-| `AgyRead`, `AgyRefuseAfterAnswer`, `AgyRefuseCancelling`, `AgyAsk`, `AgyOtherTool`, `AgyFinish`, `AgyPromptErr`, `AgyExit` | `agy acp` 1.6.4 behaviour on ACP v1 stdio JSON-RPC (see the assumptions below) |
+| `AgyRead`, `AgyReadLatePrompt`, `AgyRefuseAfterAnswer`, `AgyRefuseCancelling`, `AgyAsk`, `AgyOtherTool`, `AgyFinish`, `AgyPromptErr`, `AgyExit` | `agy acp` 1.6.7 behaviour on ACP v1 stdio JSON-RPC, including concurrent `session/prompt` goroutine reordering when two prompts share stdin (`AgyReadLatePrompt`) |
 | `DriverRead` | `route_incoming`, driver.rs:857 -> `Translator::on_prompt_response`, protocol.rs:599 (a head `end_turn` while `active_prompts.len() > 1`, with or without `usage`, accumulates its tokens, removes the prior slot and runs `take_in_head`, 1006, without `TurnDone`: the echo goes out at once, or into `owed_echoes` while a message is being written; ask-open `-32603` on an unechoed slot with another prompt active declines when the slot or a remaining slot is stopped, requeues behind pending asks, or resends up to `MAX_ASK_RESENDS`; generic prompt errors decline an unechoed steer when a head remains and otherwise run `finish_prompt_turn`, 894, which calls `withdraw_open_asks`, 939, and declines `held_back` when stopped or flushes it after `TurnDone`), `on_server_request`, 569 (`handle_permission_request`, 1200), `on_notification`, 468 (`handle_tool_update`, 1095), and `on_eof`, 844 (sends the owed echoes, then `decline_unread`, 856: marks `ended`, declines unechoed `active_prompts` and `held_back`; `Exited` follows), and, once killed, `on_prompt_response_killed`, 705 (no turn end) |
-| `settle`, `note_was_read` | `Translator::settle_debt`, protocol.rs:445, and `note_was_read`, 461 (agy's first chunk, tool call or request for the head prompt) |
+| `settle`, `mark_head_acknowledged` | `Translator::settle_debt`, protocol.rs, and `mark_head_acknowledged` (agy's first chunk, tool call or request for the head prompt marks `acknowledged = true`, clears `note_unread` and flushes one held prompt) |
 | `StopLog::after`, `StopLog::cut_off` | `stop_note::debt_after`, stop_note.rs:43, over `session_turn_log` and `session_stops`, as `SessionService::owed_stop_note` reads it before a relaunch |
 | `ClientAttach` | the desktop attaches to a session another client brought back |
 | `DriverStepEnds` | `begin_chunk`, protocol.rs:1050 (a chunk under another `messageId`) and a new call in `handle_tool_update`, 1095, through `flush_buffers` |

@@ -697,15 +697,32 @@ async fn run_leads_across_projects(asker_harness: Harness, scenario_name: &'stat
 
     j.step("the user picks bypass in each Lead's own chat, above the Lead setting");
     set_lead_mode(&mut j, &c, PermissionMode::Auto).await;
-    let before_a = token(&sandbox, &asker);
-    set_asker_mode(
-        &mut j,
-        &c,
-        &asker,
-        asker_harness,
-        PermissionMode::BypassPermissions,
-    )
-    .await;
+    let before_a = if asker_harness == Harness::Antigravity {
+        c.restart_session_stream(asker.clone(), None, None, Some(PermissionMode::Auto))
+            .await
+            .expect("restart_session");
+        let after_auto = token(&sandbox, &asker);
+        c.restart_session_stream(
+            asker.clone(),
+            None,
+            None,
+            Some(PermissionMode::BypassPermissions),
+        )
+        .await
+        .expect("restart_session");
+        after_auto
+    } else {
+        let before = token(&sandbox, &asker);
+        set_asker_mode(
+            &mut j,
+            &c,
+            &asker,
+            asker_harness,
+            PermissionMode::BypassPermissions,
+        )
+        .await;
+        before
+    };
     let before = token(&sandbox, &maker);
     for picked in [PermissionMode::Auto, PermissionMode::BypassPermissions] {
         c.restart_session_stream(maker.clone(), None, None, Some(picked))

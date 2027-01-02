@@ -262,7 +262,9 @@ impl SessionModel {
     pub(super) fn handle(&mut self, msg: Msg, cx: &mut Context<Self>) {
         match msg {
             Msg::Opened(result) => self.opened(result, cx),
-            Msg::Read(purpose, Ok(fetched)) => {
+            Msg::Read(epoch, purpose, _)
+                if matches!(purpose, store::ReadFor::Resume { .. }) && epoch != self.epoch => {}
+            Msg::Read(_, purpose, Ok(fetched)) => {
                 let refresh = purpose == store::ReadFor::Refresh;
                 self.step(cx, |e, ctx| store::read_landed(e, purpose, fetched, ctx));
                 if refresh
@@ -274,10 +276,17 @@ impl SessionModel {
                     self.clear_error(cx);
                 }
             }
-            Msg::Read(purpose, Err(error)) => {
+            Msg::Read(_, purpose, Err(error)) => {
                 self.step(cx, |e, ctx| store::read_failed(e, purpose, error, ctx))
             }
-            Msg::Attached(_, Ok((attach, stream_id, mut events, client))) => {
+            Msg::Attached(epoch, _, result) if epoch != self.epoch => {
+                if let Ok((_, stream_id, _, client)) = result {
+                    self.io.handle().spawn(async move {
+                        let _ = client.cancel_stream(stream_id).await;
+                    });
+                }
+            }
+            Msg::Attached(_, _, Ok((attach, stream_id, mut events, client))) => {
                 if self.entry.is_none() {
                     return;
                 }
@@ -286,10 +295,17 @@ impl SessionModel {
                 self.pump(client, stream_id, events, drained);
                 self.step(cx, |e, ctx| store::attached(e, attach, replayed, ctx));
             }
-            Msg::Attached(attempt, Err(error)) => {
+            Msg::Attached(_, attempt, Err(error)) => {
                 self.step(cx, |e, ctx| store::attach_failed(e, error, attempt, ctx))
             }
-            Msg::Restarted(resend, Ok((attach, stream_id, mut events, client))) => {
+            Msg::Restarted(epoch, _, result) if epoch != self.epoch => {
+                if let Ok((_, stream_id, _, client)) = result {
+                    self.io.handle().spawn(async move {
+                        let _ = client.cancel_stream(stream_id).await;
+                    });
+                }
+            }
+            Msg::Restarted(_, resend, Ok((attach, stream_id, mut events, client))) => {
                 if self.entry.is_none() {
                     return;
                 }
@@ -302,7 +318,7 @@ impl SessionModel {
                 }
             }
             // Not attempt 1: a failed restart or rewind leaves the session idle rather than resuming it.
-            Msg::Restarted(resend, Err(error)) => {
+            Msg::Restarted(_, resend, Err(error)) => {
                 self.step(cx, |e, ctx| {
                     // WHY: a message a sign-in stopped is in the chat, and Retry sends it again.
                     let stopped = store::message_stopped_by_auth(&e.view.items);
@@ -312,7 +328,8 @@ impl SessionModel {
                     effects
                 });
             }
-            Msg::LeadRetried(Ok(successor)) => {
+            Msg::LeadRetried(epoch, _) if epoch != self.epoch => {}
+            Msg::LeadRetried(_, Ok(successor)) => {
                 self.clear_error(cx);
                 self.step(cx, |e, _| {
                     e.link = Link::Detached;
@@ -321,7 +338,7 @@ impl SessionModel {
                 });
                 cx.emit(SessionNotice::LeadHandoff(successor));
             }
-            Msg::LeadRetried(Err(error)) => {
+            Msg::LeadRetried(_, Err(error)) => {
                 self.step(cx, |e, ctx| store::attach_failed(e, error, 0, ctx));
             }
             Msg::Rewound(_, Err(error)) => {
@@ -375,6 +392,13 @@ impl SessionModel {
             } => {
                 if let Some(entry) = self.entry.as_mut() {
                     entry.confirmed_permission_mode = Some(mode);
+                }
+            }
+            Msg::PermissionModeSet {
+                result: Err(error), ..
+            } if error.code == "session_not_found" => {
+                if let Some(entry) = self.entry.as_mut() {
+                    entry.live = false;
                 }
             }
             Msg::PermissionModeSet {

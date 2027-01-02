@@ -170,8 +170,13 @@ pub fn apply_event(
 ) -> Vec<Effect> {
     let was_needs_you = is_awaiting(&entry.view);
     let was_streaming = entry.view.streaming;
+    let stopping = entry.link == Link::Attached && !entry.live;
     let seq = synced.and_then(|item| item.seq);
     reduce_event(&mut entry.view, event, seq);
+    if stopping && !matches!(event, SessionEvent::Exited { .. }) {
+        entry.view.streaming = false;
+        entry.view.state = hyprlayer_core::SessionState::Killed;
+    }
     entry
         .view
         .note_time(event, synced.and_then(|i| i.created_at).unwrap_or(ctx.now));
@@ -208,11 +213,12 @@ pub fn apply_event(
     }
     stamp(entry, ctx.now);
 
-    let auto_allowed = match event {
-        SessionEvent::PermissionAsk { tool_name, .. } => entry.auto_allow.contains(tool_name),
-        _ => false,
-    };
-    if !was_needs_you && is_awaiting(&entry.view) && !auto_allowed {
+    let auto_allowed = !stopping
+        && match event {
+            SessionEvent::PermissionAsk { tool_name, .. } => entry.auto_allow.contains(tool_name),
+            _ => false,
+        };
+    if !stopping && !was_needs_you && is_awaiting(&entry.view) && !auto_allowed {
         effects.push(Effect::NeedsYou);
     }
     if let (true, SessionEvent::PermissionAsk { request_id, .. }) = (auto_allowed, event) {
@@ -220,7 +226,7 @@ pub fn apply_event(
     }
     let declined = matches!(event, SessionEvent::CommandLifecycle { .. }) && handed.is_some();
     // A decline can land after the turn it missed has ended.
-    if matches!(event, SessionEvent::TurnDone { .. }) || declined {
+    if !stopping && (matches!(event, SessionEvent::TurnDone { .. }) || declined) {
         effects.extend(flush_queued_message(entry, ctx));
     }
     if matches!(event, SessionEvent::Exited { .. }) {

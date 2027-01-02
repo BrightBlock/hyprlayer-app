@@ -221,6 +221,22 @@ impl AgentControlService<'_> {
         project_path: &str,
         enabled: bool,
     ) -> Result<LeadView> {
+        if enabled
+            && self
+                .runtime
+                .settings
+                .get()
+                .await
+                .agent_control
+                .lead()
+                .harness(project_path)
+                == Harness::Antigravity
+        {
+            return Err(CoreError::OutputParse {
+                program: "antigravity".into(),
+                detail: "Antigravity can't share a chat that runs inside Hyprlayer yet.".into(),
+            });
+        }
         let remember = |on: bool| {
             let path = project_path.to_string();
             self.runtime.settings.update(move |s| {
@@ -649,24 +665,31 @@ impl AgentControlService<'_> {
         if sessions.is_live(&session.id).await {
             return Ok(());
         }
+        let (_wait, mut stop) = sessions.begin_resume(&session.id).await;
         sessions
-            .launch(LaunchSessionParams {
-                permission_mode: Some(
-                    session
-                        .requested_permission_mode
-                        .map_or(mode, |chosen| super::spawn::lower(chosen, mode)),
-                ),
-                session,
-                project_path,
-                model: None,
-                effort: None,
-                resume: true,
-                boundary_on_relaunch: true,
-                max_budget_usd: None,
-                extra_allowed_tools: Vec::new(),
-                extra_disallowed_tools: Vec::new(),
-                report_only: false,
-            })
+            .wait_for_stopping_exit(&session.id, &mut stop)
+            .await?;
+        sessions
+            .launch_checked(
+                LaunchSessionParams {
+                    permission_mode: Some(
+                        session
+                            .requested_permission_mode
+                            .map_or(mode, |chosen| super::spawn::lower(chosen, mode)),
+                    ),
+                    session,
+                    project_path,
+                    model: None,
+                    effort: None,
+                    resume: true,
+                    boundary_on_relaunch: true,
+                    max_budget_usd: None,
+                    extra_allowed_tools: Vec::new(),
+                    extra_disallowed_tools: Vec::new(),
+                    report_only: false,
+                },
+                Some(stop.seq()),
+            )
             .await
             .map(drop)
     }

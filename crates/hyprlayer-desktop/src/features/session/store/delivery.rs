@@ -377,7 +377,10 @@ pub fn send_message(entry: &mut SessionEntry, message: QueuedMessage, ctx: &Ctx)
     if !entry.live && entry.link == Link::Detached && open_failed_start(&entry.view).is_some() {
         return restart(entry, Relaunch::default(), Some(message));
     }
-    if entry.link == Link::Attached && (is_busy(&entry.view) || awaits_answer(entry, ctx)) {
+    if entry.link == Link::Attached
+        && entry.live
+        && (is_busy(&entry.view) || awaits_answer(entry, ctx))
+    {
         entry.queued.push(message);
         return deliver_waiting(entry, ctx);
     }
@@ -396,13 +399,19 @@ pub fn deliver_message(
 ) -> Vec<Effect> {
     // Resume before adding the optimistic item: a session another device drove meanwhile replays
     // those turns first, so they land above this prompt.
-    if entry.link != Link::Attached && !entry.handed_over {
+    if (entry.link != Link::Attached || !entry.live) && !entry.handed_over {
+        let mut effects = Vec::new();
+        if entry.link == Link::Attached {
+            entry.link = Link::Detached;
+            effects.push(Effect::Detach);
+        }
         entry.deferred.push(Deferred {
             message,
             how: Later::Deliver { queued },
             until: Until::Resumed,
         });
-        return resume(entry, Fold::CatchUp);
+        effects.extend(resume(entry, Fold::CatchUp));
+        return effects;
     }
     // The resume attached mid-turn, or a pull showed one running: it would land inside that turn.
     // Working, not busy: a resumed log can re-show a dead process's ask, which must not block.
@@ -605,9 +614,29 @@ pub fn send_failed(
         } => {
             if not_found {
                 let back = take_unechoed(entry, &mine);
-                entry.queued.splice(0..0, back);
                 unsent_turn(entry, base, ctx.self_id);
                 stamp(entry, ctx.now);
+                if entry.stopped {
+                    return (!back.is_empty())
+                        .then_some(Effect::Returned(back))
+                        .into_iter()
+                        .collect();
+                }
+                if !queued && entry.link == Link::Attached {
+                    entry.link = Link::Detached;
+                    entry.live = false;
+                    let mut effects = vec![Effect::Detach];
+                    for message in back {
+                        entry.deferred.push(Deferred {
+                            message,
+                            how: Later::Deliver { queued: false },
+                            until: Until::Resumed,
+                        });
+                    }
+                    effects.extend(resume(entry, Fold::CatchUp));
+                    return effects;
+                }
+                entry.queued.splice(0..0, back);
                 // The watch's reply that finds the session flushes it; asked now, not after its backoff.
                 return vec![Effect::Watch];
             }

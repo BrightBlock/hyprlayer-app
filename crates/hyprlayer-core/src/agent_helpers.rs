@@ -2,13 +2,13 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-use hyprlayer_models::PermissionMode;
+use hyprlayer_models::{Harness, PermissionMode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::agent_protections::{
-    ProtectionPolicy, RuleVerdict, check_provider_protections, evaluate_rules, extract_file_paths,
-    path_within_roots, weaker_protection_reason,
+    ProtectionPolicy, RuleVerdict, check_provider_protections, evaluate_rules_for_harness,
+    extract_file_paths, path_within_roots, weaker_protection_reason,
 };
 use crate::agents::{
     self, AgentFile, AgentOverlay, AgentRule, MAX_AGENT_BYTES, canonical_claude_model,
@@ -75,6 +75,8 @@ pub struct HelperGuardPolicy {
     pub network_off: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub strict_mcp: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<Harness>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -261,6 +263,7 @@ fn deny_agent_name(
             protected_read_paths: Vec::new(),
             network_off: false,
             strict_mcp: false,
+            harness: Some(Harness::Claude),
         }),
         context_start: None,
     });
@@ -725,6 +728,7 @@ pub fn resolve_claude_helpers(input: &HelperResolveInput<'_>) -> ResolvedHelpers
             protected_read_paths: Vec::new(),
             network_off: helper_policy.network_off,
             strict_mcp: !helper_policy.is_empty(),
+            harness: Some(Harness::Claude),
         });
 
         let uses_extended_fields = guard_policy.is_some()
@@ -1445,7 +1449,14 @@ pub fn evaluate_helper_guard_with_context(
         }
     }
 
-    if let Some(verdict) = evaluate_rules(&policy.rules, tool_name, tool_input, cwd, live_mode) {
+    if let Some(verdict) = evaluate_rules_for_harness(
+        &policy.rules,
+        tool_name,
+        tool_input,
+        cwd,
+        live_mode,
+        policy.harness,
+    ) {
         match verdict {
             RuleVerdict::Deny(reason) => return HelperGuardVerdict::Deny(reason),
             RuleVerdict::Ask(reason) => return HelperGuardVerdict::Ask(reason),
