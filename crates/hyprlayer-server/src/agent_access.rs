@@ -391,6 +391,7 @@ pub(crate) fn access(request: &Request) -> Access {
         | Request::ImportLocalFolder { .. }
         | Request::CloneProject { .. }
         | Request::CreateProject { .. }
+        | Request::CancelProjectAdd { .. }
         | Request::ListGithubOwners { .. }
         | Request::PublishProjectToGithub { .. }
         | Request::ReorderProjects { .. }

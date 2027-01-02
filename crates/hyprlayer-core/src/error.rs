@@ -677,8 +677,17 @@ pub enum CoreError {
     #[error("The hyprlayer CLI is updating right now.")]
     CliUpdating,
 
-    #[error("Another hyprlayer CLI command is running right now.")]
-    CliBusy,
+    #[error("{}", fmt_cli_busy(.activity.as_deref()))]
+    CliBusy { activity: Option<String> },
+
+    #[error("Adding the project was cancelled.")]
+    ProjectAddCancelled,
+
+    #[error(
+        "Hyprlayer couldn't keep the notes mapping for {} because another hyprlayer command overwrote the config.",
+        path.display()
+    )]
+    ProjectMappingLost { path: PathBuf },
 
     #[error("{action} is not available while connected to the remote host {host}.")]
     RemoteUnsupported { action: String, host: String },
@@ -911,9 +920,14 @@ impl CoreError {
             CoreError::CliUpdating => {
                 Some("Wait a few seconds for the CLI update to finish, then try again.".into())
             }
-            CoreError::CliBusy => {
-                Some("Wait for the running hyprlayer CLI command to finish, then try again.".into())
+            CoreError::CliBusy { .. } => {
+                Some("Wait for that to finish, then try again.".into())
             }
+            CoreError::ProjectAddCancelled => None,
+            CoreError::ProjectMappingLost { .. } => Some(
+                "Wait for any hyprlayer command running in a terminal to finish, then add the project again."
+                    .into(),
+            ),
             CoreError::WorkstreamWorktreeMissing { .. } => {
                 Some("The worktree may have been deleted; archive this workstream.".into())
             }
@@ -1522,7 +1536,9 @@ impl CoreError {
             CoreError::OpencodeUnsupported { .. } => "opencode_unsupported",
             CoreError::CliInstallUnsupported => "cli_install_unsupported",
             CoreError::CliUpdating => "cli_updating",
-            CoreError::CliBusy => "cli_busy",
+            CoreError::CliBusy { .. } => "cli_busy",
+            CoreError::ProjectAddCancelled => "project_add_cancelled",
+            CoreError::ProjectMappingLost { .. } => "project_mapping_lost",
             CoreError::RemoteUnsupported { .. } => "remote_unsupported",
             CoreError::WorkstreamFolderNoGit => "folder_no_git",
             CoreError::BranchRenameBlocked { .. } => "branch_rename_blocked",
@@ -1541,6 +1557,13 @@ impl CoreError {
             CoreError::Frontmatter(_) => "frontmatter_patch",
             CoreError::Io(_) => "io",
         }
+    }
+}
+
+fn fmt_cli_busy(activity: Option<&str>) -> String {
+    match activity {
+        Some(what) => format!("Hyprlayer is still {what}."),
+        None => "Another task is using Hyprlayer's config right now.".into(),
     }
 }
 

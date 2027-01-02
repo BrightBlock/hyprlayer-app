@@ -1444,7 +1444,14 @@ impl AddProject {
                     )
                     .child(div().min_w_0().flex_1().child(hyprlayer_ui::card::labeled(
                         "Repository name",
-                        input("add-retry-name", &self.inputs.retry_name, true, publishing, window, cx),
+                        input(
+                            "add-retry-name",
+                            &self.inputs.retry_name,
+                            true,
+                            publishing,
+                            window,
+                            cx,
+                        ),
                         cx,
                     )));
                 github_error
@@ -1483,13 +1490,42 @@ impl AddProject {
                     ])
                     .collect()
             }
-            None => vec![
-                copy("Everything up to this point is already on disk. Closing now leaves the repository where it is.")
-                    .into_any_element(),
-                footer
-                    .child(hyprlayer_ui::button::primary_button("add-busy", form.labels().1, true, true, hyprlayer_ui::button::click(|_, _| {}), cx))
-                    .into_any_element(),
-            ],
+            None => {
+                let can_cancel = self.can_cancel_wait(cx);
+                let busy_label = self
+                    .waiting_for
+                    .as_deref()
+                    .unwrap_or_else(|| form.labels().1);
+                let footer = if can_cancel {
+                    footer.child(hyprlayer_ui::button::ghost_button(
+                        "add-cancel",
+                        "Cancel",
+                        self.cancelling,
+                        on(&this, |w, _, cx| w.cancel_waiting(cx)),
+                        cx,
+                    ))
+                } else {
+                    footer
+                };
+                let note = if can_cancel {
+                    "Cancelling now removes the new folder and leaves nothing behind."
+                } else {
+                    "Everything up to this point is already on disk. Closing now leaves the repository where it is."
+                };
+                vec![
+                    copy(note).into_any_element(),
+                    footer
+                        .child(hyprlayer_ui::button::primary_button(
+                            "add-busy",
+                            busy_label,
+                            true,
+                            true,
+                            hyprlayer_ui::button::click(|_, _| {}),
+                            cx,
+                        ))
+                        .into_any_element(),
+                ]
+            }
         };
         div()
             .flex()
@@ -1502,19 +1538,29 @@ impl AddProject {
     fn render_footer(&self, form: &Form, cx: &mut Context<Self>) -> Div {
         let this = cx.weak_entity();
         let pending = form.pending;
+        let can_cancel = self.can_cancel_wait(cx);
         let (id, label, enabled) = self.primary(form, cx);
-        let (left_id, left_label, left): (&'static str, &'static str, Click) = match self.phase {
-            Phase::Repository => (
-                "add-cancel",
-                "Cancel",
-                on(&this, |w, window, cx| w.close(window, cx)),
-            ),
-            _ => (
-                "add-back",
-                "Back",
-                on(&this, |w, window, cx| w.back(window, cx)),
-            ),
-        };
+        let (left_id, left_label, left_disabled, left): (&'static str, &'static str, bool, Click) =
+            match self.phase {
+                Phase::Repository => (
+                    "add-cancel",
+                    "Cancel",
+                    pending,
+                    on(&this, |w, window, cx| w.close(window, cx)),
+                ),
+                _ if can_cancel => (
+                    "add-cancel",
+                    "Cancel",
+                    self.cancelling,
+                    on(&this, |w, _, cx| w.cancel_waiting(cx)),
+                ),
+                _ => (
+                    "add-back",
+                    "Back",
+                    pending,
+                    on(&this, |w, window, cx| w.back(window, cx)),
+                ),
+            };
         let busy = pending && (id == "add-submit");
         let commit = if id == "add-next" {
             on(&this, |w, window, cx| w.next(window, cx))
@@ -1527,10 +1573,14 @@ impl AddProject {
             .gap(zpx(8.0))
             .pt(zpx(4.0))
             .child(hyprlayer_ui::button::ghost_button(
-                left_id, left_label, pending, left, cx,
+                left_id,
+                left_label,
+                left_disabled,
+                left,
+                cx,
             ))
             .child(hyprlayer_ui::button::primary_button(
-                id, label, !enabled, busy, commit, cx,
+                id, &label, !enabled, busy, commit, cx,
             ))
     }
 }
@@ -1602,6 +1652,16 @@ impl Render for AddProject {
                 .id("add-project")
                 .relative()
                 .track_focus(&self.focus)
+                .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
+                    if e.keystroke.key == "escape"
+                        && !e.keystroke.modifiers.modified()
+                        && this.menus.read(cx).open.is_none()
+                        && this.can_cancel_wait(cx)
+                    {
+                        this.cancel_waiting(cx);
+                        cx.stop_propagation();
+                    }
+                }))
                 // `DropdownSelect`: Escape closes only the open list.
                 .on_action(cx.listener(|this, _: &Cancel, _, cx| {
                     if this.menus.read(cx).open.is_some() {
@@ -1609,6 +1669,8 @@ impl Render for AddProject {
                             m.open = None;
                             cx.notify();
                         });
+                    } else if this.can_cancel_wait(cx) {
+                        this.cancel_waiting(cx);
                     } else {
                         cx.propagate();
                     }
