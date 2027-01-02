@@ -11,19 +11,23 @@ enum Design {
     LetsRestartsOverlap,
     LaunchesGoneOrNotAndExitDropsAnyEntry,
     KillsByPidAlone,
+    ResumesDuringStop,
+    StopMissedDuringWait,
 }
 
 #[derive(Debug)]
 pub struct Consts {
     max_launches: u8,
+    max_kills: u8,
     design: Design,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Restart {
+enum Op {
     Idle,
-    Waits,
-    Launches,
+    RestartWaits { stop_at: u8 },
+    ResumeWaits { stop_at: u8 },
+    Launches { stop_at: Option<u8> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -32,16 +36,22 @@ pub struct OldHarness {
     leaving: Set,
     ended_unheard: Set,
     live: u8,
+    stopping: bool,
+    stop_seq: u8,
     next: u8,
-    restarts: [Restart; PEOPLE],
+    ops: [Op; PEOPLE],
     refused: bool,
     pid_reused: Set,
     stranger_killed: bool,
+    attached_to_dying: bool,
+    launched_past_stop: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum Action {
     Restart { person: usize },
+    Kill,
+    Resume { person: usize },
     Force,
     Gone { person: usize },
     GivesUp { person: usize },
@@ -67,23 +77,68 @@ impl Design {
 
 impl OldHarness {
     fn under_way(&self) -> u8 {
-        self.restarts
+        self.ops.iter().map(|op| u8::from(*op != Op::Idle)).sum()
+    }
+
+    fn is_waiting(&self) -> bool {
+        self.ops
             .iter()
-            .map(|restart| u8::from(*restart != Restart::Idle))
-            .sum()
+            .any(|op| matches!(op, Op::RestartWaits { .. } | Op::ResumeWaits { .. }))
     }
 
     fn restart(&mut self, consts: &Consts, person: usize) -> Option<()> {
         let under_way = self.under_way();
-        let may_begin = self.restarts[person] == Restart::Idle
+        let may_begin = self.ops[person] == Op::Idle
             && self.next + under_way <= consts.max_launches
             && (under_way == 0 || consts.design == Design::LetsRestartsOverlap);
         may_begin.then(|| {
             if self.live != NOBODY {
                 self.leaving.insert(self.live);
+                self.stopping = true;
             }
-            self.restarts[person] = Restart::Waits;
+            self.ops[person] = Op::RestartWaits {
+                stop_at: self.stop_seq,
+            };
         })
+    }
+
+    fn kill(&mut self, consts: &Consts) -> Option<()> {
+        let can_stop = self.live != NOBODY || self.under_way() > 0;
+        let may_kill = can_stop && self.stop_seq < consts.max_kills;
+        may_kill.then(|| {
+            if self.live != NOBODY {
+                self.leaving.insert(self.live);
+                self.stopping = true;
+            }
+            self.stop_seq += 1;
+        })
+    }
+
+    fn resume(&mut self, consts: &Consts, person: usize) -> Option<()> {
+        let under_way = self.under_way();
+        let may_begin = self.ops[person] == Op::Idle
+            && self.next + under_way <= consts.max_launches
+            && under_way == 0;
+        if !may_begin {
+            return None;
+        }
+        if self.live == NOBODY {
+            self.ops[person] = Op::Launches {
+                stop_at: Some(self.stop_seq),
+            };
+            return Some(());
+        }
+        if !self.stopping {
+            return None;
+        }
+        if consts.design == Design::ResumesDuringStop {
+            self.attached_to_dying = true;
+            return Some(());
+        }
+        self.ops[person] = Op::ResumeWaits {
+            stop_at: self.stop_seq,
+        };
+        Some(())
     }
 
     fn force(&mut self, consts: &Consts) {
@@ -95,36 +150,120 @@ impl OldHarness {
             consts.design == Design::KillsByPidAlone && self.pid_reused.has(self.live);
     }
 
-    fn give_up(&mut self, consts: &Consts, person: usize) {
-        self.restarts[person] = if consts.design.launches_gone_or_not() {
-            Restart::Launches
-        } else {
-            Restart::Idle
-        };
-        self.refused = true;
+    fn gone(&mut self, consts: &Consts, person: usize) -> Option<()> {
+        match self.ops[person] {
+            Op::RestartWaits { stop_at } if self.stop_seq > stop_at => {
+                if consts.design == Design::StopMissedDuringWait {
+                    if self.live != NOBODY {
+                        return None;
+                    }
+                    self.ops[person] = Op::Launches {
+                        stop_at: Some(stop_at),
+                    };
+                } else {
+                    self.ops[person] = Op::Idle;
+                    self.refused = true;
+                }
+                Some(())
+            }
+            Op::RestartWaits { stop_at } if self.live == NOBODY => {
+                self.ops[person] = Op::Launches {
+                    stop_at: (consts.max_kills > 0).then_some(stop_at),
+                };
+                Some(())
+            }
+            Op::ResumeWaits { stop_at } if self.stop_seq > stop_at => {
+                if consts.design == Design::StopMissedDuringWait {
+                    if self.live != NOBODY {
+                        return None;
+                    }
+                    self.ops[person] = Op::Launches {
+                        stop_at: Some(stop_at),
+                    };
+                } else {
+                    self.ops[person] = Op::Idle;
+                    self.refused = true;
+                }
+                Some(())
+            }
+            Op::ResumeWaits { stop_at } if self.live == NOBODY => {
+                self.ops[person] = Op::Launches {
+                    stop_at: Some(stop_at),
+                };
+                Some(())
+            }
+            _ => None,
+        }
     }
 
-    fn launch(&mut self, person: usize) {
+    fn give_up(&mut self, consts: &Consts, person: usize) -> Option<()> {
+        match self.ops[person] {
+            Op::RestartWaits { stop_at }
+                if self.live != NOBODY
+                    && (self.stop_seq == stop_at
+                        || consts.design == Design::StopMissedDuringWait) =>
+            {
+                self.ops[person] = if consts.design.launches_gone_or_not() {
+                    Op::Launches { stop_at: None }
+                } else {
+                    Op::Idle
+                };
+                self.refused = true;
+                Some(())
+            }
+            Op::ResumeWaits { stop_at }
+                if self.live != NOBODY
+                    && (self.stop_seq == stop_at
+                        || consts.design == Design::StopMissedDuringWait) =>
+            {
+                self.ops[person] = Op::Idle;
+                self.refused = true;
+                Some(())
+            }
+            _ => None,
+        }
+    }
+
+    fn launch(&mut self, consts: &Consts, person: usize) -> Option<()> {
+        let Op::Launches { stop_at } = self.ops[person] else {
+            return None;
+        };
+        if let Some(at) = stop_at
+            && self.stop_seq > at
+        {
+            if consts.design == Design::StopMissedDuringWait {
+                self.launched_past_stop = true;
+            } else {
+                self.ops[person] = Op::Idle;
+                self.refused = true;
+                return Some(());
+            }
+        }
         self.alive.insert(self.next);
         self.live = self.next;
+        self.stopping = false;
         self.next += 1;
-        self.restarts[person] = Restart::Idle;
+        self.ops[person] = Op::Idle;
+        Some(())
     }
 
     fn relay_ends(&mut self, consts: &Consts, harness: u8) {
         self.ended_unheard.remove(harness);
         if self.live == harness || consts.design.exit_drops_any_entry() {
             self.live = NOBODY;
+            self.stopping = false;
         }
     }
 
     fn take(&mut self, consts: &Consts, action: Action) -> Option<()> {
         match action {
             Action::Restart { person } => self.restart(consts, person)?,
+            Action::Kill => self.kill(consts)?,
+            Action::Resume { person } => self.resume(consts, person)?,
             Action::Force => self.force(consts),
-            Action::Gone { person } => self.restarts[person] = Restart::Launches,
-            Action::GivesUp { person } => self.give_up(consts, person),
-            Action::Launch { person } => self.launch(person),
+            Action::Gone { person } => self.gone(consts, person)?,
+            Action::GivesUp { person } => self.give_up(consts, person)?,
+            Action::Launch { person } => self.launch(consts, person)?,
             Action::Dies { harness } => {
                 self.alive.remove(harness);
                 self.ended_unheard.insert(harness);
@@ -151,6 +290,7 @@ impl Model for OldHarness {
                 let harnesses: Set = (1..=c.max_launches).collect();
                 s.alive.within(harnesses)
                     && s.live <= c.max_launches
+                    && s.stop_seq <= c.max_kills
                     && (1..=c.max_launches + 1).contains(&s.next)
                     && s.pid_reused.within(harnesses)
             },
@@ -174,6 +314,16 @@ impl Model for OldHarness {
             means: "No other program that got a dead harness's pid is ever killed.",
             holds: |s, _| !s.stranger_killed,
         },
+        Rule {
+            name: "ResumeReachesLive",
+            means: "A resume never attaches to a harness that is already stopping.",
+            holds: |s, _| !s.attached_to_dying,
+        },
+        Rule {
+            name: "StoppedStaysStopped",
+            means: "A stop that arrives while a resume is waiting never leaves that resume's new harness running.",
+            holds: |s, _| !s.launched_past_stop,
+        },
     ];
 
     fn init(_: &Consts) -> Vec<Self> {
@@ -182,24 +332,56 @@ impl Model for OldHarness {
             leaving: Set::EMPTY,
             ended_unheard: Set::EMPTY,
             live: 1,
+            stopping: false,
+            stop_seq: 0,
             next: 2,
-            restarts: [Restart::Idle; PEOPLE],
+            ops: [Op::Idle; PEOPLE],
             refused: false,
             pid_reused: Set::EMPTY,
             stranger_killed: false,
+            attached_to_dying: false,
+            launched_past_stop: false,
         }]
     }
 
-    fn actions(&self, _: &Consts, out: &mut Vec<Action>) {
-        for (person, restart) in self.restarts.iter().enumerate() {
-            match restart {
-                Restart::Idle => out.push(Action::Restart { person }),
-                Restart::Waits if self.live == NOBODY => out.push(Action::Gone { person }),
-                Restart::Waits => out.push(Action::GivesUp { person }),
-                Restart::Launches => out.push(Action::Launch { person }),
+    fn actions(&self, consts: &Consts, out: &mut Vec<Action>) {
+        if consts.max_kills > 0 {
+            out.push(Action::Kill);
+        }
+        for (person, op) in self.ops.iter().enumerate() {
+            match op {
+                Op::Idle => {
+                    out.push(Action::Restart { person });
+                    if consts.max_kills > 0 {
+                        out.push(Action::Resume { person });
+                    }
+                }
+                Op::RestartWaits { stop_at } => {
+                    if self.live == NOBODY
+                        || (self.stop_seq > *stop_at
+                            && consts.design != Design::StopMissedDuringWait)
+                    {
+                        out.push(Action::Gone { person });
+                    }
+                    if self.live != NOBODY {
+                        out.push(Action::GivesUp { person });
+                    }
+                }
+                Op::ResumeWaits { stop_at } => {
+                    if self.live == NOBODY
+                        || (self.stop_seq > *stop_at
+                            && consts.design != Design::StopMissedDuringWait)
+                    {
+                        out.push(Action::Gone { person });
+                    }
+                    if self.live != NOBODY {
+                        out.push(Action::GivesUp { person });
+                    }
+                }
+                Op::Launches { .. } => out.push(Action::Launch { person }),
             }
         }
-        if self.live != NOBODY && self.restarts.contains(&Restart::Waits) {
+        if self.live != NOBODY && self.is_waiting() {
             out.push(Action::Force);
         }
         let dying = self.alive.and(self.leaving);
@@ -225,9 +407,11 @@ impl Model for OldHarness {
     fn say(action: &Action) -> String {
         match action {
             Action::Restart { .. } => "someone presses Restart",
+            Action::Kill => "someone stops the chat",
+            Action::Resume { .. } => "someone resumes the chat",
             Action::Force => "hyprlayer force-kills the old process",
-            Action::Gone { .. } => "the Restart sees it gone",
-            Action::GivesUp { .. } => "the Restart stops waiting",
+            Action::Gone { .. } => "the wait finishes",
+            Action::GivesUp { .. } => "the wait times out and refuses",
             Action::Launch { .. } => "the new process starts",
             Action::Dies { .. } => "the old process ends",
             Action::RelayEnds { .. } => "the server hears that it ended",
@@ -257,15 +441,17 @@ impl Model for OldHarness {
         };
         let reached = match self.live {
             NOBODY => "nobody".into(),
+            live if self.stopping => format!("{live} (stopping)"),
             live => live.to_string(),
         };
-        let restarts: String = self
-            .restarts
+        let ops: String = self
+            .ops
             .iter()
-            .map(|restart| match restart {
-                Restart::Idle => "",
-                Restart::Waits => ", a Restart waits",
-                Restart::Launches => ", a Restart launches",
+            .map(|op| match op {
+                Op::Idle => "",
+                Op::RestartWaits { .. } => ", a Restart waits",
+                Op::ResumeWaits { .. } => ", a Resume waits",
+                Op::Launches { .. } => ", a launch starts",
             })
             .collect();
         let pids: Vec<_> = self.pid_reused.iter().map(|pid| pid.to_string()).collect();
@@ -279,12 +465,12 @@ impl Model for OldHarness {
         } else {
             ""
         };
-        format!("running: {running}; messages go to {reached}{restarts}{reused}{killed}")
+        format!("running: {running}; messages go to {reached}{ops}{reused}{killed}")
     }
 }
 
 pub fn checks() -> Vec<Box<dyn Check>> {
-    [
+    let base: Vec<Box<dyn Check>> = [
         ("OldHarness", Design::Current),
         ("OldHarness-gone", Design::LaunchesGoneOrNot),
         ("OldHarness-lock", Design::LetsRestartsOverlap),
@@ -294,15 +480,43 @@ pub fn checks() -> Vec<Box<dyn Check>> {
         ),
         ("OldHarness-who", Design::KillsByPidAlone),
     ]
+    .into_iter()
     .map(|(name, design)| -> Box<dyn Check> {
         Box::new(Config::<OldHarness> {
             name,
             consts: Consts {
                 max_launches: 4,
+                max_kills: 0,
                 design,
             },
             rules: &["TypeOK", "OneHarness", "Reachable", "StrangersLive"],
         })
     })
-    .into()
+    .collect();
+    let stop_resume: Vec<Box<dyn Check>> = [
+        ("OldHarness-stop-resume", Design::Current),
+        ("OldHarness-resume-stop", Design::ResumesDuringStop),
+        ("OldHarness-stop-wait", Design::StopMissedDuringWait),
+    ]
+    .into_iter()
+    .map(|(name, design)| -> Box<dyn Check> {
+        Box::new(Config::<OldHarness> {
+            name,
+            consts: Consts {
+                max_launches: 3,
+                max_kills: 2,
+                design,
+            },
+            rules: &[
+                "TypeOK",
+                "OneHarness",
+                "Reachable",
+                "StrangersLive",
+                "ResumeReachesLive",
+                "StoppedStaysStopped",
+            ],
+        })
+    })
+    .collect();
+    base.into_iter().chain(stop_resume).collect()
 }

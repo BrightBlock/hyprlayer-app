@@ -9,7 +9,7 @@ use hyprlayer_models::{
     AgentCaller, ContextBreakdown, PermissionModeOrigin, RelaunchReason, SessionContext,
     SessionGlance, SessionOrigin,
 };
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::AgentControlEndpoint;
 use crate::agent::{self, AgentDriver, Harness, LiveRewind, Message, OwedCut};
@@ -66,9 +66,45 @@ use super::forwarder::{Answers, Halt, Ingress};
 use super::goal_loop::is_idle;
 use super::lead_codex_home::{CodexLeadAuth, LeadCodexHome, auth_mtime, record_last_launch};
 use super::recap;
-use super::registry::LeadLaunch;
+use super::registry::{LeadLaunch, LiveState, MarkStopping, ResumeWaitGuard, StopWatch};
 use super::wake::{open_background_tasks, stop_stands, stopped_mid_turn};
 use super::workflow_bridge::{self, WorkflowChannel};
+
+const EXIT_WAIT: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExitWait {
+    Exited,
+    Stopped,
+    TimedOut,
+}
+
+async fn await_exit_or_stop(
+    exited: &mut watch::Receiver<bool>,
+    timeout: Duration,
+    stop: Option<&mut StopWatch>,
+) -> ExitWait {
+    let gone = async {
+        let _ = exited.wait_for(|done| *done).await;
+    };
+    match stop {
+        Some(watch) => {
+            tokio::select! {
+                biased;
+                () = watch.stopped() => ExitWait::Stopped,
+                () = gone => ExitWait::Exited,
+                () = tokio::time::sleep(timeout) => ExitWait::TimedOut,
+            }
+        }
+        None => {
+            tokio::select! {
+                biased;
+                () = gone => ExitWait::Exited,
+                () = tokio::time::sleep(timeout) => ExitWait::TimedOut,
+            }
+        }
+    }
+}
 
 /// How often a cap lift looks again at a session that was mid-turn.
 const LIFT_RETRY: Duration = Duration::from_millis(500);
@@ -901,17 +937,45 @@ impl SessionService<'_> {
         on_cut: Option<super::OnCut>,
     ) -> Result<()> {
         tracing::info!("session {session_id}: kill requested");
-        let driver = self.require_live(session_id).await?;
+        let driver = match self
+            .runtime
+            .session_registry
+            .mark_stopping(session_id)
+            .await
+        {
+            MarkStopping::Killing {
+                driver,
+                was_running,
+            } => Some((driver, was_running)),
+            MarkStopping::CancelledWaiting => None,
+            MarkStopping::NotFound => {
+                return Err(CoreError::SessionNotFound {
+                    session_id: session_id.to_string(),
+                });
+            }
+        };
         if by_person {
             let (db, id) = (self.runtime.db.clone(), session_id.to_string());
-            blocking(move || db.set_session_person_stopped(&id, true)).await?;
+            if let Err(err) = blocking(move || db.set_session_person_stopped(&id, true)).await {
+                if let Some((driver, true)) = &driver {
+                    self.runtime
+                        .session_registry
+                        .restore_running(session_id, driver)
+                        .await;
+                }
+                return Err(err);
+            }
         }
         self.runtime.goals().note_session_killed(session_id).await;
-        self.runtime
-            .session_actors
-            .cut(session_id, driver, Halt::Kill, on_cut)
-            .await
-            .map(|_| ())
+        match driver {
+            Some((driver, _)) => self
+                .runtime
+                .session_actors
+                .cut(session_id, driver, Halt::Kill, on_cut)
+                .await
+                .map(|_| ()),
+            None => Ok(()),
+        }
     }
 
     /// The OpenCode check folded in from the shell (ADR-0009): a running
@@ -1000,7 +1064,7 @@ impl SessionService<'_> {
             Some(session) => self.require_chat_agent_snapshot(session).await?,
             None => None,
         };
-        if self.is_live(session_id).await || !owes_first_turn(&log) {
+        if self.runtime.session_registry.has_process(session_id).await || !owes_first_turn(&log) {
             return Err(CoreError::SessionLaunched {
                 session_id: session_id.to_string(),
             });
@@ -1320,9 +1384,11 @@ impl SessionService<'_> {
         let mut session = self.require_row(session_id).await?;
         if archived {
             self.refuse_live_goal(session_id).await?;
+            let has_process = self.runtime.session_registry.has_process(session_id).await;
             let live = self.is_live(session_id).await;
-            let live_busy = live
-                && (session.lead
+            let live_busy = has_process
+                && (!live
+                    || session.lead
                     || !is_idle(&self.runtime.session_actors, session_id).await
                     || matches!(
                         session.state,
@@ -1336,7 +1402,7 @@ impl SessionService<'_> {
                     session_id: session_id.to_string(),
                 });
             }
-            if live {
+            if has_process {
                 self.end_idle_for_archive(&session).await?;
                 session.state = SessionState::Idle;
             }
@@ -1360,7 +1426,12 @@ impl SessionService<'_> {
     }
 
     async fn end_idle_for_archive(&self, session: &Session) -> Result<()> {
-        let Some(driver) = self.live_driver(&session.id).await else {
+        let Some((driver, exited)) = self
+            .runtime
+            .session_registry
+            .mark_stopping_any(&session.id, true)
+            .await
+        else {
             return Ok(());
         };
         tracing::info!("session {}: ending its idle harness on archive", session.id);
@@ -1375,7 +1446,7 @@ impl SessionService<'_> {
                 session.id
             );
         }
-        if !self.end_harness(&session.id, &driver).await {
+        if !self.end_harness(&session.id, &driver, exited).await {
             return Err(CoreError::HarnessStillRunning {
                 binary: session.harness.as_str().into(),
             });
@@ -1401,7 +1472,7 @@ impl SessionService<'_> {
                 session_id: session_id.to_string(),
             });
         }
-        if session.working || self.is_live(session_id).await {
+        if session.working || self.runtime.session_registry.has_process(session_id).await {
             return Err(CoreError::SessionBusy {
                 session_id: session_id.to_string(),
             });
@@ -1417,7 +1488,9 @@ impl SessionService<'_> {
 
     /// A harness still running holds its directories; the next start prunes them instead.
     async fn remove_lead_dirs(&self, session: &Session) {
-        if (!session.lead && session.agent_key.is_none()) || self.is_live(&session.id).await {
+        if (!session.lead && session.agent_key.is_none())
+            || self.runtime.session_registry.has_process(&session.id).await
+        {
             return;
         }
         let (data, id) = (self.runtime.paths.app_data_dir.clone(), session.id.clone());
@@ -1726,49 +1799,186 @@ impl SessionService<'_> {
         Ok(out)
     }
 
-    pub async fn kill_and_await_exit(&self, session_id: &str) -> Result<()> {
-        let Some(driver) = self.runtime.session_registry.get(session_id).await else {
-            return Ok(());
-        };
-        tracing::info!("session {session_id}: stopping its harness to relaunch it");
-        match self.end_harness(session_id, &driver).await {
-            true => Ok(()),
-            false => Err(CoreError::HarnessStillRunning {
-                binary: self.require_row(session_id).await?.harness.as_str().into(),
-            }),
-        }
+    pub async fn begin_resume(&self, session_id: &str) -> (ResumeWaitGuard, StopWatch) {
+        self.runtime.session_registry.begin_resume(session_id).await
     }
 
-    pub(crate) async fn kill_and_see_out(&self, session_id: &str) -> Result<()> {
-        let Some(driver) = self.live_driver(session_id).await else {
+    pub async fn wait_for_stopping_exit(
+        &self,
+        session_id: &str,
+        stop: &mut StopWatch,
+    ) -> Result<()> {
+        let LiveState::Stopping { driver, mut exited } =
+            self.runtime.session_registry.live_state(session_id).await
+        else {
+            if stop.was_stopped() {
+                return Err(CoreError::SessionStopped {
+                    session_id: session_id.to_string(),
+                });
+            }
             return Ok(());
         };
         let process = driver.pid().map(|pid| (pid, Identity::of(pid)));
-        self.kill(session_id).await?;
-        if !self.await_exit(session_id, &driver).await
-            && let Some((pid, process)) = process
-        {
-            orphan::force_kill_group(pid, process);
-            self.await_exit(session_id, &driver).await;
-        }
-        Ok(())
-    }
-
-    async fn end_harness(&self, session_id: &str, driver: &Arc<dyn AgentDriver>) -> bool {
-        let process = driver.pid().map(|pid| (pid, Identity::of(pid)));
-        driver.kill_detached();
-        if self.await_exit(session_id, driver).await {
-            return true;
+        match await_exit_or_stop(&mut exited, EXIT_WAIT, Some(stop)).await {
+            ExitWait::Exited => {
+                self.runtime
+                    .session_actors
+                    .settle_arrivals(session_id)
+                    .await?;
+                if stop.was_stopped() {
+                    return Err(CoreError::SessionStopped {
+                        session_id: session_id.to_string(),
+                    });
+                }
+                return Ok(());
+            }
+            ExitWait::Stopped => {
+                return Err(CoreError::SessionStopped {
+                    session_id: session_id.to_string(),
+                });
+            }
+            ExitWait::TimedOut => {
+                tracing::warn!(
+                    "session {session_id}: the stopping harness had not exited after 10s"
+                );
+            }
         }
         if let Some((pid, process)) = process {
             orphan::force_kill_group(pid, process);
         }
-        self.await_exit(session_id, driver).await
+        match await_exit_or_stop(&mut exited, EXIT_WAIT, Some(stop)).await {
+            ExitWait::Exited => {
+                self.runtime
+                    .session_actors
+                    .settle_arrivals(session_id)
+                    .await?;
+                if stop.was_stopped() {
+                    return Err(CoreError::SessionStopped {
+                        session_id: session_id.to_string(),
+                    });
+                }
+                Ok(())
+            }
+            ExitWait::Stopped => Err(CoreError::SessionStopped {
+                session_id: session_id.to_string(),
+            }),
+            ExitWait::TimedOut => {
+                tracing::warn!(
+                    "session {session_id}: the stopping harness outlived force-kill after 10s"
+                );
+                Err(CoreError::HarnessStillRunning {
+                    binary: self.require_row(session_id).await?.harness.as_str().into(),
+                })
+            }
+        }
+    }
+
+    pub async fn kill_and_await_exit(&self, session_id: &str) -> Result<()> {
+        self.kill_and_await_exit_inner(session_id, None).await
+    }
+
+    pub async fn kill_and_await_exit_or_stop(
+        &self,
+        session_id: &str,
+        stop: &mut StopWatch,
+    ) -> Result<()> {
+        self.kill_and_await_exit_inner(session_id, Some(stop)).await
+    }
+
+    async fn kill_and_await_exit_inner(
+        &self,
+        session_id: &str,
+        stop: Option<&mut StopWatch>,
+    ) -> Result<()> {
+        if stop.as_ref().is_some_and(|s| s.was_stopped()) {
+            return Err(CoreError::SessionStopped {
+                session_id: session_id.to_string(),
+            });
+        }
+        let Some((driver, exited)) = self
+            .runtime
+            .session_registry
+            .mark_stopping_any(session_id, false)
+            .await
+        else {
+            return Ok(());
+        };
+        tracing::info!("session {session_id}: stopping its harness to relaunch it");
+        self.end_harness_inner(session_id, &driver, exited, stop)
+            .await
+    }
+
+    pub(crate) async fn kill_and_see_out(&self, session_id: &str) -> Result<()> {
+        let Some((driver, mut exited)) = self.runtime.session_registry.any_driver(session_id).await
+        else {
+            return Ok(());
+        };
+        let process = driver.pid().map(|pid| (pid, Identity::of(pid)));
+        self.kill(session_id).await?;
+        if await_exit_or_stop(&mut exited, EXIT_WAIT, None).await != ExitWait::Exited
+            && let Some((pid, process)) = process
+        {
+            orphan::force_kill_group(pid, process);
+            let _ = await_exit_or_stop(&mut exited, EXIT_WAIT, None).await;
+        }
+        Ok(())
+    }
+
+    async fn end_harness(
+        &self,
+        session_id: &str,
+        driver: &Arc<dyn AgentDriver>,
+        exited: watch::Receiver<bool>,
+    ) -> bool {
+        self.end_harness_inner(session_id, driver, exited, None)
+            .await
+            .is_ok()
+    }
+
+    async fn end_harness_inner(
+        &self,
+        session_id: &str,
+        driver: &Arc<dyn AgentDriver>,
+        mut exited: watch::Receiver<bool>,
+        mut stop: Option<&mut StopWatch>,
+    ) -> Result<()> {
+        let process = driver.pid().map(|pid| (pid, Identity::of(pid)));
+        driver.kill_detached();
+        match await_exit_or_stop(&mut exited, EXIT_WAIT, stop.as_deref_mut()).await {
+            ExitWait::Exited => return Ok(()),
+            ExitWait::Stopped => {
+                return Err(CoreError::SessionStopped {
+                    session_id: session_id.to_string(),
+                });
+            }
+            ExitWait::TimedOut => {}
+        }
+        tracing::warn!("session {session_id}: the harness had not exited after 10s");
+        if let Some((pid, process)) = process {
+            orphan::force_kill_group(pid, process);
+        }
+        match await_exit_or_stop(&mut exited, EXIT_WAIT, stop).await {
+            ExitWait::Exited => Ok(()),
+            ExitWait::Stopped => Err(CoreError::SessionStopped {
+                session_id: session_id.to_string(),
+            }),
+            ExitWait::TimedOut => {
+                tracing::warn!("session {session_id}: the harness had not exited after 10s");
+                Err(CoreError::HarnessStillRunning {
+                    binary: self.require_row(session_id).await?.harness.as_str().into(),
+                })
+            }
+        }
     }
 
     /// Detached so the log stays clean; the actor then settles the row idle with an end time.
     pub(crate) async fn end_quietly_and_await_exit(&self, session_id: &str) {
-        if let Some(driver) = self.runtime.session_registry.get(session_id).await {
+        if let Some((driver, exited)) = self
+            .runtime
+            .session_registry
+            .mark_stopping_any(session_id, true)
+            .await
+        {
             tracing::info!("session {session_id}: ending its harness");
             if let Err(e) = self
                 .runtime
@@ -1778,7 +1988,7 @@ impl SessionService<'_> {
             {
                 tracing::warn!("session {session_id}: its row keeps the harness's last state: {e}");
             }
-            self.end_harness(session_id, &driver).await;
+            self.end_harness(session_id, &driver, exited).await;
             super::held::report_undelivered(
                 self.runtime,
                 session_id,
@@ -1790,31 +2000,23 @@ impl SessionService<'_> {
     }
 
     pub(crate) async fn await_exit(&self, session_id: &str, driver: &Arc<dyn AgentDriver>) -> bool {
-        let mut waited_ms = 0u64;
-        while self
-            .live_driver(session_id)
-            .await
-            .is_some_and(|live| Arc::ptr_eq(&live, driver))
-            && waited_ms < 10_000
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            waited_ms += 50;
+        let Some((live, mut exited)) = self.runtime.session_registry.any_driver(session_id).await
+        else {
+            return true;
+        };
+        if !Arc::ptr_eq(&live, driver) {
+            return true;
         }
-        let exited = waited_ms < 10_000;
-        if !exited {
+        let done = await_exit_or_stop(&mut exited, EXIT_WAIT, None).await == ExitWait::Exited;
+        if !done {
             tracing::warn!("session {session_id}: the harness had not exited after 10s");
         }
-        exited
+        done
     }
 
     /// For a relaunch no client asked for: open streams carry on to its `Relaunched` instead of ending on the exit.
     pub(crate) async fn kill_for_relaunch(&self, session_id: &str) {
-        if self
-            .runtime
-            .session_registry
-            .get(session_id)
-            .await
-            .is_some()
+        if self.runtime.session_registry.has_process(session_id).await
             && let Err(e) = self
                 .runtime
                 .session_actors
@@ -1922,7 +2124,23 @@ impl SessionService<'_> {
             .project_path;
         // A mode the user switched to live survives the relaunch.
         let permission_mode = self.permission_mode(session_id).await;
-        self.kill_for_relaunch(session_id).await;
+        let (_wait, mut stop) = self.begin_resume(session_id).await;
+        if self.runtime.session_registry.has_process(session_id).await
+            && let Err(e) = self
+                .runtime
+                .session_actors
+                .keep_streams_across_exit(session_id)
+                .await
+        {
+            tracing::warn!("session {session_id}: its streams end with the relaunch: {e}");
+        }
+        if let Err(e) = self
+            .kill_and_await_exit_or_stop(session_id, &mut stop)
+            .await
+        {
+            self.end_kept_streams(session_id).await;
+            return Err(e);
+        }
         let params = LaunchSessionParams {
             session,
             project_path,
@@ -1936,7 +2154,12 @@ impl SessionService<'_> {
             extra_disallowed_tools: Vec::new(),
             report_only: false,
         };
-        self.launch_if_exited_held(params, held).await.map(drop)
+        let _ = held;
+        let params = self.on_current_row(params).await?;
+        let _ = self.require_chat_agent_snapshot(&params.session).await?;
+        self.launch_driver_checked(params, Some(stop.seq()))
+            .await
+            .map(drop)
     }
 
     pub(crate) async fn thoughts_add_dirs(&self, project_path: &str) -> Result<Vec<PathBuf>> {
@@ -2900,6 +3123,14 @@ impl SessionService<'_> {
 
     /// A client's relaunch; only it records the mode asked for, so a server-started one never rewrites it.
     pub async fn launch(&self, params: LaunchSessionParams) -> Result<Arc<dyn AgentDriver>> {
+        self.launch_checked(params, None).await
+    }
+
+    pub async fn launch_checked(
+        &self,
+        params: LaunchSessionParams,
+        expected_stop: Option<u64>,
+    ) -> Result<Arc<dyn AgentDriver>> {
         let mut params = self.on_current_row(params).await?;
         let unsent = if params.resume && params.session.provider_session_id.is_none() {
             self.unsent_first_turn(&params.session).await
@@ -2966,7 +3197,7 @@ impl SessionService<'_> {
         let launched = match self.end_leftover(&session).await {
             Ok(()) => {
                 let had_read = unsent.is_some() && self.leftover(&session).await == Leftover::Read;
-                self.launch_driver(params)
+                self.launch_driver_checked(params, expected_stop)
                     .await
                     .map(|driver| (driver, had_read))
             }
@@ -2975,7 +3206,12 @@ impl SessionService<'_> {
         let (driver, had_read) = match launched {
             Ok(launched) => launched,
             Err(e) => {
-                if unsent.is_some() && !matches!(e, CoreError::HarnessCrashedAtStart { .. }) {
+                if unsent.is_some()
+                    && !matches!(
+                        e,
+                        CoreError::HarnessCrashedAtStart { .. } | CoreError::SessionStopped { .. }
+                    )
+                {
                     self.record_failed_exit(&session_id, &e.to_string()).await;
                 }
                 return Err(e);
@@ -3180,6 +3416,9 @@ impl SessionService<'_> {
         if self.is_live(&params.session.id).await {
             return Ok(None);
         }
+        let (_wait, mut stop) = self.begin_resume(&params.session.id).await;
+        self.wait_for_stopping_exit(&params.session.id, &mut stop)
+            .await?;
         let params = self.on_current_row(params).await?;
         if params.session.agent_key.is_some()
             && params.permission_mode == Some(PermissionMode::BypassPermissions)
@@ -3192,7 +3431,9 @@ impl SessionService<'_> {
             .await?;
         }
         let _ = self.require_chat_agent_snapshot(&params.session).await?;
-        self.launch_driver(params).await.map(Some)
+        self.launch_driver_checked(params, Some(stop.seq()))
+            .await
+            .map(Some)
     }
 
     pub(crate) async fn resume_if_exited_held(
@@ -3219,8 +3460,28 @@ impl SessionService<'_> {
 
     pub(crate) async fn launch_driver(
         &self,
-        mut params: LaunchSessionParams,
+        params: LaunchSessionParams,
     ) -> Result<Arc<dyn AgentDriver>> {
+        self.launch_driver_checked(params, None).await
+    }
+
+    async fn launch_driver_checked(
+        &self,
+        mut params: LaunchSessionParams,
+        expected_stop: Option<u64>,
+    ) -> Result<Arc<dyn AgentDriver>> {
+        if let Some(expected) = expected_stop
+            && self
+                .runtime
+                .session_registry
+                .stop_seq(&params.session.id)
+                .await
+                != expected
+        {
+            return Err(CoreError::SessionStopped {
+                session_id: params.session.id,
+            });
+        }
         let (workstream, _held) = self
             .runtime
             .workstreams()
@@ -3360,10 +3621,30 @@ impl SessionService<'_> {
 
         {
             let _changing = self.changing_clearance(session.lead).await;
-            self.runtime
+            let inserted = self
+                .runtime
                 .session_registry
-                .insert(session_id.clone(), driver.clone(), launched_mode)
+                .insert_if_unstopped(
+                    session_id.clone(),
+                    driver.clone(),
+                    launched_mode,
+                    expected_stop,
+                )
                 .await;
+            if !inserted {
+                driver.kill_detached();
+                if resume {
+                    let db = self.runtime.db.clone();
+                    let id = session_id.clone();
+                    let previous = session.state;
+                    let _ = blocking(move || {
+                        db.clear_orphans_for(&id)?;
+                        db.set_session_state(&id, previous)
+                    })
+                    .await;
+                }
+                return Err(CoreError::SessionStopped { session_id });
+            }
         }
         if let Some(prompt) = lead_prompt {
             // A live check greps `lead_prompt_hash` and compares it with the transcript's next request.
@@ -4668,8 +4949,12 @@ impl SessionService<'_> {
             extra_disallowed_tools: Vec::new(),
             report_only: false,
         };
-        let launched = match self.kill_and_await_exit(&session_id).await {
-            Ok(()) => self.launch(params).await,
+        let (_wait, mut stop) = self.begin_resume(&session_id).await;
+        let launched = match self
+            .kill_and_await_exit_or_stop(&session_id, &mut stop)
+            .await
+        {
+            Ok(()) => self.launch_checked(params, Some(stop.seq())).await,
             Err(e) => Err(e),
         };
 

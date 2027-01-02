@@ -178,7 +178,7 @@ impl HyprlayerRuntime {
             .map(|terminal| terminal.workstream_id.clone())
             .chain(self.scripts.running_ids().await)
             .collect();
-        let live = self.session_registry.live_ids().await;
+        let live = self.session_registry.process_ids().await;
         let db = self.db.clone();
         blocking(move || {
             for id in live {
