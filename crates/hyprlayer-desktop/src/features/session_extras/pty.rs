@@ -303,6 +303,7 @@ pub fn pick(f: &Focused, pick: Pick, catalog: Option<ProviderCatalog>, cx: &mut 
         return;
     };
     let f = f.clone();
+    // WHY: picked inside the shell's update, so defer before reading its route and posting toasts.
     cx.defer(move |cx| pty.update(cx, |c, cx| pick_on(c, &f, pick, catalog.as_ref(), cx)));
 }
 

@@ -5,6 +5,7 @@ use gpui::{
     ParentElement as _, Styled as _, Window, div,
 };
 use hyprlayer_core::runtime::goals::{GoalPatch, GoalTarget, StartGoalRequest};
+use hyprlayer_core::settings::ProviderSettings;
 use hyprlayer_models::{GoalCheck, Stage};
 use hyprlayer_ui::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use hyprlayer_ui::track;
@@ -100,7 +101,7 @@ impl GoalView {
                         model: form
                             .model
                             .as_deref()
-                            .and_then(|m| crate::catalog::launch_model(form.harness, m)),
+                            .and_then(|m| ProviderSettings::launch_model(form.harness, m)),
                         effort: default_effort(
                             self.services.app_settings(cx).as_ref(),
                             form.harness,

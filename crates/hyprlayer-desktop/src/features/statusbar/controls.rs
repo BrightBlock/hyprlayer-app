@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use hyprlayer_client::session::transcript::is_terminal;
 use hyprlayer_client::setup::resolve_lead_choice;
@@ -40,7 +41,7 @@ pub struct Facts<'a> {
 #[derive(Clone, Copy)]
 pub struct Sources<'a> {
     pub settings: Option<&'a AppSettings>,
-    pub catalogs: &'a BTreeMap<Harness, ProviderCatalog>,
+    pub catalogs: &'a Arc<BTreeMap<Harness, ProviderCatalog>>,
     pub binaries: &'a [BinaryStatus],
     pub features: Features,
 }
@@ -61,7 +62,7 @@ pub struct Resolved {
     pub controls: Controls,
     pub launch: Launch,
     pub agent_overrides: AgentOverrides,
-    catalogs: BTreeMap<Harness, ProviderCatalog>,
+    catalogs: Arc<BTreeMap<Harness, ProviderCatalog>>,
     active_model_key: Option<String>,
     relaunch_state: BTreeMap<Harness, (Option<String>, Option<String>)>,
     requested: Option<PermissionMode>,
@@ -375,7 +376,7 @@ pub fn resolve(picks: &Picks, facts: Facts, sources: Sources) -> Resolved {
         launch,
         agent_overrides,
         relaunch_state: relaunch_states(picks, facts, agent, providers, sources.catalogs),
-        catalogs: sources.catalogs.clone(),
+        catalogs: Arc::clone(sources.catalogs),
         active_model_key: active_model.key,
         requested,
         locked,
@@ -513,6 +514,7 @@ impl Resolved {
                 permission: Some(mode),
                 ..picks.clone()
             },
+            // WHY: a session that isn't live still records the mode for its next launch.
             op: started.then_some(Op::Permission { mode, in_place }),
         }
     }

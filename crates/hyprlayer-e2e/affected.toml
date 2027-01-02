@@ -91,7 +91,12 @@
 "crates/hyprlayer-desktop/src/features/search/*" = ["gpui_settings", "gpui_workstreams", "gpui_dashboard", "gpui_doc_preview", "gpui_lead_clear"]
 # the tab strip's new-agent menu lists cli_agents.rs's resolved engines
 "crates/hyprlayer-desktop/src/features/settings/*" = ["gpui_open_in", "gpui_quick_settings", "gpui_settings", "gpui_system", "gpui_workshop", "gpui_agent_tab", "gpui_updates", "gpui_whats_new", "gpui_sign_in_focus", "gpui_archive_on_merge", "gpui_lead_codex_sign_in"]
-"crates/hyprlayer-desktop/src/catalog.rs" = ["@workstream_page", "gpui_settings", "gpui_sign_in_focus"]
+"crates/hyprlayer-desktop/src/catalog/antigravity.rs" = ["@workstream_page", "gpui_settings", "gpui_sign_in_focus"]
+"crates/hyprlayer-desktop/src/catalog/claude.rs" = ["@workstream_page", "gpui_settings", "gpui_sign_in_focus"]
+"crates/hyprlayer-desktop/src/catalog/codex.rs" = ["@workstream_page", "gpui_settings", "gpui_sign_in_focus"]
+"crates/hyprlayer-desktop/src/catalog/mod.rs" = ["@workstream_page", "gpui_settings", "gpui_sign_in_focus"]
+"crates/hyprlayer-desktop/src/catalog/opencode.rs" = ["@workstream_page", "gpui_settings", "gpui_sign_in_focus"]
+"crates/hyprlayer-desktop/src/catalog/probes.rs" = ["@workstream_page", "gpui_settings", "gpui_sign_in_focus"]
 "crates/hyprlayer-desktop/src/features/agents/*" = ["gpui_system_agents", "gpui_workshop", "gpui_chat_agent", "gpui_chat_agent_protections"]
 "crates/hyprlayer-desktop/src/features/prompts/*" = ["gpui_prompt_run", "gpui_prompts", "gpui_workshop", "gpui_action_starts"]
 "crates/hyprlayer-desktop/src/features/workshop/*" = ["gpui_prompt_run", "gpui_prompts", "gpui_skills", "gpui_system_agents", "gpui_workshop", "gpui_chat_agent", "gpui_chat_agent_protections"]

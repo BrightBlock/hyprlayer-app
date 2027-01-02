@@ -190,15 +190,8 @@ fn verify_claude_default_model_override() {
             disabled: false,
         },
     ];
-    let fallback_catalogs = build_catalogs(ProbeSnapshot::default(), None);
-    let live_catalogs = build_catalogs(
-        ProbeSnapshot {
-            claude: &live_probe,
-            claude_answered: true,
-            ..ProbeSnapshot::default()
-        },
-        None,
-    );
+    let fallback_catalogs = build_catalogs(&ProbeSnapshot::default(), None);
+    let live_catalogs = build_catalogs(&ProbeSnapshot::with_claude(&live_probe, true), None);
     let agent = ResolvedChatAgent {
         key: "project:.claude/agents/plan-reviewer.md".into(),
         name: "plan-reviewer".into(),
