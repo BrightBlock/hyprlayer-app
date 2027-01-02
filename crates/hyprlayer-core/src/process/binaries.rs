@@ -14,7 +14,7 @@ use tokio::sync::{
 };
 
 use crate::error::{CoreError, Result};
-use crate::process::{Exec, RunHold, stop_watch, try_lock_exclusive};
+use crate::process::{RunHold, stop_watch, try_lock_exclusive};
 
 const CLI_UPDATE_WAIT: Duration = Duration::from_secs(2);
 const DEFAULT_CLI_CONFIG_WAIT: Duration = Duration::from_secs(30);
@@ -1038,6 +1038,7 @@ fn well_known_dirs(environment: &crate::env::RuntimeEnvironment) -> Vec<PathBuf>
 
 #[cfg(unix)]
 async fn capture_login_shell_path(shell: Option<&std::ffi::OsStr>) -> Option<OsString> {
+    use super::Exec;
     use super::login_shell::{LoginCommand, login_command, speaks_sh};
     /// What a non-sh shell's profile prints comes before it, as sh prints it after the exec.
     const MARK: &str = "hyprlayer-login-path:";

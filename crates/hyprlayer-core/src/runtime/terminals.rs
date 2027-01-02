@@ -1558,6 +1558,8 @@ impl TerminalService<'_> {
 pub(crate) fn agent_command_line(command: &str, args: &[String]) -> String {
     #[cfg(not(windows))]
     {
+        use crate::process::sh_quote;
+
         let mut parts = Vec::with_capacity(args.len() + 2);
         parts.push("exec".to_string());
         parts.push(sh_quote(command));
@@ -1572,8 +1574,6 @@ pub(crate) fn agent_command_line(command: &str, args: &[String]) -> String {
         format!("& {}", parts.join(" "))
     }
 }
-
-pub(crate) use crate::process::sh_quote;
 
 fn needs_windows_direct_exe(argv: &[String]) -> bool {
     argv.iter()
