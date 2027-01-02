@@ -373,6 +373,13 @@ impl SessionModel {
                 }
             }
             Msg::PermissionModeSet {
+                result: Err(error), ..
+            } if error.code == "session_not_found" => {
+                if let Some(entry) = self.entry.as_mut() {
+                    entry.live = false;
+                }
+            }
+            Msg::PermissionModeSet {
                 mode,
                 result: Err(error),
             } => {

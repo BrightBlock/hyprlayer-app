@@ -614,9 +614,29 @@ pub fn send_failed(
         } => {
             if not_found {
                 let back = take_unechoed(entry, &mine);
-                entry.queued.splice(0..0, back);
                 unsent_turn(entry, base, ctx.self_id);
                 stamp(entry, ctx.now);
+                if entry.stopped {
+                    return (!back.is_empty())
+                        .then_some(Effect::Returned(back))
+                        .into_iter()
+                        .collect();
+                }
+                if !queued && entry.link == Link::Attached {
+                    entry.link = Link::Detached;
+                    entry.live = false;
+                    let mut effects = vec![Effect::Detach];
+                    for message in back {
+                        entry.deferred.push(Deferred {
+                            message,
+                            how: Later::Deliver { queued: false },
+                            until: Until::Resumed,
+                        });
+                    }
+                    effects.extend(resume(entry, Fold::CatchUp));
+                    return effects;
+                }
+                entry.queued.splice(0..0, back);
                 // The watch's reply that finds the session flushes it; asked now, not after its backoff.
                 return vec![Effect::Watch];
             }
