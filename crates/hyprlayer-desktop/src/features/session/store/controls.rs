@@ -9,9 +9,9 @@ use hyprlayer_core::{Harness, PermissionMode, SessionEvent, SessionState};
 use hyprlayer_server::streams::SessionFrame;
 
 use super::super::rows::{GOAL_PROMPT, is_auth_exit};
-use super::delivery::{drop_removed, hand_back, resolve, settle_taken_back};
+use super::delivery::{abandon_resumed, drop_removed, hand_back, resolve, settle_taken_back};
 use super::dispatch::dispatch;
-use super::restore::{Attached, attached, resume};
+use super::restore::{Attached, attached, failed_state, resume};
 use super::{
     Ctx, Decline, Effect, Fold, HandBack, Hold, Link, Owed, QueuedMessage, Relaunch, SessionEntry,
     Undo, Until, is_busy, is_working, stamp,
@@ -141,7 +141,11 @@ pub fn interrupt_session(_entry: &mut SessionEntry) -> Vec<Effect> {
 /// Stop: queued messages go back to the composer, withdrawn first, or claude starts them as the
 /// interrupt lands; a turn still working after `STOP_ESCALATION` is killed.
 pub fn stop_session(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
-    if entry.link != Link::Attached {
+    if entry.link == Link::Resuming {
+        entry.stopped = true;
+        return cancel_resuming(entry, ctx);
+    }
+    if entry.link != Link::Attached || !entry.live {
         return Vec::new();
     }
     entry.stopped = true;
@@ -238,8 +242,36 @@ pub fn kill_session(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
     end(entry, ctx, false)
 }
 
+fn cancel_resuming(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
+    entry.link = Link::Detached;
+    entry.live = false;
+    entry.stop_unsettled = None;
+    entry.view.streaming = false;
+    entry.view.state = failed_state(&entry.view);
+    stamp(entry, ctx.now);
+    let mut effects = vec![Effect::Detach, Effect::Kill { for_stop: false }];
+    effects.extend(abandon_resumed(entry, false));
+    let (ours, held): (Vec<_>, Vec<_>) = std::mem::take(&mut entry.queued)
+        .into_iter()
+        .partition(|m| !m.delivered());
+    entry.queued = held;
+    if !ours.is_empty() {
+        effects.push(Effect::Returned(ours));
+    }
+    effects.extend(settle_owed(entry));
+    effects
+}
+
 fn end(entry: &mut SessionEntry, ctx: &Ctx, for_stop: bool) -> Vec<Effect> {
+    if entry.link == Link::Resuming {
+        return cancel_resuming(entry, ctx);
+    }
     if entry.link == Link::Attached {
+        entry.live = false;
+        entry.stop_unsettled = None;
+        entry.view.streaming = false;
+        entry.view.state = SessionState::Killed;
+        stamp(entry, ctx.now);
         return vec![Effect::Kill { for_stop }];
     }
     reduce_event(
@@ -396,12 +428,12 @@ pub fn apply_permission_mode(
     }
     entry.permission_mode = Some(mode);
     entry.auto_allow.clear();
-    match (entry.link, in_place) {
-        (Link::Attached, true) => vec![Effect::SetPermissionMode(mode)],
-        (Link::Attached, false) => restart(entry, Relaunch::default(), None),
-        (Link::Resuming, true) => owe(entry, Owed::Mode),
-        (Link::Resuming, false) => owe(entry, Owed::Relaunch(Relaunch::default())),
-        (Link::Detached, _) => Vec::new(),
+    match (entry.link, entry.live, in_place) {
+        (Link::Attached, true, true) => vec![Effect::SetPermissionMode(mode)],
+        (Link::Attached, true, false) => restart(entry, Relaunch::default(), None),
+        (Link::Resuming, _, true) => owe(entry, Owed::Mode),
+        (Link::Resuming, _, false) => owe(entry, Owed::Relaunch(Relaunch::default())),
+        (Link::Detached, _, _) | (Link::Attached, false, _) => Vec::new(),
     }
 }
 
@@ -412,7 +444,7 @@ pub fn apply_model(
     effort: Option<String>,
     mode: Option<PermissionMode>,
 ) -> Vec<Effect> {
-    if entry.link == Link::Detached {
+    if entry.link == Link::Detached || (entry.link == Link::Attached && !entry.live) {
         return vec![Effect::SetModel { model, effort }];
     }
     entry.permission_mode = mode;

@@ -28,6 +28,7 @@ enum Design {
     ClearOnlyStops,
     ReseatsClearedOnFailure,
     ClearsBeforeExit,
+    ResumesStoppingLead,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +39,7 @@ enum Actor {
     Resumes,
     Restores,
     Clears,
+    Stopping,
 }
 
 #[derive(Debug)]
@@ -74,6 +76,7 @@ struct Lead {
     waits: bool,
     has_no_turn: bool,
     live: bool,
+    stopping: bool,
     has_run: bool,
     handed_to: Set,
 }
@@ -98,6 +101,7 @@ pub struct LeadHandoff {
     moved_early: bool,
     cleared: Set,
     kept_chat: bool,
+    attached_to_stopping: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +129,7 @@ pub enum Action {
     ChangeSetting(Engine),
     LeadExits(Row),
     PersonStops(Row),
+    StoppingExits(Row),
     Archive(Row),
     Restore(Row),
     Clear(Row),
@@ -221,11 +226,17 @@ impl LeadHandoff {
     }
 
     fn launch(&mut self, design: Design, row: Row) {
+        let was_stopping = self.lead(row).stopping;
+        if was_stopping && design == Design::ResumesStoppingLead {
+            self.attached_to_stopping = true;
+            return;
+        }
         let keeps_mark = self.lead(row).live
             || (!design.predates_take_seat() && self.replacement(row).is_some());
         let lead = self.lead_mut(row);
         lead.person_stopped &= keeps_mark;
         lead.live = true;
+        lead.stopping = false;
         lead.has_run = true;
         lead.has_no_turn = false;
     }
@@ -560,6 +571,7 @@ impl LeadHandoff {
         self.wakes = self.wakes.or(cut_off).or(self.reports_held);
         for lead in &mut self.leads {
             lead.live = false;
+            lead.stopping = false;
             lead.has_no_turn = false;
         }
         self.settle();
@@ -678,12 +690,18 @@ impl LeadHandoff {
             }
             Action::LeadExits(row) => self.lead_mut(row).live = false,
             Action::PersonStops(row) => {
+                let stopping = consts.has(Actor::Stopping);
                 let lead = self.lead_mut(row);
                 lead.live = false;
+                lead.stopping = stopping;
                 lead.person_stopped = true;
             }
+            Action::StoppingExits(row) => {
+                self.lead_mut(row).stopping = false;
+            }
             Action::Archive(row) => {
-                let runs = self.lead(row).live && design != Design::ArchivesRunningLeads;
+                let runs = (self.lead(row).live || self.lead(row).stopping)
+                    && design != Design::ArchivesRunningLeads;
                 if runs || self.is_starting(row) {
                     return None;
                 }
@@ -855,6 +873,11 @@ impl Model for LeadHandoff {
             holds: |s, _| !s.kept_chat,
         },
         Rule {
+            name: "NoResumeWhileStopping",
+            means: "Resuming or messaging a Lead whose old process is still stopping waits for exit and starts a fresh run rather than attaching to the dying one.",
+            holds: |s, _| !s.attached_to_stopping,
+        },
+        Rule {
             name: "IncidentUnreachable",
             means: "No handoff begins from a stale codex Lead while the setting and the Lead last talked to are both claude and the newer claude Lead is stopped and archived.",
             holds: |s, _| {
@@ -894,6 +917,7 @@ impl Model for LeadHandoff {
             moved_early: false,
             cleared: Set::EMPTY,
             kept_chat: false,
+            attached_to_stopping: false,
         };
         [Engine::Claude, Engine::Codex].map(start).to_vec()
     }
@@ -915,6 +939,9 @@ impl Model for LeadHandoff {
             let lead = self.lead(row);
             if lead.live {
                 out.extend([Action::LeadExits(row), Action::PersonStops(row)]);
+            }
+            if lead.stopping {
+                out.push(Action::StoppingExits(row));
             }
             if consts.has(Actor::Archives) && !lead.archived {
                 out.push(Action::Archive(row));
@@ -982,6 +1009,7 @@ impl Model for LeadHandoff {
             Action::ChangeSetting(_) => "you change the Lead engine",
             Action::LeadExits(_) => "a Lead exits",
             Action::PersonStops(_) => "you stop a Lead",
+            Action::StoppingExits(_) => "a stopped Lead's process finishes exiting",
             Action::Archive(_) => "you archive a Lead",
             Action::Restore(_) => "you restore an archived Lead's chat",
             Action::Clear(_) => "you clear a Lead's chat",
@@ -1065,12 +1093,24 @@ const SEAT_RULES_AND_THE_INCIDENT: &[&str] = &[
     "IncidentUnreachable",
 ];
 
+const SEAT_RULES_AND_STOPPING: &[&str] = &[
+    "TypeOK",
+    "NoUnaskedHandoff",
+    "OneLiveLead",
+    "HoldingsFollowSeat",
+    "SeatedLeadHolds",
+    "ReportsKept",
+    "NothingMovesEarly",
+    "NoResumeWhileStopping",
+];
+
 fn config(name: &'static str, design: Design, actors: &'static [Actor]) -> Box<dyn Check> {
     Box::new(Config::<LeadHandoff> {
         name,
         consts: Consts { design, actors },
         rules: match actors {
             [Actor::Archives] => SEAT_RULES_AND_THE_INCIDENT,
+            _ if actors.contains(&Actor::Stopping) => SEAT_RULES_AND_STOPPING,
             _ if actors.contains(&Actor::Clears) => SEAT_RULES_AND_CLEARS,
             _ => SEAT_RULES,
         },
@@ -1187,6 +1227,16 @@ pub fn checks() -> Vec<Box<dyn Check>> {
             "drop_stopped-archive",
             Design::DropsReportsToStoppedLeads,
             &[Archives],
+        ),
+        config(
+            "current-stopping",
+            Current,
+            &[Actor::Stopping, Resumes, Archives],
+        ),
+        config(
+            "resume_stopping-stopping",
+            Design::ResumesStoppingLead,
+            &[Actor::Stopping, Resumes],
         ),
     ]
 }
