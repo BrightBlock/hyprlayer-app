@@ -863,11 +863,32 @@ impl<'a> Fold<'a> {
 
     /// `ItemList`: a subagent's runs fold whole; the main list folds only read/search runs.
     fn list(&self, items: &[&'a TranscriptItem], fold_tools: bool, tail: bool) -> Vec<Row> {
-        let shown: Vec<&TranscriptItem> = items
-            .iter()
-            .copied()
-            .filter(|it| visible(it) && !self.in_drawer(it))
-            .collect();
+        let mut shown: Vec<&TranscriptItem> = Vec::with_capacity(items.len());
+        for &item in items.iter().filter(|it| visible(it) && !self.in_drawer(it)) {
+            let failed_start = matches!(
+                item.kind,
+                ItemKind::Exit {
+                    outcome: ExitOutcome::SpawnFailed,
+                    ..
+                }
+            );
+            let follows_failed_start = shown.last().is_some_and(|prev| {
+                matches!(
+                    prev.kind,
+                    ItemKind::Exit {
+                        outcome: ExitOutcome::SpawnFailed,
+                        ..
+                    }
+                )
+            });
+            if failed_start && follows_failed_start {
+                if let Some(last) = shown.last_mut() {
+                    *last = item;
+                }
+            } else {
+                shown.push(item);
+            }
+        }
         let units = if fold_tools {
             self.units(&shown)
         } else {

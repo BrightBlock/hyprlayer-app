@@ -110,7 +110,15 @@ impl Transcript {
             },
             harness_label: harness_label(entry.harness),
             auth_open: store::open_auth_prompt(&entry.view)
-                .or_else(|| store::open_failed_start(&entry.view)),
+                .or_else(|| store::open_failed_start(&entry.view))
+                .or_else(|| {
+                    (entry.link == store::Link::Resuming)
+                        .then(|| {
+                            store::trailing_failed_start(&entry.view)
+                                .or_else(|| store::trailing_auth_prompt(&entry.view))
+                        })
+                        .flatten()
+                }),
             compacting: entry.view.compacting,
             agents: lines.as_ref(),
             letters: Some(&letters),

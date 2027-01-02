@@ -13,7 +13,7 @@ use hyprlayer_proto::WireError;
 use hyprlayer_server::streams::SessionFrame;
 
 use super::super::sync::{SyncInput, TurnAuthor, turn_openers};
-use super::controls::settle_owed;
+use super::controls::{open_auth_prompt, open_failed_start, settle_owed};
 use super::delivery::{
     abandon_resumed, confirm, flush_queued_message, hand_over, resolve, settle_folded,
     settle_unconfirmed,
@@ -362,7 +362,31 @@ pub fn attach_failed(
     let keep = error.code == "harness_crashed_at_start";
     let mut effects = abandon_resumed(entry, keep);
     effects.extend(settle_owed(entry));
-    effects.push(Effect::Failed(error));
+    if error.code == "session_stopped" {
+        effects.extend(finish_reload(entry, ctx));
+        return effects;
+    }
+    let card_owns = (open_failed_start(&entry.view).is_some()
+        || open_auth_prompt(&entry.view).is_some())
+        && !matches!(
+            error.code.as_str(),
+            "disconnected"
+                | "server_unavailable"
+                | "timeout"
+                | "protocol"
+                | "rewind_refused"
+                | "lead_codex_signed_out"
+        );
+    if card_owns {
+        if !entry.reloading {
+            effects.push(Effect::ReadLog {
+                fold: Fold::CatchUp,
+                purpose: ReadFor::Refresh,
+            });
+        }
+    } else {
+        effects.push(Effect::Failed(error));
+    }
     effects.extend(finish_reload(entry, ctx));
     effects
 }

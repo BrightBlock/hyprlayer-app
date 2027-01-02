@@ -634,7 +634,9 @@ pub fn send_failed(
                 return effects;
             }
             effects.push(Effect::Returned(vec![send.message]));
-            effects.push(Effect::Failed(error));
+            if stale.is_none() {
+                effects.push(Effect::Failed(error));
+            }
         }
         SendHow::HandOver { now } => {
             let at = entry.queued.iter().position(|m| m.is(&id));

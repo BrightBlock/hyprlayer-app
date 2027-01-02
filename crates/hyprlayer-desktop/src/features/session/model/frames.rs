@@ -263,7 +263,16 @@ impl SessionModel {
         match msg {
             Msg::Opened(result) => self.opened(result, cx),
             Msg::Read(purpose, Ok(fetched)) => {
-                self.step(cx, |e, ctx| store::read_landed(e, purpose, fetched, ctx))
+                let refresh = purpose == store::ReadFor::Refresh;
+                self.step(cx, |e, ctx| store::read_landed(e, purpose, fetched, ctx));
+                if refresh
+                    && self
+                        .entry
+                        .as_ref()
+                        .is_some_and(|e| store::open_failed_start(&e.view).is_some())
+                {
+                    self.clear_error(cx);
+                }
             }
             Msg::Read(purpose, Err(error)) => {
                 self.step(cx, |e, ctx| store::read_failed(e, purpose, error, ctx))
@@ -302,6 +311,18 @@ impl SessionModel {
                     effects.extend(unsent.map(|m| store::Effect::Returned(vec![m])));
                     effects
                 });
+            }
+            Msg::LeadRetried(Ok(successor)) => {
+                self.clear_error(cx);
+                self.step(cx, |e, _| {
+                    e.link = Link::Detached;
+                    e.live = false;
+                    Vec::new()
+                });
+                cx.emit(SessionNotice::LeadHandoff(successor));
+            }
+            Msg::LeadRetried(Err(error)) => {
+                self.step(cx, |e, ctx| store::attach_failed(e, error, 0, ctx));
             }
             Msg::Rewound(_, Err(error)) => {
                 // WHY: the session runs on, so the reattach that follows clears the composer's error.

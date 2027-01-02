@@ -262,6 +262,10 @@ pub fn open_auth_prompt(view: &SessionView) -> Option<&str> {
     if is_busy(view) {
         return None;
     }
+    trailing_auth_prompt(view)
+}
+
+pub fn trailing_auth_prompt(view: &SessionView) -> Option<&str> {
     let mut relaunched = false;
     for it in view.items.iter().rev() {
         match &it.kind {
@@ -281,7 +285,8 @@ pub fn open_auth_prompt(view: &SessionView) -> Option<&str> {
                 stderr_tail,
                 ..
             } if is_auth_exit(stderr_tail) => {
-                return is_terminal(view.state).then_some(it.id.as_str());
+                return (is_terminal(view.state) || view.state == SessionState::Starting)
+                    .then_some(it.id.as_str());
             }
             _ => {}
         }
@@ -289,10 +294,7 @@ pub fn open_auth_prompt(view: &SessionView) -> Option<&str> {
     None
 }
 
-pub fn open_failed_start(view: &SessionView) -> Option<&str> {
-    if is_busy(view) {
-        return None;
-    }
+pub fn trailing_failed_start(view: &SessionView) -> Option<&str> {
     view.items
         .last()
         .filter(|it| {
@@ -306,6 +308,39 @@ pub fn open_failed_start(view: &SessionView) -> Option<&str> {
             )
         })
         .map(|it| it.id.as_str())
+}
+
+pub fn open_failed_start(view: &SessionView) -> Option<&str> {
+    if is_busy(view) {
+        return None;
+    }
+    trailing_failed_start(view)
+}
+
+pub fn failed_first_message(view: &SessionView) -> Option<QueuedMessage> {
+    trailing_failed_start(view)?;
+    let ran = view.items.iter().any(|it| {
+        matches!(
+            it.kind,
+            ItemKind::Assistant { .. } | ItemKind::Tool { .. } | ItemKind::Thinking { .. }
+        )
+    });
+    if ran {
+        return None;
+    }
+    view.items.iter().find_map(|it| match &it.kind {
+        ItemKind::User {
+            text,
+            attachments,
+            prompt_name,
+            client_message_id,
+            ..
+        } => Some(QueuedMessage {
+            client_message_id: client_message_id.clone(),
+            ..QueuedMessage::new(text.clone(), attachments.clone(), prompt_name.clone())
+        }),
+        _ => None,
+    })
 }
 
 /// `messageStoppedByAuth`: the message the open auth prompt stopped.

@@ -2022,12 +2022,9 @@ impl SessionService<'_> {
         let status = self.runtime.binaries.status(BinaryKind::Antigravity).await;
         let version = status.version.as_deref().and_then(parse_semver);
         if !version.is_some_and(|v| v >= inject::ANTIGRAVITY_LEAD_MIN) {
-            return Err(CoreError::BinaryTooOld {
-                name: "antigravity".into(),
-                found: version
-                    .map(|v| v.map(|part| part.to_string()).join("."))
-                    .or(status.version)
-                    .unwrap_or_else(|| "unknown".into()),
+            return Err(CoreError::LeadTooOld {
+                harness: Harness::Antigravity,
+                found: version.map(|v| v.map(|part| part.to_string()).join(".")),
                 min: inject::ANTIGRAVITY_LEAD_MIN
                     .map(|part| part.to_string())
                     .join("."),
@@ -2045,16 +2042,21 @@ impl SessionService<'_> {
         let floor = format!("{major}.{minor}.{patch}");
         match (status.path.as_deref(), status.version.as_deref()) {
             (None, _) => return Err(refused("codex is not installed")),
-            (Some(path), None) => {
-                return Err(refused(&format!(
-                    "codex at {path} did not report its version, so it can't be checked against {floor}"
-                )));
+            (Some(_), None) => {
+                return Err(CoreError::LeadTooOld {
+                    harness: Harness::Codex,
+                    found: None,
+                    min: floor,
+                });
             }
             (Some(_), Some(found)) => {
-                if parse_semver(found).is_none_or(|version| version < inject::CODEX_LEAD_MIN) {
-                    return Err(refused(&format!(
-                        "codex {found} is older than {floor}, the oldest verified for a Lead"
-                    )));
+                let parsed = parse_semver(found);
+                if parsed.is_none_or(|version| version < inject::CODEX_LEAD_MIN) {
+                    return Err(CoreError::LeadTooOld {
+                        harness: Harness::Codex,
+                        found: parsed.map(|v| v.map(|part| part.to_string()).join(".")),
+                        min: floor,
+                    });
                 }
             }
         }
@@ -3975,14 +3977,21 @@ impl SessionService<'_> {
                     && !claude_version
                         .is_some_and(|version| version >= inject::CLAUDE_HOOK_FAILURE_MIN)
                 {
+                    let min = inject::CLAUDE_HOOK_FAILURE_MIN
+                        .map(|part| part.to_string())
+                        .join(".");
+                    let found = claude_version.map(|v| v.map(|part| part.to_string()).join("."));
+                    if session.lead {
+                        return Err(CoreError::LeadTooOld {
+                            harness: Harness::Claude,
+                            found,
+                            min,
+                        });
+                    }
                     return Err(CoreError::BinaryTooOld {
                         name: "claude".into(),
-                        found: claude_version
-                            .map(|version| version.map(|part| part.to_string()).join("."))
-                            .unwrap_or_else(|| "unknown".into()),
-                        min: inject::CLAUDE_HOOK_FAILURE_MIN
-                            .map(|part| part.to_string())
-                            .join("."),
+                        found: found.unwrap_or_else(|| "unknown".into()),
+                        min,
                     });
                 }
                 if chat_policy.has_sandbox() {

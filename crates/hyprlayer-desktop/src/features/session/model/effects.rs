@@ -346,8 +346,18 @@ impl SessionModel {
         let Some(entry) = &self.entry else {
             return;
         };
+        let lead_retry = (self.lead
+            && relaunch.model.is_none()
+            && relaunch.effort.is_none()
+            && resend.is_none())
+        .then(|| {
+            store::failed_first_message(&entry.view)
+                .map(|first| (entry.workstream_id.clone(), entry.opened_as, first))
+        })
+        .flatten();
+        let session_id = self.id.clone();
         let request = StreamRequest::RestartSession {
-            session_id: self.id.clone(),
+            session_id: session_id.clone(),
             model: relaunch.model,
             effort: relaunch.effort,
             permission_mode: entry.permission_mode,
@@ -355,6 +365,69 @@ impl SessionModel {
             with_meta: self.synced(cx),
             all_partials: false,
         };
+        if let Some((workstream_id, opened_as, first)) = lead_retry {
+            enum RetryOutcome {
+                Attached(super::Attach),
+                LeadSwitched(String),
+            }
+            let command = request.command();
+            self.rpc(
+                cx,
+                move |client| async move {
+                    if client.server_features().lead_clear
+                        && let Ok(leads) = client.list_leads().await
+                        && let Some(lead) = leads
+                            .into_iter()
+                            .find(|l| l.workstream_id.as_deref() == Some(workstream_id.as_str()))
+                        && lead.harness != opened_as
+                    {
+                        let cid = first
+                            .client_message_id
+                            .unwrap_or_else(|| format!("retry-{session_id}"));
+                        let send = hyprlayer_models::LeadSend {
+                            text: first.text,
+                            docs: first.attachments.into_iter().map(|a| a.path).collect(),
+                            prompt_name: first.prompt_name,
+                            client_message_id: Some(cid.clone()),
+                            launch: None,
+                        };
+                        // server-compat: gated on lead_clear
+                        let id = match client.send_to_lead(lead.project_path.clone(), send).await {
+                            Ok(id) => id,
+                            Err(err) => {
+                                match crate::features::lead::confirm_lead_message_stored(
+                                    &client,
+                                    &lead.project_path,
+                                    &cid,
+                                )
+                                .await
+                                {
+                                    Some((_, id)) if id != session_id => id,
+                                    _ => return Err(err),
+                                }
+                            }
+                        };
+                        return Ok(RetryOutcome::LeadSwitched(id));
+                    }
+                    let (response, stream_id, events) = client.open_session_stream(request).await?;
+                    let Some(answered) = attached_answer(response) else {
+                        let _ = client.cancel_stream(stream_id).await;
+                        return Err(WireError::protocol(format!(
+                            "{command} was answered with another command's response"
+                        )));
+                    };
+                    Ok(RetryOutcome::Attached((
+                        answered, stream_id, events, client,
+                    )))
+                },
+                |result| match result {
+                    Ok(RetryOutcome::LeadSwitched(id)) => Msg::LeadRetried(Ok(id)),
+                    Ok(RetryOutcome::Attached(attach)) => Msg::Restarted(None, Ok(attach)),
+                    Err(err) => Msg::Restarted(None, Err(err)),
+                },
+            );
+            return;
+        }
         let done = move |result| Msg::Restarted(resend, result);
         self.open_stream(request, attached_answer, done, cx);
     }

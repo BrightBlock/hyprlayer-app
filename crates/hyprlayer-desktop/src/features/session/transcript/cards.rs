@@ -678,24 +678,32 @@ impl Transcript {
                 let id = format!("auth:{id}:sign-in");
                 lead_sign_in::button(id, settings_look, retrying, &connection, &io, cx)
             }
-            SignInAt::Harness | SignInAt::Unknown => tracked(
-                settings.clone(),
-                web_button_state(
-                    settings,
-                    format!("Open {} settings", harness_label(harness)),
-                    settings_look,
-                    Scale::Md,
-                    false,
-                    retrying,
-                    cx,
+            SignInAt::Harness | SignInAt::Unknown => {
+                let label = match harness {
+                    Some(harness) => {
+                        format!("Open {} settings", crate::format::harness_name(harness))
+                    }
+                    None => "Open agent settings".to_string(),
+                };
+                tracked(
+                    settings.clone(),
+                    web_button_state(
+                        settings,
+                        label,
+                        settings_look,
+                        Scale::Md,
+                        false,
+                        retrying,
+                        cx,
+                    )
+                    .when(!retrying, |el| {
+                        el.on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(TranscriptEvent::OpenSettings(harness))
+                        }))
+                    }),
                 )
-                .when(!retrying, |el| {
-                    el.on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(TranscriptEvent::OpenSettings(harness))
-                    }))
-                }),
-            )
-            .into_any_element(),
+                .into_any_element()
+            }
         };
         let retry = tracked(
             retry.clone(),
@@ -873,8 +881,8 @@ impl Transcript {
                         .child(remedy.to_string()),
                 )
             })
-            .when_some(auth, |el, auth| el.child(auth))
             .when_some(stderr, |el, pre| el.child(div().mt(zpx(8.)).child(pre)))
+            .when_some(auth, |el, auth| el.child(auth))
             .into_any_element()
     }
 
