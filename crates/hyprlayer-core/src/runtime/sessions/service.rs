@@ -36,7 +36,7 @@ use crate::codex::{
 };
 use crate::error::{CoreError, Result};
 use crate::lead;
-use crate::opencode::runtime::{OpenCodeAgentLaunch, OpenCodeDriver, OpenCodeSessionOpts};
+use crate::opencode::runtime::{OpenCodeDriver, OpenCodeSessionOpts};
 use crate::opencode::support::opencode_model_is_supported;
 use crate::pipeline::{self, Stage};
 use crate::process::binaries::{BinaryKind, parse_semver};
@@ -3856,7 +3856,7 @@ impl SessionService<'_> {
                             .as_deref()
                             .and_then(|e| normalize_effort(e, session.harness, model.as_deref()));
                         OpenCodeSessionOpts::from_agent_limits(
-                            OpenCodeAgentLaunch {
+                            crate::agent_protections::AgentLaunch {
                                 limits: &limits,
                                 home_dir: &self.runtime.environment.home_dir,
                                 cwd: Path::new(&session.cwd),

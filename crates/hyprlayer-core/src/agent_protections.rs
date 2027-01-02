@@ -195,6 +195,16 @@ pub struct AgentLimitConfig {
     pub rules: Vec<AgentRule>,
 }
 
+pub struct AgentLaunch<'a> {
+    pub limits: &'a AgentLimitConfig,
+    pub home_dir: &'a Path,
+    pub cwd: &'a Path,
+    pub stage: crate::pipeline::Stage,
+    pub permission_mode: PermissionMode,
+    pub effort: Option<String>,
+    pub system_prompt: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentLimit<'a> {
     Tools,
