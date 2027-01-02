@@ -13,7 +13,9 @@ use hyprlayer_core::models::{
     AgentControlLevel, PermissionMode, PtyAgentState, PtyLaunchSession, UiRequest, WorktreeMode,
 };
 use hyprlayer_core::runtime::agent_control::AGENT_ENV;
-use hyprlayer_core::runtime::agent_control::inject::{CLAUDE_HOOK_EVENTS, CODEX_HOOK_EVENTS};
+use hyprlayer_core::runtime::agent_control::inject::{
+    CLAUDE_HOOK_EVENTS, CODEX_HOOK_EVENTS, all_mcp_tools,
+};
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_e2e::agent_stub::{
     McpDriver, PTY_CLAUDE, PTY_CODEX, agent_env, appears, env_var, install, launch_log, launch_pty,
@@ -32,7 +34,6 @@ use tokio::sync::mpsc::Receiver;
 const IO: Duration = Duration::from_secs(30);
 /// The settle needs 2 s of quiet; the plan allows it 4.
 const SETTLE_BOUND: Duration = Duration::from_secs(4);
-const READ_TOOL_RULES: usize = 14;
 
 #[derive(Debug, Clone)]
 struct Change {
@@ -164,10 +165,12 @@ async fn pty_hook_signals() {
                 .collect()
         })
         .unwrap_or_default();
+    let expected_allow: Vec<String> = all_mcp_tools()
+        .map(|tool| format!("mcp__hyprlayer__{tool}"))
+        .collect();
     j.guard(
-        "the same file allows the 14 hyprlayer read tools, read_terminal and read_prompt included",
-        allow.len() == READ_TOOL_RULES
-            && allow.iter().all(|r| r.starts_with("mcp__hyprlayer__"))
+        "the same file allows every hyprlayer MCP tool, read_terminal and read_prompt included",
+        allow == expected_allow
             && allow.iter().any(|r| r == "mcp__hyprlayer__read_terminal")
             && allow.iter().any(|r| r == "mcp__hyprlayer__read_prompt"),
         json!({ "allow": allow }),
