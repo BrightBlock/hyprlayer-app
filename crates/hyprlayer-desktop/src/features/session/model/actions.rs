@@ -464,11 +464,11 @@ impl SessionModel {
         &mut self,
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut SessionEntry, &Ctx) -> Vec<Effect>,
-    ) -> bool {
+    ) -> Option<bool> {
         let (send_now, asks_again) = (self.sends_now(cx), self.asks_again(cx));
         let effects = {
             let Some(entry) = self.entry.as_mut() else {
-                return false;
+                return None;
             };
             let ctx = Ctx {
                 now: now_ms(),
@@ -479,8 +479,11 @@ impl SessionModel {
             };
             f(entry, &ctx)
         };
+        let failed = effects
+            .iter()
+            .any(|ef| matches!(ef, store::Effect::Failed(_)));
         self.run(effects, cx);
-        true
+        Some(failed)
     }
 
     pub(super) fn finish_step(&mut self, cx: &mut Context<Self>) {
@@ -500,15 +503,25 @@ impl SessionModel {
         cx.notify();
     }
 
+    pub(super) fn step_checked(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut SessionEntry, &Ctx) -> Vec<Effect>,
+    ) -> bool {
+        let Some(failed) = self.apply_step(cx, f) else {
+            return false;
+        };
+        self.structural_rev += 1;
+        self.finish_step(cx);
+        failed
+    }
+
     pub(super) fn step(
         &mut self,
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut SessionEntry, &Ctx) -> Vec<Effect>,
     ) {
-        if self.apply_step(cx, f) {
-            self.structural_rev += 1;
-            self.finish_step(cx);
-        }
+        let _ = self.step_checked(cx, f);
     }
 
     pub(super) fn sent(

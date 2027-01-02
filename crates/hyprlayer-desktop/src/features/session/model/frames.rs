@@ -265,16 +265,8 @@ impl SessionModel {
         fetched: store::Fetched,
         cx: &mut Context<Self>,
     ) {
-        let refresh = purpose == store::ReadFor::Refresh;
-        let mut failed = false;
-        self.step(cx, |e, ctx| {
-            let effects = store::read_landed(e, purpose, fetched, ctx);
-            failed = effects
-                .iter()
-                .any(|ef| matches!(ef, store::Effect::Failed(_)));
-            effects
-        });
-        if refresh
+        let failed = self.step_checked(cx, |e, ctx| store::read_landed(e, purpose, fetched, ctx));
+        if purpose == store::ReadFor::Refresh
             && !failed
             && self
                 .entry
