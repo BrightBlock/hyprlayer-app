@@ -58,6 +58,18 @@ pub fn now_ms() -> f64 {
         .unwrap_or(0.0)
 }
 
+pub const IMAGE_EXTENSIONS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
+
+pub fn is_image_path(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    IMAGE_EXTENSIONS.iter().any(|ext| {
+        name.len() > ext.len()
+            && name
+                .get(name.len() - ext.len()..)
+                .is_some_and(|tail| tail.eq_ignore_ascii_case(ext))
+    })
+}
+
 pub(crate) fn mtime_ms(path: &Path) -> Option<f64> {
     let modified = std::fs::metadata(path).ok()?.modified().ok()?;
     Some(modified.duration_since(UNIX_EPOCH).ok()?.as_millis() as f64)

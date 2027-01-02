@@ -99,6 +99,23 @@ pub const fn hook_support(harness: Harness) -> &'static HookSupport {
     &support(harness).hooks
 }
 
+pub fn tool_image_roots(
+    harness: Harness,
+    paths: &crate::env::RuntimePaths,
+    session_id: &str,
+) -> Vec<std::path::PathBuf> {
+    match harness {
+        Harness::Claude => vec![paths.claude_config_dir.clone()],
+        Harness::Codex => vec![
+            crate::runtime::lead_dirs::codex_home(&paths.app_data_dir, session_id),
+            crate::runtime::lead_dirs::codex_sign_in_home(&paths.app_data_dir),
+            paths.codex_home.clone(),
+        ],
+        Harness::Opencode => vec![paths.app_data_dir.join("opencode/opencode/opencode.db")],
+        Harness::Antigravity => Vec::new(),
+    }
+}
+
 pub fn terminal_by_engine(engine_id: &str) -> Option<(Harness, &'static TerminalSupport)> {
     Harness::ALL.into_iter().find_map(|harness| {
         let terminal = &support(harness).terminal;

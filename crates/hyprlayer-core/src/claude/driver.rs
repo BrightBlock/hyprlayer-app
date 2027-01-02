@@ -2635,101 +2635,12 @@ pub(crate) fn start(
     history::start(&branch, rewinds)
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Leftover {
-    None,
-    Unread(PathBuf),
-    Read,
-}
+pub(crate) use crate::contract::Leftover;
 
-pub(crate) fn leftover(session_id: &str, claude_config_dir: &Path, cwd: &Path) -> Leftover {
-    let Some(file) = transcript_path(session_id, Some(claude_config_dir), Some(cwd)) else {
-        return Leftover::None;
-    };
-    let kept = std::fs::read(&file).unwrap_or_default();
-    match history::user_rows(&String::from_utf8_lossy(&kept)).is_empty() {
-        true => Leftover::Unread(file),
-        false => Leftover::Read,
-    }
-}
-
-fn keyed_transcript(projects: &Path, cwd: &Path, filename: &str) -> PathBuf {
+pub(super) fn keyed_transcript(projects: &Path, cwd: &Path, filename: &str) -> PathBuf {
     projects
         .join(super::memory::project_key(&super::memory::canonical(cwd)))
         .join(filename)
-}
-
-/// Copies a session's transcript under `cwd`'s project key, where
-/// `claude --resume` looks for it; returns whether anything was copied.
-pub fn relocate_transcript(
-    claude_config_dir: &Path,
-    session_id: &str,
-    cwd: &Path,
-) -> std::io::Result<bool> {
-    let projects = claude_config_dir.join("projects");
-    let dest = keyed_transcript(&projects, cwd, &format!("{session_id}.jsonl"));
-    if dest.exists() {
-        return Ok(false);
-    }
-    let Some(source) = transcript_path(session_id, Some(claude_config_dir), None) else {
-        return Ok(false);
-    };
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::copy(source, &dest)?;
-    Ok(true)
-}
-
-pub(crate) fn messages_read(
-    session_id: &str,
-    claude_config_dir: &Path,
-    cwd: &Path,
-    ids: &[String],
-) -> HashSet<String> {
-    use std::io::BufRead as _;
-    let wanted: HashSet<&str> = ids
-        .iter()
-        .map(String::as_str)
-        .filter(|id| !id.is_empty())
-        .collect();
-    if wanted.is_empty() {
-        return HashSet::new();
-    }
-    let Some(file) = transcript_path(session_id, Some(claude_config_dir), Some(cwd))
-        .and_then(|path| std::fs::File::open(path).ok())
-    else {
-        return HashSet::new();
-    };
-    let mut reader = std::io::BufReader::new(file);
-    let mut buf = Vec::new();
-    let mut found = HashSet::new();
-    loop {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        let line = String::from_utf8_lossy(&buf);
-        if !wanted.iter().any(|id| line.contains(id)) {
-            continue;
-        }
-        let Ok(row) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        let id = match row.get("type").and_then(Value::as_str) {
-            Some("user") => row.get("uuid"),
-            Some("attachment") => row.pointer("/attachment/source_uuid"),
-            _ => None,
-        };
-        if let Some(id) = id.and_then(Value::as_str).filter(|id| wanted.contains(id)) {
-            found.insert(id.to_string());
-            if found.len() == wanted.len() {
-                break;
-            }
-        }
-    }
-    found
 }
 
 impl AgentDriver for ClaudeDriver {

@@ -6,6 +6,7 @@ pub mod launch;
 pub mod lead;
 pub mod lead_guard;
 pub mod limits;
+pub(crate) mod one_shot;
 pub mod probe;
 pub mod protocol;
 pub mod slash;

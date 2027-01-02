@@ -12,7 +12,7 @@ use hyprlayer_models::{
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::agent::{
-    self, AgentDriver, CollabMode, EventWatch, Harness, LiveRewind, Message, Started,
+    self, AgentDriver, CollabMode, EventWatch, Harness, Leftover, LiveRewind, Message, Started,
 };
 use crate::agent_protections::check_agent_limits_for_mode;
 use crate::capability::launch_policy;
@@ -20,7 +20,6 @@ use crate::chat_agent::{
     ChatAgentResolveInput, ChatAgentSnapshot, agent_exists_in_list, is_linked_git_worktree,
     needed_git_vars_for_chat_agent, normalize_effort, resolve_chat_agent,
 };
-use crate::claude::driver::{self as claude_driver, Leftover};
 use crate::error::{CoreError, Result};
 use crate::lead;
 use crate::pipeline::{self, Stage};
@@ -3023,12 +3022,15 @@ impl SessionService<'_> {
     }
 
     pub(super) async fn leftover(&self, session: &Session) -> Leftover {
-        if session.harness != Harness::Claude || session.provider_session_id.is_some() {
+        let Some(transcripts) = agent::support(session.harness).transcripts else {
+            return Leftover::None;
+        };
+        if session.provider_session_id.is_some() {
             return Leftover::None;
         }
         let config = self.runtime.paths.claude_config_dir.clone();
         let (id, cwd) = (session.id.clone(), PathBuf::from(&session.cwd));
-        tokio::task::spawn_blocking(move || claude_driver::leftover(&id, &config, &cwd))
+        tokio::task::spawn_blocking(move || (transcripts.leftover)(&id, &config, &cwd))
             .await
             .unwrap_or(Leftover::None)
     }

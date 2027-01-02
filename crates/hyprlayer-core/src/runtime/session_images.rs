@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 use hyprlayer_models::ClientRef;
 use serde_json::Value;
 
+use crate::agent;
+use crate::contract::tool_images::{ReadCall, Wanted, is_call_id, is_id};
 use crate::error::{CoreError, Result};
 use crate::pipeline;
 
@@ -13,8 +15,7 @@ use super::HyprlayerRuntime;
 use super::image_format::ImageFormat;
 use super::image_paths;
 use super::image_scale::{self, DecodeBudget, ImageFit, ImageHold, ScaleError};
-use super::lead_dirs;
-use super::tool_images::{self, Homes, Kept, Wanted};
+use super::tool_images::{self, Kept};
 
 pub(super) static SCALES: DecodeBudget = DecodeBudget::new(2);
 
@@ -402,23 +403,14 @@ impl SessionImageService<'_> {
         path: Option<String>,
     ) -> Result<Option<Wanted>> {
         let db = self.runtime.db.clone();
-        let paths = &self.runtime.paths;
-        let homes = Homes {
-            claude: paths.claude_config_dir.clone(),
-            codex: vec![
-                lead_dirs::codex_home(&paths.app_data_dir, &session_id),
-                lead_dirs::codex_sign_in_home(&paths.app_data_dir),
-                paths.codex_home.clone(),
-            ],
-            opencode_db: paths.app_data_dir.join("opencode/opencode/opencode.db"),
-        };
+        let paths = self.runtime.paths.clone();
         blocking(move || {
             let session =
                 db.get_session(&session_id)?
                     .ok_or_else(|| CoreError::SessionNotFound {
                         session_id: session_id.clone(),
                     })?;
-            if !tool_images::is_call_id(&call) {
+            if !is_call_id(&call) {
                 return Ok(None);
             }
             let Some(read) = read_call_in_log(&db, &session_id, &call, path.as_deref())? else {
@@ -427,14 +419,15 @@ impl SessionImageService<'_> {
             let mut harness_sessions = db.harness_sessions(&session_id)?;
             harness_sessions
                 .extend((session.provider_session_id).filter(|id| !harness_sessions.contains(id)));
-            harness_sessions.retain(|id| tool_images::is_id(id));
+            harness_sessions.retain(|id| is_id(id));
+            let roots = agent::tool_image_roots(session.harness, &paths, &session_id);
             Ok(Some(Wanted {
                 call,
                 read,
                 harness: session.harness,
                 harness_sessions,
                 cwd: session.cwd,
-                homes,
+                roots,
             }))
         })
         .await
@@ -446,9 +439,9 @@ fn read_call_in_log(
     session_id: &str,
     call: &str,
     path: Option<&str>,
-) -> Result<Option<tool_images::ReadCall>> {
+) -> Result<Option<ReadCall>> {
     let mut after = i64::MIN;
-    let mut read: Option<tool_images::ReadCall> = None;
+    let mut read: Option<ReadCall> = None;
     loop {
         let page = db.session_log_mentions(session_id, call, after, LOG_PAGE)?;
         for row in &page {
@@ -504,7 +497,7 @@ async fn from_file(file: File, len: u64, fit: Option<ImageFit>) -> Result<Sessio
 }
 
 async fn kept_of(wanted: Wanted) -> Result<Option<Kept>> {
-    let deadline = Instant::now() + wanted.line_due_within(crate::store::now_ms());
+    let deadline = Instant::now() + tool_images::line_due_within(&wanted, crate::store::now_ms());
     let wanted = std::sync::Arc::new(wanted);
     loop {
         let last = Instant::now() >= deadline;

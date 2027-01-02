@@ -98,6 +98,8 @@ pub static SUPPORT: Support = Support {
     },
     slash: super::slash::SLASH,
     effort: normalize_effort,
+    transcripts: None,
+    tool_images: Some(super::tool_images::find),
     mode_in_place,
     stage_rules,
     shell_reading: ShellReading {

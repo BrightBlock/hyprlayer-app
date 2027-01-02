@@ -4,12 +4,14 @@ pub mod inject;
 pub mod launch;
 pub mod lead;
 pub mod limits;
+pub(crate) mod one_shot;
 pub mod probe;
 pub mod protocol;
 pub(crate) mod rollout;
 pub mod slash;
 pub mod support;
 pub mod terminal;
+pub(crate) mod tool_images;
 
 pub(crate) const FILE_SIGN_IN: &str = "cli_auth_credentials_store='file'";
 

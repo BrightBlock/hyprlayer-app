@@ -73,6 +73,7 @@ code = [
     "crates/hyprlayer-core/src/antigravity/protocol.rs",
     "crates/hyprlayer-core/src/antigravity/stop_note.rs",
     "crates/hyprlayer-core/src/claude/driver.rs",
+    "crates/hyprlayer-core/src/claude/history.rs",
     "crates/hyprlayer-core/src/claude/launch.rs",
     "crates/hyprlayer-core/src/claude/protocol.rs",
     "crates/hyprlayer-core/src/codex/driver.rs",

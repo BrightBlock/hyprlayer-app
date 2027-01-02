@@ -1,7 +1,10 @@
 mod antigravity;
 mod claude;
 mod codex;
+mod one_shot;
 mod opencode;
+
+pub(crate) use one_shot::{generate_title, one_shot};
 
 use std::path::{Path, PathBuf};
 

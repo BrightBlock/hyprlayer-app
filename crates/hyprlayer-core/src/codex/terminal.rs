@@ -139,8 +139,8 @@ pub fn capture(paths: &TerminalPaths<'_>, after_ms: f64, exclude: &[String]) -> 
     best.map(|(_, id)| id)
 }
 
-pub fn session_path(paths: &TerminalPaths<'_>, session_id: &str) -> Option<PathBuf> {
-    recent_jsonl(&paths.codex_home?.join("sessions"), 4, 0.0)
+pub(crate) fn rollout_path(codex_home: &Path, session_id: &str) -> Option<PathBuf> {
+    recent_jsonl(&codex_home.join("sessions"), 4, 0.0)
         .into_iter()
         .filter(|(p, _)| {
             p.file_name()
@@ -149,6 +149,10 @@ pub fn session_path(paths: &TerminalPaths<'_>, session_id: &str) -> Option<PathB
         })
         .max_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(p, _)| p)
+}
+
+pub fn session_path(paths: &TerminalPaths<'_>, session_id: &str) -> Option<PathBuf> {
+    rollout_path(paths.codex_home?, session_id)
 }
 
 pub fn saved(paths: &TerminalPaths<'_>, session_id: &str) -> bool {
