@@ -682,8 +682,50 @@ pub fn normalize_tool(tool: &str, mut input: Value) -> (String, Value) {
     (name.to_string(), input)
 }
 
+pub(crate) fn permission_calls(data: &Value) -> Vec<(String, Value)> {
+    let action = data
+        .get("action")
+        .and_then(Value::as_str)
+        .filter(|a| !a.is_empty())
+        .unwrap_or("tool");
+    let resources: Vec<&str> = data
+        .get("resources")
+        .and_then(Value::as_array)
+        .map(|r| r.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if action == "shell" {
+        return vec![("Bash".into(), json!({ "command": resources.join("\n") }))];
+    }
+    let items: &[&str] = if resources.is_empty() {
+        &[""]
+    } else {
+        &resources
+    };
+    items
+        .iter()
+        .flat_map(|res| action_calls(action, res))
+        .collect()
+}
+
+fn action_calls(action: &str, res: &str) -> Vec<(String, Value)> {
+    match action {
+        "edit" => ["Edit", "Write", "MultiEdit", "NotebookEdit"]
+            .into_iter()
+            .map(|tool| (tool.into(), json!({ "file_path": res })))
+            .collect(),
+        "read" => vec![("Read".into(), json!({ "file_path": res }))],
+        "write" => vec![("Write".into(), json!({ "file_path": res }))],
+        "grep" => vec![("Grep".into(), json!({ "pattern": res }))],
+        "glob" => vec![("Glob".into(), json!({ "pattern": res }))],
+        "webfetch" => vec![("WebFetch".into(), json!({ "url": res }))],
+        "skill" => vec![("Skill".into(), json!({ "skill": res }))],
+        "subagent" | "task" | "agent" => vec![("Agent".into(), json!({ "subagent_type": res }))],
+        _ => vec![normalize_tool(action, json!({}))],
+    }
+}
+
 /// A permission ask as the tool call it holds, named and shaped as that call's own row.
-pub(crate) fn permission_ask(data: &Value) -> SessionEvent {
+pub(crate) fn permission_ask(data: &Value, always_ask: bool) -> SessionEvent {
     let action = data
         .get("action")
         .and_then(Value::as_str)
@@ -720,6 +762,7 @@ pub(crate) fn permission_ask(data: &Value) -> SessionEvent {
         tool_use_id,
         tool_name,
         input: input.to_string(),
+        always_ask,
     }
 }
 

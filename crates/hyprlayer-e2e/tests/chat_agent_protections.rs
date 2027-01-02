@@ -2285,10 +2285,22 @@ async fn chat_agent_protections_unix() {
             && !std::fs::read_to_string(codex_iso_home.join("config.toml"))
                 .unwrap_or_default()
                 .contains("enabled = true");
+        async fn archive_after_kill(c: &RpcClient, sid: &str, label: &str) {
+            let deadline = tokio::time::Instant::now() + IO;
+            loop {
+                match c.set_session_archived(sid.to_string(), true).await {
+                    Ok(()) => return,
+                    Err(e)
+                        if e.code == "session_busy" && tokio::time::Instant::now() < deadline =>
+                    {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    Err(e) => panic!("{label}: {e:?}"),
+                }
+            }
+        }
         let _ = c.kill_session(codex_sess.id.clone()).await;
-        c.set_session_archived(codex_sess.id.clone(), true)
-            .await
-            .expect("archive codex session");
+        archive_after_kill(&c, &codex_sess.id, "archive codex session").await;
         let codex_dir_kept_on_archive = codex_iso_home.is_dir();
         let stopped_for_archive = server.shutdown(&c).await;
         assert!(
@@ -2340,9 +2352,7 @@ async fn chat_agent_protections_unix() {
             && restored_codex.provider_session_id.as_deref() == Some("codex-lead-thread")
             && resumes_after_chat_restore > resumes_before_chat_restore;
         let _ = c.kill_session(codex_sess.id.clone()).await;
-        c.set_session_archived(codex_sess.id.clone(), true)
-            .await
-            .expect("archive codex session before delete");
+        archive_after_kill(&c, &codex_sess.id, "archive codex session before delete").await;
         c.delete_session(codex_sess.id.clone())
             .await
             .expect("delete codex session");
