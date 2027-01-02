@@ -831,7 +831,10 @@ async fn lead_antigravity() {
     let remote_control_refused = c
         .set_lead_remote_control(project.clone(), true)
         .await
-        .is_err();
+        .is_err_and(|e| {
+            e.message
+                .contains("Antigravity can't share a chat that runs inside Hyprlayer yet.")
+        });
 
     set_harness(&mut j, &c, &project, Harness::Claude).await;
     let back = message_lead(&mut j, &c, &project, "E2E_BACK_TO_CLAUDE")

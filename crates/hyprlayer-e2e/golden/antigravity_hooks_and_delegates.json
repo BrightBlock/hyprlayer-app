@@ -1,0 +1,73 @@
+{
+  "scenario": "antigravity_hooks_and_delegates",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "env166Ready": true,
+            "env167Ready": true,
+            "newHasAllFive": true,
+            "newHasHyprlayerKey": true,
+            "newPretoolMatcherStar": true,
+            "oldHasCoreEvents": true,
+            "oldOmitsPretool": true
+          },
+          "guard": "1.6.6 omits PreToolUse while 1.6.7 writes hyprlayer PreToolUse with matcher * alongside the 4 lifecycle events",
+          "ok": true
+        }
+      ],
+      "step": "antigravity PTY hooks gate PreToolUse at agy >= 1.6.7"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "askExit": 0,
+            "askSeen": true,
+            "askStdout": "{}",
+            "cmdExit": 0,
+            "cmdSeen": true,
+            "cmdStdout": "{}"
+          },
+          "guard": "PreToolUse prints {} and reports live command activity/actions and AwaitingQuestion state before PostToolUse",
+          "ok": true
+        }
+      ],
+      "step": "PreToolUse hook prints {} and updates live PTY action and AskUserQuestion state"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "downExit": 0,
+            "downFast": true,
+            "downStdout": "{}",
+            "slowBounded": true,
+            "slowExit": 0,
+            "slowStdout": "{}"
+          },
+          "guard": "PreToolUse exits 0 with {} quickly when socket is missing and within REPORT_BUDGET when server hangs",
+          "ok": true
+        }
+      ],
+      "step": "PreToolUse hook does not stall when server socket is absent or unresponsive"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "defineSubagent": "deny",
+            "helperA": "allow",
+            "helperB": "deny",
+            "self": "deny",
+            "swarm": "deny"
+          },
+          "guard": "stage-guard allows helper-a and denies helper-b, self, define_subagent, and swarm",
+          "ok": true
+        }
+      ],
+      "step": "Antigravity chat enforces Workshop agent delegate limits through stage-guard"
+    }
+  ]
+}

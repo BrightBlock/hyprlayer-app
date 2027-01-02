@@ -221,6 +221,22 @@ impl AgentControlService<'_> {
         project_path: &str,
         enabled: bool,
     ) -> Result<LeadView> {
+        if enabled
+            && self
+                .runtime
+                .settings
+                .get()
+                .await
+                .agent_control
+                .lead()
+                .harness(project_path)
+                == Harness::Antigravity
+        {
+            return Err(CoreError::OutputParse {
+                program: "antigravity".into(),
+                detail: "Antigravity can't share a chat that runs inside Hyprlayer yet.".into(),
+            });
+        }
         let remember = |on: bool| {
             let path = project_path.to_string();
             self.runtime.settings.update(move |s| {

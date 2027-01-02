@@ -171,26 +171,36 @@
               "acceptEdits": {
                 "asks": 0,
                 "exists": false,
+                "modeEchoKept": true,
+                "movedToPlan": true,
                 "skipFlag": false
               },
               "auto": {
                 "asks": 0,
                 "exists": false,
+                "modeEchoKept": true,
+                "movedToPlan": true,
                 "skipFlag": false
               },
               "bypass": {
                 "asks": 0,
                 "exists": false,
+                "modeEchoKept": true,
+                "movedToPlan": true,
                 "skipFlag": false
               },
               "default": {
                 "asks": 0,
                 "exists": false,
+                "modeEchoKept": true,
+                "movedToPlan": true,
                 "skipFlag": false
               },
               "dontAsk": {
                 "asks": 0,
                 "exists": false,
+                "modeEchoKept": true,
+                "movedToPlan": true,
                 "skipFlag": false
               }
             },
@@ -205,9 +215,13 @@
                 "reply": "backstop_allowed",
                 "written": true
               }
+            },
+            "planAskNotAutoApproved": {
+              "acceptEdits": true,
+              "bypass": true
             }
           },
-          "guard": "backstop blocks main-checkout writes without prompting or skip-permissions in all 5 modes and auto-allows owned writes in BypassPermissions and AcceptEdits",
+          "guard": "backstop blocks main-checkout writes without prompting or skip-permissions in all 5 modes, keeps echoed modes while applying real mode changes (stopping auto-approval in Plan), and auto-allows owned writes in BypassPermissions and AcceptEdits",
           "ok": true
         }
       ],
