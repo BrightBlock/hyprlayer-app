@@ -3245,6 +3245,7 @@ impl SessionService<'_> {
             params.effort.as_deref().unwrap_or("default"),
         );
         let policy = launch_policy(session.harness, session.stage, params.permission_mode);
+        // WHY: a shared server has no per-session identity to attach a token to.
         let identity = match session.harness.has_own_process() {
             false => None,
             true => {

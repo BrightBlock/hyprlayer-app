@@ -5,7 +5,8 @@ mod opencode;
 
 use std::path::{Path, PathBuf};
 
-use crate::agent::{ControlLink, Conversation, Harness, Started};
+use crate::agent::{self, ControlLink, Conversation, Harness, Started};
+use crate::agent_protections::{ConfinedPaths, resolve_confined_paths};
 use crate::capability::LaunchPolicy;
 use crate::chat_agent::ChatAgentSnapshot;
 use crate::claude::memory;
@@ -52,6 +53,33 @@ impl<'a> Launcher<'a> {
 
     pub(super) fn missing_resume_id(&self) -> bool {
         matches!(self.conversation, Conversation::GoOn { id: None, .. })
+    }
+
+    pub(super) fn confined_paths(
+        &self,
+        agent: Option<&ChatAgentSnapshot>,
+        thoughts_dirs: &[PathBuf],
+        harness: Harness,
+    ) -> Result<Option<ConfinedPaths>> {
+        let Some(snap) = agent.filter(|snap| snap.protection_policy().confined) else {
+            return Ok(None);
+        };
+        let runtime = self.runtime();
+        resolve_confined_paths(
+            Path::new(&self.session().cwd),
+            Path::new(self.project_path()),
+            thoughts_dirs,
+            &runtime.environment.home_dir,
+            |key| {
+                runtime
+                    .environment
+                    .var(key)
+                    .map(|v| v.to_string_lossy().into_owned())
+            },
+            &snap.name,
+            harness,
+        )
+        .map(Some)
     }
 }
 
@@ -126,10 +154,24 @@ pub(super) fn combine_prompt_sections(
     }
 }
 
-pub(super) async fn lead_memory_index(
+pub(super) async fn lead_instructions(
     runtime: &HyprlayerRuntime,
+    harness: Harness,
+    prompt: &str,
     project_path: &str,
-) -> Option<String> {
+) -> String {
+    let notes = agent::lead_support(harness)
+        .prompt_notes
+        .unwrap_or_default();
+    let memory = lead_memory_index(runtime, project_path)
+        .await
+        .map_or_else(String::new, |index| {
+            format!("\n## Project memory\n\nThe index of what is saved:\n\n{index}\n")
+        });
+    format!("{prompt}\n{notes}{memory}")
+}
+
+async fn lead_memory_index(runtime: &HyprlayerRuntime, project_path: &str) -> Option<String> {
     let paths = &runtime.paths;
     let managed = paths.claude_managed_settings_files.clone();
     let config = paths.claude_config_dir.clone();

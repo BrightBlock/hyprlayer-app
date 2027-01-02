@@ -19,7 +19,7 @@ use crate::runtime::HyprlayerRuntime;
 use crate::store::Session;
 
 use super::super::service::blocking;
-use super::{Launcher, combine_prompt_sections, lead_memory_index};
+use super::{Launcher, combine_prompt_sections, lead_instructions};
 
 pub(super) async fn start(launch: Launcher<'_>, policy: AntigravityPolicy) -> Result<Started> {
     let runtime = launch.runtime();
@@ -156,23 +156,6 @@ async fn require_lead_version(runtime: &HyprlayerRuntime, harness: Harness) -> R
     let status = runtime.binaries.status(agent::binary_kind(harness)).await;
     let version = status.version.as_deref().and_then(parse_semver);
     agent::check_lead_version(harness, version)
-}
-
-async fn lead_instructions(
-    runtime: &HyprlayerRuntime,
-    harness: Harness,
-    prompt: &str,
-    project_path: &str,
-) -> String {
-    let notes = agent::lead_support(harness)
-        .prompt_notes
-        .unwrap_or_default();
-    let memory = lead_memory_index(runtime, project_path)
-        .await
-        .map_or_else(String::new, |index| {
-            format!("\n## Project memory\n\nThe index of what is saved:\n\n{index}\n")
-        });
-    format!("{prompt}\n{notes}{memory}")
 }
 
 fn build_lead_ask_factory(

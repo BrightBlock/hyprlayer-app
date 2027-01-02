@@ -8,9 +8,7 @@ use crate::agent::{self, AgentDriver, Conversation, Harness, Started};
 use crate::agent_helpers::{
     HelperGuardPolicy, HelperResolveInput, ResolvedHelper, ResolvedHelpers,
 };
-use crate::agent_protections::{
-    ProtectionPolicy, check_claude_sandbox_settings, resolve_confined_paths,
-};
+use crate::agent_protections::{ProtectionPolicy, check_claude_sandbox_settings};
 use crate::capability::ClaudePolicy;
 use crate::chat_agent::ChatAgentSnapshot;
 use crate::claude::driver::{self as claude_driver, Leftover};
@@ -390,23 +388,8 @@ fn prepare_tools_and_limits(
         allowed_tools.extend(inject::mcp_allow_rules());
         inject::claude_mcp_config(&link.ctl, &link.identity_env).to_string()
     });
-    let confined_paths = match (chat_policy.confined, launch.chat_agent) {
-        (true, Some(snap)) => Some(resolve_confined_paths(
-            &worktree_path,
-            Path::new(launch.project_path()),
-            thoughts_dirs,
-            &runtime.environment.home_dir,
-            |k| {
-                runtime
-                    .environment
-                    .var(k)
-                    .map(|v| v.to_string_lossy().into_owned())
-            },
-            &snap.name,
-            Harness::Claude,
-        )?),
-        _ => None,
-    };
+    let confined_paths =
+        launch.confined_paths(launch.chat_agent, thoughts_dirs, Harness::Claude)?;
     let chat = match launch.chat_agent {
         Some(snap) => {
             allowed_tools.extend(snap.claude_mcp_allowed_tools());
@@ -464,6 +447,8 @@ async fn build_env(
         .map(|(k, v)| (k.to_string(), v.to_string()));
     std::iter::once(("PATH".to_string(), path.to_string_lossy().into_owned()))
         .chain(crate::runtime::providers::claude_auth_env(claude_cfg))
+        // WHY: a daemonized server has no SSH_AUTH_SOCK of its own; without this an agent's
+        // `git push` fails where a terminal's works (ADR-0009 §7).
         .chain(runtime.environment.overlay_env())
         .chain(identity_env.iter().cloned())
         .chain(cargo_env)

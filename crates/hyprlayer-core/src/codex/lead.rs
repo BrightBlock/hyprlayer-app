@@ -7,7 +7,7 @@ pub const fn lead_support() -> LeadSupport {
         min_version: Some(MIN_LEAD_VERSION),
         remote_control: LeadRemoteControl::Hidden,
         sign_in: LeadSignIn::InAppFlow,
-        prompt_notes: None,
+        prompt_notes: Some(include_str!("lead_notes.md")),
         has_dynamic_models: true,
     }
 }

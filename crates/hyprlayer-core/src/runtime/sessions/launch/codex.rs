@@ -6,7 +6,7 @@ use hyprlayer_models::{PermissionMode, SessionEvent};
 use sha2::{Digest, Sha256};
 
 use crate::agent::{AgentDriver, CollabMode, Conversation, EventWatch, Harness, Started};
-use crate::agent_protections::{ProtectionPolicy, resolve_confined_paths};
+use crate::agent_protections::ProtectionPolicy;
 use crate::capability::CodexPolicy;
 use crate::chat_agent::ChatAgentSnapshot;
 use crate::claude::memory;
@@ -27,7 +27,7 @@ use crate::store::Session;
 
 use super::super::lead_codex_home::{CodexLeadAuth, LeadCodexHome, auth_mtime, record_last_launch};
 use super::super::service::{SessionService, blocking, sync_codex_safe_config};
-use super::{Launcher, combine_prompt_sections, lead_memory_index};
+use super::{Launcher, combine_prompt_sections, lead_instructions};
 
 struct CodexLead {
     env: Vec<(String, String)>,
@@ -262,7 +262,8 @@ async fn codex_lead(launch: &Launcher<'_>, mode: PermissionMode) -> Result<Codex
     let writable = control
         .codex_sandbox_roots(&session.id, project_path, mode)
         .await?;
-    // WHY: the user's exec-policy rules would run commands outside the sandbox, and codex has no switch to ignore them.
+    // WHY: the user's exec-policy rules would run commands outside the sandbox, and codex has no
+    // switch to ignore them; only the sign-in is shared with the user's own Codex home.
     let (home, own_auth) = prepare_isolated_codex_home(launch.sessions, session, || {
         refused(
             "the codex Lead needs file-based codex credentials (auth.json); sign in with file storage",
@@ -317,23 +318,7 @@ async fn build_agent_sandbox(
         isolated_home.to_string_lossy().into_owned(),
     )];
     let args = trust_and_sign_in_args(&session.cwd, project_path);
-    let confined_paths = match chat_policy.confined {
-        true => Some(resolve_confined_paths(
-            Path::new(&session.cwd),
-            Path::new(project_path),
-            add_dirs,
-            &runtime.environment.home_dir,
-            |k| {
-                runtime
-                    .environment
-                    .var(k)
-                    .map(|v| v.to_string_lossy().into_owned())
-            },
-            &snap.name,
-            Harness::Codex,
-        )?),
-        false => None,
-    };
+    let confined_paths = launch.confined_paths(Some(snap), add_dirs, Harness::Codex)?;
     let (writable, readable, mut read_only_subpaths, mut deny_read) = match &confined_paths {
         Some(paths) => (
             paths.sandbox_write_roots(),
@@ -556,7 +541,15 @@ async fn prepare_linked_codex_home(
 async fn build_developer_instructions(launch: &Launcher<'_>) -> Option<String> {
     let runtime = launch.runtime();
     match launch.lead_prompt {
-        Some(prompt) => Some(codex_lead_instructions(runtime, prompt, launch.project_path()).await),
+        Some(prompt) => Some(
+            lead_instructions(
+                runtime,
+                launch.session().harness,
+                prompt,
+                launch.project_path(),
+            )
+            .await,
+        ),
         None => {
             let base = codex_developer_instructions(runtime, launch.session()).await;
             let agent_prompt = launch
@@ -567,19 +560,7 @@ async fn build_developer_instructions(launch: &Launcher<'_>) -> Option<String> {
     }
 }
 
-async fn codex_lead_instructions(
-    runtime: &HyprlayerRuntime,
-    prompt: &str,
-    project_path: &str,
-) -> String {
-    let memory = lead_memory_index(runtime, project_path)
-        .await
-        .map_or_else(String::new, |index| {
-            format!("\n## Project memory\n\nThe index of what is saved:\n\n{index}\n")
-        });
-    format!("{prompt}\n{}{memory}", lead::CODEX_NOTES)
-}
-
+// WHY: review notes ride along only for Implement, never over a user's own instructions.
 async fn codex_developer_instructions(
     runtime: &HyprlayerRuntime,
     session: &Session,
