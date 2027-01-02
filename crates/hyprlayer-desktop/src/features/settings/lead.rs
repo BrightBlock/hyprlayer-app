@@ -25,7 +25,7 @@ use super::ui::{self, Choice, Committed, Field, Spin, click, pick};
 use super::{Ctx, Tab};
 use crate::catalog;
 use crate::features::lead::harness::{
-    LeadChoice, SWITCH_NOTE, lead_options_for, parse_lead_harness_for, resolve_lead_choice,
+    LeadChoice, SWITCH_NOTE, lead_options, parse_lead_harness, resolve_lead_choice,
 };
 use crate::navigation::toast::{Toast, Tone};
 
@@ -355,7 +355,7 @@ impl Lead {
         let choice = resolve_lead_choice(lead.harness, &features);
         let harness = choice.shown;
         let unsupported_saved = choice.unsupported.is_some();
-        let harness_options = lead_options_for(&features);
+        let harness_options = lead_options(&features);
         let active_harness = choice.unsupported.unwrap_or(choice.shown).as_str();
         let this = self.this.clone();
         let harness_picker = ui::segmented(
@@ -363,8 +363,8 @@ impl Lead {
             &harness_options,
             active_harness,
             pick(move |v, _, cx| {
-                let Some(next) = parse_lead_harness_for(v, &features)
-                    .filter(|h| unsupported_saved || *h != harness)
+                let Some(next) =
+                    parse_lead_harness(v, &features).filter(|h| unsupported_saved || *h != harness)
                 else {
                     return;
                 };

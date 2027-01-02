@@ -157,41 +157,8 @@ pub fn resolve_lead_choice(saved: Option<Harness>, features: &Features) -> LeadC
     }
 }
 
-pub fn parse_lead_harness_for(raw: &str, features: &Features) -> Option<Harness> {
+pub fn parse_lead_harness(raw: &str, features: &Features) -> Option<Harness> {
     Harness::parse_strict(raw).filter(|h| server_supports_lead(*h, features))
-}
-
-const ALL_LEAD_HARNESSES: [Harness; 3] = [Harness::Claude, Harness::Codex, Harness::Antigravity];
-const LEGACY_LEAD_HARNESSES: [Harness; 2] = [Harness::Claude, Harness::Codex];
-
-pub fn lead_harnesses(antigravity_lead: bool) -> &'static [Harness] {
-    if antigravity_lead {
-        &ALL_LEAD_HARNESSES
-    } else {
-        &LEGACY_LEAD_HARNESSES
-    }
-}
-
-pub fn is_lead_harness(harness: Harness, antigravity_lead: bool) -> bool {
-    harness.supports_lead() && (antigravity_lead || harness != Harness::Antigravity)
-}
-
-pub fn effective_lead_harness(stored: Option<Harness>, antigravity_lead: bool) -> Harness {
-    match stored {
-        Some(h) if is_lead_harness(h, antigravity_lead) => h,
-        Some(Harness::Claude | Harness::Codex | Harness::Antigravity | Harness::Opencode)
-        | None => Harness::Claude,
-    }
-}
-
-pub fn parse_lead_harness(raw: &str, antigravity_lead: bool) -> Option<Harness> {
-    match raw {
-        "claude" => Some(Harness::Claude),
-        "codex" => Some(Harness::Codex),
-        "antigravity" => Some(Harness::Antigravity),
-        _ => None,
-    }
-    .filter(|h| is_lead_harness(*h, antigravity_lead))
 }
 
 pub fn harness_kind(harness: Harness) -> BinaryKind {

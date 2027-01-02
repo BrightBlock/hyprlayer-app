@@ -1,6 +1,5 @@
 pub use hyprlayer_client::setup::{
-    LeadChoice, effective_lead_harness as effective_harness, lead_harnesses, parse_lead_harness,
-    parse_lead_harness_for, resolve_lead_choice, supported_lead_harnesses,
+    LeadChoice, parse_lead_harness, resolve_lead_choice, supported_lead_harnesses,
 };
 use hyprlayer_core::agent::{
     LeadRemoteControl, LeadSignIn, lead_support, remote_control_unavailable_detail,
@@ -37,23 +36,7 @@ pub enum LeadSignInStep {
     HarnessSettings,
 }
 
-pub fn short_label(harness: Harness) -> &'static str {
-    match harness {
-        Harness::Codex => "Codex",
-        Harness::Opencode => "OpenCode",
-        Harness::Antigravity => "Antigravity",
-        Harness::Claude => "Claude",
-    }
-}
-
-pub fn lead_options(antigravity_lead: bool) -> Vec<(&'static str, &'static str)> {
-    lead_harnesses(antigravity_lead)
-        .iter()
-        .map(|h| (h.as_str(), short_label(*h)))
-        .collect()
-}
-
-pub fn lead_options_for(features: &Features) -> Vec<(&'static str, &'static str)> {
+pub fn lead_options(features: &Features) -> Vec<(&'static str, &'static str)> {
     supported_lead_harnesses(features)
         .into_iter()
         .map(|h| (h.as_str(), h.display_name()))

@@ -23,7 +23,7 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 use super::{ProjectSettings, ScriptSlot, script};
 use crate::error::UiError;
 use crate::features::lead::harness::{
-    LeadChoice, SWITCH_NOTE, parse_lead_harness_for, remote_control_setting, resolve_lead_choice,
+    LeadChoice, SWITCH_NOTE, parse_lead_harness, remote_control_setting, resolve_lead_choice,
     supported_lead_harnesses,
 };
 use crate::features::settings::branch_types::row_button;
@@ -399,7 +399,7 @@ impl ProjectSettings {
             hyprlayer_ui::segmented::pick({
                 let this = self.this.clone();
                 move |v, window, cx| {
-                    let next = parse_lead_harness_for(v, &features);
+                    let next = parse_lead_harness(v, &features);
                     if next.is_none() && v != DEFAULT_HARNESS {
                         return;
                     }

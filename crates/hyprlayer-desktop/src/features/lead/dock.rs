@@ -1063,6 +1063,45 @@ impl LeadDockView {
         tracked(header_id, anchor(header_id, row, cx)).into_any_element()
     }
 
+    fn remote_control_link_actions(
+        &self,
+        url: String,
+        prefix: &str,
+        cx: &mut Context<Self>,
+    ) -> [AnyElement; 2] {
+        let t = tokens(cx);
+        let (title, open_url, copy_url) = (url.clone(), url.clone(), url);
+        let open_id = format!("{prefix}-open");
+        let copy_id = format!("{prefix}-copy");
+        [
+            tracked(
+                open_id.clone(),
+                div()
+                    .id(SharedString::from(open_id))
+                    .relative()
+                    .flex_none()
+                    .typed(Type::Meta)
+                    .text_color(t.ink_dim)
+                    .cursor_pointer()
+                    .hover(move |s| s.text_color(t.ink).underline())
+                    .tooltip(tip(title))
+                    .on_click(move |_, _, cx| crate::effects::open_link(open_url.clone(), cx))
+                    .child("Open in Claude"),
+            )
+            .into_any_element(),
+            tracked(
+                copy_id.clone(),
+                icon_button(copy_id, false, Ground::Panel, cx)
+                    .tooltip(tip("Copy link"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.copy_remote_link(copy_url.clone(), cx)
+                    }))
+                    .child(icon(Key::Copy, Size::Xs)),
+            )
+            .into_any_element(),
+        ]
+    }
+
     /// `RemoteControl`: Open in Claude and Copy link while a link exists, then the toggle.
     fn remote_control(
         &self,
@@ -1099,40 +1138,7 @@ impl LeadDockView {
                 let link = url.filter(|_| on);
                 let link_shown = link.is_some();
                 let pending = self.dock.remote_pending;
-                let actions = link.map(|url| {
-                    let (title, open_url, copy_url) = (url.clone(), url.clone(), url);
-                    let open_id = format!("{prefix}-open");
-                    let copy_id = format!("{prefix}-copy");
-                    [
-                        tracked(
-                            open_id.clone(),
-                            div()
-                                .id(SharedString::from(open_id))
-                                .relative()
-                                .flex_none()
-                                .typed(Type::Meta)
-                                .text_color(t.ink_dim)
-                                .cursor_pointer()
-                                .hover(move |s| s.text_color(t.ink).underline())
-                                .tooltip(tip(title))
-                                .on_click(move |_, _, cx| {
-                                    crate::effects::open_link(open_url.clone(), cx)
-                                })
-                                .child("Open in Claude"),
-                        )
-                        .into_any_element(),
-                        tracked(
-                            copy_id.clone(),
-                            icon_button(copy_id, false, Ground::Panel, cx)
-                                .tooltip(tip("Copy link"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.copy_remote_link(copy_url.clone(), cx)
-                                }))
-                                .child(icon(Key::Copy, Size::Xs)),
-                        )
-                        .into_any_element(),
-                    ]
-                });
+                let actions = link.map(|u| self.remote_control_link_actions(u, prefix, cx));
                 let title = match (on, link_shown) {
                     (false, _) => "Turn on Remote Control to reach this Lead from the Claude app",
                     (true, true) => "Remote Control is on. Click to turn it off.",

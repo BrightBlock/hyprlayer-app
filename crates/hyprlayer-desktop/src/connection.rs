@@ -186,11 +186,6 @@ impl Connection {
             .is_some_and(|client| client.server_features().antigravity_harness)
     }
 
-    pub fn antigravity_lead_supported(&self) -> bool {
-        self.client()
-            .is_some_and(|client| client.server_features().antigravity_lead)
-    }
-
     pub fn merge_line_supported(&self) -> bool {
         self.client()
             .is_some_and(|client| client.server_features().merge_line)
@@ -416,6 +411,29 @@ impl Connection {
         }
     }
 
+    fn handle_attached(
+        &mut self,
+        client: Arc<RpcClient>,
+        outdated: bool,
+        transcript_sync: bool,
+        cx: &mut Context<Self>,
+    ) {
+        log::info!("attached to {}", self.config.target.name());
+        self.attempting = false;
+        self.retry_queued = false;
+        self.halted = None;
+        self.stop_pacer();
+        self.pacer_step = 0;
+        self.transient_drops = 0;
+        self.last_features = Some(client.server_features());
+        self.client = Some(client);
+        self.transcript_sync = transcript_sync;
+        self.connects += 1;
+        self.status = Status::Connected { outdated };
+        cx.emit(Notice::Connected);
+        cx.notify();
+    }
+
     fn handle(&mut self, msg: Msg, cx: &mut Context<Self>) {
         match msg {
             Msg::Attached {
@@ -424,20 +442,7 @@ impl Connection {
                 outdated,
                 transcript_sync,
             } if generation == self.generation => {
-                log::info!("attached to {}", self.config.target.name());
-                self.attempting = false;
-                self.retry_queued = false;
-                self.halted = None;
-                self.stop_pacer();
-                self.pacer_step = 0;
-                self.transient_drops = 0;
-                self.last_features = Some(client.server_features());
-                self.client = Some(client);
-                self.transcript_sync = transcript_sync;
-                self.connects += 1;
-                self.status = Status::Connected { outdated };
-                cx.emit(Notice::Connected);
-                cx.notify();
+                self.handle_attached(client, outdated, transcript_sync, cx);
             }
             Msg::Failed {
                 generation,
