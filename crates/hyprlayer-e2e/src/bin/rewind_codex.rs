@@ -43,7 +43,36 @@ fn keep(id: &str, turns: &[Value]) {
     std::fs::write(thread_file(id), json!(turns).to_string()).expect("keep the thread");
 }
 
-fn open(turns: &[Value]) -> Value {
+fn resolved_reviewer(params: &Value) -> &'static str {
+    match params["approvalsReviewer"].as_str() {
+        Some("user") => "user",
+        Some("auto_review") => "auto_review",
+        Some("guardian_subagent") => "guardian_subagent",
+        _ if params["approvalPolicy"] == "on-request" && params["sandbox"] == "workspace-write" => {
+            "auto_review"
+        }
+        _ => "user",
+    }
+}
+
+fn opened(method: &str, id: &str, turns: &[Value], params: &Value) -> Value {
+    let reviewer = resolved_reviewer(params);
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir().with_extension("reviewers"))
+    {
+        let _ = writeln!(file, "{method}:{reviewer}");
+    }
+    let kind = id.split('-').next();
+    json!({
+        "thread": { "id": id, "historyMode": kind, "turns": turns },
+        "model": "stub-model",
+        "approvalsReviewer": reviewer,
+    })
+}
+
+fn open(method: &str, turns: &[Value], params: &Value) -> Value {
     let threads = std::fs::read_dir(dir()).expect("the threads").flatten();
     let kind = match dir().with_extension("paginated").exists() {
         true => "paginated",
@@ -51,12 +80,7 @@ fn open(turns: &[Value]) -> Value {
     };
     let id = format!("{kind}-{}", threads.count() + 1);
     keep(&id, turns);
-    opened(&id, turns)
-}
-
-fn opened(id: &str, turns: &[Value]) -> Value {
-    let kind = id.split('-').next();
-    json!({ "thread": { "id": id, "historyMode": kind, "turns": turns }, "model": "stub-model" })
+    opened(method, &id, turns, params)
 }
 
 fn hold() {
@@ -97,15 +121,17 @@ fn serve(request: &Value) {
     let answer = match (method, turns_of(thread)) {
         ("account/read", _) => json!({ "account": { "type": "chatgpt", "email": "e2e@example.com",
             "planType": "pro" }, "requiresOpenaiAuth": true }),
-        ("thread/start", _) => open(&[]),
-        ("thread/resume", Some(turns)) => opened(thread, &turns),
+        ("config/read", _) => json!({ "config": { "approvals_reviewer": null } }),
+        ("configRequirements/read", _) => json!({ "requirements": null }),
+        ("thread/start", _) => open("thread/start", &[], params),
+        ("thread/resume", Some(turns)) => opened("thread/resume", thread, &turns, params),
         ("thread/turns/list", Some(turns)) => {
             json!({ "data": turns.iter().rev().collect::<Vec<_>>(), "nextCursor": null })
         }
         ("thread/fork", Some(turns)) => {
             hold();
             let at = (turns.iter()).position(|turn| turn["id"] == params["beforeTurnId"]);
-            open(&turns[..at.unwrap_or(turns.len())])
+            open("thread/fork", &turns[..at.unwrap_or(turns.len())], params)
         }
         ("thread/revert", Some(turns)) => {
             let at = (turns.iter()).position(|turn| turn["id"] == params["beforeTurnId"]);

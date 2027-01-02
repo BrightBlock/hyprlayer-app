@@ -14,7 +14,7 @@ use hyprlayer_core::models::{
 };
 use hyprlayer_core::pr::MergeMethod;
 use hyprlayer_core::runtime::agent_control::AGENT_ENV;
-use hyprlayer_core::runtime::agent_control::inject::READ_TOOLS;
+use hyprlayer_core::runtime::agent_control::inject::{READ_TOOLS, all_mcp_tools};
 use hyprlayer_core::runtime::library::CreateDocumentRequest;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_core::{Harness, LogCursor, SessionEvent, Stage, WorktreeMode};
@@ -182,8 +182,8 @@ async fn agent_control_read() {
         .filter_map(|t| t.strip_prefix("mcp__hyprlayer__").map(str::to_string))
         .collect();
     j.guard(
-        "--allowedTools holds mcp__hyprlayer__whoami and every read tool, read_terminal included",
-        sorted(hyprlayer_rules.clone()) == sorted(READ_TOOLS.map(str::to_string).to_vec()),
+        "--allowedTools holds mcp__hyprlayer__whoami and every hyprlayer MCP tool",
+        sorted(hyprlayer_rules.clone()) == sorted(all_mcp_tools().map(str::to_string).collect()),
         json!({ "hyprlayerRules": sorted(hyprlayer_rules) }),
     );
     let mcp_config: Value = flag_values(&argv, "--mcp-config")

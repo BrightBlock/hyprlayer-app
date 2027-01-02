@@ -424,10 +424,16 @@ fn trim(raw: &[u8], engine: HookEngine, event: Option<String>) -> Option<AgentSi
         .as_deref()
         .filter(|_| own_call)
         .and_then(|name| action(name, payload.get("tool_input"), Some(harness)));
+    let source = text("source").or_else(|| {
+        (engine == HookEngine::Claude
+            && event == "PermissionRequest"
+            && payload.contains_key("agent_id"))
+        .then(|| "subagent".to_string())
+    });
     Some(AgentSignal {
         event,
         session_id: text("session_id"),
-        source: text("source"),
+        source,
         reason: text("reason").or_else(failure),
         tool_name,
         tool_target,

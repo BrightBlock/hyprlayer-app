@@ -122,6 +122,29 @@ fn config(args: &[String], key: &str) -> Option<toml::Value> {
     })
 }
 
+fn config_file_reviewer(path: &Path) -> Option<String> {
+    let text = fs::read_to_string(path).ok()?;
+    let table: toml::Table = toml::from_str(&text).ok()?;
+    table
+        .get("approvals_reviewer")
+        .and_then(toml::Value::as_str)
+        .map(str::to_string)
+}
+
+fn configured_reviewer(args: &[String], cwd: Option<&Path>) -> Option<String> {
+    config(args, "approvals_reviewer")
+        .and_then(|v| v.as_str().map(str::to_string))
+        .or_else(|| {
+            cwd.and_then(|dir| config_file_reviewer(&dir.join(".codex").join("config.toml")))
+        })
+        .or_else(|| config_file_reviewer(&home().join("config.toml")))
+        .or_else(|| {
+            std::env::var("CODEX_STUB_REVIEWER")
+                .ok()
+                .filter(|v| !v.is_empty())
+        })
+}
+
 fn append(path: &Path, line: &str) {
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(file, "{line}");
@@ -178,6 +201,7 @@ fn app_server(args: &[String]) {
     let mut trusted = false;
     let mut turns = 0;
     let mut held: Option<(Turn, Held)> = None;
+    let mut active_reviewer = "user".to_string();
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         append(&dir.join("requests.log"), &line);
         let Ok(request) = serde_json::from_str::<Value>(&line) else {
@@ -185,7 +209,7 @@ fn app_server(args: &[String]) {
         };
         if request.get("method").is_none()
             && request.get("id").and_then(Value::as_u64) == Some(APPROVAL)
-            && let Some((turn, Held::AutoHandover)) = held
+            && let Some((turn, Held::ReviewerAsk | Held::AutoHandover)) = held
         {
             held = None;
             turn.approved();
@@ -194,6 +218,16 @@ fn app_server(args: &[String]) {
         let (Some(id), Some(method)) = (request.get("id"), request["method"].as_str()) else {
             continue;
         };
+        if matches!(method, "thread/start" | "thread/resume" | "thread/fork")
+            && control("reject-approvals-reviewer").exists()
+            && request["params"].get("approvalsReviewer").is_some()
+        {
+            emit(&json!({ "id": id, "error": {
+                "code": -32600,
+                "message": "unknown field `approvalsReviewer`",
+            } }));
+            continue;
+        }
         if method == "account/read" && control("probe-fails").exists() {
             emit(&json!({ "id": id, "error": {
                 "code": -32000,
@@ -223,6 +257,16 @@ fn app_server(args: &[String]) {
         }
         let result = match method {
             "account/read" => account(),
+            "config/read" => {
+                let cwd = request["params"]["cwd"].as_str().map(Path::new);
+                json!({ "config": { "approvals_reviewer": configured_reviewer(args, cwd) } })
+            }
+            "configRequirements/read" => {
+                let requirements = control("auto-review-required")
+                    .exists()
+                    .then(|| json!({ "autoReview": { "requiredOnModels": ["gpt-5.4"] } }));
+                json!({ "requirements": requirements })
+            }
             "hooks/list" => json!({ "data": [{ "hooks": guard.iter().map(|command| json!({
                 "source": "sessionFlags",
                 "eventName": "preToolUse",
@@ -239,12 +283,15 @@ fn app_server(args: &[String]) {
                 let given = &request["params"]["config"]["hooks.state"][KEY]["trusted_hash"];
                 trusted = given == HASH && !control("distrust").exists();
                 let thread = thread_file(&profile_id);
-                let _ = fs::create_dir_all(thread.parent().expect("the threads dir"));
-                let _ = fs::write(thread, "");
-                let reviewer = std::env::var("CODEX_STUB_REVIEWER")
-                    .ok()
-                    .filter(|v| !v.is_empty())
-                    .unwrap_or_else(|| "user".into());
+                let saved_reviewer = (method == "thread/resume")
+                    .then(|| {
+                        fs::read_to_string(control("saved-reviewer"))
+                            .ok()
+                            .or_else(|| fs::read_to_string(&thread).ok())
+                    })
+                    .flatten()
+                    .and_then(|text| text.lines().next().map(str::trim).map(str::to_string))
+                    .filter(|s| !s.is_empty());
                 let ignore_profile = control("ignore-profile").exists();
                 let sandbox = if ignore_profile {
                     json!({
@@ -273,6 +320,34 @@ fn app_server(args: &[String]) {
                         "excludeSlashTmp": slash_tmp_excluded,
                     })
                 };
+                let cwd = request["params"]["cwd"].as_str().map(Path::new);
+                let is_workspace_write = request["params"]["sandbox"].as_str()
+                    == Some("workspace-write")
+                    || (request["params"].get("sandbox").is_none()
+                        && sandbox["type"] == "workspaceWrite");
+                let policy = &request["params"]["approvalPolicy"];
+                let defaults_auto =
+                    (policy == "on-request" || policy.is_object()) && is_workspace_write;
+                let reviewer = request["params"]["approvalsReviewer"]
+                    .as_str()
+                    .map(str::to_string)
+                    .or(saved_reviewer)
+                    .or_else(|| configured_reviewer(args, cwd))
+                    .or_else(|| {
+                        control("auto-review-required")
+                            .exists()
+                            .then(|| "auto_review".into())
+                    })
+                    .unwrap_or_else(|| {
+                        if defaults_auto {
+                            "auto_review".into()
+                        } else {
+                            "user".into()
+                        }
+                    });
+                active_reviewer = reviewer.clone();
+                let _ = fs::create_dir_all(thread.parent().expect("the threads dir"));
+                let _ = fs::write(&thread, &reviewer);
                 json!({
                     "thread": { "id": THREAD },
                     "model": "stub-model",
@@ -295,7 +370,7 @@ fn app_server(args: &[String]) {
         emit(&json!({ "id": id, "result": result }));
         let params = &request["params"];
         held = match (method, held.take()) {
-            ("turn/start", _) => Turn(turns).start(params),
+            ("turn/start", _) => Turn(turns).start(params, &active_reviewer),
             ("turn/steer", Some((turn, Held::Slow))) => Some((turn, Held::Slow)),
             ("turn/interrupt", Some((turn, Held::Slow))) => {
                 std::thread::spawn(move || {
@@ -366,6 +441,7 @@ fn rewound(
 enum Held {
     Command,
     Approval,
+    ReviewerAsk,
     AutoHandover,
     Text,
     Slow,
@@ -375,11 +451,14 @@ enum Held {
 struct Turn(u32);
 
 impl Turn {
-    fn start(self, params: &Value) -> Option<(Self, Held)> {
+    fn start(self, params: &Value, reviewer: &str) -> Option<(Self, Held)> {
         self.notify("turn/started", json!({ "turn": { "id": self.id() } }));
         self.read(params);
         let input = params["input"].to_string();
-        if input.contains("E2E_AUTO_REVIEW") {
+        if input.contains("E2E_AUTO_REVIEW")
+            || (input.contains("E2E_REVIEWER_ASK")
+                && matches!(reviewer, "auto_review" | "guardian_subagent"))
+        {
             self.notify(
                 "item/started",
                 json!({ "item": self.command("inProgress") }),
@@ -392,6 +471,7 @@ impl Turn {
         }
         let held = [
             ("E2E_AUTO_HANDOVER", Held::AutoHandover),
+            ("E2E_REVIEWER_ASK", Held::ReviewerAsk),
             ("E2E_SLOW", Held::Slow),
             ("E2E_LONG", Held::Command),
             ("E2E_ASKS", Held::Approval),
@@ -425,7 +505,7 @@ impl Turn {
                 },
             }));
         }
-        if let Some(Held::Approval) = held {
+        if let Some(Held::Approval | Held::ReviewerAsk) = held {
             emit(&json!({
                 "id": APPROVAL,
                 "method": "item/commandExecution/requestApproval",
@@ -513,7 +593,10 @@ impl Turn {
     }
 
     fn interrupted(self, held: Held) {
-        if matches!(held, Held::Approval | Held::AutoHandover) {
+        if matches!(
+            held,
+            Held::Approval | Held::ReviewerAsk | Held::AutoHandover
+        ) {
             self.notify("serverRequest/resolved", json!({ "requestId": APPROVAL }));
             self.item(self.command("declined"));
         }

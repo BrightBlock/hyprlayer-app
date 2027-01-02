@@ -28,8 +28,9 @@ compared against it. `render.py check` verifies the embedded Sci-fi assets.
 - Colours represent the workstream's stage (`Tokens::stages` via `format::stage_color`), run through a light/dark saturation
   calibration so rings stay crisp on both dark surfaces and white:
   - **Resting and finished:** steady ring and centre dot in the stage colour.
-  - **Working / background:** dim base ring, centre dot, and a soft-ended lit arc circling once per 9 s on the shared 45-step clock
-    (still under reduced motion).
+  - **Working / background:** still base (dim ring, centre dot, dot glow) cached as a `RenderImage`, plus GPU-rotated
+    monochrome SVG layers for the soft-ended lit arc and arc glow circling smoothly once per 9 s on the shared clock
+    (zero view re-renders; still under reduced motion).
   - **Needs you:** full ring and centre dot in the active theme's `bad` token with a soft glow, still (no pulse). Collapsed parents
     with a child that needs you show the same red glowing ring. The `NEEDS YOU` badge stays amber.
   - **Failed:** empty muted gray ring (`Tokens::ink_4`), no dot, no glow.

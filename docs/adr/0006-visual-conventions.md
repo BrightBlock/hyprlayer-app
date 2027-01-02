@@ -818,11 +818,12 @@ other animated property still repaints on the main thread each frame.
   selected fill. Ring instead colours resting, finished and working rows by the workstream's stage
   (`Tokens::stages`), `Needs you` by the active theme's `bad` token with a soft glow, and `Failed`
   as an empty muted gray ring (`Tokens::ink_4`) with no dot.
-- **Motion.** A busy critter animates on one shared 9s / 45-step clock (Classic and Sci-fi glance
-  at steps 26–30 and blink at step 41; Sci-fi also sweeps a four-band beam that dims on the blink
-  and follows the glance; Ring rotates a soft-ended lit arc around a dim ring), so the window
-  redraws five times a second however many are busy. It does not pause in a background window, and
-  holds still under reduced motion. In Sci-fi, `Needs you` lights the helmet face with the active
+- **Motion.** Classic and Sci-fi busy critters animate on one shared 9s / 45-step clock (Classic
+  and Sci-fi glance at steps 26–30 and blink at step 41; Sci-fi also sweeps a four-band beam that
+  dims on the blink and follows the glance), redrawing five times a second however many are busy.
+  Ring instead draws the dim track and dot once and rotates its lit arc and glow continuously on the
+  GPU via `TimedTransformation` (one 9s turn at the display's refresh rate, with zero view re-renders). Busy
+  critters hold still under reduced motion. In Sci-fi, `Needs you` lights the helmet face with the active
   theme's `bad` token (through the same tint rule) while the body keeps the workstream hue, using
   the resting pose so nothing moves; in Ring, `Needs you` shows a steady ring and dot in `bad` with
   a soft glow and no pulse. `Needs you`, `Failed` and resting rows never redraw.

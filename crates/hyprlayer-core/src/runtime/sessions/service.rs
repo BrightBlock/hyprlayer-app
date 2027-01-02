@@ -4587,8 +4587,14 @@ impl SessionService<'_> {
                     fresh_system_prompt: session.lead,
                     env,
                     claude_config_dir: Some(self.runtime.paths.claude_config_dir.clone()),
+                    claude_managed_settings_files: self
+                        .runtime
+                        .paths
+                        .claude_managed_settings_files
+                        .clone(),
                     home_dir: Some(self.runtime.environment.home_dir.clone()),
                     mcp_config,
+                    has_hyprlayer_mcp: endpoint.is_some(),
                     plugin_dir: endpoint.and_then(|endpoint| endpoint.plugin_dir.clone()),
                     launch_dir: self.runtime.pty_agents.chat_launch_dir(),
                     claude_version,

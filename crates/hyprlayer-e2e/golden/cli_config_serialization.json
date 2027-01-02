@@ -1,0 +1,157 @@
+{
+  "scenario": "cli_config_serialization",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "bundleKept": true,
+            "importOk": true,
+            "mappedDuring": true,
+            "reinstallOk": true,
+            "sawWaitingAgentFiles": true,
+            "sawWaitingCleared": true,
+            "statusFast": true,
+            "workstreamStarted": true
+          },
+          "guard": "read-only status does not wait, project add announces wait and survives slow reinstall, and workstream starts",
+          "ok": true
+        }
+      ],
+      "step": "project added during slow agent reinstall waits past the background cap, keeps its mapping, and read-only status stays fast"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "aOk": true,
+            "allMapped": true,
+            "bOk": true,
+            "reinstallOk": true
+          },
+          "guard": "all overlapping project adds and reinstall keep every mapping",
+          "ok": true
+        }
+      ],
+      "step": "two concurrent project adds and an overlapping agent reinstall all keep their mappings"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "projectStillMapped": true,
+            "reinstallOk": true,
+            "restoreMapped": true,
+            "restoreOk": true,
+            "worktreeMapped": true,
+            "wsOk": true
+          },
+          "guard": "isolated workstream start and restore wait out slow reinstall past the background cap and stay mapped",
+          "ok": true
+        }
+      ],
+      "step": "workstream start and restore wait out a slow agent reinstall past the background cap and keep every mapping"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "importOk": true,
+            "projectMapped": true,
+            "syncDoneOk": true,
+            "syncStillRunning": true,
+            "syncWaitLabel": "Waiting for notes to sync…",
+            "worktreeMapped": true,
+            "wsOk": true
+          },
+          "guard": "project add shows plain sync wait wording, and workstream starts and maps while slow notes sync is still running",
+          "ok": true
+        }
+      ],
+      "step": "slow notes sync releases the config lock after its startup bound so a workstream and project add finish while sync keeps running"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "initRuns": 2,
+            "worktreeMapped": true,
+            "wsOk": true
+          },
+          "guard": "workstream creation retries thoughts init once then writes the mapping directly",
+          "ok": true
+        }
+      ],
+      "step": "workstream mapping still missing after retry falls back to a direct write under the lock"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "bgCode": "cli_busy",
+            "bgNamesAgentFiles": true,
+            "cancelCode": "project_add_cancelled",
+            "cancelledRpc": true,
+            "createSawWaitDetail": true,
+            "failedInstallErrored": true,
+            "importAfterFailOk": true,
+            "retryMapped": true,
+            "retryOk": true,
+            "rolledBack": true
+          },
+          "guard": "failed install unblocks, cancel during wait rolls back cleanly, background work gets cli_busy naming agent files, and retry succeeds",
+          "ok": true
+        }
+      ],
+      "step": "failed install unblocks, background work returns cli_busy, and cancelling a waiting project add leaves nothing behind"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "alwaysCode": "project_mapping_lost",
+            "alwaysRuns": 2,
+            "recoverMapped": true,
+            "recoverRuns": 2,
+            "recoveredOk": true,
+            "stranded": false
+          },
+          "guard": "single external clobber recovers in 2 runs; repeated clobber stops at 2 runs without stranding",
+          "ok": true
+        }
+      ],
+      "step": "external clobber recovers on bounded retry and fails cleanly without stranding if it repeats"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "importOk": true,
+            "oldExited": true,
+            "overlappedRestart": true,
+            "restartMapped": true,
+            "waitedAcrossRestart": true
+          },
+          "guard": "new server overlaps the old server's finishing CLI write, waits for it, and keeps its mapping",
+          "ok": true
+        }
+      ],
+      "step": "server restart while a finishing CLI command writes config still serializes the new server"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "archiveFast": true,
+            "archiveOk": true,
+            "syncDoneOk": true,
+            "syncStillRunning": true
+          },
+          "guard": "archive finishes quickly while child git sync keeps running, well before the 15 s bound",
+          "ok": true
+        }
+      ],
+      "step": "archive right behind a syncing CLI releases early once child git starts, well before the 15 s cap"
+    }
+  ]
+}

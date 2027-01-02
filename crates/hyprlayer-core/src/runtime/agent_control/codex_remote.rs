@@ -116,6 +116,8 @@ mod unix {
         mode_reported: bool,
         default_approvals_reviewer: Option<String>,
         approvals_reviewer: Option<String>,
+        keep_configured_reviewer: bool,
+        owe_user_reviewer: bool,
         /// What the bar changed; a thread change is the thread's alone, so a new one takes them again.
         picked: Picks,
         approvals: Vec<Approval>,
@@ -287,19 +289,25 @@ mod unix {
                 remote.stop();
                 return Err(e);
             }
-            let config_reader = Arc::downgrade(&remote);
-            tokio::spawn(async move {
-                let Some(remote) = config_reader.upgrade() else {
-                    return;
-                };
-                if let Ok(result) = remote.request("config/read", json!({})).await
-                    && let Some(reviewer) = result
-                        .pointer("/config/approvals_reviewer")
-                        .and_then(Value::as_str)
-                {
-                    remote.lock().default_approvals_reviewer = Some(reviewer.to_string());
-                }
-            });
+            let config_reply = remote
+                .request("config/read", json!({ "cwd": spec.cwd.to_string_lossy() }))
+                .await
+                .ok();
+            let requirements_reply = remote
+                .request("configRequirements/read", json!({}))
+                .await
+                .ok();
+            {
+                let mut state = remote.lock();
+                state.default_approvals_reviewer = config_reply
+                    .as_ref()
+                    .and_then(crate::codex::protocol::configured_approvals_reviewer)
+                    .map(str::to_string);
+                state.keep_configured_reviewer = crate::codex::protocol::keeps_configured_reviewer(
+                    config_reply.as_ref(),
+                    requirements_reply.as_ref(),
+                );
+            }
             Ok(remote)
         }
 
@@ -407,6 +415,7 @@ mod unix {
                 }
                 state.thread = Some(thread.to_string());
                 state.subscribed = false;
+                state.owe_user_reviewer = !state.keep_configured_reviewer;
             }
             self.subscribe();
         }
@@ -445,6 +454,23 @@ mod unix {
                             "terminal {}: resumed without bypass: {e}",
                             self.terminal_id
                         );
+                    }
+                    if std::mem::take(&mut self.lock().owe_user_reviewer) {
+                        match self
+                            .update(&thread, json!({ "approvalsReviewer": "user" }))
+                            .await
+                        {
+                            Ok(()) => {
+                                let mut state = self.lock();
+                                if !state.subscribed {
+                                    state.approvals_reviewer = Some("user".to_string());
+                                }
+                            }
+                            Err(e) => tracing::debug!(
+                                "terminal {}: kept codex's approvals reviewer: {e}",
+                                self.terminal_id
+                            ),
+                        }
                     }
                     if !self.lock().turned {
                         return;

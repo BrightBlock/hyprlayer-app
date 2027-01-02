@@ -309,6 +309,20 @@ pub fn lead_guard_timeout_deny_json() -> String {
     )
 }
 
+pub fn lead_guard_watchdog() -> Option<(std::time::Duration, String)> {
+    Some((
+        std::time::Duration::from_secs(LEAD_GUARD_WATCHDOG_SECS),
+        lead_guard_timeout_deny_json(),
+    ))
+}
+
+pub fn format_lead_guard_output(refusal: Option<&str>) -> Option<String> {
+    Some(match refusal {
+        None => json!({ "decision": "allow" }).to_string(),
+        Some(reason) => json!({ "decision": "deny", "reason": reason }).to_string(),
+    })
+}
+
 const VALIDATE_READ_ONLY_TOOLS: &[&str] = &[
     "read_file",
     "list_dir",
@@ -449,8 +463,10 @@ pub fn is_hyprlayer_read_mcp(tool_name: &str, args: Option<&Value>) -> bool {
 }
 
 pub fn is_hyprlayer_mcp_tool(tool_name: &str, args: Option<&Value>) -> bool {
-    mcp_server_and_tool(tool_name, args)
-        .is_some_and(|(server, tool)| server == "hyprlayer" && inject::is_mcp_tool(tool))
+    inject::is_hyprlayer_mcp_tool(tool_name)
+        || (tool_name == "call_mcp_tool"
+            && mcp_server_and_tool(tool_name, args)
+                .is_some_and(|(server, tool)| server == "hyprlayer" && inject::is_mcp_tool(tool)))
 }
 
 pub fn evaluate_non_shell_tool(

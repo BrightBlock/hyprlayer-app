@@ -309,10 +309,10 @@ fn gpui_cli_auto_update() {
     );
     shell.link().hide_features(&[]);
 
-    j.step("1.6.5 up to date is treated as below the 1.6.6 floor and backed off for a day");
+    j.step("1.6.6 up to date is treated as below the 1.6.7 floor and backed off for a day");
     pm.set_flag("tap_stale.flag", true);
-    pm.set_current("1.6.5");
-    pm.set_available("1.6.5");
+    pm.set_current("1.6.6");
+    pm.set_available("1.6.6");
     let mut shell = shell.reopen_as(&io, &sandbox, "app", app_config("0.11.0", true));
     let (checked, _) = shell.wait(SETTLE, |_| {
         pm.log_lines()
@@ -328,11 +328,11 @@ fn gpui_cli_auto_update() {
         .expect("backoff rpc");
     let backoff_log = pm.log_lines();
     j.guard(
-        "1.6.5 up to date does not record version, backs off within 24h, and leaves 1.6.6 retryable next day",
+        "1.6.6 up to date does not record version, backs off within 24h, and leaves 1.6.7 retryable next day",
         checked
             && log.iter().any(|l| l == "brew update")
             && !log.iter().any(|l| l.starts_with("brew upgrade"))
-            && pm.current() == "1.6.5"
+            && pm.current() == "1.6.6"
             && recorded_app_version(&sandbox).is_none()
             && backoff
                 == CliAutoUpdateOutcome::Skipped {
@@ -348,10 +348,10 @@ fn gpui_cli_auto_update() {
         }),
     );
 
-    j.step("a day later 1.6.6 is on offer, and a failed upgrade does not record the version");
+    j.step("a day later 1.6.7 is on offer, and a failed upgrade does not record the version");
     backdate_below_floor_check(&sandbox);
     pm.clear_log();
-    pm.set_available("1.6.6");
+    pm.set_available("1.6.7");
     pm.set_flag("tap_stale.flag", true);
     pm.set_flag("upgrade_fail.flag", true);
     let mut shell = shell.reopen_as(&io, &sandbox, "app", app_config("0.11.0", true));
@@ -360,13 +360,13 @@ fn gpui_cli_auto_update() {
     });
     std::thread::sleep(Duration::from_millis(200));
     j.guard(
-        "failed attempt runs once, keeps 1.6.5, and leaves version unrecorded",
-        tried && pm.current() == "1.6.5" && recorded_app_version(&sandbox).is_none(),
+        "failed attempt runs once, keeps 1.6.6, and leaves version unrecorded",
+        tried && pm.current() == "1.6.6" && recorded_app_version(&sandbox).is_none(),
         json!({ "log": pm.log_lines(), "current": pm.current(), "recorded": recorded_app_version(&sandbox) }),
     );
 
     j.step(
-        "next launch retries, refreshes stale tap, upgrades to 1.6.6, and emits BinariesChanged",
+        "next launch retries, refreshes stale tap, upgrades to 1.6.7, and emits BinariesChanged",
     );
     pm.clear_log();
     pm.set_flag("upgrade_fail.flag", false);
@@ -381,10 +381,10 @@ fn gpui_cli_auto_update() {
         .expect("get_bootstrap");
     let detected = cli_version_from_bootstrap(&boot);
     j.guard(
-        "upgrades once to 1.6.6, updates detected binary version, and records 0.11.0",
+        "upgrades once to 1.6.7, updates detected binary version, and records 0.11.0",
         upgraded
-            && pm.current() == "1.6.6"
-            && detected.as_deref() == Some("1.6.6")
+            && pm.current() == "1.6.7"
+            && detected.as_deref() == Some("1.6.7")
             && pm.log_lines()
                 == vec![
                     "brew update",
@@ -413,16 +413,16 @@ fn gpui_cli_auto_update() {
         recorded_app_version(&sandbox).as_deref() == Some("0.12.0")
     });
     j.guard(
-        "checks fresh tap, sees 1.6.6 up to date, skips upgrade, and records 0.12.0",
+        "checks fresh tap, sees 1.6.7 up to date, skips upgrade, and records 0.12.0",
         settled
             && pm.log_lines() == vec!["brew update", "hyprlayer self-update --check"]
-            && pm.current() == "1.6.6",
+            && pm.current() == "1.6.7",
         json!({ "log": pm.log_lines(), "recorded": recorded_app_version(&sandbox) }),
     );
     drop(shell);
 
     j.step("respects disableUpdateCheck and leaves AUR, Unknown, Scoop, Cargo, WindowsInstaller and user overrides alone");
-    pm.set_available("1.6.7");
+    pm.set_available("1.6.8");
     pm.clear_log();
     set_disable_update_check(&sandbox, true);
     let disabled = io
@@ -517,7 +517,7 @@ fn gpui_cli_auto_update() {
                     skip: CliAutoUpdateSkip::UserOverride,
                 }
             && pm.log_lines().is_empty()
-            && pm.current() == "1.6.6",
+            && pm.current() == "1.6.7",
         json!({
             "disabled": disabled,
             "aur": aur,
@@ -533,7 +533,11 @@ fn gpui_cli_auto_update() {
     j.step("winget runs with unattended flags pinned to the checked version");
     pm.clear_log();
     pm.set_marker(Some("winget"));
+    pm.set_current("1.6.6");
     pm.set_available("1.6.7");
+    io.handle()
+        .block_on(client.redetect_binaries())
+        .expect("redetect");
     let winget_out = io
         .handle()
         .block_on(client.auto_update_hyprlayer_cli("0.19.0".into()))

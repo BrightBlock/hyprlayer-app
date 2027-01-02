@@ -7,6 +7,7 @@ use tokio::sync::Notify;
 use crate::config::{BackendConfig, EffectiveConfig};
 use crate::error::{CoreError, Result};
 use crate::hyprcli::HyprCli;
+use crate::process::RunHold;
 use crate::process::binaries::BinaryKind;
 use crate::store::Db;
 use crate::thoughts_repo;
@@ -87,7 +88,29 @@ impl HyprlayerRuntime {
         checkout: &Path,
         effective: &EffectiveConfig,
         mapped: &str,
-    ) -> Result<String> {
+    ) -> Result<bool> {
+        self.init_notes_inner(checkout, effective, mapped, None)
+            .await
+    }
+
+    pub(super) async fn init_notes_with_hold(
+        &self,
+        checkout: &Path,
+        effective: &EffectiveConfig,
+        mapped: &str,
+        config_hold: Arc<dyn RunHold>,
+    ) -> Result<bool> {
+        self.init_notes_inner(checkout, effective, mapped, Some(config_hold))
+            .await
+    }
+
+    async fn init_notes_inner(
+        &self,
+        checkout: &Path,
+        effective: &EffectiveConfig,
+        mapped: &str,
+        config_hold: Option<Arc<dyn RunHold>>,
+    ) -> Result<bool> {
         let (at, home, dir) = (
             effective.clone(),
             self.environment.home_dir.clone(),
@@ -98,25 +121,26 @@ impl HyprlayerRuntime {
             if !matches!(layout, thoughts_links::ThoughtsLayout::Normal) {
                 return Ok(layout);
             }
-            let check = thoughts_links::refuse_missing_notes(&at, &home).and_then(|()| {
-                if let BackendConfig::Git(git) = &at.backend
-                    && let Some(notes) = at.backend.thoughts_root(&home)
+            if at.backend.kind().uses_filesystem() {
+                if thoughts_links::same_thoughts_root(&dir, &at, &home)
+                    || thoughts_links::has_foreign_thoughts_entries(&dir)
                 {
-                    thoughts_repo::refuse_foreign(&notes, &git.repos_dir, &git.global_dir, false)?;
+                    return Ok(thoughts_links::ThoughtsLayout::OwnLink);
                 }
-                Ok(())
-            });
-            match check {
-                Ok(()) => Ok(thoughts_links::ThoughtsLayout::Normal),
-                Err(_) if thoughts_links::has_foreign_thoughts_entries(&dir) => {
-                    Ok(thoughts_links::ThoughtsLayout::OwnLink)
-                }
-                Err(e) => Err(e),
+            } else if dir.join(crate::worktree::THOUGHTS_DIR).exists() {
+                return Ok(thoughts_links::ThoughtsLayout::OwnLink);
             }
+            thoughts_links::refuse_missing_notes(&at, &home)?;
+            if let BackendConfig::Git(git) = &at.backend
+                && let Some(notes) = at.backend.thoughts_root(&home)
+            {
+                thoughts_repo::refuse_foreign(&notes, &git.repos_dir, &git.global_dir, false)?;
+            }
+            Ok(thoughts_links::ThoughtsLayout::Normal)
         })
         .await?;
         match layout {
-            thoughts_links::ThoughtsLayout::OwnLink => return Ok(String::new()),
+            thoughts_links::ThoughtsLayout::OwnLink => return Ok(false),
             thoughts_links::ThoughtsLayout::Blocked(_) => {
                 return Err(CoreError::NotesInTheWay {
                     path: checkout.join(crate::worktree::THOUGHTS_DIR),
@@ -124,9 +148,23 @@ impl HyprlayerRuntime {
             }
             thoughts_links::ThoughtsLayout::Normal => {}
         }
-        HyprCli::new(&self.binaries)
-            .thoughts_init(checkout, mapped, effective.profile_name.as_deref())
-            .await
+        let cli = HyprCli::new(&self.binaries);
+        match config_hold {
+            Some(hold) => {
+                cli.thoughts_init_with_hold(
+                    checkout,
+                    mapped,
+                    effective.profile_name.as_deref(),
+                    hold,
+                )
+                .await?;
+            }
+            None => {
+                cli.thoughts_init(checkout, mapped, effective.profile_name.as_deref())
+                    .await?;
+            }
+        }
+        Ok(true)
     }
 
     pub(super) async fn link_notes(

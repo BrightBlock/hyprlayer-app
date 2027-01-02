@@ -187,9 +187,56 @@ pub struct HyprCli<'a> {
 struct CliUpdateHold {
     _install_lock: std::fs::File,
     _cli_write: tokio::sync::OwnedRwLockWriteGuard<()>,
+    _config_write: Arc<dyn RunHold>,
 }
 
 impl RunHold for CliUpdateHold {}
+
+// WHY: `thoughts sync` saves config.json only during startup checks; releasing the lock once its
+// child git command starts (or after the startup bound) keeps slow pushes from blocking other work.
+struct BoundedSyncConfigHold {
+    inner: Arc<std::sync::Mutex<Option<Arc<dyn RunHold>>>>,
+    bound: Duration,
+}
+
+impl RunHold for BoundedSyncConfigHold {
+    fn spawned(&self, pid: u32) {
+        let inner = Arc::downgrade(&self.inner);
+        let bound = self.bound;
+        tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + bound;
+            let poll = Duration::from_millis(100);
+            loop {
+                let Some(slot) = inner.upgrade() else {
+                    return;
+                };
+                let entered_git = tokio::task::spawn_blocking(move || {
+                    crate::thoughts_sync::has_sync_git_child(pid)
+                })
+                .await
+                .unwrap_or(false);
+                if entered_git || tokio::time::Instant::now() >= deadline {
+                    let released = slot
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
+                    drop(released);
+                    return;
+                }
+                let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if left.is_zero() {
+                    let released = slot
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
+                    drop(released);
+                    return;
+                }
+                tokio::time::sleep(poll.min(left)).await;
+            }
+        });
+    }
+}
 
 impl<'a> HyprCli<'a> {
     pub fn new(resolver: &'a BinaryResolver) -> Self {
@@ -212,7 +259,12 @@ impl<'a> HyprCli<'a> {
         })
     }
 
-    async fn command(&self, cwd: &Path, args: &[&str], timeout: Duration) -> Result<Exec> {
+    async fn command_read_only(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<Exec> {
         let started = std::time::Instant::now();
         let hold = self.resolver.enter_cli_command(timeout).await?;
         let remaining = timeout.saturating_sub(started.elapsed());
@@ -220,6 +272,42 @@ impl<'a> HyprCli<'a> {
             return Err(CoreError::CliUpdating);
         }
         Ok(self.raw_command(cwd, args, remaining).await?.holding(hold))
+    }
+
+    // WHY: the CLI loads its whole config at start and writes the whole file on exit,
+    // so every config-writing command must hold the config lock until its process exits.
+    async fn command_writing(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        timeout: Duration,
+        activity: Option<&str>,
+    ) -> Result<Exec> {
+        let hold = self.resolver.enter_cli_command(timeout).await?;
+        let config_hold = self
+            .resolver
+            .enter_cli_config_write_default(activity)
+            .await?;
+        Ok(self
+            .raw_command(cwd, args, timeout)
+            .await?
+            .holding(hold)
+            .holding(config_hold))
+    }
+
+    async fn command_writing_with_hold(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        timeout: Duration,
+        config_hold: Arc<dyn RunHold>,
+    ) -> Result<Exec> {
+        let hold = self.resolver.enter_cli_command(timeout).await?;
+        Ok(self
+            .raw_command(cwd, args, timeout)
+            .await?
+            .holding(hold)
+            .holding(config_hold))
     }
 
     async fn run_exec(&self, mut exec: Exec, check: bool) -> Result<ExecOutput> {
@@ -283,18 +371,31 @@ impl<'a> HyprCli<'a> {
         self.run_exec(exec, false).await
     }
 
-    async fn exec(&self, cwd: &Path, args: &[&str], timeout: Duration) -> Result<String> {
-        let exec = self.command(cwd, args, timeout).await?;
+    async fn exec_read_only(&self, cwd: &Path, args: &[&str], timeout: Duration) -> Result<String> {
+        let exec = self.command_read_only(cwd, args, timeout).await?;
+        let output = self.run(exec).await?;
+        Ok(output.stdout)
+    }
+
+    async fn exec_writing(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        timeout: Duration,
+        activity: Option<&str>,
+    ) -> Result<String> {
+        let exec = self.command_writing(cwd, args, timeout, activity).await?;
         let output = self.run(exec).await?;
         Ok(output.stdout)
     }
 
     pub async fn storage_info(&self, repo_path: &Path) -> Result<StorageInfo> {
         let stdout = self
-            .exec(
+            .exec_writing(
                 repo_path,
                 &["storage", "info", "--json"],
                 Duration::from_secs(30),
+                None,
             )
             .await?;
         serde_json::from_str(&stdout).map_err(|e| CoreError::OutputParse {
@@ -314,9 +415,23 @@ impl<'a> HyprCli<'a> {
             args.push("-m");
             args.push(m);
         }
-        let exec = self
-            .command(repo_path, &args, crate::thoughts_sync::SYNC_TIMEOUT)
+        let hold = self
+            .resolver
+            .enter_cli_command(crate::thoughts_sync::SYNC_TIMEOUT)
             .await?;
+        let config_hold = self
+            .resolver
+            .enter_cli_config_write_default(Some("syncing notes"))
+            .await?;
+        let bounded_config: Arc<dyn RunHold> = Arc::new(BoundedSyncConfigHold {
+            inner: Arc::new(std::sync::Mutex::new(Some(config_hold))),
+            bound: self.resolver.cli_sync_lock(),
+        });
+        let exec = self
+            .raw_command(repo_path, &args, crate::thoughts_sync::SYNC_TIMEOUT)
+            .await?
+            .holding(hold)
+            .holding(bounded_config);
         let exec = match thoughts {
             Some((root, guard)) => {
                 let git_dir = guard.git_dir().to_path_buf();
@@ -341,12 +456,41 @@ impl<'a> HyprCli<'a> {
             args.push("--profile");
             args.push(p);
         }
-        self.exec(repo_path, &args, Duration::from_secs(120)).await
+        self.exec_writing(
+            repo_path,
+            &args,
+            Duration::from_secs(120),
+            Some("linking a project's notes"),
+        )
+        .await
+    }
+
+    pub async fn thoughts_init_with_hold(
+        &self,
+        repo_path: &Path,
+        directory: &str,
+        profile: Option<&str>,
+        config_hold: Arc<dyn RunHold>,
+    ) -> Result<String> {
+        let mut args = vec!["thoughts", "init", "--yes", "--directory", directory];
+        if let Some(p) = profile {
+            args.push("--profile");
+            args.push(p);
+        }
+        let exec = self
+            .command_writing_with_hold(repo_path, &args, Duration::from_secs(120), config_hold)
+            .await?;
+        Ok(self.run(exec).await?.stdout)
     }
 
     pub async fn thoughts_uninit(&self, repo_path: &Path) -> Result<String> {
-        self.exec(repo_path, &["thoughts", "uninit"], Duration::from_secs(60))
-            .await
+        self.exec_writing(
+            repo_path,
+            &["thoughts", "uninit"],
+            Duration::from_secs(60),
+            Some("unlinking a project's notes"),
+        )
+        .await
     }
 
     pub async fn thoughts_profile_create(
@@ -357,7 +501,7 @@ impl<'a> HyprCli<'a> {
         repos_dir: &str,
         global_dir: &str,
     ) -> Result<String> {
-        self.exec(
+        self.exec_writing(
             cwd,
             &[
                 "thoughts",
@@ -372,6 +516,7 @@ impl<'a> HyprCli<'a> {
                 global_dir,
             ],
             Duration::from_secs(30),
+            Some("creating a notes profile"),
         )
         .await
     }
@@ -407,11 +552,25 @@ impl<'a> HyprCli<'a> {
     }
 
     async fn read_ai_status(&self, cwd: &Path, read_only: bool) -> Result<AiStatus> {
-        let (args, seconds): (&[&str], u64) = match read_only {
-            true => (&["ai", "status", "--json", "--read-only"], 30),
-            false => (&["ai", "status", "--json"], 300),
+        let stdout = match read_only {
+            true => {
+                self.exec_read_only(
+                    cwd,
+                    &["ai", "status", "--json", "--read-only"],
+                    Duration::from_secs(30),
+                )
+                .await?
+            }
+            false => {
+                self.exec_writing(
+                    cwd,
+                    &["ai", "status", "--json"],
+                    Duration::from_secs(300),
+                    Some("installing the agent files"),
+                )
+                .await?
+            }
         };
-        let stdout = self.exec(cwd, args, Duration::from_secs(seconds)).await?;
         serde_json::from_str(&stdout).map_err(|e| CoreError::OutputParse {
             program: "hyprlayer ai status".into(),
             detail: parse_detail(&e, &stdout),
@@ -438,7 +597,12 @@ impl<'a> HyprCli<'a> {
             .chain((!backup).then_some("--no-backup"))
             .collect();
         let exec = self
-            .command(cwd, &args, Duration::from_secs(300))
+            .command_writing(
+                cwd,
+                &args,
+                Duration::from_secs(300),
+                Some("updating the agent files"),
+            )
             .await?
             .finishes_on_stop();
         // WHY: the CLI keeps this wording fixed; its exit code is the same for every refusal.
@@ -457,17 +621,23 @@ impl<'a> HyprCli<'a> {
     }
 
     pub async fn ai_reinstall(&self, cwd: &Path) -> Result<String> {
-        self.exec(cwd, &["ai", "reinstall"], Duration::from_secs(300))
-            .await
+        self.exec_writing(
+            cwd,
+            &["ai", "reinstall"],
+            Duration::from_secs(300),
+            Some("installing the agent files"),
+        )
+        .await
     }
 
     pub async fn ai_versions(&self, cwd: &Path, limit: u32) -> Result<AiVersions> {
         let limit = limit.to_string();
         let stdout = self
-            .exec(
+            .exec_writing(
                 cwd,
                 &["ai", "versions", "--json", "--limit", &limit],
                 Duration::from_secs(30),
+                None,
             )
             .await?;
         serde_json::from_str(&stdout).map_err(|e| CoreError::OutputParse {
@@ -490,7 +660,14 @@ impl<'a> HyprCli<'a> {
             BundleSelection::Unpin => args.push("--unpin"),
             BundleSelection::Force => args.push("--force"),
         }
-        let exec = self.command(cwd, &args, Duration::from_secs(300)).await?;
+        let exec = self
+            .command_writing(
+                cwd,
+                &args,
+                Duration::from_secs(300),
+                Some("installing the agent files"),
+            )
+            .await?;
         self.run_unchecked(exec).await
     }
 
@@ -500,7 +677,7 @@ impl<'a> HyprCli<'a> {
         timeout: Duration,
     ) -> Result<ExecOutput> {
         let exec = self
-            .command(cwd, &["self-update", "--check"], timeout)
+            .command_read_only(cwd, &["self-update", "--check"], timeout)
             .await?;
         self.run_unchecked(exec).await
     }
@@ -520,18 +697,24 @@ impl<'a> HyprCli<'a> {
         let held = lock_exclusive(install_lock, timeout, "hyprlayer").await?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         let mut stop = crate::process::stop_watch();
-        // WHY: poll try_lock instead of write_owned().await so tokio's write-preferring
-        // RwLock never queues user CLI commands behind a waiting update.
-        let write = loop {
+        // WHY: poll both locks together instead of holding `cli_gate.write()` while waiting on
+        // `cli_config_lock`, so callers that acquired `cli_config_lock` first cannot deadlock.
+        let (write, config_write) = loop {
             if stop.borrow().is_some() {
                 return Err(CoreError::RuntimeStopped);
             }
-            if let Some(guard) = self.resolver.try_lock_cli_update() {
-                break guard;
+            if let Some(guard) = self.resolver.try_lock_cli_update()
+                && let Some(config) = self
+                    .resolver
+                    .try_enter_cli_config_write(Some("updating the hyprlayer CLI"))?
+            {
+                break (guard, config);
             }
             let now = tokio::time::Instant::now();
             if now >= deadline {
-                return Err(CoreError::CliBusy);
+                return Err(CoreError::CliBusy {
+                    activity: self.resolver.current_cli_config_activity(),
+                });
             }
             let step = Duration::from_millis(100).min(deadline.saturating_duration_since(now));
             tokio::select! {
@@ -542,6 +725,7 @@ impl<'a> HyprCli<'a> {
         let hold: Arc<dyn RunHold> = Arc::new(CliUpdateHold {
             _install_lock: held,
             _cli_write: write,
+            _config_write: config_write,
         });
         let exec = self
             .raw_command(cwd, &["self-update"], timeout)

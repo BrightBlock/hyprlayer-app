@@ -96,6 +96,7 @@ pub const ARCHIVE_ON_MERGE: &str = "archive_on_merge";
 pub const HELPER_AGENT_SETTINGS: &str = "helper_agent_settings";
 pub const CHAT_AGENT: &str = "chat_agent";
 pub const AGENT_PROTECTIONS: &str = "agent_protections";
+pub const CANCEL_PROJECT_ADD: &str = "cancel_project_add";
 
 /// The hello features a peer announced.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -139,6 +140,7 @@ pub struct Features {
     pub helper_agent_settings: bool,
     pub chat_agent: bool,
     pub agent_protections: bool,
+    pub cancel_project_add: bool,
 }
 
 impl Features {
@@ -182,6 +184,7 @@ impl Features {
         helper_agent_settings: true,
         chat_agent: true,
         agent_protections: true,
+        cancel_project_add: true,
     };
 
     /// Unknown names are a newer peer's, so they are ignored.
@@ -227,6 +230,7 @@ impl Features {
             helper_agent_settings: has(HELPER_AGENT_SETTINGS),
             chat_agent: has(CHAT_AGENT),
             agent_protections: has(AGENT_PROTECTIONS),
+            cancel_project_add: has(CANCEL_PROJECT_ADD),
         }
     }
 
@@ -271,11 +275,34 @@ impl Features {
             (self.helper_agent_settings, HELPER_AGENT_SETTINGS),
             (self.chat_agent, CHAT_AGENT),
             (self.agent_protections, AGENT_PROTECTIONS),
+            (self.cancel_project_add, CANCEL_PROJECT_ADD),
         ]
         .into_iter()
         .filter(|&(on, _)| on)
         .map(|(_, name)| name.to_string())
         .collect()
+    }
+
+    pub fn supports_harness(&self, harness: &str) -> bool {
+        match harness {
+            "antigravity" => self.antigravity_harness,
+            _ => true,
+        }
+    }
+
+    pub fn supports_lead_harness(&self, harness: &str) -> bool {
+        match harness {
+            "claude" | "codex" => true,
+            "antigravity" => self.antigravity_lead,
+            _ => false,
+        }
+    }
+
+    pub fn supports_lead_sign_in(&self, harness: &str) -> bool {
+        match harness {
+            "codex" => self.lead_codex_sign_in,
+            _ => false,
+        }
     }
 }
 

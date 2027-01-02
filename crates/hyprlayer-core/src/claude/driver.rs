@@ -64,9 +64,11 @@ pub struct SpawnConfig {
     pub fresh_system_prompt: bool,
     pub env: Vec<(String, String)>,
     pub claude_config_dir: Option<PathBuf>,
+    pub claude_managed_settings_files: Vec<PathBuf>,
     pub home_dir: Option<PathBuf>,
     /// `--mcp-config` JSON; variadic, which is safe here because `-p` stream-json takes no positional.
     pub mcp_config: Option<String>,
+    pub has_hyprlayer_mcp: bool,
     pub plugin_dir: Option<PathBuf>,
     /// Holds the payloads too long for a command line; removed once claude exits.
     pub launch_dir: PathBuf,
@@ -653,6 +655,300 @@ fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+struct HelperPlanGuard {
+    plan_only: bool,
+    rules: Vec<crate::agents::AgentRule>,
+    disallowed_tools: Vec<String>,
+}
+
+const DEFAULT_SUBAGENT_TYPE: &str = "general-purpose";
+
+enum SubagentChain {
+    Known(Vec<String>),
+    Unknown,
+}
+
+#[derive(Default)]
+struct SubagentTracker {
+    chains: HashMap<String, SubagentChain>,
+    background_tasks: HashSet<String>,
+    task_to_parent: HashMap<String, String>,
+    subagent_tools: HashMap<String, String>,
+    main_tools: HashSet<String>,
+}
+
+impl SubagentTracker {
+    fn on_assistant(&mut self, blocks: &[Block], parent_id: Option<&str>) {
+        for block in blocks {
+            if let Block::ToolUse { id, name, input } = block {
+                if let Some(pid) = parent_id {
+                    self.subagent_tools.insert(id.clone(), pid.to_string());
+                } else {
+                    self.main_tools.insert(id.clone());
+                }
+                if matches!(name.as_str(), "Agent" | "Task") {
+                    let kind = match input.get("subagent_type") {
+                        None | Some(Value::Null) => Some(DEFAULT_SUBAGENT_TYPE),
+                        Some(Value::String(s)) => {
+                            let trimmed = s.trim();
+                            (!trimmed.is_empty()).then_some(trimmed)
+                        }
+                        Some(_) => None,
+                    };
+                    let chain = match (kind, parent_id) {
+                        (Some(k), None) => SubagentChain::Known(vec![k.to_string()]),
+                        (Some(k), Some(pid)) => match self.chains.get(pid) {
+                            Some(SubagentChain::Known(parent_chain)) => {
+                                let mut full = Vec::with_capacity(parent_chain.len() + 1);
+                                full.push(k.to_string());
+                                full.extend(parent_chain.iter().cloned());
+                                SubagentChain::Known(full)
+                            }
+                            Some(SubagentChain::Unknown) | None => SubagentChain::Unknown,
+                        },
+                        (None, _) => SubagentChain::Unknown,
+                    };
+                    self.chains.insert(id.clone(), chain);
+                    if input.get("run_in_background").and_then(Value::as_bool) == Some(true) {
+                        self.background_tasks.insert(id.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_task_started(&mut self, task_id: &str, tool_use_id: &str) {
+        self.background_tasks.insert(tool_use_id.to_string());
+        self.chains
+            .entry(tool_use_id.to_string())
+            .or_insert(SubagentChain::Unknown);
+        if !task_id.is_empty() {
+            self.task_to_parent
+                .insert(task_id.to_string(), tool_use_id.to_string());
+        }
+    }
+
+    fn on_task_moved(&mut self, task_id: &str) {
+        if let Some(pid) = self.task_to_parent.get(task_id).cloned() {
+            self.background_tasks.insert(pid);
+        }
+    }
+
+    fn on_user(&mut self, blocks: &[Block]) {
+        for block in blocks {
+            if let Block::ToolResult {
+                tool_use_id,
+                content,
+                ..
+            } = block
+            {
+                let is_bg_agent = self.chains.contains_key(tool_use_id)
+                    && (self.background_tasks.contains(tool_use_id)
+                        || content.contains("agentId")
+                        || content.contains("background"));
+                if is_bg_agent {
+                    self.background_tasks.insert(tool_use_id.clone());
+                } else {
+                    self.main_tools.remove(tool_use_id);
+                    self.subagent_tools.remove(tool_use_id);
+                    self.finish_parent(tool_use_id);
+                }
+            }
+        }
+    }
+
+    fn on_task_notification(&mut self, task_id: &str, tool_use_id: Option<&str>) {
+        let parent = self
+            .task_to_parent
+            .remove(task_id)
+            .or_else(|| tool_use_id.map(str::to_string));
+        if let Some(pid) = parent {
+            self.finish_parent(&pid);
+        }
+    }
+
+    fn on_result(&mut self) {
+        self.main_tools.clear();
+        let stale: Vec<String> = self
+            .chains
+            .keys()
+            .filter(|id| !self.background_tasks.contains(*id))
+            .cloned()
+            .collect();
+        for id in stale {
+            self.finish_parent(&id);
+        }
+        self.subagent_tools
+            .retain(|_, p| self.chains.contains_key(p));
+    }
+
+    fn finish_parent(&mut self, parent_id: &str) {
+        self.background_tasks.remove(parent_id);
+        self.chains.remove(parent_id);
+        self.task_to_parent.retain(|_, p| p != parent_id);
+    }
+
+    fn parent_for(&self, tool_use_id: Option<&str>, agent_id: Option<&str>) -> Option<&str> {
+        tool_use_id
+            .and_then(|id| self.subagent_tools.get(id).map(String::as_str))
+            .or_else(|| agent_id.and_then(|aid| self.task_to_parent.get(aid).map(String::as_str)))
+    }
+}
+
+struct PlanAutoApprove {
+    enabled: bool,
+    permission_mode: Arc<StdMutex<PermissionMode>>,
+    claude_config_dir: Option<PathBuf>,
+    cwd: PathBuf,
+    managed_settings_files: Vec<PathBuf>,
+    disallowed_tools: Vec<String>,
+    chat_rules: Vec<crate::agents::AgentRule>,
+    helpers: HashMap<String, HelperPlanGuard>,
+}
+
+impl PlanAutoApprove {
+    fn from_config(
+        config: &SpawnConfig,
+        disallowed_tools: &[String],
+        permission_mode: Arc<StdMutex<PermissionMode>>,
+    ) -> Self {
+        let helpers = config
+            .helper_agents
+            .iter()
+            .filter_map(|helper| {
+                let policy = helper.guard_policy.as_ref();
+                let disallowed: Vec<String> = helper
+                    .definition
+                    .get("disallowedTools")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let plan_only =
+                    policy.is_some_and(|p| p.permission_mode == Some(PermissionMode::Plan));
+                let rules = policy.map(|p| p.rules.clone()).unwrap_or_default();
+                (plan_only || !rules.is_empty() || !disallowed.is_empty()).then(|| {
+                    (
+                        helper.name.clone(),
+                        HelperPlanGuard {
+                            plan_only,
+                            rules,
+                            disallowed_tools: disallowed,
+                        },
+                    )
+                })
+            })
+            .collect();
+        Self {
+            enabled: config.has_hyprlayer_mcp,
+            permission_mode,
+            claude_config_dir: config.claude_config_dir.clone(),
+            cwd: config.cwd.clone(),
+            managed_settings_files: config.claude_managed_settings_files.clone(),
+            disallowed_tools: disallowed_tools.to_vec(),
+            chat_rules: config
+                .chat_guard_policy
+                .as_ref()
+                .map(|p| p.rules.clone())
+                .unwrap_or_default(),
+            helpers,
+        }
+    }
+
+    fn helper_blocks(&self, helper: &HelperPlanGuard, tool_name: &str, input: &Value) -> bool {
+        use crate::agent_protections::{RuleVerdict, claude_rule_matches_tool, evaluate_rules};
+        use crate::runtime::agent_control::inject::READ_TOOLS;
+
+        let is_read_only = tool_name
+            .strip_prefix("mcp__hyprlayer__")
+            .is_some_and(|rest| READ_TOOLS.contains(&rest));
+        (helper.plan_only && !is_read_only)
+            || helper
+                .disallowed_tools
+                .iter()
+                .any(|rule| claude_rule_matches_tool(rule, tool_name))
+            || matches!(
+                evaluate_rules(
+                    &helper.rules,
+                    tool_name,
+                    Some(input),
+                    &self.cwd,
+                    Some(PermissionMode::Plan),
+                ),
+                Some(RuleVerdict::Deny(_) | RuleVerdict::Ask(_))
+            )
+    }
+
+    fn allows(
+        &self,
+        tool_name: &str,
+        input: &Value,
+        tool_use_id: Option<&str>,
+        agent_id: Option<&str>,
+        tracker: &SubagentTracker,
+    ) -> bool {
+        use crate::agent_protections::{
+            RuleVerdict, claude_rule_matches_tool, claude_settings_ask_or_deny_tool, evaluate_rules,
+        };
+        use crate::runtime::agent_control::inject::is_hyprlayer_mcp_tool;
+
+        if !self.enabled
+            || *lock(&self.permission_mode) != PermissionMode::Plan
+            || !is_hyprlayer_mcp_tool(tool_name)
+        {
+            return false;
+        }
+        if self
+            .disallowed_tools
+            .iter()
+            .any(|rule| claude_rule_matches_tool(rule, tool_name))
+        {
+            return false;
+        }
+        if matches!(
+            evaluate_rules(
+                &self.chat_rules,
+                tool_name,
+                Some(input),
+                &self.cwd,
+                Some(PermissionMode::Plan),
+            ),
+            Some(RuleVerdict::Deny(_) | RuleVerdict::Ask(_))
+        ) {
+            return false;
+        }
+        if !self.helpers.is_empty() {
+            let parent_id = tracker.parent_for(tool_use_id, agent_id);
+            let maybe_unseen_subagent = !tracker.chains.is_empty()
+                && tool_use_id.is_none_or(|id| !tracker.main_tools.contains(id));
+            if parent_id.is_some() || agent_id.is_some() || maybe_unseen_subagent {
+                let Some(SubagentChain::Known(chain)) =
+                    parent_id.and_then(|pid| tracker.chains.get(pid))
+                else {
+                    return false;
+                };
+                if chain.iter().any(|name| {
+                    self.helpers
+                        .get(name)
+                        .is_some_and(|h| self.helper_blocks(h, tool_name, input))
+                }) {
+                    return false;
+                }
+            }
+        }
+        !claude_settings_ask_or_deny_tool(
+            self.claude_config_dir.as_deref(),
+            &self.cwd,
+            &self.managed_settings_files,
+            tool_name,
+        )
+    }
+}
+
 pub struct ClaudeDriver {
     session_id: String,
     stdin_tx: mpsc::UnboundedSender<String>,
@@ -662,6 +958,7 @@ pub struct ClaudeDriver {
     kill_flag: Arc<KillFlag>,
     pending_permissions: Arc<StdMutex<HashMap<String, PendingAsk>>>,
     pending_controls: PendingControls,
+    pending_mode_switches: Arc<StdMutex<HashMap<String, PermissionMode>>>,
     inbox: Arc<StdMutex<Inbox>>,
     /// The process's cumulative `total_cost_usd` as of its last `result`.
     cost_so_far: Arc<StdMutex<Option<f64>>>,
@@ -863,6 +1160,10 @@ impl ClaudeDriver {
         ));
         let inbox = Arc::new(StdMutex::new(Inbox::default()));
         let cost_so_far = Arc::new(StdMutex::new(None));
+        let permission_mode = Arc::new(StdMutex::new(config.permission_mode));
+        let pending_mode_switches = Arc::new(StdMutex::new(HashMap::new()));
+        let plan_approve =
+            PlanAutoApprove::from_config(&config, &disallowed_tools, permission_mode);
 
         tokio::spawn(write_loop(stdin, stdin_rx));
 
@@ -876,10 +1177,12 @@ impl ClaudeDriver {
             kill_flag.clone(),
             pending_permissions.clone(),
             pending_controls.clone(),
+            pending_mode_switches.clone(),
             inbox.clone(),
             cost_so_far.clone(),
             stdin_tx.downgrade(),
             config.launch_dir.clone(),
+            plan_approve,
         ));
 
         Ok((
@@ -892,6 +1195,7 @@ impl ClaudeDriver {
                 kill_flag,
                 pending_permissions,
                 pending_controls,
+                pending_mode_switches,
                 inbox,
                 cost_so_far,
                 budget_cap: config.max_budget_usd,
@@ -1256,11 +1560,16 @@ impl ClaudeDriver {
 
     pub fn set_permission_mode(&self, mode: PermissionMode) -> Result<()> {
         let id = self.next_control_id();
-        self.write_line(protocol::control_request_json(
+        lock(&self.pending_mode_switches).insert(id.clone(), mode);
+        let res = self.write_line(protocol::control_request_json(
             &id,
             "set_permission_mode",
             json!({ "mode": permission_mode_flag(mode) }),
-        ))
+        ));
+        if res.is_err() {
+            lock(&self.pending_mode_switches).remove(&id);
+        }
+        res
     }
 
     pub async fn set_remote_control(&self, enabled: bool, name: &str) -> Result<Option<String>> {
@@ -1621,16 +1930,19 @@ async fn read_and_wait(
     kill_flag: Arc<KillFlag>,
     pending_permissions: Arc<StdMutex<HashMap<String, PendingAsk>>>,
     pending_controls: PendingControls,
+    pending_mode_switches: Arc<StdMutex<HashMap<String, PermissionMode>>>,
     inbox: Arc<StdMutex<Inbox>>,
     cost_so_far: Arc<StdMutex<Option<f64>>>,
     stdin: mpsc::WeakUnboundedSender<String>,
     launch_dir: PathBuf,
+    plan_approve: PlanAutoApprove,
 ) {
     let mut saw_result = false;
     let mut saw_error_result = false;
     let mut model: Option<String> = None;
     let mut sent_window: Option<u32> = None;
     let mut withdrawn_tools: HashMap<String, (String, bool, bool)> = HashMap::new();
+    let mut subagents = SubagentTracker::default();
     let mut lines = BufReader::new(stdout).lines();
 
     loop {
@@ -1674,6 +1986,27 @@ async fn read_and_wait(
                             continue;
                         }
                     }
+                    ParsedLine::Assistant {
+                        blocks, parent_id, ..
+                    } => {
+                        subagents.on_assistant(blocks, parent_id.as_deref());
+                    }
+                    ParsedLine::TaskStarted {
+                        task_id,
+                        tool_use_id,
+                    } => {
+                        subagents.on_task_started(task_id, tool_use_id);
+                    }
+                    ParsedLine::TaskNotification {
+                        task_id,
+                        tool_use_id,
+                        ..
+                    } => {
+                        subagents.on_task_notification(task_id, tool_use_id.as_deref());
+                    }
+                    ParsedLine::PermissionMode { mode } => {
+                        *lock(&plan_approve.permission_mode) = *mode;
+                    }
                     ParsedLine::Result {
                         is_error,
                         context_windows,
@@ -1681,6 +2014,7 @@ async fn read_and_wait(
                         ..
                     } => {
                         withdrawn_tools.clear();
+                        subagents.on_result();
                         saw_result = true;
                         saw_error_result |= *is_error;
                         if let (Some(cost), Ok(mut so_far)) = (total_cost_usd, cost_so_far.lock()) {
@@ -1701,7 +2035,27 @@ async fn read_and_wait(
                         tool_name,
                         input,
                         tool_use_id,
+                        agent_id,
                     } => {
+                        if plan_approve.allows(
+                            tool_name,
+                            input,
+                            tool_use_id.as_deref(),
+                            agent_id.as_deref(),
+                            &subagents,
+                        ) {
+                            if let Some(stdin) = stdin.upgrade() {
+                                let _ = stdin.send(
+                                    protocol::permission_response_json(
+                                        request_id,
+                                        true,
+                                        Some(input.clone()),
+                                        None,
+                                    ) + "\n",
+                                );
+                            }
+                            continue;
+                        }
                         if let Ok(mut map) = pending_permissions.lock() {
                             let question = asked_questions(tool_name, input).is_some();
                             map.insert(
@@ -1715,6 +2069,7 @@ async fn read_and_wait(
                         }
                     }
                     ParsedLine::TaskMoved { task_id } => {
+                        subagents.on_task_moved(task_id);
                         if let Some(event) = lock(&inbox).moved(task_id) {
                             let _ = events.send(event);
                         }
@@ -1765,19 +2120,30 @@ async fn read_and_wait(
                         continue;
                     }
                     ParsedLine::User {
-                        is_replay: true,
+                        blocks,
+                        is_replay,
                         uuid,
                         ..
-                    } if uuid
-                        .as_ref()
-                        .is_none_or(|uuid| lock(&inbox).own.contains(uuid)) =>
-                    {
-                        continue;
+                    } => {
+                        subagents.on_user(blocks);
+                        if *is_replay
+                            && uuid
+                                .as_ref()
+                                .is_none_or(|uuid| lock(&inbox).own.contains(uuid))
+                        {
+                            continue;
+                        }
                     }
                     ParsedLine::ControlResponse {
                         request_id,
+                        ok,
                         payload,
                     } => {
+                        if let Some(mode) = lock(&pending_mode_switches).remove(request_id)
+                            && *ok
+                        {
+                            *lock(&plan_approve.permission_mode) = mode;
+                        }
                         if let Ok(mut map) = pending_controls.lock()
                             && let Some(tx) = map.remove(request_id)
                         {
@@ -1948,6 +2314,7 @@ pub(crate) fn parsed_to_events(parsed: ParsedLine) -> Vec<SessionEvent> {
             tool_name,
             input,
             tool_use_id,
+            ..
         } => match asked_questions(&tool_name, &input).cloned() {
             Some(questions) => vec![SessionEvent::QuestionAsk {
                 request_id,
