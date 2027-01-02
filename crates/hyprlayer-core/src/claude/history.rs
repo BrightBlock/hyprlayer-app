@@ -135,6 +135,7 @@ pub(crate) fn leftover(session_id: &str, claude_config_dir: &Path, cwd: &Path) -
     }
 }
 
+// WHY: `claude --resume` looks for the transcript under the cwd's project key.
 pub(crate) fn relocate_transcript(
     claude_config_dir: &Path,
     session_id: &str,

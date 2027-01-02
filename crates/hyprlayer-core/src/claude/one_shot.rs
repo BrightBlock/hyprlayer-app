@@ -8,6 +8,7 @@ use crate::process::Exec;
 
 pub const TITLE_SYSTEM: &str = "You name coding requests with short titles.";
 
+// WHY: outside any repo so the project's context can't leak in; no tools, MCP servers or default system prompt, they cost ~7x the tokens.
 pub async fn run(
     bin: &Path,
     path: &OsStr,

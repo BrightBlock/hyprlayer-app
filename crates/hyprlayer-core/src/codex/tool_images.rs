@@ -120,6 +120,7 @@ fn extract(path: &Path, span: &Span) -> Option<Vec<u8>> {
         .and_then(|uri| data_uri(&uri))
 }
 
+// WHY: a codex subagent's item ids are logged as `<thread>:<item>`, and its thread has its own rollout.
 fn codex_item(call: &str) -> (Option<&str>, &str) {
     call.split_once(':')
         .map_or((None, call), |(thread, item)| (Some(thread), item))

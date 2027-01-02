@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-const EXTENSIONS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
+use crate::contract::files::IMAGE_EXTENSIONS;
 const PAIRS: [(char, char); 11] = [
     ('"', '"'),
     ('\'', '\''),
@@ -33,7 +33,7 @@ pub use crate::contract::files::is_image_path;
 
 fn names_an_image(text: &str) -> bool {
     text.match_indices('.').any(|(at, _)| {
-        EXTENSIONS.iter().any(|ext| {
+        IMAGE_EXTENSIONS.iter().any(|ext| {
             text.get(at..at + ext.len())
                 .is_some_and(|s| s.eq_ignore_ascii_case(ext))
         })
@@ -375,7 +375,7 @@ fn closer(open: char) -> Option<char> {
 }
 
 fn extension_end(text: &str, dot: usize) -> Option<usize> {
-    let end = EXTENSIONS.iter().find_map(|ext| {
+    let end = IMAGE_EXTENSIONS.iter().find_map(|ext| {
         text.get(dot..dot + ext.len())
             .filter(|s| s.eq_ignore_ascii_case(ext))
             .map(|_| dot + ext.len())
