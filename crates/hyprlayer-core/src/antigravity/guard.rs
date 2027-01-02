@@ -309,6 +309,20 @@ pub fn lead_guard_timeout_deny_json() -> String {
     )
 }
 
+pub fn lead_guard_watchdog() -> Option<(std::time::Duration, String)> {
+    Some((
+        std::time::Duration::from_secs(LEAD_GUARD_WATCHDOG_SECS),
+        lead_guard_timeout_deny_json(),
+    ))
+}
+
+pub fn format_lead_guard_output(refusal: Option<&str>) -> Option<String> {
+    Some(match refusal {
+        None => json!({ "decision": "allow" }).to_string(),
+        Some(reason) => json!({ "decision": "deny", "reason": reason }).to_string(),
+    })
+}
+
 const VALIDATE_READ_ONLY_TOOLS: &[&str] = &[
     "read_file",
     "list_dir",

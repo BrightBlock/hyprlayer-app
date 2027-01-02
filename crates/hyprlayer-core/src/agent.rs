@@ -624,10 +624,8 @@ impl AgentDriver for AgyDriver {
     ) -> Pin<Box<dyn Future<Output = Result<Option<String>>> + Send + 'a>> {
         Box::pin(async {
             Err(CoreError::OutputParse {
-                program: "antigravity".into(),
-                detail: crate::antigravity::lead::remote_control_refusal()
-                    .unwrap_or_default()
-                    .into(),
+                program: Harness::Antigravity.as_str().into(),
+                detail: remote_control_unavailable_detail(Harness::Antigravity),
             })
         })
     }
@@ -658,18 +656,11 @@ pub enum LeadSignIn {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LeadSupport {
-    pub supported: bool,
     pub min_version: Option<[u64; 3]>,
     pub remote_control: LeadRemoteControl,
     pub sign_in: LeadSignIn,
     pub prompt_notes: Option<&'static str>,
     pub has_dynamic_models: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ModelPick {
-    pub model: Option<String>,
-    pub effort: Option<String>,
 }
 
 pub trait LeadGuardContext {
@@ -695,13 +686,11 @@ pub const fn lead_support(harness: Harness) -> LeadSupport {
     }
 }
 
-pub const fn lead_remote_control_refusal(harness: Harness) -> Option<&'static str> {
-    match harness {
-        Harness::Claude => crate::claude::lead::remote_control_refusal(),
-        Harness::Codex => crate::codex::lead::remote_control_refusal(),
-        Harness::Antigravity => crate::antigravity::lead::remote_control_refusal(),
-        Harness::Opencode => crate::opencode::lead::remote_control_refusal(),
-    }
+pub fn remote_control_unavailable_detail(harness: Harness) -> String {
+    format!(
+        "{} can't share a chat that runs inside Hyprlayer yet.",
+        harness.display_name()
+    )
 }
 
 pub const fn binary_kind(harness: Harness) -> crate::process::binaries::BinaryKind {
@@ -719,50 +708,37 @@ pub fn provider_model_defaults(
     own: crate::settings::LeadModelSettings,
     providers: &crate::settings::ProviderSettings,
 ) -> crate::settings::LeadModelSettings {
-    let own = ModelPick {
-        model: own.model,
-        effort: own.effort,
-    };
-    let resolved = match harness {
-        Harness::Claude => crate::claude::lead::default_lead_model(own, ModelPick::default()),
-        Harness::Codex => crate::codex::lead::default_lead_model(
-            own,
-            ModelPick {
-                model: providers.codex.preferred_model(),
-                effort: providers.codex.default_effort.clone(),
-            },
+    let (model, effort) = match harness {
+        Harness::Codex => (
+            providers.codex.preferred_model(),
+            providers.codex.default_effort.clone(),
         ),
-        Harness::Antigravity => crate::antigravity::lead::default_lead_model(
-            own,
-            ModelPick {
-                model: providers.antigravity.preferred_model(),
-                effort: providers.antigravity.default_effort.clone(),
-            },
+        Harness::Antigravity => (
+            providers.antigravity.preferred_model(),
+            providers.antigravity.default_effort.clone(),
         ),
-        Harness::Opencode => crate::opencode::lead::default_lead_model(own, ModelPick::default()),
+        Harness::Claude | Harness::Opencode => (None, None),
     };
     crate::settings::LeadModelSettings {
-        model: resolved.model,
-        effort: resolved.effort,
+        model: own.model.or(model),
+        effort: own.effort.or(effort),
     }
 }
 
 pub fn lead_guard_watchdog(harness: Harness) -> Option<(std::time::Duration, String)> {
     match harness {
-        Harness::Antigravity => Some((
-            std::time::Duration::from_secs(crate::antigravity::guard::LEAD_GUARD_WATCHDOG_SECS),
-            crate::antigravity::guard::lead_guard_timeout_deny_json(),
-        )),
-        Harness::Claude | Harness::Codex | Harness::Opencode => None,
+        Harness::Claude => crate::claude::lead::lead_guard_watchdog(),
+        Harness::Codex => crate::codex::lead::lead_guard_watchdog(),
+        Harness::Antigravity => crate::antigravity::lead::lead_guard_watchdog(),
+        Harness::Opencode => crate::opencode::lead::lead_guard_watchdog(),
     }
 }
 
 pub fn format_lead_guard_output(harness: Harness, refusal: Option<&str>) -> Option<String> {
     match harness {
-        Harness::Antigravity => Some(match refusal {
-            None => serde_json::json!({ "decision": "allow" }).to_string(),
-            Some(reason) => serde_json::json!({ "decision": "deny", "reason": reason }).to_string(),
-        }),
-        Harness::Claude | Harness::Codex | Harness::Opencode => None,
+        Harness::Claude => crate::claude::lead::format_lead_guard_output(refusal),
+        Harness::Codex => crate::codex::lead::format_lead_guard_output(refusal),
+        Harness::Antigravity => crate::antigravity::lead::format_lead_guard_output(refusal),
+        Harness::Opencode => crate::opencode::lead::format_lead_guard_output(refusal),
     }
 }

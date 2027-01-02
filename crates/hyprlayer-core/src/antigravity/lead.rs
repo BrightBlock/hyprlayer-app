@@ -1,10 +1,13 @@
-use crate::agent::{LeadRemoteControl, LeadSignIn, LeadSupport, ModelPick};
+use std::time::Duration;
+
+use crate::agent::{LeadRemoteControl, LeadSignIn, LeadSupport};
+
+use super::guard;
 
 pub const MIN_LEAD_VERSION: [u64; 3] = [1, 6, 7];
 
 pub const fn lead_support() -> LeadSupport {
     LeadSupport {
-        supported: true,
         min_version: Some(MIN_LEAD_VERSION),
         remote_control: LeadRemoteControl::ShownUnavailable,
         sign_in: LeadSignIn::TerminalCommand("agy login"),
@@ -13,13 +16,10 @@ pub const fn lead_support() -> LeadSupport {
     }
 }
 
-pub const fn remote_control_refusal() -> Option<&'static str> {
-    Some("Antigravity can't share a chat that runs inside Hyprlayer yet.")
+pub fn lead_guard_watchdog() -> Option<(Duration, String)> {
+    guard::lead_guard_watchdog()
 }
 
-pub fn default_lead_model(own: ModelPick, provider: ModelPick) -> ModelPick {
-    ModelPick {
-        model: own.model.or(provider.model),
-        effort: own.effort.or(provider.effort),
-    }
+pub fn format_lead_guard_output(refusal: Option<&str>) -> Option<String> {
+    guard::format_lead_guard_output(refusal)
 }
