@@ -14,9 +14,11 @@ use hyprlayer_core::agents::{
 };
 use hyprlayer_core::chat_agent::agent_has_agent_tool;
 use hyprlayer_core::claude::ClaudeModel;
+use hyprlayer_core::contract::rules::RuleTarget;
 use hyprlayer_core::settings::AgentLibrarySettings;
 use hyprlayer_core::skills::AgentSkill;
 use hyprlayer_models::{Harness, PermissionMode};
+use hyprlayer_proto::Features;
 use regex::Regex;
 
 /// The selection that opens a blank agent rather than a file.
@@ -975,21 +977,130 @@ pub fn effective_harness(overlay: &AgentOverlay) -> Harness {
     overlay.harness.unwrap_or(Harness::Claude)
 }
 
-pub fn harness_label(harness: Harness) -> &'static str {
-    match harness {
-        Harness::Claude => "Claude Code",
-        Harness::Codex => "Codex",
-        Harness::Opencode => "OpenCode",
-        Harness::Antigravity => "Antigravity",
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModelStorage {
+    File,
+    Overlay(Harness),
+}
+
+fn model_storage(overlay: &AgentOverlay) -> ModelStorage {
+    match effective_harness(overlay) {
+        Harness::Claude => ModelStorage::File,
+        other => ModelStorage::Overlay(other),
     }
 }
 
-pub fn available_harnesses(antigravity_supported: bool) -> Vec<Harness> {
-    let mut list = vec![Harness::Claude, Harness::Codex, Harness::Opencode];
-    if antigravity_supported {
-        list.push(Harness::Antigravity);
+pub fn stored_model<'a>(agent: &'a AgentFile, overlay: &'a AgentOverlay) -> Option<&'a str> {
+    match model_storage(overlay) {
+        ModelStorage::File => agent.model.as_deref(),
+        ModelStorage::Overlay(harness) => overlay.harness_model(harness),
     }
-    list
+}
+
+pub fn set_stored_model(working: &mut Working, value: Option<String>) {
+    match model_storage(&working.overlay) {
+        ModelStorage::File => working.agent.model = value,
+        ModelStorage::Overlay(harness) => working.overlay.set_harness_model(harness, value),
+    }
+}
+
+pub fn model_field_warning<'a>(
+    agent: &'a AgentFile,
+    overlay: &'a AgentOverlay,
+) -> Option<&'a String> {
+    match model_storage(overlay) {
+        ModelStorage::File if agent.model.is_none() => agent.field_warnings.get("model"),
+        ModelStorage::File | ModelStorage::Overlay(_) => None,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentModelOption {
+    pub id: String,
+    pub label: String,
+    pub hint: Option<String>,
+    pub checked: bool,
+    pub disabled: bool,
+    pub value: String,
+    pub truncate: bool,
+}
+
+pub fn model_radio_options(
+    agent: &AgentFile,
+    overlay: &AgentOverlay,
+    catalog: &[ModelOption],
+    harness_choices: &[String],
+) -> (bool, Vec<AgentModelOption>) {
+    match model_storage(overlay) {
+        ModelStorage::File => {
+            let inherit = agent
+                .model
+                .as_deref()
+                .is_none_or(|m| m.is_empty() || m == INHERIT_MODEL);
+            let rows = catalog.iter().map(|m| AgentModelOption {
+                id: format!("agent-model:{}", m.key),
+                label: m.label.clone(),
+                hint: if m.disabled {
+                    Some(
+                        m.description
+                            .clone()
+                            .unwrap_or_else(|| "unavailable".into()),
+                    )
+                } else {
+                    m.hint.clone()
+                },
+                checked: claude_model_matches(agent.model.as_deref(), m),
+                disabled: m.disabled,
+                value: claude_file_model_value(m),
+                truncate: false,
+            });
+            let custom =
+                custom_claude_model(agent.model.as_deref(), catalog).map(|id| AgentModelOption {
+                    id: format!("agent-model:custom:{id}"),
+                    label: id.clone(),
+                    hint: Some("From file".into()),
+                    checked: true,
+                    disabled: false,
+                    value: id,
+                    truncate: true,
+                });
+            (inherit, rows.chain(custom).collect())
+        }
+        ModelStorage::Overlay(harness) => {
+            let selected = overlay.harness_model(harness).map(str::to_string);
+            let missing_selected = selected
+                .iter()
+                .filter(|current| !harness_choices.iter().any(|c| c == *current))
+                .cloned();
+            let options = harness_choices
+                .iter()
+                .cloned()
+                .chain(missing_selected)
+                .map(|id| AgentModelOption {
+                    checked: selected.as_deref() == Some(id.as_str()),
+                    id: format!("agent-model:{id}"),
+                    label: id.clone(),
+                    hint: None,
+                    disabled: false,
+                    value: id,
+                    truncate: false,
+                })
+                .collect();
+            (selected.is_none(), options)
+        }
+    }
+}
+
+pub fn available_harnesses(features: &Features) -> Vec<Harness> {
+    [
+        Harness::Claude,
+        Harness::Codex,
+        Harness::Opencode,
+        Harness::Antigravity,
+    ]
+    .into_iter()
+    .filter(|h| features.supports_harness(h.as_str()))
+    .collect()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1003,10 +1114,23 @@ pub struct HarnessCaps {
     pub auto_mode: Option<&'static str>,
     pub network: Option<&'static str>,
     pub outside_worktree: Option<&'static str>,
+    pub rules_command_only: bool,
 }
 
 pub fn harness_caps(harness: Harness) -> HarnessCaps {
     let cap = |limit| hyprlayer_core::agent::limit_support(harness, limit).ui_label();
+    let tool_rule = RuleTarget::Tool {
+        name: "Read".into(),
+        arg: None,
+    };
+    let rules_command_only = !hyprlayer_core::agent::limit_support(
+        harness,
+        AgentLimit::Rule {
+            target: &tool_rule,
+            action: AgentRuleAction::Deny,
+        },
+    )
+    .is_supported();
     HarnessCaps {
         tools: cap(AgentLimit::Tools),
         mcp: cap(AgentLimit::Mcp),
@@ -1020,6 +1144,7 @@ pub fn harness_caps(harness: Harness) -> HarnessCaps {
             is_windows: false,
             network_off: true,
         }),
+        rules_command_only,
     }
 }
 
@@ -1046,10 +1171,10 @@ pub fn effective_model_label(
     overlay: &AgentOverlay,
     catalog: &[ModelOption],
 ) -> String {
-    match effective_harness(overlay) {
-        Harness::Claude => model_label(agent.model.as_deref(), catalog),
-        other => overlay
-            .harness_model(other)
+    match model_storage(overlay) {
+        ModelStorage::File => model_label(agent.model.as_deref(), catalog),
+        ModelStorage::Overlay(harness) => overlay
+            .harness_model(harness)
             .map(str::to_string)
             .unwrap_or_else(|| "Inherit".into()),
     }

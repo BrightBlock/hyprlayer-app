@@ -512,7 +512,7 @@ impl PlanView {
         let agent = [
             Some(harness_label(launch.harness).to_string()),
             launch.model.clone(),
-            (launch.harness != hyprlayer_models::Harness::Opencode).then(|| {
+            launch.harness.takes_permission_mode().then(|| {
                 let mode = launch
                     .permission
                     .unwrap_or_else(|| stage_permission(Stage::Implement));

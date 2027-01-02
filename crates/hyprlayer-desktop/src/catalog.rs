@@ -1,23 +1,29 @@
 //! The harnesses' model catalogs (`lib/domain/models.ts`) and the reads that fill them, for
 //! Settings and the status bar's session controls.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{App, AppContext as _, Context, Entity};
 use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::Harness;
-use hyprlayer_core::antigravity::AntigravityProbe;
+use hyprlayer_core::antigravity::{AntigravityModel, AntigravityProbe};
 use hyprlayer_core::claude::{ClaudeModel, ClaudeProbe};
-use hyprlayer_core::codex::CodexProbe;
-use hyprlayer_core::opencode::catalog::OpencodeCatalog;
+use hyprlayer_core::codex::{CodexModel, CodexProbe};
+use hyprlayer_core::opencode::catalog::{CatalogProvider, OpencodeCatalog};
+use hyprlayer_core::opencode::support::opencode_model_is_supported;
+use hyprlayer_core::process::binaries::{BinaryState, BinaryStatus};
 use hyprlayer_core::settings::{LeadModelSettings, ProviderSettings};
+use hyprlayer_proto::Features;
+use hyprlayer_ui::brand::Brand;
 
 use crate::connection::Connection;
 use crate::events::Topic;
 use crate::io::Io;
 use crate::query::{Fetch, Query, fetch, sign_in_stale};
+use crate::services::Services;
+use crate::status_controls::{NO_MODELS, NONE_LISTED, NONE_PICKED};
 
 fn observed<T: 'static, V: Send + 'static>(
     topics: &'static [Topic],
@@ -673,10 +679,985 @@ pub fn resolve_antigravity_effort(key: Option<&str>, supported: &[String]) -> Op
         .find(|t| t.key == key)
 }
 
-pub struct LeadProbes {
-    claude: Entity<Query<(), ClaudeProbe>>,
-    codex: Option<Entity<Query<(), CodexProbe>>>,
-    antigravity: Option<Entity<Query<(), AntigravityProbe>>>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EffortRow {
+    pub key: String,
+    pub label: String,
+    pub hint: Option<String>,
+    pub disabled: Option<String>,
+    pub accent: bool,
+}
+
+impl EffortRow {
+    fn from_tier(tier: Tier) -> Self {
+        Self {
+            key: tier.key,
+            label: tier.label,
+            hint: None,
+            disabled: None,
+            accent: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelRow {
+    pub key: String,
+    pub label: String,
+    pub hint: Option<String>,
+    pub launch_value: Option<String>,
+    pub efforts: Vec<EffortRow>,
+    pub unlisted: bool,
+    pub disabled: Option<String>,
+    pub brand: Brand,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtraGroup {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub brand: Brand,
+    pub rows: Vec<ModelRow>,
+    pub empty: &'static str,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ModelPickInputs<'a> {
+    pub started: bool,
+    pub pick: Option<&'a str>,
+    pub row_model: Option<&'a str>,
+    pub agent_claude_model: Option<&'a str>,
+    pub agent_harness_model: Option<&'a str>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedModel {
+    pub key: Option<String>,
+    pub button_label: String,
+    pub active_id: String,
+    pub launch_value: Option<String>,
+    pub override_value: Option<String>,
+    pub efforts: Vec<EffortRow>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelSwitch {
+    pub label: String,
+    pub flag: String,
+    pub effort: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PtyModelMenu {
+    pub label: String,
+    pub active: String,
+    pub rows: Vec<ModelRow>,
+    pub efforts: Vec<Tier>,
+    pub effort_label: Option<String>,
+}
+
+#[derive(Clone)]
+enum ProviderData {
+    Claude {
+        all: Vec<ModelOption>,
+        answered: bool,
+        default_model: Option<String>,
+        configured_visible: Vec<String>,
+    },
+    Codex {
+        probe: Vec<CodexModel>,
+        default_model: Option<String>,
+        selected: Vec<String>,
+    },
+    Antigravity {
+        probe: Vec<AntigravityModel>,
+        default_model: Option<String>,
+        selected: Vec<String>,
+    },
+    Opencode {
+        names: HashMap<String, (String, String)>,
+        has_availability: bool,
+        has_providers: bool,
+        default_model: Option<String>,
+        ollama_default: Option<String>,
+        selected: Vec<String>,
+        filtered_selected: Vec<String>,
+        ollama: Vec<String>,
+    },
+}
+
+#[derive(Clone)]
+pub struct ProviderCatalog {
+    pub harness: Harness,
+    pub rows: Vec<ModelRow>,
+    pub extra_group: Option<ExtraGroup>,
+    pub empty_when_installed: &'static str,
+    data: ProviderData,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct ProbeSnapshot<'a> {
+    pub claude: &'a [ClaudeModel],
+    pub claude_answered: bool,
+    pub codex: &'a [CodexModel],
+    pub antigravity: &'a [AntigravityModel],
+    pub opencode: &'a [CatalogProvider],
+}
+
+fn claude_effort_rows(model: &ModelOption) -> Vec<EffortRow> {
+    efforts_for(model)
+        .into_iter()
+        .map(|t| {
+            let blocked = t.key == ULTRACODE && !supports_ultracode(model);
+            let accent = t.key == ULTRACODE;
+            EffortRow {
+                hint: blocked.then(|| "needs an xhigh-capable model".into()),
+                disabled: blocked.then(|| "needs an xhigh-capable model".into()),
+                accent,
+                ..EffortRow::from_tier(t)
+            }
+        })
+        .collect()
+}
+
+fn claude_menu_row(m: &ModelOption) -> ModelRow {
+    ModelRow {
+        key: m.key.clone(),
+        label: m.label.clone(),
+        hint: match m.disabled {
+            true => Some(
+                m.description
+                    .clone()
+                    .unwrap_or_else(|| "unavailable".into()),
+            ),
+            false => m.hint.clone(),
+        },
+        launch_value: m.flag.clone(),
+        efforts: claude_effort_rows(m),
+        unlisted: m.unlisted,
+        disabled: m.disabled.then(|| {
+            m.description
+                .clone()
+                .unwrap_or_else(|| "Unavailable in this CLI version".into())
+        }),
+        brand: Brand::Claude,
+    }
+}
+
+fn build_claude_catalog(
+    live: Option<&[ClaudeModel]>,
+    answered: bool,
+    providers: Option<&ProviderSettings>,
+) -> ProviderCatalog {
+    let all = claude_models(live);
+    let visible = visible_models(
+        providers.and_then(|p| p.claude.visible_models.as_deref()),
+        &all,
+    );
+    let rows = visible.iter().map(claude_menu_row).collect();
+    ProviderCatalog {
+        harness: Harness::Claude,
+        rows,
+        extra_group: None,
+        empty_when_installed: NO_MODELS,
+        data: ProviderData::Claude {
+            all,
+            answered,
+            default_model: providers.and_then(|p| p.claude.default_model.clone()),
+            configured_visible: providers
+                .and_then(|p| p.claude.visible_models.clone())
+                .unwrap_or_default(),
+        },
+    }
+}
+
+fn build_codex_catalog(
+    probe: &[CodexModel],
+    providers: Option<&ProviderSettings>,
+) -> ProviderCatalog {
+    let selected = providers.map_or(&[][..], |p| p.codex.selected_models.as_slice());
+    let ids: Vec<String> = if selected.is_empty() {
+        probe.iter().map(|m| m.id.clone()).collect()
+    } else {
+        selected.to_vec()
+    };
+    let rows = ids
+        .iter()
+        .map(|id| {
+            let supported = probe
+                .iter()
+                .find(|m| &m.id == id)
+                .map_or(&[][..], |m| m.supported_efforts.as_slice());
+            ModelRow {
+                key: id.clone(),
+                label: id.clone(),
+                hint: None,
+                launch_value: Some(id.clone()),
+                efforts: codex_efforts(supported)
+                    .into_iter()
+                    .map(EffortRow::from_tier)
+                    .collect(),
+                unlisted: false,
+                disabled: None,
+                brand: Brand::OpenAi,
+            }
+        })
+        .collect();
+    ProviderCatalog {
+        harness: Harness::Codex,
+        rows,
+        extra_group: None,
+        empty_when_installed: if selected.is_empty() {
+            NONE_LISTED
+        } else {
+            NO_MODELS
+        },
+        data: ProviderData::Codex {
+            probe: probe.to_vec(),
+            default_model: providers.and_then(|p| p.codex.default_model.clone()),
+            selected: selected.to_vec(),
+        },
+    }
+}
+
+fn build_antigravity_catalog(
+    probe: &[AntigravityModel],
+    providers: Option<&ProviderSettings>,
+) -> ProviderCatalog {
+    let selected = providers.map_or(&[][..], |p| p.antigravity.selected_models.as_slice());
+    let ids: Vec<String> = if selected.is_empty() {
+        probe.iter().map(|m| m.id.clone()).collect()
+    } else {
+        selected.to_vec()
+    };
+    let rows = ids
+        .iter()
+        .map(|id| {
+            let found = probe.iter().find(|m| &m.id == id);
+            let label = found.map_or_else(|| id.clone(), |m| m.display_name.clone());
+            let supported = found.map_or(&[][..], |m| m.supported_efforts.as_slice());
+            ModelRow {
+                key: id.clone(),
+                label,
+                hint: None,
+                launch_value: Some(id.clone()),
+                efforts: antigravity_efforts(supported)
+                    .into_iter()
+                    .map(EffortRow::from_tier)
+                    .collect(),
+                unlisted: false,
+                disabled: None,
+                brand: Brand::Antigravity,
+            }
+        })
+        .collect();
+    ProviderCatalog {
+        harness: Harness::Antigravity,
+        rows,
+        extra_group: None,
+        empty_when_installed: if selected.is_empty() {
+            NONE_LISTED
+        } else {
+            NO_MODELS
+        },
+        data: ProviderData::Antigravity {
+            probe: probe.to_vec(),
+            default_model: providers.and_then(|p| p.antigravity.default_model.clone()),
+            selected: selected.to_vec(),
+        },
+    }
+}
+
+fn opencode_display_label(names: &HashMap<String, (String, String)>, id: &str) -> String {
+    names
+        .get(id)
+        .map(|(model, _)| model.clone())
+        .unwrap_or_else(|| id.rsplit('/').next().unwrap_or(id).to_string())
+}
+
+fn build_opencode_catalog(
+    catalog: &[CatalogProvider],
+    providers: Option<&ProviderSettings>,
+) -> ProviderCatalog {
+    let selected = providers.map_or(&[][..], |p| p.opencode.selected_models.as_slice());
+    let ollama: Vec<String> = providers
+        .map_or(&[][..], |p| p.ollama.selected_models.as_slice())
+        .iter()
+        .map(|id| format!("ollama/{id}"))
+        .collect();
+    let names: HashMap<String, (String, String)> = catalog
+        .iter()
+        .flat_map(|p| {
+            p.models.iter().map(move |m| {
+                (
+                    format!("{}/{}", p.id, m.id),
+                    (m.name.clone(), p.name.clone()),
+                )
+            })
+        })
+        .collect();
+    let has_availability = catalog.iter().any(|p| p.available.is_some());
+    let filtered_selected: Vec<String> = selected
+        .iter()
+        .filter(|id| !has_availability || names.contains_key(*id))
+        .cloned()
+        .collect();
+    let rows = filtered_selected
+        .iter()
+        .map(|id| ModelRow {
+            key: id.clone(),
+            label: opencode_display_label(&names, id),
+            hint: names.get(id).map(|(_, p)| p.clone()),
+            launch_value: Some(id.clone()),
+            efforts: Vec::new(),
+            unlisted: false,
+            disabled: None,
+            brand: Brand::OpenCode,
+        })
+        .collect();
+    let extra_group = (!ollama.is_empty()).then(|| ExtraGroup {
+        key: "ollama",
+        label: "Ollama (local)",
+        brand: Brand::Ollama,
+        rows: ollama
+            .iter()
+            .map(|id| ModelRow {
+                key: id.clone(),
+                label: id.trim_start_matches("ollama/").to_string(),
+                hint: Some("Ollama".into()),
+                launch_value: Some(id.clone()),
+                efforts: Vec::new(),
+                unlisted: false,
+                disabled: None,
+                brand: Brand::Ollama,
+            })
+            .collect(),
+        empty: NO_MODELS,
+    });
+    ProviderCatalog {
+        harness: Harness::Opencode,
+        rows,
+        extra_group,
+        empty_when_installed: if selected.is_empty() {
+            NONE_PICKED
+        } else {
+            NO_MODELS
+        },
+        data: ProviderData::Opencode {
+            names,
+            has_availability,
+            has_providers: providers.is_some(),
+            default_model: providers.and_then(|p| p.opencode.default_model.clone()),
+            ollama_default: providers.and_then(|p| p.ollama.default_model.clone()),
+            selected: selected.to_vec(),
+            filtered_selected,
+            ollama,
+        },
+    }
+}
+
+pub fn build_catalogs(
+    snapshot: ProbeSnapshot<'_>,
+    providers: Option<&ProviderSettings>,
+) -> BTreeMap<Harness, ProviderCatalog> {
+    Harness::ALL
+        .into_iter()
+        .map(|harness| (harness, build_catalog(harness, snapshot, providers)))
+        .collect()
+}
+
+pub fn build_catalog(
+    harness: Harness,
+    snapshot: ProbeSnapshot<'_>,
+    providers: Option<&ProviderSettings>,
+) -> ProviderCatalog {
+    match harness {
+        Harness::Claude => {
+            let live = (!snapshot.claude.is_empty()).then_some(snapshot.claude);
+            build_claude_catalog(live, snapshot.claude_answered, providers)
+        }
+        Harness::Codex => build_codex_catalog(snapshot.codex, providers),
+        Harness::Antigravity => build_antigravity_catalog(snapshot.antigravity, providers),
+        Harness::Opencode => build_opencode_catalog(snapshot.opencode, providers),
+    }
+}
+
+pub fn from_settings(harness: Harness, providers: Option<&ProviderSettings>) -> ProviderCatalog {
+    build_catalog(harness, ProbeSnapshot::default(), providers)
+}
+
+pub fn launch_model(harness: Harness, key: &str) -> Option<String> {
+    match harness {
+        Harness::Claude => {
+            let catalog = claude_models(None);
+            (!key.is_empty())
+                .then(|| model_option(key, &catalog).flag)
+                .flatten()
+        }
+        Harness::Codex | Harness::Antigravity | Harness::Opencode => Some(key.to_string()),
+    }
+}
+
+fn resolve_claude_model(
+    prefix: &str,
+    all: &[ModelOption],
+    answered: bool,
+    default_model: Option<&str>,
+    inputs: ModelPickInputs<'_>,
+) -> ResolvedModel {
+    let model_key = inputs
+        .pick
+        .map(str::to_string)
+        .or_else(|| inputs.row_model.map(|m| claude_model_key(m, all)))
+        .or_else(|| inputs.agent_claude_model.map(|m| claude_model_key(m, all)))
+        .or_else(|| default_model.map(str::to_string))
+        .unwrap_or_default();
+    let model = model_option(&model_key, all);
+    let override_value = inputs.pick.map(|k| {
+        model_option(k, all)
+            .flag
+            .unwrap_or_else(|| "default".into())
+    });
+    ResolvedModel {
+        active_id: format!("{prefix}:{}", model.key),
+        button_label: shown_model_name(&model, answered),
+        launch_value: model.flag.clone(),
+        override_value,
+        efforts: claude_effort_rows(&model),
+        key: Some(model.key),
+    }
+}
+
+fn resolve_codex_model(
+    prefix: &str,
+    probe: &[CodexModel],
+    default_model: Option<&str>,
+    first_row: Option<&str>,
+    inputs: ModelPickInputs<'_>,
+) -> ResolvedModel {
+    let id = inputs
+        .pick
+        .or(inputs.row_model)
+        .or(inputs.agent_harness_model)
+        .or(default_model)
+        .or(first_row)
+        .map(str::to_string);
+    let supported = probe
+        .iter()
+        .find(|m| Some(&m.id) == id.as_ref())
+        .map_or(&[][..], |m| m.supported_efforts.as_slice());
+    ResolvedModel {
+        button_label: id.clone().unwrap_or_else(|| "Select a model".into()),
+        active_id: id
+            .as_ref()
+            .map_or_else(String::new, |m| format!("{prefix}:{m}")),
+        launch_value: id.clone(),
+        override_value: inputs.pick.map(str::to_string),
+        efforts: codex_efforts(supported)
+            .into_iter()
+            .map(EffortRow::from_tier)
+            .collect(),
+        key: id,
+    }
+}
+
+fn resolve_antigravity_model(
+    prefix: &str,
+    probe: &[AntigravityModel],
+    default_model: Option<&str>,
+    first_row: Option<&str>,
+    inputs: ModelPickInputs<'_>,
+) -> ResolvedModel {
+    let id = inputs
+        .pick
+        .or(inputs.row_model)
+        .or(inputs.agent_harness_model)
+        .or_else(|| default_model.filter(|m| !m.is_empty()))
+        .or(first_row)
+        .map(str::to_string);
+    let found = probe.iter().find(|m| Some(&m.id) == id.as_ref());
+    let supported = found.map_or(&[][..], |m| m.supported_efforts.as_slice());
+    let button_label = id.as_deref().map_or_else(
+        || "Select a model".into(),
+        |m| found.map_or_else(|| m.to_string(), |f| f.display_name.clone()),
+    );
+    ResolvedModel {
+        button_label,
+        active_id: id
+            .as_ref()
+            .map_or_else(String::new, |m| format!("{prefix}:{m}")),
+        launch_value: id.clone(),
+        override_value: inputs.pick.map(str::to_string),
+        efforts: antigravity_efforts(supported)
+            .into_iter()
+            .map(EffortRow::from_tier)
+            .collect(),
+        key: id,
+    }
+}
+
+struct OpencodeModelSource<'a> {
+    prefix: &'a str,
+    names: &'a HashMap<String, (String, String)>,
+    has_availability: bool,
+    has_providers: bool,
+    default_model: Option<&'a str>,
+    ollama_default: Option<&'a str>,
+    filtered_selected: &'a [String],
+    ollama: &'a [String],
+}
+
+fn resolve_opencode_model(
+    src: OpencodeModelSource<'_>,
+    inputs: ModelPickInputs<'_>,
+) -> ResolvedModel {
+    let usable = |id: &String| match id.starts_with("ollama/") {
+        true => !src.has_providers || src.ollama.contains(id) || src.filtered_selected.contains(id),
+        false => !src.has_availability || src.names.contains_key(id),
+    };
+    let row_model = inputs
+        .pick
+        .is_none()
+        .then(|| inputs.row_model.map(str::to_string))
+        .flatten();
+    let id = row_model.or_else(|| {
+        [
+            inputs
+                .pick
+                .map(str::to_string)
+                .filter(|id| inputs.started || usable(id)),
+            inputs
+                .agent_harness_model
+                .map(str::to_string)
+                .filter(usable),
+            src.default_model.map(str::to_string).filter(usable),
+            src.ollama_default.map(str::to_string),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(src.filtered_selected.iter().cloned())
+        .chain(src.ollama.iter().cloned())
+        .find(|m| opencode_model_is_supported(m))
+    });
+    let button_label = id.as_deref().map_or_else(
+        || "Select a model".into(),
+        |m| opencode_display_label(src.names, m),
+    );
+    ResolvedModel {
+        button_label,
+        active_id: id
+            .as_ref()
+            .map_or_else(String::new, |m| format!("{}:{m}", src.prefix)),
+        launch_value: id.clone(),
+        override_value: inputs.pick.map(str::to_string),
+        efforts: Vec::new(),
+        key: id,
+    }
+}
+
+impl ProviderCatalog {
+    pub fn key_for_stored(&self, stored: &str) -> String {
+        match &self.data {
+            ProviderData::Claude { all, .. } => claude_model_key(stored, all),
+            ProviderData::Codex { .. }
+            | ProviderData::Antigravity { .. }
+            | ProviderData::Opencode { .. } => stored.to_string(),
+        }
+    }
+
+    pub fn resolve_model(&self, inputs: ModelPickInputs<'_>) -> ResolvedModel {
+        let prefix = self.harness.as_str();
+        let first_row = self.rows.first().map(|r| r.key.as_str());
+        match &self.data {
+            ProviderData::Claude {
+                all,
+                answered,
+                default_model,
+                ..
+            } => resolve_claude_model(prefix, all, *answered, default_model.as_deref(), inputs),
+            ProviderData::Codex {
+                probe,
+                default_model,
+                ..
+            } => resolve_codex_model(prefix, probe, default_model.as_deref(), first_row, inputs),
+            ProviderData::Antigravity {
+                probe,
+                default_model,
+                ..
+            } => resolve_antigravity_model(
+                prefix,
+                probe,
+                default_model.as_deref(),
+                first_row,
+                inputs,
+            ),
+            ProviderData::Opencode {
+                names,
+                has_availability,
+                has_providers,
+                default_model,
+                ollama_default,
+                filtered_selected,
+                ollama,
+                ..
+            } => resolve_opencode_model(
+                OpencodeModelSource {
+                    prefix,
+                    names,
+                    has_availability: *has_availability,
+                    has_providers: *has_providers,
+                    default_model: default_model.as_deref(),
+                    ollama_default: ollama_default.as_deref(),
+                    filtered_selected,
+                    ollama,
+                },
+                inputs,
+            ),
+        }
+    }
+
+    pub fn resolve_effort(&self, key: Option<&str>, model_key: Option<&str>) -> Option<Tier> {
+        match &self.data {
+            ProviderData::Claude { all, .. } => {
+                let model = model_option(model_key.unwrap_or_default(), all);
+                effective_effort(key, &model)
+            }
+            ProviderData::Codex { probe, .. } => {
+                let supported = probe
+                    .iter()
+                    .find(|m| Some(m.id.as_str()) == model_key)
+                    .map_or(&[][..], |m| m.supported_efforts.as_slice());
+                Some(resolve_codex_effort(key, supported))
+            }
+            ProviderData::Antigravity { probe, .. } => {
+                let supported = probe
+                    .iter()
+                    .find(|m| Some(m.id.as_str()) == model_key)
+                    .map_or(&[][..], |m| m.supported_efforts.as_slice());
+                resolve_antigravity_effort(key, supported)
+            }
+            ProviderData::Opencode { .. } => None,
+        }
+    }
+
+    pub fn effort_for_pick_op(&self, key: &str, model_key: Option<&str>) -> Option<String> {
+        match &self.data {
+            ProviderData::Claude { .. } => self.resolve_effort(Some(key), model_key).map(|e| e.key),
+            ProviderData::Codex { .. }
+            | ProviderData::Antigravity { .. }
+            | ProviderData::Opencode { .. } => Some(key.to_string()),
+        }
+    }
+
+    pub fn switch_model(
+        &self,
+        current_key: Option<&str>,
+        next_key: &str,
+        raw_effort: Option<&str>,
+    ) -> Option<ModelSwitch> {
+        let ProviderData::Claude { all, .. } = &self.data else {
+            return None;
+        };
+        let next = model_option(next_key, all);
+        if Some(next_key) == current_key || next.disabled {
+            return None;
+        }
+        let effort = effective_effort(raw_effort, &next).map(|e| e.key);
+        Some(ModelSwitch {
+            label: next.label.clone(),
+            flag: resume_flag(&next),
+            effort,
+        })
+    }
+
+    pub fn pty_model_menu(&self, model: &str, effort: Option<&str>) -> PtyModelMenu {
+        match &self.data {
+            ProviderData::Codex { probe, .. } => {
+                let supported = probe
+                    .iter()
+                    .find(|m| m.id == model)
+                    .map_or(&[][..], |m| m.supported_efforts.as_slice());
+                PtyModelMenu {
+                    label: model.to_string(),
+                    active: format!("{}:{model}", self.harness.as_str()),
+                    rows: self.rows.clone(),
+                    efforts: codex_efforts(supported),
+                    effort_label: effort.map(|e| codex_effort_label(e).to_string()),
+                }
+            }
+            ProviderData::Claude { all, .. } => {
+                let current = all
+                    .iter()
+                    .find(|m| m.resolved_model.as_deref() == Some(model));
+                let tiers = match current {
+                    Some(m) => efforts_for(m),
+                    None => EFFORTS.iter().map(|(k, l)| Tier::new(k, l)).collect(),
+                };
+                let rows = self
+                    .rows
+                    .iter()
+                    .map(|r| ModelRow {
+                        hint: all
+                            .iter()
+                            .find(|m| m.key == r.key)
+                            .and_then(|m| m.hint.clone()),
+                        ..r.clone()
+                    })
+                    .collect();
+                PtyModelMenu {
+                    label: model_display_name(model).unwrap_or_else(|| model.to_string()),
+                    active: format!(
+                        "{}:{}",
+                        self.harness.as_str(),
+                        current.map_or(model, |m| m.key.as_str())
+                    ),
+                    rows,
+                    efforts: tiers.into_iter().filter(|t| t.key != ULTRACODE).collect(),
+                    effort_label: effort.and_then(|e| {
+                        EFFORTS
+                            .iter()
+                            .find(|(k, _)| *k == e)
+                            .map(|(_, l)| (*l).to_string())
+                    }),
+                }
+            }
+            ProviderData::Antigravity { .. } | ProviderData::Opencode { .. } => PtyModelMenu {
+                label: model.to_string(),
+                active: format!("{}:{model}", self.harness.as_str()),
+                rows: self.rows.clone(),
+                efforts: Vec::new(),
+                effort_label: None,
+            },
+        }
+    }
+
+    pub fn pty_pick_model(
+        &self,
+        key: &str,
+        reported_effort: Option<&str>,
+    ) -> (String, Option<String>) {
+        match &self.data {
+            ProviderData::Claude { all, .. } => {
+                let option = all.iter().find(|m| m.key == key);
+                let picked = option
+                    .and_then(|m| m.resolved_model.clone().or_else(|| m.flag.clone()))
+                    .unwrap_or_else(|| key.to_string());
+                let effort = reported_effort
+                    .filter(|e| {
+                        option
+                            .and_then(|m| m.efforts.as_ref())
+                            .is_none_or(|efforts| efforts.iter().any(|x| x == e))
+                    })
+                    .map(str::to_string);
+                (picked, effort)
+            }
+            ProviderData::Codex { .. }
+            | ProviderData::Antigravity { .. }
+            | ProviderData::Opencode { .. } => {
+                (key.to_string(), reported_effort.map(str::to_string))
+            }
+        }
+    }
+
+    pub fn configured_model_choices(&self) -> Vec<String> {
+        let configured: Vec<String> = match &self.data {
+            ProviderData::Claude {
+                configured_visible, ..
+            } => configured_visible.clone(),
+            ProviderData::Codex { selected, .. } | ProviderData::Antigravity { selected, .. } => {
+                selected.clone()
+            }
+            ProviderData::Opencode {
+                selected, ollama, ..
+            } => selected.iter().chain(ollama.iter()).cloned().collect(),
+        };
+        let default = match &self.data {
+            ProviderData::Claude { default_model, .. } => default_model.clone(),
+            ProviderData::Codex {
+                default_model,
+                selected,
+                ..
+            }
+            | ProviderData::Antigravity {
+                default_model,
+                selected,
+                ..
+            }
+            | ProviderData::Opencode {
+                default_model,
+                selected,
+                ..
+            } => default_model.clone().or_else(|| selected.first().cloned()),
+        }
+        .filter(|m| !m.is_empty());
+        unique(
+            default
+                .into_iter()
+                .chain(configured)
+                .filter(|id| !id.is_empty()),
+        )
+    }
+
+    pub fn agent_model_choices(&self) -> Vec<String> {
+        let trim_unique = |items: Vec<String>| {
+            unique(
+                items
+                    .into_iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+            )
+        };
+        match &self.data {
+            ProviderData::Claude { .. } => Vec::new(),
+            ProviderData::Codex {
+                probe,
+                default_model,
+                selected,
+            } => {
+                let from_settings = trim_unique(
+                    default_model
+                        .iter()
+                        .chain(selected.iter())
+                        .cloned()
+                        .collect(),
+                );
+                if from_settings.is_empty() {
+                    trim_unique(probe.iter().map(|m| m.id.clone()).collect())
+                } else {
+                    from_settings
+                }
+            }
+            ProviderData::Antigravity {
+                probe,
+                default_model,
+                selected,
+            } => {
+                let from_settings = trim_unique(
+                    default_model
+                        .iter()
+                        .chain(selected.iter())
+                        .cloned()
+                        .collect(),
+                );
+                if from_settings.is_empty() {
+                    trim_unique(probe.iter().map(|m| m.id.clone()).collect())
+                } else {
+                    from_settings
+                }
+            }
+            ProviderData::Opencode {
+                default_model,
+                selected,
+                ollama,
+                ..
+            } => trim_unique(
+                default_model
+                    .iter()
+                    .chain(selected.iter())
+                    .chain(ollama.iter())
+                    .cloned()
+                    .collect(),
+            ),
+        }
+    }
+    pub fn lead_choices(
+        &self,
+        configured: &LeadModelSettings,
+        preferred: Option<String>,
+        selected: &[String],
+    ) -> (Vec<(String, String)>, Vec<Tier>) {
+        let value = configured.model.clone().unwrap_or_default();
+        let (mut choices, tiers, fallback_label) = match &self.data {
+            ProviderData::Claude { all, .. } => {
+                let choices = all
+                    .iter()
+                    .filter(|m| !m.disabled)
+                    .map(|m| (m.flag.clone().unwrap_or_default(), m.display()))
+                    .collect();
+                let tiers = all
+                    .iter()
+                    .find(|m| m.flag.as_deref().unwrap_or("") == value)
+                    .map(efforts_for)
+                    .unwrap_or_default();
+                (choices, tiers, value.clone())
+            }
+            ProviderData::Codex { probe, .. } => {
+                let models: Vec<_> = probe
+                    .iter()
+                    .map(|m| (m.id.clone(), m.id.clone(), m.supported_efforts.as_slice()))
+                    .collect();
+                dynamic_lead_choices(preferred, selected, configured, &models, codex_efforts)
+            }
+            ProviderData::Antigravity { probe, .. } => {
+                let models: Vec<_> = probe
+                    .iter()
+                    .map(|m| {
+                        (
+                            m.id.clone(),
+                            m.display_name.clone(),
+                            m.supported_efforts.as_slice(),
+                        )
+                    })
+                    .collect();
+                dynamic_lead_choices(
+                    preferred,
+                    selected,
+                    configured,
+                    &models,
+                    antigravity_efforts,
+                )
+            }
+            ProviderData::Opencode { .. } => (Vec::new(), Vec::new(), value.clone()),
+        };
+        if !choices.iter().any(|(v, _)| v == &value) {
+            choices.push((value, fallback_label));
+        }
+        (choices, tiers)
+    }
+}
+
+enum ProbeSlot {
+    Claude(Entity<Query<(), ClaudeProbe>>),
+    Codex(Entity<Query<(), CodexProbe>>),
+    Antigravity(Entity<Query<(), AntigravityProbe>>),
+    Opencode(Entity<Query<(), OpencodeCatalog>>),
+}
+
+impl ProbeSlot {
+    fn loaded(&self, cx: &App) -> bool {
+        match self {
+            Self::Claude(q) => q.read(cx).last().is_some(),
+            Self::Codex(q) => q.read(cx).last().is_some(),
+            Self::Antigravity(q) => q.read(cx).last().is_some(),
+            Self::Opencode(q) => q.read(cx).last().is_some(),
+        }
+    }
+
+    fn answered(&self, cx: &App) -> bool {
+        match self {
+            Self::Claude(q) => {
+                let r = q.read(cx);
+                r.last().is_some() || r.error().is_some()
+            }
+            Self::Codex(q) => {
+                let r = q.read(cx);
+                r.last().is_some() || r.error().is_some()
+            }
+            Self::Antigravity(q) => {
+                let r = q.read(cx);
+                r.last().is_some() || r.error().is_some()
+            }
+            Self::Opencode(q) => {
+                let r = q.read(cx);
+                r.last().is_some() || r.error().is_some()
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct CatalogProbes {
+    slots: BTreeMap<Harness, ProbeSlot>,
 }
 
 fn dynamic_model_choices(
@@ -728,12 +1709,55 @@ fn dynamic_lead_choices(
     (choices, efforts(supported), fallback)
 }
 
-impl LeadProbes {
-    pub fn new<T: 'static>(connection: &Entity<Connection>, io: &Io, cx: &mut Context<T>) -> Self {
+fn binary_ok(harness: Harness, binaries: &[BinaryStatus]) -> bool {
+    let kind = hyprlayer_core::agent::binary_kind(harness);
+    binaries
+        .iter()
+        .any(|b| b.kind == kind && matches!(b.state, BinaryState::Ok))
+}
+
+fn open_probe<T: 'static>(
+    harness: Harness,
+    connection: &Entity<Connection>,
+    io: &Io,
+    cx: &mut Context<T>,
+) -> ProbeSlot {
+    match harness {
+        Harness::Claude => ProbeSlot::Claude(claude_probe(connection, io, cx)),
+        Harness::Codex => ProbeSlot::Codex(codex_probe(connection, io, cx)),
+        Harness::Antigravity => ProbeSlot::Antigravity(antigravity_probe(connection, io, cx)),
+        Harness::Opencode => ProbeSlot::Opencode(opencode_catalog(connection, io, cx)),
+    }
+}
+
+impl CatalogProbes {
+    pub fn for_lead<T: 'static>(
+        connection: &Entity<Connection>,
+        io: &Io,
+        cx: &mut Context<T>,
+    ) -> Self {
         Self {
-            claude: claude_probe(connection, io, cx),
-            codex: None,
-            antigravity: None,
+            slots: BTreeMap::from([(
+                Harness::Claude,
+                open_probe(Harness::Claude, connection, io, cx),
+            )]),
+        }
+    }
+
+    pub fn for_agents<T: 'static>(services: &Services, cx: &mut Context<T>) -> Self {
+        let claude = services.claude_probe(cx);
+        let codex = services.codex_probe(cx);
+        // server-compat: gated on antigravity_harness
+        let antigravity = services.antigravity_probe(cx);
+        cx.observe(&claude, |_, _, cx| cx.notify()).detach();
+        cx.observe(&codex, |_, _, cx| cx.notify()).detach();
+        cx.observe(&antigravity, |_, _, cx| cx.notify()).detach();
+        Self {
+            slots: BTreeMap::from([
+                (Harness::Claude, ProbeSlot::Claude(claude)),
+                (Harness::Codex, ProbeSlot::Codex(codex)),
+                (Harness::Antigravity, ProbeSlot::Antigravity(antigravity)),
+            ]),
         }
     }
 
@@ -744,18 +1768,129 @@ impl LeadProbes {
         io: &Io,
         cx: &mut Context<T>,
     ) {
+        if self.slots.contains_key(&harness) || !harness.supports_lead() {
+            return;
+        }
         let supported = connection
             .read(cx)
             .server_features()
             .is_some_and(|f| f.supports_harness(harness.as_str()));
-        match harness {
-            Harness::Codex if self.codex.is_none() => {
-                self.codex = Some(codex_probe(connection, io, cx));
+        if supported || !harness.requires_compat_engine_field() {
+            self.slots
+                .insert(harness, open_probe(harness, connection, io, cx));
+        }
+    }
+
+    pub fn ensure_for_chat<T: 'static>(
+        &mut self,
+        providers: Option<&ProviderSettings>,
+        binaries: &[BinaryStatus],
+        features: &Features,
+        connection: &Entity<Connection>,
+        io: &Io,
+        cx: &mut Context<T>,
+    ) {
+        for harness in Harness::ALL {
+            if self.slots.contains_key(&harness) {
+                continue;
             }
-            Harness::Antigravity if self.antigravity.is_none() && supported => {
-                self.antigravity = Some(antigravity_probe(connection, io, cx));
+            let want = match harness {
+                Harness::Claude => true,
+                Harness::Codex => binary_ok(harness, binaries),
+                Harness::Antigravity => {
+                    features.supports_harness(harness.as_str()) && binary_ok(harness, binaries)
+                }
+                Harness::Opencode => {
+                    providers.is_some_and(|p| !p.opencode.selected_models.is_empty())
+                }
+            };
+            if want {
+                self.slots
+                    .insert(harness, open_probe(harness, connection, io, cx));
             }
-            Harness::Claude | Harness::Codex | Harness::Antigravity | Harness::Opencode => {}
+        }
+    }
+
+    pub fn ensure_for_pty<T: 'static>(
+        &mut self,
+        harness: Option<Harness>,
+        connection: &Entity<Connection>,
+        io: &Io,
+        cx: &mut Context<T>,
+    ) {
+        let Some(harness) = harness else {
+            return;
+        };
+        if !self.slots.contains_key(&harness) && matches!(harness, Harness::Claude | Harness::Codex)
+        {
+            self.slots
+                .insert(harness, open_probe(harness, connection, io, cx));
+        }
+    }
+
+    pub fn started(&self, harness: Harness) -> bool {
+        self.slots.contains_key(&harness)
+    }
+
+    pub fn loaded(&self, harness: Harness, cx: &App) -> bool {
+        self.slots.get(&harness).is_some_and(|s| s.loaded(cx))
+    }
+
+    pub fn claude_probe_models<'a>(&self, cx: &'a App) -> Option<&'a [ClaudeModel]> {
+        match self.slots.get(&Harness::Claude) {
+            Some(ProbeSlot::Claude(q)) => q.read(cx).last().map(|p| p.models.as_slice()),
+            _ => None,
+        }
+    }
+
+    pub fn snapshot(
+        &self,
+        providers: Option<&ProviderSettings>,
+        cx: &App,
+    ) -> BTreeMap<Harness, ProviderCatalog> {
+        let snap = self.probe_snapshot(cx);
+        build_catalogs(snap, providers)
+    }
+
+    pub fn catalog(
+        &self,
+        harness: Harness,
+        providers: Option<&ProviderSettings>,
+        cx: &App,
+    ) -> ProviderCatalog {
+        let snap = self.probe_snapshot(cx);
+        build_catalog(harness, snap, providers)
+    }
+
+    fn probe_snapshot<'a>(&self, cx: &'a App) -> ProbeSnapshot<'a> {
+        let claude = self.claude_probe_models(cx).unwrap_or(&[]);
+        let claude_answered = self
+            .slots
+            .get(&Harness::Claude)
+            .is_some_and(|s| s.answered(cx));
+        let codex = match self.slots.get(&Harness::Codex) {
+            Some(ProbeSlot::Codex(q)) => q.read(cx).last().map_or(&[][..], |p| p.models.as_slice()),
+            _ => &[],
+        };
+        let antigravity = match self.slots.get(&Harness::Antigravity) {
+            Some(ProbeSlot::Antigravity(q)) => {
+                q.read(cx).last().map_or(&[][..], |p| p.models.as_slice())
+            }
+            _ => &[],
+        };
+        let opencode = match self.slots.get(&Harness::Opencode) {
+            Some(ProbeSlot::Opencode(q)) => q
+                .read(cx)
+                .last()
+                .map_or(&[][..], |c| c.providers.as_slice()),
+            _ => &[],
+        };
+        ProbeSnapshot {
+            claude,
+            claude_answered,
+            codex,
+            antigravity,
+            opencode,
         }
     }
 
@@ -766,84 +1901,12 @@ impl LeadProbes {
         providers: &ProviderSettings,
         cx: &App,
     ) -> (Vec<(String, String)>, Vec<Tier>) {
-        let value = configured.model.clone().unwrap_or_default();
-        let (mut choices, tiers, fallback_label) = match harness {
-            Harness::Claude => {
-                let probe = self.claude.read(cx).last();
-                let catalog = claude_models(probe.map(|p| p.models.as_slice()));
-                let choices = catalog
-                    .iter()
-                    .filter(|m| !m.disabled)
-                    .map(|m| (m.flag.clone().unwrap_or_default(), m.display()))
-                    .collect();
-                let tiers = catalog
-                    .iter()
-                    .find(|m| m.flag.as_deref().unwrap_or("") == value)
-                    .map(efforts_for)
-                    .unwrap_or_default();
-                (choices, tiers, value.clone())
-            }
-            Harness::Codex => {
-                let models: Vec<_> = self
-                    .codex
-                    .as_ref()
-                    .and_then(|q| q.read(cx).last())
-                    .map_or(&[][..], |p| p.models.as_slice())
-                    .iter()
-                    .map(|m| (m.id.clone(), m.id.clone(), m.supported_efforts.as_slice()))
-                    .collect();
-                dynamic_lead_choices(
-                    providers.codex.preferred_model(),
-                    &providers.codex.selected_models,
-                    configured,
-                    &models,
-                    codex_efforts,
-                )
-            }
-            Harness::Antigravity => {
-                let models: Vec<_> = self
-                    .antigravity
-                    .as_ref()
-                    .and_then(|q| q.read(cx).last())
-                    .map_or(&[][..], |p| p.models.as_slice())
-                    .iter()
-                    .map(|m| {
-                        (
-                            m.id.clone(),
-                            m.display_name.clone(),
-                            m.supported_efforts.as_slice(),
-                        )
-                    })
-                    .collect();
-                dynamic_lead_choices(
-                    providers.antigravity.preferred_model(),
-                    &providers.antigravity.selected_models,
-                    configured,
-                    &models,
-                    antigravity_efforts,
-                )
-            }
-            Harness::Opencode => (Vec::new(), Vec::new(), value.clone()),
-        };
-        if !choices.iter().any(|(v, _)| v == &value) {
-            choices.push((value, fallback_label));
-        }
-        (choices, tiers)
-    }
-
-    pub fn loaded(&self, harness: Harness, cx: &App) -> bool {
-        match harness {
-            Harness::Claude => self.claude.read(cx).last().is_some(),
-            Harness::Codex => self
-                .codex
-                .as_ref()
-                .is_some_and(|q| q.read(cx).last().is_some()),
-            Harness::Antigravity => self
-                .antigravity
-                .as_ref()
-                .is_some_and(|q| q.read(cx).last().is_some()),
-            Harness::Opencode => false,
-        }
+        let saved = providers.saved(harness, hyprlayer_core::settings::OpencodeDefault::OwnOnly);
+        self.catalog(harness, Some(providers), cx).lead_choices(
+            configured,
+            saved.preferred_model(),
+            saved.selected,
+        )
     }
 
     pub fn loaded_dump(&self, cx: &App) -> Vec<(String, bool)> {

@@ -7,7 +7,7 @@ use hyprlayer_core::claude::ClaudeModel;
 use hyprlayer_core::models::session::ClientRef;
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_core::{Harness, Stage, WorktreeMode};
-use hyprlayer_desktop::catalog::claude_models;
+use hyprlayer_desktop::catalog::{ProbeSnapshot, build_catalogs};
 use hyprlayer_desktop::features::session::composer::ResolvedChatAgent;
 use hyprlayer_desktop::features::session::rows as transcript_rows;
 use hyprlayer_desktop::features::session::tools::Naming;
@@ -170,7 +170,6 @@ fn menu_details(dump: &Value) -> Vec<String> {
 }
 
 fn verify_claude_default_model_override() {
-    let fallback = claude_models(None);
     let live_probe = [
         ClaudeModel {
             flag: None,
@@ -191,7 +190,15 @@ fn verify_claude_default_model_override() {
             disabled: false,
         },
     ];
-    let live = claude_models(Some(&live_probe));
+    let fallback_catalogs = build_catalogs(ProbeSnapshot::default(), None);
+    let live_catalogs = build_catalogs(
+        ProbeSnapshot {
+            claude: &live_probe,
+            claude_answered: true,
+            ..ProbeSnapshot::default()
+        },
+        None,
+    );
     let agent = ResolvedChatAgent {
         key: "project:.claude/agents/plan-reviewer.md".into(),
         name: "plan-reviewer".into(),
@@ -216,17 +223,12 @@ fn verify_claude_default_model_override() {
     };
     let fallback_sources = Sources {
         settings: None,
-        claude: &fallback,
-        claude_answered: false,
-        codex: &[],
-        antigravity: &[],
-        opencode: &[],
+        catalogs: &fallback_catalogs,
         binaries: &[],
         features: hyprlayer_proto::Features::default(),
     };
     let live_sources = Sources {
-        claude: &live,
-        claude_answered: true,
+        catalogs: &live_catalogs,
         ..fallback_sources
     };
 
