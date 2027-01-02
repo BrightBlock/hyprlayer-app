@@ -64,6 +64,7 @@ pub static SUPPORT: Support = Support {
         messages_read: super::history::messages_read,
         relocate: super::history::relocate_transcript,
     }),
+    tool_images: Some(super::tool_images::find),
     mode_in_place,
     stage_rules,
     shell_reading: ShellReading {

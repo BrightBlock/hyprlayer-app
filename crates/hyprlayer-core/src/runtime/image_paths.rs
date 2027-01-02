@@ -29,15 +29,7 @@ const MAX_SPACED_TARGET: usize = 512;
 const NOT_A_FILE_ATTRIBUTE: [&str; 5] = ["src", "href", "url", "action", "srcset"];
 const URL_STOPS: [char; 5] = ['"', '\'', '<', '>', '`'];
 
-pub fn is_image_path(path: &str) -> bool {
-    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    EXTENSIONS.iter().any(|ext| {
-        name.len() > ext.len()
-            && name
-                .get(name.len() - ext.len()..)
-                .is_some_and(|tail| tail.eq_ignore_ascii_case(ext))
-    })
-}
+pub use crate::contract::files::is_image_path;
 
 fn names_an_image(text: &str) -> bool {
     text.match_indices('.').any(|(at, _)| {

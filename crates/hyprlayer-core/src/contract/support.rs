@@ -6,6 +6,7 @@ use hyprlayer_models::agent::{Harness, PermissionMode, Stage};
 use serde::{Deserialize, Serialize};
 
 use super::rules::{AgentRuleAction, RuleTarget};
+use super::tool_images::{Place, Wanted};
 pub use crate::pipeline::StagePrompts;
 pub use crate::slash::SlashCommands;
 
@@ -195,6 +196,7 @@ pub struct Support {
     pub slash: SlashCommands,
     pub effort: fn(&str, Option<&str>) -> Option<String>,
     pub transcripts: Option<Transcripts>,
+    pub tool_images: Option<fn(&Wanted) -> Vec<Place>>,
     pub mode_in_place: fn(Stage, bool, PermissionMode, PermissionMode) -> bool,
     pub stage_rules: fn(Stage) -> &'static str,
     pub shell_reading: ShellReading,

@@ -4,6 +4,7 @@ pub mod hooks;
 pub mod launch;
 pub mod rules;
 pub mod support;
+pub mod tool_images;
 pub mod turns;
 
 pub use driver::{
@@ -19,3 +20,4 @@ pub use support::{
     LeadSupport, Leftover, LimitSupport, OrphanCheck, ShellCheck, ShellReading, SlashCommands,
     StagePrompts, StructuredLeadGuard, Support, Transcripts,
 };
+pub use tool_images::{Place, ReadCall, Wanted};

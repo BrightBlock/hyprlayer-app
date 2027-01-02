@@ -57,3 +57,53 @@ pub fn now_ms() -> f64 {
         .map(|d| d.as_millis() as f64)
         .unwrap_or(0.0)
 }
+
+const IMAGE_EXTENSIONS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
+
+pub fn is_image_path(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    IMAGE_EXTENSIONS.iter().any(|ext| {
+        name.len() > ext.len()
+            && name
+                .get(name.len() - ext.len()..)
+                .is_some_and(|tail| tail.eq_ignore_ascii_case(ext))
+    })
+}
+
+fn mtime_ms(path: &Path) -> Option<f64> {
+    Some(
+        std::fs::metadata(path)
+            .ok()?
+            .modified()
+            .ok()?
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_millis() as f64,
+    )
+}
+
+pub fn recent_jsonl(dir: &Path, max_depth: usize, cutoff_ms: f64) -> Vec<(PathBuf, f64)> {
+    fn walk(dir: &Path, depth: usize, cutoff: f64, out: &mut Vec<(PathBuf, f64)>) {
+        if depth == 0 {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_dir() {
+                walk(&path, depth - 1, cutoff, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl")
+                && let Some(m) = mtime_ms(&path)
+                && m >= cutoff
+            {
+                out.push((path, m));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, max_depth, cutoff_ms, &mut out);
+    out
+}

@@ -11,6 +11,7 @@ pub mod protocol;
 pub mod slash;
 pub mod support;
 pub mod task_log;
+pub(crate) mod tool_images;
 pub mod workflow;
 
 pub use driver::{ClaudeDriver, SpawnConfig};

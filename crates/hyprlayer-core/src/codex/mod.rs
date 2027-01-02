@@ -7,6 +7,7 @@ pub mod protocol;
 pub(crate) mod rollout;
 pub mod slash;
 pub mod support;
+pub(crate) mod tool_images;
 
 pub(crate) const FILE_SIGN_IN: &str = "cli_auth_credentials_store='file'";
 

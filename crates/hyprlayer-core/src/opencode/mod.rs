@@ -8,6 +8,7 @@ pub mod runtime;
 pub mod slash;
 pub(crate) mod store;
 pub mod support;
+pub(crate) mod tool_images;
 mod translate;
 
 pub use translate::normalize_tool;
