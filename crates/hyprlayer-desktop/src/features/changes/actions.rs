@@ -560,12 +560,7 @@ impl ChangesPanel {
     /// `actionAgentDefaults(settings).harness`, as the Ship check names it.
     pub(super) fn ship_harness(&self, cx: &App) -> &'static str {
         let settings = self.settings.read(cx).view();
-        let features = self
-            .services
-            .connection
-            .read(cx)
-            .server_features()
-            .unwrap_or_default();
+        let features = crate::features::settings::live_features(&self.services.connection, cx);
         harness_label(settings.and_then(|s| commit::launch_opts(&s, &features).harness))
     }
 

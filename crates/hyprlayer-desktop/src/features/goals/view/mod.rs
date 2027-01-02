@@ -197,12 +197,7 @@ impl GoalView {
     /// Moves the sheet along as its reads land: derive, then the form, then the source plan.
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.services.app_settings(cx);
-        let features = self
-            .services
-            .connection
-            .read(cx)
-            .server_features()
-            .unwrap_or_default();
+        let features = crate::features::settings::live_features(&self.services.connection, cx);
         if let (Source::Derive(None), Some(start), Some(settings)) =
             (&self.source, self.start(), settings.as_ref())
         {

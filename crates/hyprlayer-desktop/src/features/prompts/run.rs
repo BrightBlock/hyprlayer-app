@@ -479,12 +479,7 @@ impl Navigation {
             .detach();
             return;
         }
-        let features = self
-            .services
-            .connection
-            .read(cx)
-            .server_features()
-            .unwrap_or_default();
+        let features = crate::features::settings::live_features(&self.services.connection, cx);
         let launch =
             Launch::from_settings(self.services.settings.read(cx).view().as_ref(), &features);
         let (named, workstream) = (title.clone(), ws.clone());

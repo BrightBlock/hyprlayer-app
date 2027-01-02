@@ -349,12 +349,7 @@ impl PlanView {
 
     fn launch(&self, cx: &App) -> Launch {
         let settings = self.services.app_settings(cx);
-        let features = self
-            .services
-            .connection
-            .read(cx)
-            .server_features()
-            .unwrap_or_default();
+        let features = crate::features::settings::live_features(&self.services.connection, cx);
         Launch::from_settings(settings.as_ref(), &features)
     }
 

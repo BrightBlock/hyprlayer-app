@@ -25,24 +25,28 @@ use super::{Ctx, Tab, live_features};
 use crate::error::UiError;
 use crate::settings_store as store;
 
-fn description(kind: BinaryKind) -> Cow<'static, str> {
-    if let Some(harness) = harness_of_binary(kind) {
-        let name = harness.full_name();
-        return if harness.is_optional_binary() {
-            Cow::Owned(format!("Optional: the {name} harness."))
-        } else {
-            Cow::Owned(format!("The {name} harness."))
-        };
+fn harness_description(kind: BinaryKind) -> Cow<'static, str> {
+    let Some(harness) = harness_of_binary(kind) else {
+        return Cow::Borrowed(kind.command_name());
+    };
+    let name = harness.full_name();
+    if harness.is_optional_binary() {
+        Cow::Owned(format!("Optional: the {name} harness."))
+    } else {
+        Cow::Owned(format!("The {name} harness."))
     }
-    Cow::Borrowed(match kind {
-        BinaryKind::Hyprlayer => "Thoughts, agent skills and project mappings.",
-        BinaryKind::Ollama => "Optional: runs local models.",
-        BinaryKind::Git => "Worktrees, commits and thoughts sync.",
-        BinaryKind::Gh => "Optional: opens and tracks pull requests.",
+}
+
+fn description(kind: BinaryKind) -> Cow<'static, str> {
+    match kind {
+        BinaryKind::Hyprlayer => Cow::Borrowed("Thoughts, agent skills and project mappings."),
+        BinaryKind::Ollama => Cow::Borrowed("Optional: runs local models."),
+        BinaryKind::Git => Cow::Borrowed("Worktrees, commits and thoughts sync."),
+        BinaryKind::Gh => Cow::Borrowed("Optional: opens and tracks pull requests."),
         BinaryKind::Claude | BinaryKind::Codex | BinaryKind::OpenCode | BinaryKind::Antigravity => {
-            unreachable!("handled by harness_of_binary")
+            harness_description(kind)
         }
-    })
+    }
 }
 
 fn unsupported_note(kind: BinaryKind) -> Option<&'static str> {

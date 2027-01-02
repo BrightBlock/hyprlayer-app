@@ -229,12 +229,7 @@ impl PlanView {
         let Some(settings) = self.services.app_settings(cx) else {
             return;
         };
-        let features = self
-            .services
-            .connection
-            .read(cx)
-            .server_features()
-            .unwrap_or_default();
+        let features = crate::features::settings::live_features(&self.services.connection, cx);
         let request = DeriveGoalRequest {
             workstream_id: self.place.workstream.clone(),
             source: GoalSource::Plan,
