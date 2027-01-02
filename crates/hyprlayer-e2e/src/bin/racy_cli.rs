@@ -179,7 +179,7 @@ fn main() -> ExitCode {
                 return ExitCode::from(1);
             };
             let canonical = dunce::canonicalize(&cwd).unwrap_or(cwd);
-            let _ = fs::create_dir_all(canonical.join("thoughts").join("shared"));
+            let _ = fs::create_dir_all(canonical.join("thoughts"));
 
             let clobber_once = state_dir.join("clobber_once.flag");
             let clobber_always = state_dir.join("clobber_always.flag");
