@@ -979,31 +979,25 @@ impl PlanAutoApprove {
     ) -> bool {
         use crate::agent_protections::rule_forced_ask;
 
+        let eval = |rules: &[crate::agents::AgentRule]| {
+            !rules.is_empty()
+                && rule_forced_ask(
+                    rules,
+                    tool_name,
+                    Some(input),
+                    &self.cwd,
+                    None,
+                    crate::agent::Harness::Claude,
+                )
+        };
         match tracker.caller_for(tool_use_id, agent_id) {
-            AskCaller::Main => {
-                !self.chat_rules.is_empty()
-                    && rule_forced_ask(
-                        &self.chat_rules,
-                        tool_name,
-                        Some(input),
-                        &self.cwd,
-                        None,
-                        crate::agent::Harness::Claude,
-                    )
+            AskCaller::Main => eval(&self.chat_rules),
+            AskCaller::Helper(chain) => {
+                eval(&self.chat_rules)
+                    || chain
+                        .iter()
+                        .any(|name| self.helpers.get(name).is_some_and(|h| eval(&h.rules)))
             }
-            AskCaller::Helper(chain) => chain.iter().any(|name| {
-                self.helpers.get(name).is_some_and(|h| {
-                    !h.rules.is_empty()
-                        && rule_forced_ask(
-                            &h.rules,
-                            tool_name,
-                            Some(input),
-                            &self.cwd,
-                            None,
-                            crate::agent::Harness::Claude,
-                        )
-                })
-            }),
             AskCaller::Unknown => self.has_any_rules(),
         }
     }

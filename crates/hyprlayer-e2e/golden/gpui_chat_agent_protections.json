@@ -118,6 +118,7 @@
             "claudeLaterRuleAsked": true,
             "claudeOrdinaryAutoAllowed": true,
             "claudeParallelRuleKept": true,
+            "claudeParentRuleOnHelperAsked": true,
             "claudeRuleParallelHidesSessionBtn": true,
             "claudeUnknownHelperAsked": true,
             "claudeUnreadableAsked": true,

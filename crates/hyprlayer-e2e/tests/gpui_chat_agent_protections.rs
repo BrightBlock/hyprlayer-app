@@ -790,6 +790,21 @@ fn gpui_chat_agent_protections() {
     assert!(shell.click(&format!("permission:{cl_user_id}:allow")));
     wait_turn_idle(&mut shell, 5);
 
+    send_msg(
+        &mut shell,
+        "E2E_ASK_HELPER: general-purpose || cargo publish",
+    );
+    let (cl_parent_helper_id, d_cl_parent_helper) = wait_open_perm(&mut shell, "cargo publish");
+    let claude_parent_rule_on_helper_asked = painted(
+        &d_cl_parent_helper,
+        &format!("permission:{cl_parent_helper_id}:allow"),
+    ) && !painted(
+        &d_cl_parent_helper,
+        &format!("permission:{cl_parent_helper_id}:session"),
+    );
+    assert!(shell.click(&format!("permission:{cl_parent_helper_id}:allow")));
+    wait_turn_idle(&mut shell, 6);
+
     shell.chord("tab.new");
     let (plain_tab_ready, _) = shell.wait(SETTLE, |d| {
         d["session"].is_null() && painted(d, "composer:input")
@@ -917,6 +932,7 @@ fn gpui_chat_agent_protections() {
             && claude_later_rule_asked
             && claude_unreadable_asked
             && claude_user_rule_asked
+            && claude_parent_rule_on_helper_asked
             && claude_helper_ordinary_auto_allowed
             && claude_helper_rule_asked
             && claude_known_helper_no_rules_auto_allowed
@@ -934,6 +950,7 @@ fn gpui_chat_agent_protections() {
             "claudeLaterRuleAsked": claude_later_rule_asked,
             "claudeUnreadableAsked": claude_unreadable_asked,
             "claudeUserRuleAsked": claude_user_rule_asked,
+            "claudeParentRuleOnHelperAsked": claude_parent_rule_on_helper_asked,
             "claudeHelperOrdinaryAutoAllowed": claude_helper_ordinary_auto_allowed,
             "claudeHelperRuleAsked": claude_helper_rule_asked,
             "claudeKnownHelperNoRulesAutoAllowed": claude_known_helper_no_rules_auto_allowed,
