@@ -822,7 +822,7 @@ other animated property still repaints on the main thread each frame.
   and Sci-fi glance at steps 26–30 and blink at step 41; Sci-fi also sweeps a four-band beam that
   dims on the blink and follows the glance), redrawing five times a second however many are busy.
   Ring instead draws the dim track and dot once and rotates its lit arc and glow continuously on the
-  GPU via `TimedTransformation` (one 9s turn, capped at 60 fps, with zero view re-renders). Busy
+  GPU via `TimedTransformation` (one 9s turn at the display's refresh rate, with zero view re-renders). Busy
   critters hold still under reduced motion. In Sci-fi, `Needs you` lights the helmet face with the active
   theme's `bad` token (through the same tint rule) while the body keeps the workstream hue, using
   the resting pose so nothing moves; in Ring, `Needs you` shows a steady ring and dot in `bad` with

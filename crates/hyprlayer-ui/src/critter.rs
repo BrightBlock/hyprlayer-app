@@ -29,7 +29,6 @@ const RING_ARC_FEATHER: f32 = 35.0 * std::f32::consts::PI / 180.0;
 
 const CYCLE: Duration = Duration::from_secs(9);
 const STEPS: usize = 45;
-const RING_MAX_FPS: f32 = 60.0;
 const BEAM_OPACITY: [f32; 4] = [0.88, 0.62, 0.38, 0.18];
 const BEAM_HALF_AT_EYE: f32 = 1.0;
 const BEAM_HALF_GROW: f32 = 0.5;
@@ -853,8 +852,7 @@ impl RenderOnce for RingBusy {
         .into();
         let (_, arc_glow_k, _, _) = ring_busy_params(self.light);
         let offset = (self.seed % STEPS) as f32 * std::f32::consts::TAU / STEPS as f32;
-        let spin = TimedTransformation::rotation(CYCLE, Transformation::rotate(radians(offset)))
-            .with_max_fps(RING_MAX_FPS);
+        let spin = TimedTransformation::rotation(CYCLE, Transformation::rotate(radians(offset)));
         let side = px(device_px as f32 / scale);
         let glow = svg()
             .data(&masks.glow)
