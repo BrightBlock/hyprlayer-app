@@ -174,9 +174,11 @@ fn evaluate_file(
             .map_err(|err| anyhow!("check-providers: {p}: failed to lex Rust ({err})"))?,
         None => Vec::new(),
     };
-    let added = (after.len() > before.len())
-        .then(|| added_hits(&before, &after))
-        .unwrap_or_default();
+    let added = if after.len() > before.len() {
+        added_hits(&before, &after)
+    } else {
+        Vec::new()
+    };
     Ok(Some(FileDelta {
         path,
         before: before.len(),

@@ -290,9 +290,11 @@ fn file_entries(
         (Some((op, old_p)), Some((np, new_p))) if op == np => {
             let before = read_before_deps(root, base, old_p);
             let after = read_after_deps(root, head, new_p)?;
-            let added = (after.len() > before.len())
-                .then(|| added_hits(&before, &after))
-                .unwrap_or_default();
+            let added = if after.len() > before.len() {
+                added_hits(&before, &after)
+            } else {
+                Vec::new()
+            };
             Ok(vec![(
                 np,
                 FileDelta {
