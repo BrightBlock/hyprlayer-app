@@ -144,11 +144,7 @@ fn run_acp(args: &[String]) {
                     let mut prompts = vec![msg];
                     let mut trailing = Vec::new();
                     let deadline = Instant::now() + Duration::from_millis(20);
-                    loop {
-                        let Some(remaining) = deadline.checked_duration_since(Instant::now())
-                        else {
-                            break;
-                        };
+                    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
                         if remaining.is_zero() {
                             break;
                         }

@@ -57,19 +57,9 @@ pub struct OpenCodeSessionOpts {
     pub user_webfetch: crate::opencode::permissions::UserWebFetchPolicy,
 }
 
-pub struct OpenCodeAgentLaunch<'a> {
-    pub limits: &'a crate::agent_protections::AgentLimitConfig,
-    pub home_dir: &'a Path,
-    pub cwd: &'a Path,
-    pub stage: crate::pipeline::Stage,
-    pub permission_mode: crate::models::PermissionMode,
-    pub effort: Option<String>,
-    pub system_prompt: Option<String>,
-}
-
 impl OpenCodeSessionOpts {
     pub fn from_agent_limits(
-        launch: OpenCodeAgentLaunch<'_>,
+        launch: crate::agent_protections::AgentLaunch<'_>,
         env_var: impl Fn(&str) -> Option<OsString>,
     ) -> Self {
         let config_home = env_var("XDG_CONFIG_HOME")

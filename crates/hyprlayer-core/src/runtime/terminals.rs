@@ -10,9 +10,6 @@ use hyprlayer_models::{
     PtyLaunchSession, PtyLaunched, TerminalTheme,
 };
 
-use crate::antigravity::inject::{
-    include_pre_tool_use_for_command, pty_launch_args, pty_launch_dir_plan,
-};
 use crate::claude::driver::permission_mode_flag;
 use crate::codex;
 use crate::error::{CoreError, Result};
@@ -1519,7 +1516,7 @@ impl TerminalService<'_> {
         endpoint: &AgentControlEndpoint,
     ) -> Option<Injected> {
         let home = self.home();
-        let settings = inject::antigravity_settings(
+        let settings = crate::antigravity::inject::antigravity_settings(
             ctl,
             &home,
             session.permission_mode.as_deref(),
@@ -1540,7 +1537,7 @@ impl TerminalService<'_> {
             }
         };
         let detected = self.runtime.binaries.status(BinaryKind::Antigravity).await;
-        let include_pre_tool_use = include_pre_tool_use_for_command(
+        let include_pre_tool_use = crate::antigravity::inject::include_pre_tool_use_for_command(
             &engine.command,
             detected.path.as_deref(),
             detected.version.as_deref(),
@@ -1550,7 +1547,7 @@ impl TerminalService<'_> {
             .plugin_dir
             .as_ref()
             .and_then(|dir| std::fs::read(dir.join("skills/orchestrate/SKILL.md")).ok());
-        let plan = pty_launch_dir_plan(
+        let plan = crate::antigravity::inject::pty_launch_dir_plan(
             ctl,
             include_pre_tool_use,
             identity_env,
@@ -1591,7 +1588,7 @@ impl TerminalService<'_> {
                 None
             }
         };
-        let args = pty_launch_args(
+        let args = crate::antigravity::inject::pty_launch_args(
             &settings_path,
             add_dirs.as_ref().map(|(a, c)| (a.as_path(), c.as_path())),
         );

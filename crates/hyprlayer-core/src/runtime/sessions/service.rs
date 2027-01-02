@@ -16,7 +16,7 @@ use crate::agent::{self, AgentDriver, Harness, LiveRewind, Message, OwedCut};
 use crate::agent_protections::{
     check_agent_limits_for_mode, check_claude_sandbox_settings, resolve_confined_paths,
 };
-use crate::antigravity::{AgyDriver, AgyPosture, Debt, launch, stop_note::debt_after};
+use crate::antigravity::{AgyDriver, AgyPosture, Debt, stop_note::debt_after};
 use crate::capability::{LaunchPolicy, launch_policy};
 use crate::chat_agent::{
     ChatAgentResolveInput, ChatAgentSnapshot, agent_exists_in_list, is_linked_git_worktree,
@@ -31,7 +31,7 @@ use crate::codex::{
 };
 use crate::error::{CoreError, Result};
 use crate::lead;
-use crate::opencode::runtime::{OpenCodeAgentLaunch, OpenCodeDriver, OpenCodeSessionOpts};
+use crate::opencode::runtime::{OpenCodeDriver, OpenCodeSessionOpts};
 use crate::opencode::support::opencode_model_is_supported;
 use crate::pipeline::{self, Stage};
 use crate::process::binaries::{BinaryKind, parse_semver};
@@ -3787,7 +3787,7 @@ impl SessionService<'_> {
         session_id: &str,
         project_path: &str,
         check: crate::agent::LeadAskCheck,
-    ) -> launch::LeadAskFactory {
+    ) -> crate::antigravity::launch::LeadAskFactory {
         let rt = self.runtime.handle.clone();
         let sid = session_id.to_string();
         let project = project_path.to_string();
@@ -3832,7 +3832,7 @@ impl SessionService<'_> {
         review_notes: bool,
         thoughts_roots: Vec<PathBuf>,
         chat_agent: Option<&ChatAgentSnapshot>,
-    ) -> launch::ChatLaunch {
+    ) -> crate::antigravity::launch::ChatLaunch {
         let (allowed_tools, disallowed_tools) = chat_agent
             .map(ChatAgentSnapshot::agy_tool_restrictions)
             .unwrap_or((None, Vec::new()));
@@ -3840,7 +3840,7 @@ impl SessionService<'_> {
             review_notes.then(|| pipeline::review_notes_instruction(&session.workstream_id));
         let agent_prompt = chat_agent.and_then(|snap| snap.system_prompt_appendix(false));
         let ep = self.runtime.agent_control_endpoint.as_ref();
-        launch::ChatLaunch {
+        crate::antigravity::launch::ChatLaunch {
             base_posture: posture,
             report_only,
             thoughts_roots,
@@ -4038,7 +4038,7 @@ impl SessionService<'_> {
                             .as_deref()
                             .and_then(|e| normalize_effort(e, session.harness, model.as_deref()));
                         OpenCodeSessionOpts::from_agent_limits(
-                            OpenCodeAgentLaunch {
+                            crate::agent_protections::AgentLaunch {
                                 limits: &limits,
                                 home_dir: &self.runtime.environment.home_dir,
                                 cwd: Path::new(&session.cwd),
@@ -4707,7 +4707,7 @@ impl SessionService<'_> {
 
                 let mcp_servers = endpoint
                     .map(|endpoint| {
-                        vec![inject::antigravity_acp_mcp_server(
+                        vec![crate::antigravity::inject::antigravity_acp_mcp_server(
                             &endpoint.ctl,
                             &identity_env,
                         )]
@@ -4730,7 +4730,7 @@ impl SessionService<'_> {
                         .runtime
                         .agent_control_endpoint
                         .as_ref()
-                        .ok_or_else(launch::missing_lead_guard_ctl)?;
+                        .ok_or_else(crate::antigravity::launch::missing_lead_guard_ctl)?;
                     let ask = self.build_lead_ask_factory(
                         session.harness,
                         &session.id,
@@ -4744,14 +4744,16 @@ impl SessionService<'_> {
                         ),
                         None => None,
                     };
-                    launch::LaunchKind::Lead(launch::LeadLaunch {
-                        ctl: ep.ctl.clone(),
-                        scratch: (lead::LEAD_SCRATCH_ENV.into(), scratch),
-                        ask,
-                        system_prompt,
-                    })
+                    crate::antigravity::launch::LaunchKind::Lead(
+                        crate::antigravity::launch::LeadLaunch {
+                            ctl: ep.ctl.clone(),
+                            scratch: (lead::LEAD_SCRATCH_ENV.into(), scratch),
+                            ask,
+                            system_prompt,
+                        },
+                    )
                 } else {
-                    launch::LaunchKind::Chat(self.build_chat_launch(
+                    crate::antigravity::launch::LaunchKind::Chat(self.build_chat_launch(
                         session,
                         posture,
                         *report_only,
@@ -4783,28 +4785,30 @@ impl SessionService<'_> {
                 };
                 let on_title = self.session_title_callback(session);
 
-                let spawn_config = launch::build_spawn_config(launch::LaunchInputs {
-                    agy_bin: bin,
-                    session_id: session.id.clone(),
-                    cwd: PathBuf::from(&session.cwd),
-                    project_path: PathBuf::from(project_path),
-                    home_dir: self.runtime.environment.home_dir.clone(),
-                    stage: session.stage,
-                    permission_mode,
-                    add_dirs,
-                    env,
-                    plugin_dir,
-                    launch_dir: self.runtime.pty_agents.chat_launch_dir(),
-                    mcp_servers,
-                    resume: resume_session,
-                    prior_thread_tokens,
-                    owed,
-                    owed_cut,
-                    model,
-                    effort,
-                    on_title: Some(on_title),
-                    kind,
-                })?;
+                let spawn_config = crate::antigravity::launch::build_spawn_config(
+                    crate::antigravity::launch::LaunchInputs {
+                        agy_bin: bin,
+                        session_id: session.id.clone(),
+                        cwd: PathBuf::from(&session.cwd),
+                        project_path: PathBuf::from(project_path),
+                        home_dir: self.runtime.environment.home_dir.clone(),
+                        stage: session.stage,
+                        permission_mode,
+                        add_dirs,
+                        env,
+                        plugin_dir,
+                        launch_dir: self.runtime.pty_agents.chat_launch_dir(),
+                        mcp_servers,
+                        resume: resume_session,
+                        prior_thread_tokens,
+                        owed,
+                        owed_cut,
+                        model,
+                        effort,
+                        on_title: Some(on_title),
+                        kind,
+                    },
+                )?;
                 let (driver, rx) = AgyDriver::spawn(spawn_config).await?;
                 let driver: Arc<dyn AgentDriver> = Arc::new(driver);
                 Ok((driver, rx, Some(permission_mode), None))

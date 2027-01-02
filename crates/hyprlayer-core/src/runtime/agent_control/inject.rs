@@ -48,10 +48,6 @@ const PERMISSION_HOLD_TIMEOUT_SECS: u32 = 600;
 /// Above the 600 s cap on a wait, so codex never cuts one short.
 const MCP_TOOL_TIMEOUT_SECS: u32 = 610;
 
-pub use crate::antigravity::inject::{
-    ANTIGRAVITY_LEAD_MIN, ANTIGRAVITY_PRETOOL_MIN, antigravity_acp_mcp_server, antigravity_hooks,
-    antigravity_mcp_allow_rules, antigravity_mcp_config, antigravity_settings,
-};
 pub use crate::mcp_tools::{
     ACTION_TOOLS, MCP_SERVER, READ_TOOLS, all_mcp_tools, is_hyprlayer_mcp_tool, is_mcp_tool,
 };

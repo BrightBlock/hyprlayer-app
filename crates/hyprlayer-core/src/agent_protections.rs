@@ -191,6 +191,16 @@ pub struct AgentLimitConfig {
     pub rules: Vec<AgentRule>,
 }
 
+pub struct AgentLaunch<'a> {
+    pub limits: &'a AgentLimitConfig,
+    pub home_dir: &'a Path,
+    pub cwd: &'a Path,
+    pub stage: crate::pipeline::Stage,
+    pub permission_mode: PermissionMode,
+    pub effort: Option<String>,
+    pub system_prompt: Option<String>,
+}
+
 pub fn rule_supported_on(target: &RuleTarget, harness: Harness) -> bool {
     crate::agent::limit_support(
         harness,
@@ -1714,6 +1724,44 @@ fn normalize_domain_pattern(raw: &str) -> String {
         .map_or_else(|_| bare.to_string(), |ip| ip.to_string())
 }
 
+pub fn normalize_webfetch_url(raw: &str) -> (String, bool) {
+    let Some((scheme, after_scheme)) = raw.split_once("://") else {
+        let host_part = raw.split(['/', '?', '#']).next().unwrap_or(raw);
+        return (raw.to_string(), host_part.is_ascii());
+    };
+    let auth_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let (authority, tail) = after_scheme.split_at(auth_end);
+    let (userinfo, hostport) = match authority.rsplit_once('@') {
+        Some((user, rest)) => (format!("{user}@"), rest),
+        None => (String::new(), authority),
+    };
+    let (host_norm, port, ascii_host) = if let Some(rest) = hostport.strip_prefix('[') {
+        let Some((addr, after_bracket)) = rest.split_once(']') else {
+            return (raw.to_string(), false);
+        };
+        let norm = addr.parse::<std::net::Ipv6Addr>().map_or_else(
+            |_| format!("[{}]", addr.to_ascii_lowercase()),
+            |ip| format!("[{ip}]"),
+        );
+        (norm, after_bracket, addr.is_ascii())
+    } else if let Some((h, p)) = hostport.rsplit_once(':')
+        && p.chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '*' | '?'))
+    {
+        (h.to_ascii_lowercase(), &hostport[h.len()..], h.is_ascii())
+    } else {
+        (hostport.to_ascii_lowercase(), "", hostport.is_ascii())
+    };
+    (
+        format!(
+            "{}://{userinfo}{host_norm}{port}{tail}",
+            scheme.to_ascii_lowercase()
+        ),
+        ascii_host,
+    )
+}
 fn webfetch_matches(pattern: &str, raw_url: &str, is_allow: bool) -> bool {
     let trimmed_url = raw_url.trim();
     if let Some(domain_pat) = pattern.strip_prefix("domain:") {
@@ -1733,7 +1781,9 @@ fn webfetch_matches(pattern: &str, raw_url: &str, is_allow: bool) -> bool {
             }
         };
     }
-    glob_match(pattern, trimmed_url)
+    let (norm_pat, _) = normalize_webfetch_url(pattern.trim());
+    let (norm_url, _) = normalize_webfetch_url(trimmed_url);
+    glob_match(&norm_pat, &norm_url)
 }
 
 fn host_matches_domain(host: &str, want: &str) -> bool {
