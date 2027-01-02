@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use hyprlayer_models::LeadWriteScope;
@@ -171,6 +172,20 @@ impl ShellReading {
     };
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Leftover {
+    None,
+    Unread(PathBuf),
+    Read,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Transcripts {
+    pub leftover: fn(&str, &Path, &Path) -> Leftover,
+    pub messages_read: fn(&str, &Path, &Path, &[String]) -> HashSet<String>,
+    pub relocate: fn(&Path, &str, &Path) -> std::io::Result<bool>,
+}
+
 pub struct Support {
     pub lead: LeadSupport,
     pub limits: fn(AgentLimit<'_>) -> LimitSupport,
@@ -179,6 +194,7 @@ pub struct Support {
     pub prompts: StagePrompts,
     pub slash: SlashCommands,
     pub effort: fn(&str, Option<&str>) -> Option<String>,
+    pub transcripts: Option<Transcripts>,
     pub mode_in_place: fn(Stage, bool, PermissionMode, PermissionMode) -> bool,
     pub stage_rules: fn(Stage) -> &'static str,
     pub shell_reading: ShellReading,

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use hyprlayer_models::{ChildWorkstream, DocStateChange, RuntimeEvent, Session};
 use serde::{Deserialize, Serialize};
 
-use crate::agent::Harness;
+use crate::agent;
 use crate::branch_prefix;
 use crate::claude::memory;
 use crate::config::EffectiveConfig;
@@ -863,7 +863,7 @@ impl WorkstreamService<'_> {
                 .list_sessions(&item.id)?
                 .into_iter()
                 .rev()
-                .find(|s| matches!(s.harness, Harness::Claude));
+                .find(|s| agent::support(s.harness).transcripts.is_some());
             let (dir, key_check) = memory::resolve(
                 &managed,
                 &config_dir,
@@ -3075,15 +3075,13 @@ impl WorkstreamService<'_> {
         let cwd = cwd.to_path_buf();
         let copied = blocking(move || {
             for session in db.list_sessions(&owned)? {
-                if session.harness != Harness::Claude {
+                let Some(transcripts) = agent::support(session.harness).transcripts else {
                     continue;
-                }
+                };
                 let mut ids = vec![session.id.clone()];
                 ids.extend(session.provider_session_id.filter(|p| *p != session.id));
                 for sid in ids {
-                    if let Err(e) =
-                        crate::claude::driver::relocate_transcript(&config_dir, &sid, &cwd)
-                    {
+                    if let Err(e) = (transcripts.relocate)(&config_dir, &sid, &cwd) {
                         tracing::warn!("claude transcript {sid} not copied: {e}");
                     }
                 }
