@@ -407,9 +407,7 @@ impl Server {
                 let configured = self.configured_lead_harness(project_path).await;
                 self.check_peer_lead_harness(configured)
             }
-            LeadTarget::ProjectRestart(project_path) => {
-                let configured = self.configured_lead_harness(project_path).await;
-                self.check_peer_lead_harness(configured)?;
+            LeadTarget::Sitting(project_path) => {
                 if let Ok(leads) = self.runtime.agent_control().list_leads().await
                     && let Some(sitting) = leads
                         .into_iter()
@@ -420,16 +418,8 @@ impl Server {
                 }
                 Ok(())
             }
-            LeadTarget::Session(session_id) => {
-                let Some(row) = self
-                    .runtime
-                    .sessions()
-                    .get(session_id)
-                    .await
-                    .ok()
-                    .flatten()
-                    .filter(|row| row.lead)
-                else {
+            LeadTarget::Handoff(session_id) => {
+                let Some(row) = self.lead_session(session_id).await else {
                     return Ok(());
                 };
                 self.check_peer_lead_harness(row.harness)?;
@@ -439,7 +429,21 @@ impl Server {
                 }
                 Ok(())
             }
+            LeadTarget::Session(session_id) => match self.lead_session(session_id).await {
+                Some(row) => self.check_peer_lead_harness(row.harness),
+                None => Ok(()),
+            },
         }
+    }
+
+    async fn lead_session(&self, session_id: &str) -> Option<Session> {
+        self.runtime
+            .sessions()
+            .get(session_id)
+            .await
+            .ok()
+            .flatten()
+            .filter(|row| row.lead)
     }
 
     fn compat_lead_view(&self, mut view: LeadView) -> LeadView {
@@ -4208,7 +4212,8 @@ impl Dispatch for Server {
 
 pub(crate) enum LeadTarget<'a> {
     Project(&'a str),
-    ProjectRestart(&'a str),
+    Sitting(&'a str),
+    Handoff(&'a str),
     Session(&'a str),
 }
 
@@ -4217,10 +4222,10 @@ fn request_lead_target(body: &Request) -> Option<LeadTarget<'_>> {
         Request::MessageLead { project_path, .. } | Request::SendToLead { project_path, .. } => {
             Some(LeadTarget::Project(project_path))
         }
-        Request::RestartLead { project_path } => Some(LeadTarget::ProjectRestart(project_path)),
+        Request::RestartLead { project_path } => Some(LeadTarget::Sitting(project_path)),
+        Request::SendChatMessage { session_id, .. }
+        | Request::SendMessageNow { session_id, .. } => Some(LeadTarget::Handoff(session_id)),
         Request::SendUserMessage { session_id, .. }
-        | Request::SendChatMessage { session_id, .. }
-        | Request::SendMessageNow { session_id, .. }
         | Request::SendQueuedNow { session_id }
         | Request::RespondPermission { session_id, .. }
         | Request::AnswerQuestion { session_id, .. }
