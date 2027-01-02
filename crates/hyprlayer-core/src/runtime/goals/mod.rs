@@ -17,10 +17,9 @@ use hyprlayer_models::goal::{
     Goal, GoalCheck, GoalCheckKind, GoalDetail, GoalEndReason, GoalLimits, GoalPauseReason,
     GoalSource, GoalSpec, GoalStatus, GoalStep,
 };
-use hyprlayer_models::{ClientRef, RuntimeEvent};
+use hyprlayer_models::{ClientRef, PermissionMode, RuntimeEvent};
 
 use crate::agent::{AgentDriver, Harness};
-use crate::claude::PermissionMode;
 use crate::docs::frontmatter;
 use crate::docs::plan_outline::{BoxSection, PlanOutline, PlanPhase, plan_outline};
 use crate::error::{CoreError, Result};

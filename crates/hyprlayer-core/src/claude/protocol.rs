@@ -1,6 +1,5 @@
+use hyprlayer_models::PermissionMode;
 use serde_json::{Value, json};
-
-use super::driver::PermissionMode;
 
 #[derive(Debug, Clone)]
 pub enum ParsedLine {

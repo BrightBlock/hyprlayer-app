@@ -10,9 +10,10 @@
 //! See ADR-0007 for the divergence surface and the guardrails codex cannot
 //! reproduce (per-command deny, the Ship publishing agent).
 
+use hyprlayer_models::PermissionMode;
+
 use crate::agent::Harness;
 use crate::antigravity::AgyPosture;
-use crate::claude::PermissionMode;
 use crate::codex::CodexPosture;
 use crate::pipeline::{SessionAgent, Stage, agent_for, policy_for};
 

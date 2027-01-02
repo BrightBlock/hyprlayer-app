@@ -1,10 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
+use hyprlayer_models::{PermissionMode, SessionEvent};
 use serde_json::{Map, Value, json};
 
 use crate::agent::{Pace, declined_message};
-use crate::claude::driver::PermissionMode;
-use crate::claude::events::SessionEvent;
 use crate::codex::PriorTurns;
 use crate::store::session_event_codec::questions_from_value;
 

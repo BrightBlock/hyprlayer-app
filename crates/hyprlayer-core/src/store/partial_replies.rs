@@ -1,9 +1,9 @@
+use hyprlayer_models::SessionEvent;
 use rusqlite::{Transaction, params};
 
 use super::session_event_codec::encode_raw_event;
 use super::sessions::{SessionRowMutation, apply_event, next_seq};
 use super::{Db, now_ms};
-use crate::claude::SessionEvent;
 use crate::error::Result;
 
 pub(super) fn drop_reply_pieces(tx: &Transaction<'_>, session_id: &str) -> rusqlite::Result<()> {

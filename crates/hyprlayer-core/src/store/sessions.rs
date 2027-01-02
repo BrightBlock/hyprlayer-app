@@ -11,7 +11,6 @@ use super::session_event_codec::{decode_raw_event, encode_raw_event};
 use super::{Db, now_ms};
 use crate::agent::Harness;
 use crate::chat_agent::ChatAgentSnapshot;
-use crate::claude::{ExitOutcome, PermissionMode, SessionEvent, SessionState};
 use crate::codex::PriorTurns;
 use crate::error::{CoreError, Result};
 use crate::pipeline::{self, Stage};
@@ -21,6 +20,7 @@ use hyprlayer_models::session::ClientRef;
 pub use hyprlayer_models::session::{
     LogCursor, PermissionModeOrigin, Session, SessionAgentHelpers, SessionLogEntry, SessionOrigin,
 };
+use hyprlayer_models::{ExitOutcome, PermissionMode, SessionEvent, SessionState};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

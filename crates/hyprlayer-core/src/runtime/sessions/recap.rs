@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use crate::claude::SessionEvent;
+use hyprlayer_models::SessionEvent;
 
 pub(crate) const RECAP_TIMEOUT: Duration = Duration::from_secs(60);
 

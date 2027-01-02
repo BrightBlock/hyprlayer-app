@@ -2,12 +2,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hyprlayer_models::{CommandCause, CutBy, GoalStatus, Harness, WorkstreamStatus};
+use hyprlayer_models::{
+    CommandCause, CutBy, ExitOutcome, GoalStatus, Harness, SessionEvent, WorkstreamStatus,
+};
 use serde_json::Value;
 use tokio::task::JoinSet;
 
 use crate::antigravity::stop_note::stop_unanswered;
-use crate::claude::{ExitOutcome, SessionEvent};
 use crate::error::Result;
 use crate::pipeline::RESTART_PROMPT_NAME;
 use crate::runtime::HyprlayerRuntime;

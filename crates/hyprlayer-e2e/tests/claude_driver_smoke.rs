@@ -1,9 +1,8 @@
 //! The claude driver against the real, logged-in `claude`: one no-tool turn to completion, then a kill.
 use std::time::Duration;
 
-use hyprlayer_core::claude::{
-    ClaudeDriver, ExitOutcome, PermissionMode, SessionEvent, SpawnConfig,
-};
+use hyprlayer_core::claude::{ClaudeDriver, SpawnConfig};
+use hyprlayer_core::models::{ExitOutcome, PermissionMode, SessionEvent};
 
 #[tokio::test]
 #[ignore = "requires a logged-in claude; makes a real API call"]

@@ -22,10 +22,9 @@ use std::time::Duration;
 
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc};
 
-use hyprlayer_models::{ClientRef, CutBy, RuntimeEvent, SessionGlance, SessionTurns};
+use hyprlayer_models::{ClientRef, CutBy, RuntimeEvent, SessionEvent, SessionGlance, SessionTurns};
 
 use crate::agent::AgentDriver;
-use crate::claude::SessionEvent;
 use crate::error::{CoreError, Result};
 use crate::runtime::attribution::DocAttribution;
 use crate::store::{Db, LogCursor, SessionLogEntry};

@@ -11,7 +11,6 @@ use tokio::process::Command;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::context::{self, Places};
-use super::events::{ExitOutcome, SessionEvent};
 use super::history::{self, Start, UserRow};
 use super::protocol::{self, Block, Origin, ParsedLine};
 use crate::agent::{
@@ -23,7 +22,9 @@ use crate::pipeline::from_hyprlayer;
 use crate::process::{Identity, orphan::force_kill_group};
 use crate::store::Rewinds;
 use crate::store::session_event_codec::questions_from_value;
-use hyprlayer_models::session::{ClientRef, CommandCause, QuestionAnswers, QuestionSubject};
+use hyprlayer_models::session::{
+    ClientRef, CommandCause, ExitOutcome, QuestionAnswers, QuestionSubject, SessionEvent,
+};
 
 pub use hyprlayer_models::agent::PermissionMode;
 

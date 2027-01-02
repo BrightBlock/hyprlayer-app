@@ -15,10 +15,11 @@ use hyprlayer_models::goal::{
     Goal, GoalCheckOutcome, GoalCheckResult, GoalEndReason, GoalIterationNote, GoalPauseReason,
     GoalSpec, GoalStatus, GoalStep,
 };
-use hyprlayer_models::{CutBy, RuntimeEvent};
+use hyprlayer_models::{
+    CutBy, ExitOutcome, PermissionMode, RuntimeEvent, SessionEvent, TurnStatus,
+};
 
 use crate::agent::{AgentDriver, Harness, UsageSoFar};
-use crate::claude::{ExitOutcome, PermissionMode, SessionEvent, TurnStatus};
 use crate::error::Result;
 use crate::pipeline::{GOAL_PROMPT_NAME, goal_iteration_prompt, implement_notes_suffix};
 use crate::runtime::HyprlayerRuntime;

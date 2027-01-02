@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hyprlayer_core::agent::AgentDriver;
-use hyprlayer_core::claude::SessionEvent;
+use hyprlayer_core::models::SessionEvent;
 use hyprlayer_core::opencode::runtime::{OpenCodeDriver, OpenCodeServer};
 use hyprlayer_core::{HyprlayerRuntime, RuntimeEnvironment, RuntimeOptions, RuntimePaths};
 use tokio::sync::broadcast;

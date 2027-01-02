@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use hyprlayer_models::session::{Question, QuestionAnswers, Session};
 use hyprlayer_models::{
     AgentCaller, AgentSignal, CutBy, GoalStatus, PendingPrompt, PtyAgentState, RuntimeEvent,
-    SessionState,
+    SessionEvent, SessionState,
 };
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::oneshot::{self, error::TryRecvError};
@@ -20,7 +20,6 @@ use super::pty_agents::{PtySnapshot, asking};
 use super::spawn::session_label;
 use super::wake::author;
 use crate::agent::{AgentDriver, AskReply, AskTaken};
-use crate::claude::SessionEvent;
 use crate::error::{CoreError, Result};
 use crate::runtime::HyprlayerRuntime;
 use crate::runtime::sessions::OnCut;

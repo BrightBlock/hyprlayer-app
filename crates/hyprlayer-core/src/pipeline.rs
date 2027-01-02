@@ -1,11 +1,11 @@
 use std::borrow::Cow;
 
+use hyprlayer_models::PermissionMode;
 use hyprlayer_models::goal::{
     GoalCheck, GoalCheckKind, GoalCheckOutcome, GoalCheckResult, GoalSource, GoalSpec,
 };
 
 use crate::agent::Harness;
-use crate::claude::PermissionMode;
 
 pub use hyprlayer_models::agent::Stage;
 
