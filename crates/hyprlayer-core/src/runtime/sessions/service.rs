@@ -3886,7 +3886,12 @@ impl SessionService<'_> {
                         OpenCodeSessionOpts::from_agent_limits(
                             &limits,
                             &self.runtime.environment.home_dir,
-                            |key| self.runtime.environment.var(key).cloned(),
+                            |key| {
+                                self.runtime
+                                    .environment
+                                    .var(key)
+                                    .map(std::ffi::OsStr::to_os_string)
+                            },
                             Path::new(&session.cwd),
                             session.stage,
                             permission_mode,

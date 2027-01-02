@@ -2949,7 +2949,7 @@ async fn chat_agent_protections_unix() {
             std::fs::set_permissions(&codex_iso_home, std::fs::Permissions::from_mode(0o555))
                 .expect("chmod 555 codex home");
         }
-        let _ = c
+        let (_, _, _, mut rebuilt_ev) = c
             .resume_session_stream(
                 codex_sess.id.clone(),
                 None,
@@ -2969,6 +2969,7 @@ async fn chat_agent_protections_unix() {
                 .unwrap_or_default()
                 .contains("enabled = true");
         let _ = c.kill_session(codex_sess.id.clone()).await;
+        wait_exited(&mut rebuilt_ev).await;
         c.set_session_archived(codex_sess.id.clone(), true)
             .await
             .expect("archive codex session");
@@ -3023,6 +3024,7 @@ async fn chat_agent_protections_unix() {
             && restored_codex.provider_session_id.as_deref() == Some("codex-lead-thread")
             && resumes_after_chat_restore > resumes_before_chat_restore;
         let _ = c.kill_session(codex_sess.id.clone()).await;
+        wait_exited(&mut restored_codex_ev).await;
         c.set_session_archived(codex_sess.id.clone(), true)
             .await
             .expect("archive codex session before delete");
@@ -3551,6 +3553,17 @@ async fn wait_turn_done(ev: &mut EventStream<SessionEvent>) {
     .await
     .unwrap_or(false);
     assert!(ok, "timed out waiting for TurnDone");
+}
+
+async fn wait_exited(ev: &mut EventStream<SessionEvent>) {
+    let _ = tokio::time::timeout(IO, async {
+        while let Some(event) = ev.recv().await {
+            if matches!(event, SessionEvent::Exited { .. }) {
+                break;
+            }
+        }
+    })
+    .await;
 }
 
 async fn wait_turn_outcome(ev: &mut EventStream<SessionEvent>) -> (bool, Option<String>) {
