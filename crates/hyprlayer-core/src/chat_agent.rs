@@ -541,7 +541,7 @@ impl ChatAgentSnapshot {
                 }
             }
             for server in &self.disabled_mcp_servers {
-                push_rule(&mut rules, &format!("mcp__{server}__*"), "*", "deny");
+                push_rule(&mut rules, &format!("{server}_*"), "*", "deny");
             }
         }
         let mut whole_disallowed = Vec::new();
@@ -1028,8 +1028,14 @@ fn load_preloaded_skills(
 
 fn map_tool_to_opencode_action(tool: &str) -> Option<String> {
     let base = tool.split_once('(').map_or(tool, |(b, _)| b).trim();
-    if base.starts_with("mcp__") {
-        return Some(base.to_string());
+    if let Some(rest) = base.strip_prefix("mcp__") {
+        return Some(match rest.split_once("__") {
+            Some((server, name)) if !server.is_empty() && !name.is_empty() => {
+                format!("{server}_{name}")
+            }
+            _ if !rest.is_empty() => format!("{rest}_*"),
+            _ => base.to_string(),
+        });
     }
     let mapped = match base {
         "Read" => "read",

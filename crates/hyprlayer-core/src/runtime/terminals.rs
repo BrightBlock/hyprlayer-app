@@ -1470,28 +1470,25 @@ impl TerminalService<'_> {
                 .find(|(k, _)| k == key)
                 .map(|(_, v)| v.as_str())
         };
-        let permissions = if spawned {
-            let var = |key: &str| {
-                existing(key)
-                    .map(PathBuf::from)
-                    .or_else(|| self.runtime.environment.var(key).map(PathBuf::from))
-            };
-            let config_home = var("XDG_CONFIG_HOME").unwrap_or_else(|| self.home().join(".config"));
-            let files = crate::opencode::permissions::config_files(
-                &config_home,
-                var("OPENCODE_CONFIG"),
-                cwd,
-            );
-            crate::opencode::permissions::spawn_rules(
-                mode,
-                &files,
-                existing("OPENCODE_CONFIG_CONTENT"),
-            )
+        let var = |key: &str| {
+            existing(key)
+                .map(PathBuf::from)
+                .or_else(|| self.runtime.environment.var(key).map(PathBuf::from))
+        };
+        let config_home = var("XDG_CONFIG_HOME").unwrap_or_else(|| self.home().join(".config"));
+        let files =
+            crate::opencode::permissions::config_files(&config_home, var("OPENCODE_CONFIG"), cwd);
+        let inline = existing("OPENCODE_CONFIG_CONTENT");
+        let mut permissions = if spawned {
+            crate::opencode::permissions::spawn_rules(mode, &files, inline)
         } else {
             Vec::new()
         };
+        permissions.extend(crate::opencode::permissions::hyprlayer_mcp_rules(
+            &files, inline,
+        ));
         let config = inject::opencode_config_content(
-            existing("OPENCODE_CONFIG_CONTENT"),
+            inline,
             &plugin_dir,
             ctl,
             identity_env,
@@ -1634,7 +1631,20 @@ impl TerminalService<'_> {
             args.extend(["-c", crate::codex::driver::UPDATE_PLAN_CONFIG].map(String::from));
             return Some(args);
         }
-        let settings = inject::claude_settings(ctl).to_string();
+        let mcp = inject::claude_mcp_config(ctl, identity_env).to_string();
+        let mcp_path =
+            match self
+                .runtime
+                .pty_agents
+                .write_launch_file(terminal_id, "mcp.json", mcp.as_bytes())
+            {
+                Ok(path) => Some(path),
+                Err(e) => {
+                    tracing::warn!("claude launches without MCP: cannot write its config: {e}");
+                    None
+                }
+            };
+        let settings = inject::claude_settings(ctl, mcp_path.is_some()).to_string();
         let settings = match self.runtime.pty_agents.write_launch_file(
             terminal_id,
             "settings.json",
@@ -1646,23 +1656,15 @@ impl TerminalService<'_> {
                 return None;
             }
         };
-        let mcp = inject::claude_mcp_config(ctl, identity_env).to_string();
         // `--mcp-config` is variadic: our single-value `--settings` must follow it.
-        let mut args =
-            match self
-                .runtime
-                .pty_agents
-                .write_launch_file(terminal_id, "mcp.json", mcp.as_bytes())
-            {
-                Ok(path) => vec![
+        let mut args = mcp_path
+            .map(|path| {
+                vec![
                     "--mcp-config".to_string(),
                     path.to_string_lossy().into_owned(),
-                ],
-                Err(e) => {
-                    tracing::warn!("claude launches without MCP: cannot write its config: {e}");
-                    Vec::new()
-                }
-            };
+                ]
+            })
+            .unwrap_or_default();
         args.extend([
             "--settings".to_string(),
             settings.to_string_lossy().into_owned(),

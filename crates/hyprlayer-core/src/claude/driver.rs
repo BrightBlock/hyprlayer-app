@@ -64,9 +64,11 @@ pub struct SpawnConfig {
     pub fresh_system_prompt: bool,
     pub env: Vec<(String, String)>,
     pub claude_config_dir: Option<PathBuf>,
+    pub claude_managed_settings_files: Vec<PathBuf>,
     pub home_dir: Option<PathBuf>,
     /// `--mcp-config` JSON; variadic, which is safe here because `-p` stream-json takes no positional.
     pub mcp_config: Option<String>,
+    pub has_hyprlayer_mcp: bool,
     pub plugin_dir: Option<PathBuf>,
     /// Holds the payloads too long for a command line; removed once claude exits.
     pub launch_dir: PathBuf,
@@ -653,6 +655,155 @@ fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+struct HelperPlanGuard {
+    plan_only: bool,
+    rules: Vec<crate::agents::AgentRule>,
+    disallowed_tools: Vec<String>,
+}
+
+struct PlanAutoApprove {
+    enabled: bool,
+    permission_mode: Arc<StdMutex<PermissionMode>>,
+    claude_config_dir: Option<PathBuf>,
+    cwd: PathBuf,
+    managed_settings_files: Vec<PathBuf>,
+    disallowed_tools: Vec<String>,
+    chat_rules: Vec<crate::agents::AgentRule>,
+    helpers: HashMap<String, HelperPlanGuard>,
+}
+
+impl PlanAutoApprove {
+    fn from_config(
+        config: &SpawnConfig,
+        disallowed_tools: &[String],
+        permission_mode: Arc<StdMutex<PermissionMode>>,
+    ) -> Self {
+        let helpers = config
+            .helper_agents
+            .iter()
+            .filter_map(|helper| {
+                let policy = helper.guard_policy.as_ref();
+                let disallowed: Vec<String> = helper
+                    .definition
+                    .get("disallowedTools")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let plan_only =
+                    policy.is_some_and(|p| p.permission_mode == Some(PermissionMode::Plan));
+                let rules = policy.map(|p| p.rules.clone()).unwrap_or_default();
+                (plan_only || !rules.is_empty() || !disallowed.is_empty()).then(|| {
+                    (
+                        helper.name.clone(),
+                        HelperPlanGuard {
+                            plan_only,
+                            rules,
+                            disallowed_tools: disallowed,
+                        },
+                    )
+                })
+            })
+            .collect();
+        Self {
+            enabled: config.has_hyprlayer_mcp,
+            permission_mode,
+            claude_config_dir: config.claude_config_dir.clone(),
+            cwd: config.cwd.clone(),
+            managed_settings_files: config.claude_managed_settings_files.clone(),
+            disallowed_tools: disallowed_tools.to_vec(),
+            chat_rules: config
+                .chat_guard_policy
+                .as_ref()
+                .map(|p| p.rules.clone())
+                .unwrap_or_default(),
+            helpers,
+        }
+    }
+
+    fn allows(
+        &self,
+        tool_name: &str,
+        input: &Value,
+        tool_use_id: Option<&str>,
+        subagent_tools: &HashMap<String, String>,
+        subagent_types: &HashMap<String, String>,
+    ) -> bool {
+        use crate::agent_protections::{
+            RuleVerdict, claude_rule_matches_tool, claude_settings_ask_or_deny_tool, evaluate_rules,
+        };
+        use crate::runtime::agent_control::inject::{READ_TOOLS, is_hyprlayer_mcp_tool};
+
+        if !self.enabled
+            || *lock(&self.permission_mode) != PermissionMode::Plan
+            || !is_hyprlayer_mcp_tool(tool_name)
+        {
+            return false;
+        }
+        if self
+            .disallowed_tools
+            .iter()
+            .any(|rule| claude_rule_matches_tool(rule, tool_name))
+        {
+            return false;
+        }
+        if matches!(
+            evaluate_rules(
+                &self.chat_rules,
+                tool_name,
+                Some(input),
+                &self.cwd,
+                Some(PermissionMode::Plan),
+            ),
+            Some(RuleVerdict::Deny(_) | RuleVerdict::Ask(_))
+        ) {
+            return false;
+        }
+        if let Some(parent_id) = tool_use_id.and_then(|id| subagent_tools.get(id)) {
+            let is_read_only = tool_name
+                .strip_prefix("mcp__hyprlayer__")
+                .is_some_and(|rest| READ_TOOLS.contains(&rest));
+            match subagent_types
+                .get(parent_id)
+                .and_then(|name| self.helpers.get(name))
+            {
+                Some(helper) => {
+                    if (helper.plan_only && !is_read_only)
+                        || helper
+                            .disallowed_tools
+                            .iter()
+                            .any(|rule| claude_rule_matches_tool(rule, tool_name))
+                        || matches!(
+                            evaluate_rules(
+                                &helper.rules,
+                                tool_name,
+                                Some(input),
+                                &self.cwd,
+                                Some(PermissionMode::Plan),
+                            ),
+                            Some(RuleVerdict::Deny(_) | RuleVerdict::Ask(_))
+                        )
+                    {
+                        return false;
+                    }
+                }
+                None if !self.helpers.is_empty() && !is_read_only => return false,
+                None => {}
+            }
+        }
+        !claude_settings_ask_or_deny_tool(
+            self.claude_config_dir.as_deref(),
+            &self.cwd,
+            &self.managed_settings_files,
+            tool_name,
+        )
+    }
+}
+
 pub struct ClaudeDriver {
     session_id: String,
     stdin_tx: mpsc::UnboundedSender<String>,
@@ -663,6 +814,7 @@ pub struct ClaudeDriver {
     pending_permissions: Arc<StdMutex<HashMap<String, PendingAsk>>>,
     pending_controls: PendingControls,
     inbox: Arc<StdMutex<Inbox>>,
+    permission_mode: Arc<StdMutex<PermissionMode>>,
     /// The process's cumulative `total_cost_usd` as of its last `result`.
     cost_so_far: Arc<StdMutex<Option<f64>>>,
     budget_cap: Option<f64>,
@@ -863,6 +1015,9 @@ impl ClaudeDriver {
         ));
         let inbox = Arc::new(StdMutex::new(Inbox::default()));
         let cost_so_far = Arc::new(StdMutex::new(None));
+        let permission_mode = Arc::new(StdMutex::new(config.permission_mode));
+        let plan_approve =
+            PlanAutoApprove::from_config(&config, &disallowed_tools, permission_mode.clone());
 
         tokio::spawn(write_loop(stdin, stdin_rx));
 
@@ -880,6 +1035,7 @@ impl ClaudeDriver {
             cost_so_far.clone(),
             stdin_tx.downgrade(),
             config.launch_dir.clone(),
+            plan_approve,
         ));
 
         Ok((
@@ -893,6 +1049,7 @@ impl ClaudeDriver {
                 pending_permissions,
                 pending_controls,
                 inbox,
+                permission_mode,
                 cost_so_far,
                 budget_cap: config.max_budget_usd,
                 rewound: config.rewound,
@@ -1255,6 +1412,7 @@ impl ClaudeDriver {
     }
 
     pub fn set_permission_mode(&self, mode: PermissionMode) -> Result<()> {
+        *lock(&self.permission_mode) = mode;
         let id = self.next_control_id();
         self.write_line(protocol::control_request_json(
             &id,
@@ -1625,12 +1783,15 @@ async fn read_and_wait(
     cost_so_far: Arc<StdMutex<Option<f64>>>,
     stdin: mpsc::WeakUnboundedSender<String>,
     launch_dir: PathBuf,
+    plan_approve: PlanAutoApprove,
 ) {
     let mut saw_result = false;
     let mut saw_error_result = false;
     let mut model: Option<String> = None;
     let mut sent_window: Option<u32> = None;
     let mut withdrawn_tools: HashMap<String, (String, bool, bool)> = HashMap::new();
+    let mut subagent_types: HashMap<String, String> = HashMap::new();
+    let mut subagent_tools: HashMap<String, String> = HashMap::new();
     let mut lines = BufReader::new(stdout).lines();
 
     loop {
@@ -1674,6 +1835,25 @@ async fn read_and_wait(
                             continue;
                         }
                     }
+                    ParsedLine::Assistant {
+                        blocks, parent_id, ..
+                    } => {
+                        for block in blocks {
+                            if let Block::ToolUse { id, name, input } = block {
+                                if let Some(pid) = parent_id {
+                                    subagent_tools.insert(id.clone(), pid.clone());
+                                } else if matches!(name.as_str(), "Agent" | "Task")
+                                    && let Some(kind) =
+                                        input.get("subagent_type").and_then(Value::as_str)
+                                {
+                                    subagent_types.insert(id.clone(), kind.trim().to_string());
+                                }
+                            }
+                        }
+                    }
+                    ParsedLine::PermissionMode { mode } => {
+                        *lock(&plan_approve.permission_mode) = *mode;
+                    }
                     ParsedLine::Result {
                         is_error,
                         context_windows,
@@ -1681,6 +1861,8 @@ async fn read_and_wait(
                         ..
                     } => {
                         withdrawn_tools.clear();
+                        subagent_types.clear();
+                        subagent_tools.clear();
                         saw_result = true;
                         saw_error_result |= *is_error;
                         if let (Some(cost), Ok(mut so_far)) = (total_cost_usd, cost_so_far.lock()) {
@@ -1702,6 +1884,25 @@ async fn read_and_wait(
                         input,
                         tool_use_id,
                     } => {
+                        if plan_approve.allows(
+                            tool_name,
+                            input,
+                            tool_use_id.as_deref(),
+                            &subagent_tools,
+                            &subagent_types,
+                        ) {
+                            if let Some(stdin) = stdin.upgrade() {
+                                let _ = stdin.send(
+                                    protocol::permission_response_json(
+                                        request_id,
+                                        true,
+                                        Some(input.clone()),
+                                        None,
+                                    ) + "\n",
+                                );
+                            }
+                            continue;
+                        }
                         if let Ok(mut map) = pending_permissions.lock() {
                             let question = asked_questions(tool_name, input).is_some();
                             map.insert(

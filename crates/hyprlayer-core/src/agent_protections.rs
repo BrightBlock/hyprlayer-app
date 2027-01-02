@@ -878,6 +878,13 @@ fn tool_name_matches(rule_tool: &str, call_tool: &str, tool_input: Option<&Value
         return true;
     }
     if rule_tool.starts_with("mcp__")
+        && call_tool
+            .strip_prefix(rule_tool)
+            .is_some_and(|rest| rest.starts_with("__"))
+    {
+        return true;
+    }
+    if rule_tool.starts_with("mcp__")
         && call_tool == "call_mcp_tool"
         && let Some(input) = tool_input
     {
@@ -889,7 +896,10 @@ fn tool_name_matches(rule_tool: &str, call_tool: &str, tool_input: Option<&Value
             .find_map(|k| input.get(k)?.as_str());
         if let (Some(s), Some(t)) = (server, tool) {
             let full = format!("mcp__{s}__{t}");
-            return glob_match(rule_tool, &full);
+            return glob_match(rule_tool, &full)
+                || full
+                    .strip_prefix(rule_tool)
+                    .is_some_and(|rest| rest.starts_with("__"));
         }
     }
     let canonical = canonical_tool_category(call_tool);
@@ -1267,6 +1277,75 @@ fn managed_claude_settings_paths() -> Vec<PathBuf> {
     {
         Vec::new()
     }
+}
+
+pub fn claude_rule_matches_tool(raw: &str, tool_name: &str) -> bool {
+    let base = raw.split_once('(').map_or(raw, |(tool, _)| tool).trim();
+    if base.is_empty() {
+        return false;
+    }
+    if base == tool_name || glob_match(base, tool_name) {
+        return true;
+    }
+    tool_name
+        .strip_prefix(base)
+        .is_some_and(|rest| rest.starts_with("__"))
+}
+
+pub fn claude_settings_ask_or_deny_tool(
+    claude_config_dir: Option<&Path>,
+    cwd: &Path,
+    managed_files: &[PathBuf],
+    tool_name: &str,
+) -> bool {
+    let wt = resolve_path_strict(cwd);
+    let mut paths = Vec::new();
+    if let Some(dir) = claude_config_dir {
+        paths.push(dir.join("settings.json"));
+        paths.push(dir.join("settings.local.json"));
+    }
+    paths.extend(managed_files.iter().cloned());
+    paths.push(wt.join(".claude").join("settings.json"));
+    paths.push(wt.join(".claude").join("settings.local.json"));
+    paths
+        .iter()
+        .any(|path| claude_settings_file_asks_or_denies(path, tool_name))
+}
+
+fn claude_settings_file_asks_or_denies(path: &Path, tool_name: &str) -> bool {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
+        return true;
+    };
+    let Some(root) = parsed.as_object() else {
+        return true;
+    };
+    let Some(perm_val) = root.get("permissions").filter(|v| !v.is_null()) else {
+        return false;
+    };
+    let Some(perms) = perm_val.as_object() else {
+        return true;
+    };
+    for key in ["deny", "ask"] {
+        let Some(val) = perms.get(key).filter(|v| !v.is_null()) else {
+            continue;
+        };
+        let Some(entries) = val.as_array() else {
+            return true;
+        };
+        if entries
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|rule| claude_rule_matches_tool(rule, tool_name))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn check_claude_sandbox_settings(

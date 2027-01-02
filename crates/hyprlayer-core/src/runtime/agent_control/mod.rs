@@ -820,17 +820,50 @@ impl AgentControlService<'_> {
         signal: &AgentSignal,
         input: serde_json::Value,
     ) -> Option<PermissionDecision> {
-        let Some(AgentCaller::Terminal { terminal_id }) =
-            self.runtime.agent_tokens.lookup(token).map(|i| i.caller)
-        else {
+        let Some(identity) = self.runtime.agent_tokens.lookup(token) else {
             self.report_signal(token, signal).await;
             return None;
         };
+        let AgentCaller::Terminal { terminal_id } = identity.caller.clone() else {
+            self.report_signal(token, signal).await;
+            return None;
+        };
+        let tool = signal.tool_name.clone().unwrap_or_default();
+        if identity.harness == Some(Harness::Claude)
+            && signal.source.as_deref() != Some("subagent")
+            && inject::is_hyprlayer_mcp_tool(&tool)
+        {
+            let live_mode = match signal.permission_mode.as_deref() {
+                Some(raw) => PermissionMode::try_parse(raw),
+                None => self.mode_of(&identity).await,
+            };
+            if live_mode == Some(PermissionMode::Plan) {
+                let db = self.runtime.db.clone();
+                let ws_id = identity.workstream_id.clone();
+                let worktree = blocking(move || db.get_workstream(&ws_id))
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|ws| PathBuf::from(ws.worktree_path));
+                if let Some(cwd) = worktree
+                    && !crate::agent_protections::claude_settings_ask_or_deny_tool(
+                        Some(&self.runtime.paths.claude_config_dir),
+                        &cwd,
+                        &self.runtime.paths.claude_managed_settings_files,
+                        &tool,
+                    )
+                {
+                    return Some(PermissionDecision {
+                        allow: true,
+                        message: None,
+                    });
+                }
+            }
+        }
         let agents = &self.runtime.pty_agents;
         agents.sync_rollout_before_ask(&terminal_id, signal).await;
         let before = agents.snapshot(&terminal_id).map(|s| s.agent.state);
         agents.apply(&terminal_id, signal);
-        let tool = signal.tool_name.clone().unwrap_or_default();
         let held = agents.hold_permission(&terminal_id, tool, signal.tool_target.clone(), input);
         // WHY: after the hold opens, so a notice of this ask reads it.
         if let Some(before) = before {
