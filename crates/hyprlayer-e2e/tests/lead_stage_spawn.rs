@@ -360,11 +360,13 @@ async fn run_lead_stage_spawn(lead_harness: Harness, scenario_name: &'static str
     let recomposed = pipeline::recompose_first_turn(
         &hyprlayer_core::agent::support(Harness::Codex).prompts,
         &all_prompts,
-        Stage::Validate,
-        custom_prompt,
-        "main",
-        &ActionPromptBodies::default(),
-        &ws,
+        &pipeline::FirstTurnPrompt {
+            stage: Stage::Validate,
+            input: custom_prompt,
+            base_branch: "main",
+            bodies: &ActionPromptBodies::default(),
+            workstream_id: &ws,
+        },
         "/custom:review\n\nCheck this work\n\nRelevant documents:\n- /doc.md",
     );
 

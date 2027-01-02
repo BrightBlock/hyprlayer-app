@@ -467,9 +467,7 @@ impl SessionModel {
     ) -> Option<bool> {
         let (send_now, asks_again) = (self.sends_now(cx), self.asks_again(cx));
         let effects = {
-            let Some(entry) = self.entry.as_mut() else {
-                return None;
-            };
+            let entry = self.entry.as_mut()?;
             let ctx = Ctx {
                 now: now_ms(),
                 self_id: Some(&self.self_id),

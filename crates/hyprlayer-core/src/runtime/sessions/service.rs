@@ -3105,11 +3105,13 @@ impl SessionService<'_> {
         let wire_prompt = pipeline::recompose_first_turn(
             &crate::agent::support(session.harness).prompts,
             &all_prompts,
-            session.stage,
-            input.as_deref().unwrap_or_default(),
-            &workstream.base_branch,
-            &bodies,
-            &workstream.id,
+            &pipeline::FirstTurnPrompt {
+                stage: session.stage,
+                input: input.as_deref().unwrap_or_default(),
+                base_branch: &workstream.base_branch,
+                bodies: &bodies,
+                workstream_id: &workstream.id,
+            },
             &turn.text,
         );
         Some(FirstTurn {

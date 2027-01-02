@@ -388,17 +388,30 @@ pub fn stage_prompt(
     prompt
 }
 
+pub struct FirstTurnPrompt<'a> {
+    pub stage: Stage,
+    pub input: &'a str,
+    pub base_branch: &'a str,
+    pub bodies: &'a ActionPromptBodies,
+    pub workstream_id: &'a str,
+}
+
 pub fn recompose_first_turn(
     target: &StagePrompts,
     all: &[&StagePrompts],
-    stage: Stage,
-    input: &str,
-    base_branch: &str,
-    bodies: &ActionPromptBodies,
-    workstream_id: &str,
+    prompt: &FirstTurnPrompt<'_>,
     text: &str,
 ) -> String {
-    let composed = |p| stage_prompt(p, stage, input, base_branch, bodies, workstream_id);
+    let composed = |p| {
+        stage_prompt(
+            p,
+            prompt.stage,
+            prompt.input,
+            prompt.base_branch,
+            prompt.bodies,
+            prompt.workstream_id,
+        )
+    };
     all.iter()
         .copied()
         .map(composed)

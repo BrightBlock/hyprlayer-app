@@ -43,7 +43,7 @@ impl DynamicModel for CodexModel {
         &self.id
     }
 
-    fn display_name(&self) -> &str {
+    fn label(&self) -> &str {
         &self.id
     }
 

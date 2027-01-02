@@ -588,7 +588,7 @@ impl Resolved {
                 ),
                 action: "Switch model",
             }),
-            op: (started && row_takes).then(|| Op::RelaunchModel {
+            op: (started && row_takes).then_some(Op::RelaunchModel {
                 flag: next.flag,
                 effort: next.effort,
                 mode: self.requested,

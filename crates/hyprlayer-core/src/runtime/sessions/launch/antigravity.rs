@@ -52,14 +52,14 @@ pub(super) async fn start(launch: Launcher<'_>, policy: AntigravityPolicy) -> Re
 
     let kind = match session.lead {
         true => build_lead_launch(&launch).await?,
-        false => LaunchKind::Chat(read_chat_launch(
+        false => LaunchKind::Chat(Box::new(read_chat_launch(
             runtime,
             session,
             posture,
             launch.params.report_only,
             review_notes,
             launch.chat_agent,
-        )),
+        ))),
     };
 
     let resume_session = launch.conversation.id().map(str::to_string);

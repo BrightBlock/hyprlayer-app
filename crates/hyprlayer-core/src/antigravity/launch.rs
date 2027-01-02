@@ -53,7 +53,7 @@ pub struct ChatLaunch {
 
 pub enum LaunchKind {
     Lead(LeadLaunch),
-    Chat(ChatLaunch),
+    Chat(Box<ChatLaunch>),
 }
 
 pub struct LaunchInputs {
@@ -269,7 +269,7 @@ pub fn build_spawn_config(inputs: LaunchInputs) -> Result<SpawnConfig> {
     };
     let parts = match kind {
         LaunchKind::Lead(lead) => prepare_lead_launch(ctx, lead)?,
-        LaunchKind::Chat(chat) => prepare_chat_launch(ctx, chat)?,
+        LaunchKind::Chat(chat) => prepare_chat_launch(ctx, *chat)?,
     };
     let add_dirs = add_dirs.into_iter().chain(parts.extra_add_dirs).collect();
     let env = env.into_iter().chain(parts.extra_env).collect();

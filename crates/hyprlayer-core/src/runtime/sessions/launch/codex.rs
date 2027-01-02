@@ -134,12 +134,12 @@ async fn prepare_chat_agent(
         false => (None, None),
     };
     Ok((
-        LaunchKind::Chat(Some(AgentInputs {
+        LaunchKind::Chat(Some(Box::new(AgentInputs {
             limits: snap.limit_config(),
             mcp_servers: snap.mcp_servers.clone(),
             network_off: chat_policy.network_off,
             protected,
-        })),
+        }))),
         own_auth,
     ))
 }

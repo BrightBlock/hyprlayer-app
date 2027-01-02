@@ -371,7 +371,7 @@ pub fn from_settings(harness: Harness, providers: Option<&ProviderSettings>) -> 
 
 pub(super) trait DynamicModel: Send + Sync {
     fn id(&self) -> &str;
-    fn display_name(&self) -> &str;
+    fn label(&self) -> &str;
     fn supported_efforts(&self) -> &[String];
 }
 
@@ -390,7 +390,7 @@ pub(super) fn dynamic_rows<M: DynamicModel>(
         .into_iter()
         .map(|id| {
             let found = probe.iter().find(|m| m.id() == id);
-            let label = found.map_or_else(|| id.to_string(), |m| m.display_name().to_string());
+            let label = found.map_or_else(|| id.to_string(), |m| m.label().to_string());
             let supported = found.map_or(&[][..], DynamicModel::supported_efforts);
             ModelRow {
                 key: id.to_string(),
@@ -440,7 +440,7 @@ pub(super) fn resolve_dynamic_model<M: DynamicModel>(
     let supported = found.map_or(&[][..], DynamicModel::supported_efforts);
     let button_label = id.as_deref().map_or_else(
         || "Select a model".into(),
-        |m| found.map_or_else(|| m.to_string(), |f| f.display_name().to_string()),
+        |m| found.map_or_else(|| m.to_string(), |f| f.label().to_string()),
     );
     ResolvedModel {
         button_label,
@@ -517,7 +517,7 @@ pub(super) fn dynamic_lead_choices<M: DynamicModel>(
         probe
             .iter()
             .find(|m| m.id() == id)
-            .map_or_else(|| id.to_string(), |m| m.display_name().to_string())
+            .map_or_else(|| id.to_string(), |m| m.label().to_string())
     };
     let default = preferred.as_deref().map_or_else(
         || "Default".to_string(),

@@ -64,7 +64,7 @@ pub struct AgentInputs {
 
 pub enum LaunchKind {
     Lead(LeadInputs),
-    Chat(Option<AgentInputs>),
+    Chat(Option<Box<AgentInputs>>),
 }
 
 pub enum DeveloperInstructions {
@@ -258,7 +258,7 @@ fn resolve_role_parts(kind: LaunchKind) -> RoleParts {
     match kind {
         LaunchKind::Lead(lead) => build_lead_parts(lead),
         LaunchKind::Chat(None) => RoleParts::default(),
-        LaunchKind::Chat(Some(agent)) => build_chat_agent_parts(agent),
+        LaunchKind::Chat(Some(agent)) => build_chat_agent_parts(*agent),
     }
 }
 

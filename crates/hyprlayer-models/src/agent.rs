@@ -227,7 +227,7 @@ impl Harness {
         }
     }
 
-    pub fn model_vendor<'a>(self, model: Option<&'a str>) -> Option<&'a str> {
+    pub fn model_vendor(self, model: Option<&str>) -> Option<&str> {
         match self {
             Harness::Claude => Some("claude"),
             Harness::Codex => Some("codex"),
