@@ -1,54 +1,15 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use hyprlayer_models::{Harness, PermissionMode};
-use serde::{Deserialize, Serialize};
+use hyprlayer_models::PermissionMode;
 use serde_json::{Map, Value, json};
 
-use crate::contract::rules::AgentRule;
+pub use crate::contract::rules::HelperGuardPolicy;
 use crate::process::{msys_program, sh_quote, sh_quoted_ctl as quoted_ctl};
 
 pub const INLINE_AGENTS_MAX_WIN: usize = 4096;
 pub const INLINE_AGENTS_MAX_UNIX: usize = 65_536;
 
 const HELPER_GUARD_TIMEOUT_SECS: u32 = 5;
-
-fn default_parent_mode() -> PermissionMode {
-    PermissionMode::Default
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HelperGuardPolicy {
-    pub helper_name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permission_mode: Option<PermissionMode>,
-    #[serde(default = "default_parent_mode")]
-    pub parent_mode: PermissionMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub allowed_delegates: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub allowed_skills: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub safe_delegates: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub deny_all: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub rules: Vec<AgentRule>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub confined_write_roots: Option<Vec<PathBuf>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub confined_read_roots: Option<Vec<PathBuf>>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub protected_write_paths: Vec<PathBuf>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub protected_read_paths: Vec<PathBuf>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub network_off: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub strict_mcp: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub harness: Option<Harness>,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HelperGuardVerdict {

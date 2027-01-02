@@ -3,9 +3,9 @@ use hyprlayer_models::agent::{PermissionMode, Stage};
 
 pub(crate) use crate::claude::helpers::push_unique;
 pub use crate::claude::helpers::{
-    HelperGuardPolicy, HelperGuardVerdict, INLINE_AGENTS_MAX_UNIX, INLINE_AGENTS_MAX_WIN,
-    ResolvedHelper, attach_guard_hook, helper_guard_hook_entry, inline_agents_limit,
-    is_windows_batch_command, pack_inline_agents,
+    HelperGuardVerdict, INLINE_AGENTS_MAX_UNIX, INLINE_AGENTS_MAX_WIN, ResolvedHelper,
+    attach_guard_hook, helper_guard_hook_entry, inline_agents_limit, is_windows_batch_command,
+    pack_inline_agents,
 };
 pub use crate::contract::*;
 

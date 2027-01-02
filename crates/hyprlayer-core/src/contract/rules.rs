@@ -1,3 +1,6 @@
+use std::path::PathBuf;
+
+use hyprlayer_models::{Harness, PermissionMode};
 use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -58,4 +61,42 @@ pub enum RuleTarget {
     Bash { prefix: Option<String>, exact: bool },
     PowerShell { prefix: Option<String>, exact: bool },
     Tool { name: String, arg: Option<String> },
+}
+
+fn default_parent_mode() -> PermissionMode {
+    PermissionMode::Default
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HelperGuardPolicy {
+    pub helper_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<PermissionMode>,
+    #[serde(default = "default_parent_mode")]
+    pub parent_mode: PermissionMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_delegates: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_skills: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safe_delegates: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deny_all: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<AgentRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confined_write_roots: Option<Vec<PathBuf>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confined_read_roots: Option<Vec<PathBuf>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protected_write_paths: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protected_read_paths: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub network_off: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict_mcp: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<Harness>,
 }

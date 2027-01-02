@@ -65,3 +65,15 @@ pub struct Started {
     pub mode: Option<PermissionMode>,
     pub watch: Option<EventWatch>,
 }
+
+pub const SANDBOX_CARGO_ENV: [(&str, &str); 2] =
+    [("RUSTC_WRAPPER", ""), ("RUSTC_WORKSPACE_WRAPPER", "")];
+
+pub fn combine_prompt_sections(first: Option<String>, second: Option<String>) -> Option<String> {
+    match (first, second) {
+        (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}

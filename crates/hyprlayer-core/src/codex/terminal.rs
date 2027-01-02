@@ -8,10 +8,9 @@ use crate::contract::terminal::{
     MidTurnWait, SessionMode, TerminalHookInputs, TerminalHooks, TerminalPaths,
     TerminalSessionSpec, TerminalSupport, has_settings_arg, identity_permission_mode, owned_args,
 };
-use crate::mcp_tools::{MCP_SERVER, mcp_env};
-#[cfg(not(windows))]
-use crate::process::sh_quote;
 use crate::shell::toml_literal;
+
+use super::inject::{codex_invoke, codex_mcp_args};
 
 pub const CODEX_HOOK_EVENTS: [&str; 8] = [
     "SessionStart",
@@ -24,8 +23,6 @@ pub const CODEX_HOOK_EVENTS: [&str; 8] = [
     "SessionEnd",
 ];
 
-// WHY: sits above the 600 s cap on a wait.
-const MCP_TOOL_TIMEOUT_SECS: u32 = 610;
 const CAPTURE_SKEW_MS: f64 = 2000.0;
 
 pub const TERMINAL: TerminalSupport = TerminalSupport {
@@ -64,28 +61,6 @@ pub const TERMINAL: TerminalSupport = TerminalSupport {
     session_path,
 };
 
-fn codex_shell_quote(s: &str) -> String {
-    #[cfg(windows)]
-    {
-        format!("'{}'", s.replace('\'', "''"))
-    }
-    #[cfg(not(windows))]
-    {
-        sh_quote(s)
-    }
-}
-
-fn codex_invoke(ctl: &str) -> String {
-    #[cfg(windows)]
-    {
-        format!("& {}", codex_shell_quote(ctl))
-    }
-    #[cfg(not(windows))]
-    {
-        codex_shell_quote(ctl)
-    }
-}
-
 pub fn codex_hook_args(ctl: &Path) -> Option<Vec<String>> {
     let ctl = codex_invoke(ctl.to_str()?);
     CODEX_HOOK_EVENTS
@@ -99,36 +74,6 @@ pub fn codex_hook_args(ctl: &Path) -> Option<Vec<String>> {
         })
         .collect::<Option<Vec<_>>>()
         .map(|pairs| pairs.into_iter().flatten().collect())
-}
-
-pub fn codex_mcp_args(
-    ctl: &Path,
-    identity_env: &[(String, String)],
-    read_only: bool,
-) -> Option<Vec<String>> {
-    let args = if read_only {
-        "['mcp','--read-only']"
-    } else {
-        "['mcp']"
-    };
-    let env = mcp_env(identity_env)
-        .map(|(k, v)| Some(format!("{k}={}", toml_literal(v)?)))
-        .collect::<Option<Vec<_>>>()?
-        .join(",");
-    let key = format!("mcp_servers.{MCP_SERVER}");
-    let pairs = [
-        format!("{key}.command={}", toml_literal(ctl.to_str()?)?),
-        format!("{key}.args={args}"),
-        format!("{key}.env={{{env}}}"),
-        format!("{key}.default_tools_approval_mode='approve'"),
-        format!("{key}.tool_timeout_sec={MCP_TOOL_TIMEOUT_SECS}"),
-    ];
-    Some(
-        pairs
-            .into_iter()
-            .flat_map(|pair| ["-c".to_string(), pair])
-            .collect(),
-    )
 }
 
 pub fn hook_args(input: &TerminalHookInputs<'_>) -> Option<TerminalHooks> {

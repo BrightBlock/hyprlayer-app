@@ -913,9 +913,8 @@ impl PlanAutoApprove {
         agent_id: Option<&str>,
         tracker: &SubagentTracker,
     ) -> bool {
-        use crate::agent_protections::{
-            RuleVerdict, claude_rule_matches_tool, claude_settings_ask_or_deny_tool, evaluate_rules,
-        };
+        use super::settings_check::claude_settings_ask_or_deny_tool;
+        use crate::agent_protections::{RuleVerdict, claude_rule_matches_tool, evaluate_rules};
         use crate::mcp_tools::is_hyprlayer_mcp_tool;
 
         if !self.enabled

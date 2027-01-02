@@ -6,7 +6,6 @@ mod opencode;
 use std::path::{Path, PathBuf};
 
 use crate::agent::{self, ControlLink, Conversation, Harness, Started};
-use crate::agent_protections::{ConfinedPaths, resolve_confined_paths};
 use crate::capability::LaunchPolicy;
 use crate::chat_agent::ChatAgentSnapshot;
 use crate::claude::memory;
@@ -53,33 +52,6 @@ impl<'a> Launcher<'a> {
 
     pub(super) fn missing_resume_id(&self) -> bool {
         matches!(self.conversation, Conversation::GoOn { id: None, .. })
-    }
-
-    pub(super) fn confined_paths(
-        &self,
-        agent: Option<&ChatAgentSnapshot>,
-        thoughts_dirs: &[PathBuf],
-        harness: Harness,
-    ) -> Result<Option<ConfinedPaths>> {
-        let Some(snap) = agent.filter(|snap| snap.protection_policy().confined) else {
-            return Ok(None);
-        };
-        let runtime = self.runtime();
-        resolve_confined_paths(
-            Path::new(&self.session().cwd),
-            Path::new(self.project_path()),
-            thoughts_dirs,
-            &runtime.environment.home_dir,
-            |key| {
-                runtime
-                    .environment
-                    .var(key)
-                    .map(|v| v.to_string_lossy().into_owned())
-            },
-            &snap.name,
-            harness,
-        )
-        .map(Some)
     }
 }
 
@@ -139,18 +111,6 @@ pub(super) async fn check_model(
     match harness {
         Harness::Opencode => opencode::check_model(runtime, model_id).await,
         Harness::Claude | Harness::Codex | Harness::Antigravity => Ok(()),
-    }
-}
-
-pub(super) fn combine_prompt_sections(
-    first: Option<String>,
-    second: Option<String>,
-) -> Option<String> {
-    match (first, second) {
-        (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
     }
 }
 
