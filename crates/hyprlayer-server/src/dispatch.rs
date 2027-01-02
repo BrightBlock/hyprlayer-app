@@ -385,14 +385,8 @@ impl Server {
         })
     }
 
-    async fn configured_lead_harness(&self, project_path: &str) -> Harness {
-        self.runtime
-            .settings()
-            .get()
-            .await
-            .agent_control
-            .lead()
-            .harness(project_path)
+    async fn lead_settings(&self) -> hyprlayer_core::settings::LeadSettings {
+        self.runtime.settings().get().await.agent_control.lead()
     }
 
     pub(crate) async fn require_peer_lead_target(
@@ -404,8 +398,8 @@ impl Server {
         }
         match target {
             LeadTarget::Project(project_path) => {
-                let configured = self.configured_lead_harness(project_path).await;
-                self.check_peer_lead_harness(configured)
+                let lead = self.lead_settings().await;
+                self.check_peer_lead_harness(lead.harness(project_path))
             }
             LeadTarget::Sitting(project_path) => {
                 if let Ok(leads) = self.runtime.agent_control().list_leads().await
@@ -423,9 +417,15 @@ impl Server {
                     return Ok(());
                 };
                 self.check_peer_lead_harness(row.harness)?;
-                if let Ok(ws) = self.runtime.workstreams().find(&row.workstream_id).await {
-                    let configured = self.configured_lead_harness(&ws.project_path).await;
-                    self.check_peer_lead_harness(configured)?;
+                let Ok(ws) = self.runtime.workstreams().find(&row.workstream_id).await else {
+                    return Ok(());
+                };
+                if !ws.lead {
+                    return Ok(());
+                }
+                let lead = self.lead_settings().await;
+                if lead.enabled {
+                    self.check_peer_lead_harness(lead.harness(&ws.project_path))?;
                 }
                 Ok(())
             }
