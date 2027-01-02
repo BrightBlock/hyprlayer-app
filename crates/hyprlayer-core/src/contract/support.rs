@@ -5,6 +5,8 @@ use hyprlayer_models::agent::{Harness, PermissionMode, Stage};
 use serde::{Deserialize, Serialize};
 
 use super::rules::{AgentRuleAction, RuleTarget};
+pub use crate::pipeline::StagePrompts;
+pub use crate::slash::SlashCommands;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeadRemoteControl {
@@ -147,9 +149,19 @@ impl LimitSupport {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct OrphanCheck {
+    pub matches: fn(&str, &str) -> bool,
+    pub needs_start_time: bool,
+}
+
 pub struct Support {
     pub lead: LeadSupport,
     pub limits: fn(AgentLimit<'_>) -> LimitSupport,
+    pub orphan: OrphanCheck,
+    pub prompts: StagePrompts,
+    pub slash: SlashCommands,
+    pub effort: fn(&str, Option<&str>) -> Option<String>,
     pub mode_in_place: fn(Stage, bool, PermissionMode, PermissionMode) -> bool,
     pub stage_rules: fn(Stage) -> &'static str,
 }

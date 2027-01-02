@@ -7,6 +7,7 @@ pub mod lead_guard;
 pub mod limits;
 pub mod probe;
 pub mod protocol;
+pub mod slash;
 pub mod stop_note;
 pub mod support;
 

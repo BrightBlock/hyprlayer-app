@@ -14,6 +14,10 @@ pub const fn support(harness: Harness) -> &'static Support {
     }
 }
 
+pub fn all_stage_prompts() -> [&'static StagePrompts; 4] {
+    Harness::ALL.map(|h| &support(h).prompts)
+}
+
 pub const fn lead_support(harness: Harness) -> LeadSupport {
     support(harness).lead
 }

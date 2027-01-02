@@ -1548,7 +1548,7 @@ impl OpenCodeDriver {
         let model = self.model.lock().ok().and_then(|model| model.clone());
         let prompt = json!({ "id": id, "text": text, "delivery": "steer" });
         if prompt_name.is_none()
-            && slash::protocol(Harness::Opencode, text).map(|(call, _)| call)
+            && slash::protocol(&super::slash::SLASH, text).map(|(call, _)| call)
                 == Some(Protocol::Compact)
         {
             return Post::Compact {

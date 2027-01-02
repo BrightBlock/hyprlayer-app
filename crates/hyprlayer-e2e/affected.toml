@@ -260,8 +260,12 @@
 "crates/hyprlayer-core/src/contract/support.rs" = ["lead_codex", "lead_antigravity", "chat_agent_settings", "chat_agent_protections", "gpui_chat_agent_protections", "gpui_board_lead", "gpui_settings"]
 "crates/hyprlayer-core/src/contract/turns.rs" = ["rewind_reaches_agent", "antigravity_acp", "gpui_antigravity", "lead_codex", "mid_turn_messages", "session_lifecycle", "stop_then_resume"]
 "crates/hyprlayer-core/src/contract/files.rs" = ["doc_round_trip", "doc_ids_respelled", "doc_status_lifecycle", "library_mail", "thoughts_new_dir", "agent_control_read", "gpui_library", "gpui_doc_detail", "gpui_doc_preview", "crash_respawn", "restart_window"]
-"crates/hyprlayer-core/src/claude/support.rs" = ["lead_codex", "chat_agent_protections", "gpui_chat_agent_protections", "gpui_settings"]
-"crates/hyprlayer-core/src/codex/support.rs" = ["lead_codex", "chat_agent_protections", "gpui_chat_agent_protections", "gpui_settings"]
+"crates/hyprlayer-core/src/claude/support.rs" = ["lead_codex", "chat_agent_protections", "gpui_chat_agent_protections", "gpui_settings", "ship_reports_after_describe", "pty_action_prompt", "unsupported_command", "crash_respawn", "restart_window", "gpui_action_starts"]
+"crates/hyprlayer-core/src/codex/support.rs" = ["lead_codex", "chat_agent_protections", "gpui_chat_agent_protections", "gpui_settings", "ship_reports_after_describe", "pty_action_prompt", "unsupported_command", "crash_respawn", "restart_window", "gpui_action_starts"]
+"crates/hyprlayer-core/src/claude/slash.rs" = ["unsupported_command", "gpui_session"]
+"crates/hyprlayer-core/src/codex/slash.rs" = ["unsupported_command", "lead_codex", "gpui_session"]
+"crates/hyprlayer-core/src/codex/codex_init.md" = ["lead_codex"]
+"crates/hyprlayer-core/src/opencode/slash.rs" = ["unsupported_command", "opencode_resume", "gpui_session"]
 "crates/hyprlayer-models/src/lib.rs" = []
 
 # an agent's child, its asks and cuts, its wakes, and a Ship session's owed follow-up

@@ -585,7 +585,7 @@ fn cli_step(
             "",
             &base,
             &ActionPromptBodies::default(),
-            Some(Harness::Claude),
+            Some(&hyprlayer_core::agent::support(Harness::Claude).prompts),
             &ws,
         )
     };
@@ -798,7 +798,7 @@ fn reuse(
         .find(|w| w.item.id == ws)
         .expect("the workstream");
     let prompt = stage_prompt(
-        Harness::Claude,
+        &hyprlayer_core::agent::support(Harness::Claude).prompts,
         Stage::Commit,
         "",
         &view.item.base_branch,

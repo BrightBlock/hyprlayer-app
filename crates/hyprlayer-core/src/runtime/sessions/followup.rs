@@ -23,7 +23,8 @@ pub(crate) fn followup_for(
     if stage == Stage::Ship {
         return Some(Followup::ShipDescribe);
     }
-    pipeline::codex_phase_two(harness, stage, bodies).map(Followup::CodexExecute)
+    pipeline::phase_two(&crate::agent::support(harness).prompts, stage, bodies)
+        .map(Followup::CodexExecute)
 }
 
 /// What a follow-up sends once its first turn has ended.

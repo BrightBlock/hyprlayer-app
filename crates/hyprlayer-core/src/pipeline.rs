@@ -5,8 +5,6 @@ use hyprlayer_models::goal::{
     GoalCheck, GoalCheckKind, GoalCheckOutcome, GoalCheckResult, GoalSource, GoalSpec,
 };
 
-use crate::agent::Harness;
-
 pub use hyprlayer_models::agent::Stage;
 
 pub fn pipeline_rank(stage: Stage) -> Option<u8> {
@@ -199,47 +197,32 @@ pub const COMMIT_PROMPT_NO_ASK_TOOL: &str = "/commit\n\nAfter the commit lands, 
 also push the branch and its new commits to the remote, and push only if the user confirms. \
 Never open a pull request from here. That's Ship.";
 
-pub const COMMIT_PROMPT_CODEX_PLAN: &str = "/commit\n\nThis is a planning turn: do not \
-stage, commit, or modify anything — no `git add`, no `git commit`, no file writes. Review \
-the working tree with a small number of read-only commands (`git status --short`, \
-`git diff --stat`, and at most a few targeted diffs), then propose how you would split and \
-word the commit. Finish by asking the user, in a single structured question tool call, two \
-things: whether to proceed with the commit as proposed, and whether to also push the branch \
-and its new commits to the remote afterwards. Stop once the answers arrive — the next turn \
-executes them. Never open a pull request. That's Ship.";
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StagePrompts {
+    pub implement_notes_in_prompt: bool,
+    pub commit_default: &'static str,
+    pub pty_commit_default: &'static str,
+    pub pty_keeps_slash_skill: bool,
+    pub plan_suffix: Option<&'static str>,
+    pub research_suffix: Option<&'static str>,
+    pub commit_phase_two: Option<&'static str>,
+    pub plan_phase_two: Option<&'static str>,
+    pub research_phase_two: Option<&'static str>,
+}
 
-pub const COMMIT_PROMPT_CODEX_EXECUTE: &str = "Now execute the commit. If you have not yet \
-reviewed the working tree, review it now with read-only git commands first. Stage and commit \
-per the plan and the user's answers. Push only if the user approved a push; if they declined, \
-or if no answer was recorded, do not push. Never open a pull request. That's Ship.";
-
-pub const PLAN_PROMPT_CODEX_SUFFIX: &str = "\n\nThis is a collaboration turn: you cannot \
-write files and must not try. Read whatever you need, then ask every open question in a \
-single structured question tool call, with concrete options, and draft the plan in the \
-conversation for the user to react to. Do not write the plan document this turn — the next \
-turn does that.";
-
-pub const PLAN_PROMPT_CODEX_WRITE: &str = "Now write the plan document exactly as \
-/create_plan specifies — same path, same frontmatter, same structure — incorporating the \
-answers above. You are the only agent in this session: there is no parent to hand a draft \
-back to and no subagent to delegate the writing to, so create the file yourself with your \
-own tools rather than printing the plan in the conversation. If the previous turn produced \
-no draft, do the research now and write the plan anyway. Ask no further questions and \
-implement nothing.";
-
-pub const RESEARCH_PROMPT_CODEX_SUFFIX: &str = "\n\nThis is a collaboration turn: you cannot \
-write files and must not try. Explore whatever you need, then ask every open question in a \
-single structured question tool call, with concrete options, and summarise what you found in \
-the conversation for the user to react to. Do not write the research document this turn — the \
-next turn does that.";
-
-pub const RESEARCH_PROMPT_CODEX_WRITE: &str = "Now write the research document exactly as \
-/research_codebase specifies — same path, same frontmatter, same structure — incorporating the \
-answers above. You are the only agent in this session: there is no parent to hand findings \
-back to and no subagent to delegate the writing to, so create the file yourself with your own \
-tools rather than printing the document in the conversation. If the previous turn produced no \
-findings, do the research now and write the document anyway. Ask no further questions and \
-change no code.";
+impl StagePrompts {
+    pub const PLAIN: Self = Self {
+        implement_notes_in_prompt: false,
+        commit_default: COMMIT_PROMPT_NO_ASK_TOOL,
+        pty_commit_default: COMMIT_PROMPT_NO_ASK_TOOL,
+        pty_keeps_slash_skill: false,
+        plan_suffix: None,
+        research_suffix: None,
+        commit_phase_two: None,
+        plan_phase_two: None,
+        research_phase_two: None,
+    };
+}
 
 pub fn review_notes_path(workstream_id: &str) -> String {
     format!(".hyprlayer/review/{workstream_id}.jsonl")
@@ -268,34 +251,27 @@ file. When you delegate work to a subagent, include this paragraph verbatim in i
 
 /// Claude carries the instruction in its system prompt and Codex in `developer_instructions`.
 pub fn implement_notes_suffix(
-    harness: Harness,
+    prompts: &StagePrompts,
     stage: Stage,
     workstream_id: &str,
 ) -> Option<String> {
-    (harness == Harness::Opencode && stage == Stage::Implement)
+    (prompts.implement_notes_in_prompt && stage == Stage::Implement)
         .then(|| format!("\n\n{}", review_notes_instruction(workstream_id)))
 }
 
-pub fn commit_prompt_default(harness: Harness) -> &'static str {
-    match harness {
-        Harness::Claude => COMMIT_PROMPT_DEFAULT,
-        Harness::Codex => COMMIT_PROMPT_CODEX_PLAN,
-        Harness::Opencode | Harness::Antigravity => COMMIT_PROMPT_NO_ASK_TOOL,
-    }
+pub fn commit_prompt_default(prompts: &StagePrompts) -> &'static str {
+    prompts.commit_default
 }
 
-pub fn codex_phase_two(
-    harness: Harness,
+pub fn phase_two(
+    prompts: &StagePrompts,
     stage: Stage,
     bodies: &ActionPromptBodies,
 ) -> Option<&'static str> {
-    if harness != Harness::Codex {
-        return None;
-    }
     match stage {
-        Stage::Commit if bodies.commit.is_none() => Some(COMMIT_PROMPT_CODEX_EXECUTE),
-        Stage::Plan => Some(PLAN_PROMPT_CODEX_WRITE),
-        Stage::Research => Some(RESEARCH_PROMPT_CODEX_WRITE),
+        Stage::Commit if bodies.commit.is_none() => prompts.commit_phase_two,
+        Stage::Plan => prompts.plan_phase_two,
+        Stage::Research => prompts.research_phase_two,
         _ => None,
     }
 }
@@ -359,7 +335,7 @@ pub fn compose_prompt(
     input: &str,
     base_branch: &str,
     bodies: &ActionPromptBodies,
-    harness: Harness,
+    prompts: &StagePrompts,
 ) -> String {
     let input = input.trim();
     match stage {
@@ -376,20 +352,24 @@ pub fn compose_prompt(
             bodies
                 .commit
                 .as_deref()
-                .unwrap_or_else(|| commit_prompt_default(harness)),
+                .unwrap_or_else(|| commit_prompt_default(prompts)),
             input,
         ),
-        Stage::Plan if harness == Harness::Codex => {
+        Stage::Plan => {
             let mut p = skill_prompt(Stage::Plan.command().expect("plan has a command"), input);
-            p.push_str(PLAN_PROMPT_CODEX_SUFFIX);
+            if let Some(suffix) = prompts.plan_suffix {
+                p.push_str(suffix);
+            }
             p
         }
-        Stage::Research if harness == Harness::Codex => {
+        Stage::Research => {
             let mut p = skill_prompt(
                 Stage::Research.command().expect("research has a command"),
                 input,
             );
-            p.push_str(RESEARCH_PROMPT_CODEX_SUFFIX);
+            if let Some(suffix) = prompts.research_suffix {
+                p.push_str(suffix);
+            }
             p
         }
         Stage::Validate if leading_command(input).is_some() => input.to_string(),
@@ -400,25 +380,24 @@ pub fn compose_prompt(
     }
 }
 
-/// A stage's first turn for `harness`, before its attached docs.
 pub fn stage_prompt(
-    harness: Harness,
+    prompts: &StagePrompts,
     stage: Stage,
     input: &str,
     base_branch: &str,
     bodies: &ActionPromptBodies,
     workstream_id: &str,
 ) -> String {
-    let mut prompt = compose_prompt(stage, input, base_branch, bodies, harness);
-    if let Some(suffix) = implement_notes_suffix(harness, stage, workstream_id) {
+    let mut prompt = compose_prompt(stage, input, base_branch, bodies, prompts);
+    if let Some(suffix) = implement_notes_suffix(prompts, stage, workstream_id) {
         prompt.push_str(&suffix);
     }
     prompt
 }
 
-/// A first turn composed for another harness, recomposed for `harness`; any other text is kept.
 pub fn recompose_first_turn(
-    harness: Harness,
+    target: &StagePrompts,
+    all: &[&StagePrompts],
     stage: Stage,
     input: &str,
     base_branch: &str,
@@ -426,22 +405,13 @@ pub fn recompose_first_turn(
     workstream_id: &str,
     text: &str,
 ) -> String {
-    let composed = |h| stage_prompt(h, stage, input, base_branch, bodies, workstream_id);
-    // The longest match: codex's plan prompt extends claude's.
-    [
-        Harness::Claude,
-        Harness::Codex,
-        Harness::Opencode,
-        Harness::Antigravity,
-    ]
-    .into_iter()
-    .map(composed)
-    .filter(|p| text.starts_with(p.as_str()))
-    .max_by_key(String::len)
-    .map_or_else(
-        || text.to_string(),
-        |p| composed(harness) + &text[p.len()..],
-    )
+    let composed = |p| stage_prompt(p, stage, input, base_branch, bodies, workstream_id);
+    all.iter()
+        .copied()
+        .map(composed)
+        .filter(|p| text.starts_with(p.as_str()))
+        .max_by_key(String::len)
+        .map_or_else(|| text.to_string(), |p| composed(target) + &text[p.len()..])
 }
 
 pub const PTY_SHIP_DESCRIBE: &str = "Once the pull request is open, run /describe_pr to write \
@@ -451,14 +421,12 @@ pub const PTY_SHIP_PROMPT_TEMPLATE: &str = "/commit\n\nOnce the commit lands, pu
 its remote. Only after the commit and push succeed, open a pull request against \
 `{{base_branch}}` with a clear title and a short placeholder body.";
 
-/// A stage's first turn for a PTY agent: one turn, so ship describes the PR itself and codex
-/// skips its two-phase plan; `harness` is `None` for an engine the app doesn't drive natively.
 pub fn pty_prompt(
     stage: Stage,
     input: &str,
     base_branch: &str,
     bodies: &ActionPromptBodies,
-    harness: Option<Harness>,
+    prompts: Option<&StagePrompts>,
     workstream_id: &str,
 ) -> String {
     let prompt = match stage {
@@ -475,20 +443,17 @@ pub fn pty_prompt(
             }
         }
         Stage::Commit if bodies.commit.is_none() => {
-            let body = match harness {
-                Some(Harness::Claude) => COMMIT_PROMPT_DEFAULT,
-                _ => COMMIT_PROMPT_NO_ASK_TOOL,
-            };
+            let body = prompts.map_or(COMMIT_PROMPT_NO_ASK_TOOL, |p| p.pty_commit_default);
             action_prompt(body, input.trim())
         }
         Stage::Implement => format!(
             "{}\n\n{}",
-            compose_prompt(stage, input, base_branch, bodies, Harness::Claude),
+            compose_prompt(stage, input, base_branch, bodies, &StagePrompts::PLAIN),
             review_notes_instruction(workstream_id)
         ),
-        _ => compose_prompt(stage, input, base_branch, bodies, Harness::Claude),
+        _ => compose_prompt(stage, input, base_branch, bodies, &StagePrompts::PLAIN),
     };
-    if harness == Some(Harness::Claude) || stage == Stage::General {
+    if prompts.is_some_and(|p| p.pty_keeps_slash_skill) || stage == Stage::General {
         prompt
     } else {
         skill_in_prose(&prompt)
@@ -511,7 +476,7 @@ fn skill_in_prose(prompt: &str) -> String {
 /// The user's own text inside a first turn `compose_prompt` + `append_docs`
 /// wrapped, for rows that predate `first_input`. Action-body stages are not
 /// recoverable.
-pub fn recover_input(stage: Stage, prompt: &str) -> Option<String> {
+pub fn recover_input(stage: Stage, prompt: &str, all: &[&StagePrompts]) -> Option<String> {
     let prompt = prompt.split(DOCS_HEADER).next().unwrap_or(prompt).trim();
     let input = match (stage, stage.command()) {
         (Stage::General, _) => prompt,
@@ -530,8 +495,9 @@ pub fn recover_input(stage: Stage, prompt: &str) -> Option<String> {
         }
         (_, Some(command)) => {
             let rest = prompt.strip_prefix(command)?.strip_prefix(' ')?;
-            [PLAN_PROMPT_CODEX_SUFFIX, RESEARCH_PROMPT_CODEX_SUFFIX]
-                .iter()
+            all.iter()
+                .flat_map(|p| [p.plan_suffix, p.research_suffix])
+                .flatten()
                 .find_map(|suffix| rest.strip_suffix(suffix))
                 .unwrap_or(rest)
         }

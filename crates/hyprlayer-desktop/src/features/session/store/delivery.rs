@@ -339,7 +339,11 @@ fn opens_its_own_turn(entry: &SessionEntry, message: &QueuedMessage) -> bool {
         Some(Harness::Antigravity) => message.text.trim_start().starts_with('/'),
         Some(Harness::Codex) => {
             message.prompt_name.is_none()
-                && slash::protocol(Harness::Codex, &message.text).is_some()
+                && slash::protocol(
+                    &hyprlayer_core::agent::support(Harness::Codex).slash,
+                    &message.text,
+                )
+                .is_some()
         }
         _ => false,
     }
@@ -363,7 +367,13 @@ fn runs_agy_builtin(entry: &SessionEntry) -> bool {
                 _ => None,
             })
             .flatten()
-            .is_some_and(|(name, _)| slash::find(Harness::Antigravity, name).is_some())
+            .is_some_and(|(name, _)| {
+                slash::find(
+                    &hyprlayer_core::agent::support(Harness::Antigravity).slash,
+                    name,
+                )
+                .is_some()
+            })
 }
 
 pub fn send_message(entry: &mut SessionEntry, message: QueuedMessage, ctx: &Ctx) -> Vec<Effect> {

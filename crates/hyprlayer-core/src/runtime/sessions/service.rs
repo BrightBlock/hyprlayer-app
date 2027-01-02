@@ -2523,7 +2523,7 @@ impl SessionService<'_> {
             &req.input,
             &ws.base_branch,
             &bodies,
-            harness,
+            harness.map(|h| &crate::agent::support(h).prompts),
             &ws.id,
         );
         self.stage_start_effects(ws, req.stage, &req.attached_docs, &req.input)
@@ -2792,7 +2792,7 @@ impl SessionService<'_> {
         let first_input = Some(input.trim().to_string()).filter(|t| !t.is_empty());
         let bodies = self.action_prompt_bodies(stage, &workstream).await;
         let prompt = pipeline::stage_prompt(
-            harness,
+            &crate::agent::support(harness).prompts,
             stage,
             &input,
             &workstream.base_branch,
@@ -3400,8 +3400,10 @@ impl SessionService<'_> {
             .await
             .ok()?;
         let bodies = self.action_prompt_bodies(session.stage, &workstream).await;
+        let all_prompts = crate::agent::all_stage_prompts();
         let wire_prompt = pipeline::recompose_first_turn(
-            session.harness,
+            &crate::agent::support(session.harness).prompts,
+            &all_prompts,
             session.stage,
             input.as_deref().unwrap_or_default(),
             &workstream.base_branch,

@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-use hyprlayer_models::Harness;
 use hyprlayer_models::session::{ExitOutcome, SessionEvent, SessionLogEntry, TurnStatus};
 
 use crate::contract::turns::SessionStop;
@@ -34,7 +33,7 @@ pub fn is_own_command(text: &str) -> bool {
     text.starts_with('/')
         && !text.contains(['\n', '\r'])
         && slash::invocation(text).is_some_and(|(name, args)| {
-            slash::find(Harness::Antigravity, name)
+            slash::find(&super::slash::SLASH, name)
                 .is_some_and(|builtin| builtin.action == slash::Action::Passthrough)
                 && (args.is_empty() || name == "compact")
         })

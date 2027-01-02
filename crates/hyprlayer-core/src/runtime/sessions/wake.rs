@@ -366,7 +366,9 @@ fn last_words(text: &str) -> String {
 
 pub(crate) fn stop_stands(harness: Harness, log: &[SessionLogEntry]) -> bool {
     let instructed = log.iter().rposition(|entry| match &entry.event {
-        SessionEvent::UserMessage { text, .. } => slash::instructs(harness, text),
+        SessionEvent::UserMessage { text, .. } => {
+            slash::instructs(&crate::agent::support(harness).slash, text)
+        }
         event => is_agents_message(event),
     });
     log[instructed.unwrap_or(0)..]

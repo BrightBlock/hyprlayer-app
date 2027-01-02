@@ -38,7 +38,7 @@ pub struct Builtin {
     pub action: Action,
 }
 
-const fn cmd(name: &'static str, description: &'static str, action: Action) -> Builtin {
+pub const fn cmd(name: &'static str, description: &'static str, action: Action) -> Builtin {
     Builtin {
         name,
         aliases: &[],
@@ -47,7 +47,7 @@ const fn cmd(name: &'static str, description: &'static str, action: Action) -> B
     }
 }
 
-const fn aka(
+pub const fn aka(
     name: &'static str,
     aliases: &'static [&'static str],
     description: &'static str,
@@ -61,363 +61,58 @@ const fn aka(
     }
 }
 
-use Action::*;
+#[derive(Debug, Clone, Copy)]
+pub struct SlashCommands {
+    pub builtins: &'static [Builtin],
+    pub terminal_only: &'static [&'static str],
+    pub own_turn: fn(&str, bool) -> bool,
+}
 
-/// Claude Code 2.1.345's commands that `-p` stream-json mode runs, plus the TUI's pickers.
-const CLAUDE: &[Builtin] = &[
-    aka(
-        "clear",
-        &["new", "reset"],
-        "Clear conversation history and free up context",
-        Clear,
-    ),
-    cmd(
-        "compact",
-        "Clear conversation history but keep a summary in context",
-        Passthrough,
-    ),
-    cmd("context", "Visualize current context usage", Passthrough),
-    cmd("effort", "Set the effort level for the model", Effort),
-    cmd("goal", "Set a goal to keep working toward", Goal),
-    cmd(
-        "init",
-        "Initialize a CLAUDE.md file with codebase documentation",
-        Passthrough,
-    ),
-    cmd("model", "Set the AI model for Claude Code", Model),
-    aka(
-        "permissions",
-        &["allowed-tools"],
-        "Manage allow & deny tool permission rules",
-        Permissions,
-    ),
-    cmd("plan", "Enable plan mode", Plan),
-    cmd("review", "Review a pull request", Passthrough),
-    aka(
-        "rewind",
-        &["checkpoint", "undo"],
-        "Restore the conversation to the last prompt",
-        Rewind,
-    ),
-    cmd(
-        "security-review",
-        "Complete a security review of the pending changes on the current branch",
-        Passthrough,
-    ),
-    aka(
-        "usage",
-        &["cost", "stats"],
-        "Show plan usage limits and session cost",
-        Passthrough,
-    ),
-];
+impl SlashCommands {
+    pub fn find(&self, name: &str) -> Option<&'static Builtin> {
+        self.builtins
+            .iter()
+            .find(|b| b.name == name || b.aliases.contains(&name))
+    }
 
-/// Codex 0.174's TUI commands (`codex-rs/tui/src/slash_command.rs`) that native chat can run.
-const CODEX: &[Builtin] = &[
-    cmd(
-        "compact",
-        "summarize conversation to prevent hitting the context limit",
-        Protocol(Protocol::Compact),
-    ),
-    cmd("goal", "set or view the goal for a long-running task", Goal),
-    cmd(
-        "init",
-        "create an AGENTS.md file with instructions for Codex",
-        Protocol(Protocol::Init),
-    ),
-    cmd(
-        "model",
-        "choose what model and reasoning effort to use",
-        Model,
-    ),
-    aka(
-        "new",
-        &["clear"],
-        "start a new chat during a conversation",
-        Clear,
-    ),
-    cmd(
-        "permissions",
-        "choose what Codex is allowed to do",
-        Permissions,
-    ),
-    cmd("plan", "switch to Plan mode", Plan),
-    cmd(
-        "review",
-        "review my current changes and find issues",
-        Protocol(Protocol::Review),
-    ),
-];
+    pub fn terminal_only(&self, name: &str) -> bool {
+        self.terminal_only.contains(&name)
+    }
 
-/// OpenCode 2.5.1's TUI commands, with the server commands it runs through `/command`.
-const OPENCODE: &[Builtin] = &[
-    cmd("clear", "Clear session", Clear),
-    cmd("compact", "Compact session", Protocol(Protocol::Compact)),
-    cmd("goal", "keep working until an objective is met", Goal),
-    cmd("init", "guided AGENTS.md setup", Passthrough),
-    aka("models", &["model"], "Switch model", Model),
-    cmd("new", "New session", Clear),
-    cmd(
-        "review",
-        "review changes [commit|branch|pr], defaults to uncommitted",
-        Passthrough,
-    ),
-    cmd("undo", "Undo previous message", Rewind),
-    aka(
-        "variants",
-        &["thinking", "effort"],
-        "Switch model variant",
-        Effort,
-    ),
-];
+    pub fn protocol<'a>(&self, text: &'a str) -> Option<(Protocol, &'a str)> {
+        let (name, args) = invocation(text)?;
+        match self.find(name)?.action {
+            Action::Protocol(call) => Some((call, args)),
+            _ => None,
+        }
+    }
 
-const ANTIGRAVITY: &[Builtin] = &[
-    aka(
-        "clear",
-        &["new"],
-        "Start a new conversation and clear history",
-        Clear,
-    ),
-    cmd(
-        "compact",
-        "Summarize conversation to free up context",
-        Passthrough,
-    ),
-    cmd("effort", "Set the effort level for the model", Effort),
-    cmd("goal", "Set a goal to keep working toward", Goal),
-    cmd("model", "Set the AI model for Antigravity", Model),
-    cmd(
-        "permissions",
-        "Choose what Antigravity is allowed to do",
-        Permissions,
-    ),
-    cmd("plan", "Switch to Plan mode", Plan),
-    cmd(
-        "rewind",
-        "Restore the conversation to the last prompt",
-        Rewind,
-    ),
-    cmd("usage", "Show usage limits and session stats", Passthrough),
-];
-
-const CLAUDE_TERMINAL: &[&str] = &[
-    "add-dir",
-    "agents",
-    "background",
-    "bashes",
-    "branch",
-    "btw",
-    "bug",
-    "changelog",
-    "chrome",
-    "config",
-    "continue",
-    "copy",
-    "desktop",
-    "diff",
-    "exit",
-    "export",
-    "feedback",
-    "fork",
-    "help",
-    "hooks",
-    "ide",
-    "keybindings",
-    "login",
-    "logout",
-    "memory",
-    "mobile",
-    "plugin",
-    "privacy-settings",
-    "quit",
-    "release-notes",
-    "remote-control",
-    "resume",
-    "sandbox",
-    "settings",
-    "skills",
-    "status",
-    "statusline",
-    "tasks",
-    "teleport",
-    "terminal-setup",
-    "theme",
-    "tui",
-    "upgrade",
-    "vim",
-    "voice",
-];
-
-const CODEX_TERMINAL: &[&str] = &[
-    "agents",
-    "app",
-    "approve",
-    "apps",
-    "archive",
-    "btw",
-    "cd",
-    "clean",
-    "config",
-    "copy",
-    "cwd",
-    "daemon",
-    "daybreak",
-    "debug-config",
-    "delete",
-    "diff",
-    "exit",
-    "experimental",
-    "export",
-    "feedback",
-    "fork",
-    "hooks",
-    "ide",
-    "import",
-    "keymap",
-    "logout",
-    "mcp",
-    "memories",
-    "mention",
-    "pet",
-    "pets",
-    "plugins",
-    "presets",
-    "ps",
-    "pwd",
-    "quit",
-    "raw",
-    "rc",
-    "recap",
-    "remote",
-    "rename",
-    "resume",
-    "rollout",
-    "setup-default-sandbox",
-    "side",
-    "skills",
-    "status",
-    "statusline",
-    "stop",
-    "subagents",
-    "theme",
-    "title",
-    "tui",
-    "usage",
-    "vim",
-    "voice",
-    "warnings",
-    "worktree",
-];
-
-const OPENCODE_TERMINAL: &[&str] = &[
-    "agents",
-    "auth",
-    "btw",
-    "cd",
-    "connect",
-    "continue",
-    "copy",
-    "debug",
-    "diff",
-    "editor",
-    "exit",
-    "export",
-    "find",
-    "fork",
-    "help",
-    "highlights",
-    "login",
-    "mcps",
-    "open",
-    "pair",
-    "plugins",
-    "project",
-    "projects",
-    "q",
-    "quit",
-    "redo",
-    "reload",
-    "rename",
-    "restart",
-    "resume",
-    "sessions",
-    "settings",
-    "skills",
-    "stats",
-    "status",
-    "terminal",
-    "themes",
-    "timeline",
-    "update",
-    "usage",
-    "web",
-    "worktrees",
-];
-
-const ANTIGRAVITY_TERMINAL: &[&str] = &[
-    "agent",
-    "agents",
-    "agentview",
-    "artifact",
-    "changelog",
-    "config",
-    "conversations",
-    "copy",
-    "exit",
-    "help",
-    "hooks",
-    "login",
-    "logout",
-    "mcp",
-    "plugin",
-    "plugins",
-    "quit",
-    "remote-control",
-    "resume",
-    "schedule",
-    "server",
-    "settings",
-    "skills",
-    "status",
-    "theme",
-    "update",
-];
-
-pub fn builtins(harness: Harness) -> &'static [Builtin] {
-    match harness {
-        Harness::Claude => CLAUDE,
-        Harness::Codex => CODEX,
-        Harness::Opencode => OPENCODE,
-        Harness::Antigravity => ANTIGRAVITY,
+    pub fn instructs(&self, text: &str) -> bool {
+        let answered = invocation(text)
+            .filter(|_| text.starts_with('/'))
+            .and_then(|(name, _)| self.find(name))
+            .is_some_and(|builtin| matches!(builtin.name, "compact" | "context" | "usage"));
+        !answered && !crate::pipeline::from_hyprlayer(text)
     }
 }
 
+pub fn builtins(table: &SlashCommands) -> &'static [Builtin] {
+    table.builtins
+}
+
 /// The built-in a typed name or alias runs.
-pub fn find(harness: Harness, name: &str) -> Option<&'static Builtin> {
-    builtins(harness)
-        .iter()
-        .find(|b| b.name == name || b.aliases.contains(&name))
+pub fn find(table: &SlashCommands, name: &str) -> Option<&'static Builtin> {
+    table.find(name)
 }
 
 /// A command the harness's TUI has that only a terminal can show.
-pub fn terminal_only(harness: Harness, name: &str) -> bool {
-    let names = match harness {
-        Harness::Claude => CLAUDE_TERMINAL,
-        Harness::Codex => CODEX_TERMINAL,
-        Harness::Opencode => OPENCODE_TERMINAL,
-        Harness::Antigravity => ANTIGRAVITY_TERMINAL,
-    };
-    names.contains(&name)
+pub fn terminal_only(table: &SlashCommands, name: &str) -> bool {
+    table.terminal_only(name)
 }
 
 /// The harness's own name for the product, for messages about its commands.
 pub fn tui_name(harness: Harness) -> &'static str {
-    match harness {
-        Harness::Claude => "Claude Code",
-        Harness::Codex => "Codex",
-        Harness::Opencode => "OpenCode",
-        Harness::Antigravity => "Antigravity",
-    }
+    harness.terminal_name()
 }
 
 /// A message that is one `/name` and its arguments.
@@ -433,21 +128,10 @@ pub fn invocation(text: &str) -> Option<(&str, &str)> {
 }
 
 /// The protocol call a driver makes for a message, and the arguments typed after the command.
-pub fn protocol(harness: Harness, text: &str) -> Option<(Protocol, &str)> {
-    let (name, args) = invocation(text)?;
-    match find(harness, name)?.action {
-        Action::Protocol(call) => Some((call, args)),
-        _ => None,
-    }
+pub fn protocol<'a>(table: &SlashCommands, text: &'a str) -> Option<(Protocol, &'a str)> {
+    table.protocol(text)
 }
 
-pub fn instructs(harness: Harness, text: &str) -> bool {
-    let answered = invocation(text)
-        .filter(|_| text.starts_with('/'))
-        .and_then(|(name, _)| find(harness, name))
-        .is_some_and(|builtin| matches!(builtin.name, "compact" | "context" | "usage"));
-    !answered && !crate::pipeline::from_hyprlayer(text)
+pub fn instructs(table: &SlashCommands, text: &str) -> bool {
+    table.instructs(text)
 }
-
-/// Codex's `/init` prompt (`codex-rs/tui/assets/prompt_for_init_command.md` at 0.174.0, Apache-2.0).
-pub const CODEX_INIT_PROMPT: &str = include_str!("slash/codex_init.md");

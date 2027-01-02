@@ -809,7 +809,7 @@ fn gpui_pr_status() {
         &instruction,
         &base,
         &bodies,
-        Some(Harness::Claude),
+        Some(&hyprlayer_core::agent::support(Harness::Claude).prompts),
         &ws,
     );
     let stdin = launch_log(&sandbox, &terminal).join("stdin.log");

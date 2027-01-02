@@ -1017,7 +1017,7 @@ impl Run {
         let notes = (n == 1)
             .then(|| {
                 implement_notes_suffix(
-                    self.session.harness,
+                    &crate::agent::support(self.session.harness).prompts,
                     self.session.stage,
                     &self.session.workstream_id,
                 )

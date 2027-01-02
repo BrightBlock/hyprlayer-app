@@ -1,6 +1,27 @@
 use hyprlayer_models::agent::{PermissionMode, Stage};
 
-use crate::contract::support::Support;
+use crate::contract::support::{OrphanCheck, StagePrompts, Support};
+use crate::pipeline::COMMIT_PROMPT_DEFAULT;
+
+fn orphan_matches(cmdline: &str, session_id: &str) -> bool {
+    cmdline.split_whitespace().any(|token| token == session_id)
+}
+
+fn normalize_effort(effort: &str, model: Option<&str>) -> Option<String> {
+    let effort = effort.trim();
+    if effort.is_empty() {
+        return None;
+    }
+    let lower_model = model.unwrap_or_default().to_ascii_lowercase();
+    if lower_model.contains("haiku") {
+        return None;
+    }
+    if effort == "ultracode" {
+        let is_opus = lower_model.is_empty() || lower_model.contains("opus");
+        return is_opus.then(|| "ultracode".into());
+    }
+    matches!(effort, "low" | "medium" | "high" | "xhigh" | "max").then(|| effort.to_string())
+}
 
 fn mode_in_place(
     _stage: Stage,
@@ -25,6 +46,23 @@ fn stage_rules(stage: Stage) -> &'static str {
 pub static SUPPORT: Support = Support {
     lead: super::lead::lead_support(),
     limits: super::limits::limit_support,
+    orphan: OrphanCheck {
+        matches: orphan_matches,
+        needs_start_time: false,
+    },
+    prompts: StagePrompts {
+        implement_notes_in_prompt: false,
+        commit_default: COMMIT_PROMPT_DEFAULT,
+        pty_commit_default: COMMIT_PROMPT_DEFAULT,
+        pty_keeps_slash_skill: true,
+        plan_suffix: None,
+        research_suffix: None,
+        commit_phase_two: None,
+        plan_phase_two: None,
+        research_phase_two: None,
+    },
+    slash: super::slash::SLASH,
+    effort: normalize_effort,
     mode_in_place,
     stage_rules,
 };

@@ -2,8 +2,18 @@ use std::path::Path;
 
 use hyprlayer_models::agent::{PermissionMode, Stage};
 
-use crate::contract::support::Support;
+use crate::contract::support::{OrphanCheck, StagePrompts, Support};
 use crate::error::Result;
+use crate::pipeline::COMMIT_PROMPT_NO_ASK_TOOL;
+
+fn orphan_matches(_cmdline: &str, _session_id: &str) -> bool {
+    false
+}
+
+fn normalize_effort(effort: &str, _model: Option<&str>) -> Option<String> {
+    let effort = effort.trim();
+    matches!(effort, "low" | "medium" | "high" | "xhigh" | "max").then(|| effort.into())
+}
 
 fn mode_in_place(
     _stage: Stage,
@@ -21,6 +31,23 @@ fn stage_rules(_stage: Stage) -> &'static str {
 pub static SUPPORT: Support = Support {
     lead: super::lead::lead_support(),
     limits: super::permissions::limit_support,
+    orphan: OrphanCheck {
+        matches: orphan_matches,
+        needs_start_time: false,
+    },
+    prompts: StagePrompts {
+        implement_notes_in_prompt: true,
+        commit_default: COMMIT_PROMPT_NO_ASK_TOOL,
+        pty_commit_default: COMMIT_PROMPT_NO_ASK_TOOL,
+        pty_keeps_slash_skill: false,
+        plan_suffix: None,
+        research_suffix: None,
+        commit_phase_two: None,
+        plan_phase_two: None,
+        research_phase_two: None,
+    },
+    slash: super::slash::SLASH,
+    effort: normalize_effort,
     mode_in_place,
     stage_rules,
 };

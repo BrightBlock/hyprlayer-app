@@ -345,17 +345,21 @@ async fn run_lead_stage_spawn(lead_harness: Harness, scenario_name: &'static str
         .and_then(|a| serde_json::to_value(a).ok())
         .and_then(|v| v["stage"].as_str().map(str::to_string));
 
+    let all_prompts = hyprlayer_core::agent::all_stage_prompts();
     let recovered_custom = pipeline::recover_input(
         Stage::Validate,
         "/custom:review\n\nCheck this\n\nRelevant documents:\n- /doc.md",
+        &all_prompts,
     );
     let recovered_plain = pipeline::recover_input(
         Stage::Validate,
         "/validate_plan Check this\n\nRelevant documents:\n- /doc.md",
+        &all_prompts,
     );
-    let recovered_bare = pipeline::recover_input(Stage::Validate, "/validate_plan");
+    let recovered_bare = pipeline::recover_input(Stage::Validate, "/validate_plan", &all_prompts);
     let recomposed = pipeline::recompose_first_turn(
-        Harness::Codex,
+        &hyprlayer_core::agent::support(Harness::Codex).prompts,
+        &all_prompts,
         Stage::Validate,
         custom_prompt,
         "main",
@@ -431,7 +435,7 @@ async fn run_lead_stage_spawn(lead_harness: Harness, scenario_name: &'static str
         "/tmp is full, check the cleanup",
         "main",
         &ActionPromptBodies::default(),
-        Harness::Claude,
+        &hyprlayer_core::agent::support(Harness::Claude).prompts,
     );
 
     j.guard(

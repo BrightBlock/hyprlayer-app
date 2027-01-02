@@ -787,7 +787,7 @@ impl CodexDriver {
         };
         let command = prompt_name
             .is_none()
-            .then(|| slash::protocol(Harness::Codex, text))
+            .then(|| slash::protocol(&super::slash::SLASH, text))
             .flatten();
         let mut state = self.link.state();
         let in_turn = state.in_turn();
@@ -803,7 +803,7 @@ impl CodexDriver {
             drop(state);
             let _ = self.link.events.send(echo);
             return match call {
-                Protocol::Init => self.start_turn(slash::CODEX_INIT_PROMPT),
+                Protocol::Init => self.start_turn(super::slash::CODEX_INIT_PROMPT),
                 Protocol::Compact => self.command_turn(
                     "thread/compact/start",
                     json!({ "threadId": self.thread_id }),

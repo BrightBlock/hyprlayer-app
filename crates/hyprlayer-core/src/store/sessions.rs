@@ -428,7 +428,7 @@ fn user_input(row: &Row<'_>) -> rusqlite::Result<Option<String>> {
         let SessionEvent::UserMessage { text, .. } = decode_raw_event(payload).ok()? else {
             return None;
         };
-        pipeline::recover_input(stage, &text)
+        pipeline::recover_input(stage, &text, &crate::agent::all_stage_prompts())
     }))
 }
 
