@@ -14,9 +14,7 @@ use tokio::time::Instant;
 
 use super::antigravity;
 use super::notices::{Awaiting, ChildTurn, Cut};
-use super::pty_agents::{
-    ANTIGRAVITY_ENGINE, OPENCODE_ENGINE, PtyAgents, PtySnapshot, asking, hookable,
-};
+use super::pty_agents::{ANTIGRAVITY_ENGINE, PtyAgents, PtySnapshot, asking, hookable};
 use super::pty_controls::{self, POLL as REPAINT_POLL, Paste, SCREEN_WAIT, composing, covered};
 use super::resume::{ResumeCause, Resumed};
 use super::{AgentControlService, AgentIdentity, blocking, denied, in_project};
@@ -105,7 +103,8 @@ impl Observed {
 
 /// Only claude's launch applies a stage's guardrails; codex's sandbox posture is the session's.
 fn carries_stage(engine_id: &str, stage: Stage) -> bool {
-    stage == Stage::General || engine_id == "claude-code"
+    stage == Stage::General
+        || crate::agent::terminal_by_engine(engine_id).is_some_and(|(_, t)| t.carries_stage)
 }
 
 struct PtyChild {
@@ -731,12 +730,7 @@ impl AgentControlService<'_> {
         let default_engine = multiplexer.action_engine()?;
         let engine_id = match request.harness {
             Some(harness) => {
-                let id = match harness {
-                    Harness::Claude => "claude-code",
-                    Harness::Codex => "codex",
-                    Harness::Antigravity => ANTIGRAVITY_ENGINE,
-                    Harness::Opencode => "opencode",
-                };
+                let id = crate::agent::support(harness).terminal.engine_id;
                 if !multiplexer.engine_enabled(id) {
                     return None;
                 }
@@ -747,8 +741,7 @@ impl AgentControlService<'_> {
         if request.stage.is_some_and(|s| !carries_stage(&engine_id, s)) {
             return None;
         }
-        let engine_harness = engines::harness_of(&engine_id)
-            .or_else(|| (engine_id == ANTIGRAVITY_ENGINE).then_some(Harness::Antigravity));
+        let engine_harness = crate::agent::terminal_by_engine(&engine_id).map(|(h, _)| h);
         let target_harness = request.harness.or(identity.harness);
         if (request.model.is_some() || request.effort.is_some()) && engine_harness != target_harness
         {
@@ -1606,10 +1599,17 @@ pub(super) fn holds_mode(snapshot: &PtySnapshot) -> bool {
 /// What Antigravity does with anything typed mid-turn is unproven, so it all waits.
 fn waits_for_idle(agents: &PtyAgents, terminal_id: &str, text: &str) -> bool {
     agents.snapshot(terminal_id).is_some_and(|now| {
-        let claude_command = engines::harness_of(&now.agent.engine_id) == Some(Harness::Claude)
-            && pipeline::leading_command(text).is_some();
-        (claude_command || is_antigravity(&now.agent))
-            && (now.agent.state != PtyAgentState::Idle || now.prompt_owed)
+        let should_wait =
+            crate::agent::terminal_by_engine(&now.agent.engine_id).is_some_and(|(_, terminal)| {
+                match terminal.mid_turn_wait {
+                    crate::agent::MidTurnWait::Never => false,
+                    crate::agent::MidTurnWait::LeadingCommand => {
+                        pipeline::leading_command(text).is_some()
+                    }
+                    crate::agent::MidTurnWait::Always => true,
+                }
+            });
+        should_wait && (now.agent.state != PtyAgentState::Idle || now.prompt_owed)
     })
 }
 
@@ -1682,11 +1682,12 @@ pub(super) async fn paste(
 ) -> Result<()> {
     // An ESC in the text could end the paste early and type the rest as keys.
     let text = text.replace('\x1b', "");
-    let claude = agents
+    let type_leading = agents
         .snapshot(terminal_id)
-        .is_some_and(|now| engines::harness_of(&now.agent.engine_id) == Some(Harness::Claude));
+        .and_then(|now| crate::agent::terminal_by_engine(&now.agent.engine_id))
+        .is_some_and(|(_, terminal)| terminal.type_leading_command);
     let mut text = text.as_str();
-    if let Some((command, rest)) = pipeline::leading_command(text).filter(|_| claude) {
+    if let Some((command, rest)) = pipeline::leading_command(text).filter(|_| type_leading) {
         // claude reads a slash command inside a bracketed paste as plain text, so the command line
         // is typed; the rest pasted after it on the same input becomes the command's arguments.
         pty.write_input(command.as_bytes())?;
@@ -1912,10 +1913,9 @@ async fn first_prompt(
                 .snapshot(&terminal_id)
                 .is_some_and(|now| now.agent.state == PtyAgentState::Starting)
         };
-        let codex = launch.agent.engine_id == "codex";
-        // opencode's plugin idles it once its server is up, which can be before the TUI has drawn;
-        // codex reads idle on a composer it then draws a startup dialog over, Enter on which answers it.
-        let mut painted = !codex && launch.agent.engine_id != OPENCODE_ENGINE;
+        let terminal = crate::agent::terminal_by_engine(&launch.agent.engine_id).map(|(_, t)| t);
+        let starting_ready = terminal.is_some_and(|t| t.starting_quiet_spell_ready);
+        let mut painted = !terminal.is_some_and(|t| t.idle_needs_quiet_spell);
         let mut reader = launch.session.subscribe();
         loop {
             if agents.snapshot(&terminal_id).is_none() {
@@ -1950,7 +1950,7 @@ async fn first_prompt(
                 }
             }
             // codex fires no hook until its first turn, so a quiet screen is its composer, up.
-            if codex && starting() {
+            if starting_ready && starting() {
                 if !quiet_spell(&mut reader).await {
                     break None;
                 }
@@ -1963,7 +1963,7 @@ async fn first_prompt(
                 }
                 continue;
             }
-            let prompting = rows.is_some_and(|rows| match codex {
+            let prompting = rows.is_some_and(|rows| match starting_ready {
                 true => startup_prompt_blocked(&rows, false),
                 false => pty_controls::covered(&rows),
             });

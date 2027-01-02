@@ -105,4 +105,5 @@ pub static SUPPORT: Support = Support {
         cannot_ask_provider: Some("Codex"),
         ..ShellReading::DEFAULT
     },
+    terminal: super::terminal::TERMINAL,
 };

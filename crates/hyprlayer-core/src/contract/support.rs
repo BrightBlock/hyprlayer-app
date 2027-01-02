@@ -182,4 +182,5 @@ pub struct Support {
     pub mode_in_place: fn(Stage, bool, PermissionMode, PermissionMode) -> bool,
     pub stage_rules: fn(Stage) -> &'static str,
     pub shell_reading: ShellReading,
+    pub terminal: super::terminal::TerminalSupport,
 }

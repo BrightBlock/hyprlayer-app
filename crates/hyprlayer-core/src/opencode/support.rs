@@ -44,6 +44,7 @@ pub static SUPPORT: Support = Support {
     mode_in_place,
     stage_rules,
     shell_reading: ShellReading::DEFAULT,
+    terminal: super::terminal::TERMINAL,
 };
 
 pub(crate) const UNSUPPORTED_OPENCODE_PROVIDER_IDS: &[&str] = &["github-copilot"];
