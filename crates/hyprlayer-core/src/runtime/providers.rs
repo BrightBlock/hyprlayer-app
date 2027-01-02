@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
+use hyprlayer_models::{PermissionMode, SessionEvent};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
@@ -9,7 +10,7 @@ use crate::antigravity::{
     self, AgyDriver, AgyGuardPolicy, AgyPosture, Debt, SpawnConfig as AgySpawnConfig,
     guard as agy_guard,
 };
-use crate::claude::{self, SessionEvent};
+use crate::claude;
 use crate::codex::{self, CodexDriver, CodexPosture, SpawnConfig as CodexSpawnConfig};
 use crate::error::{CoreError, Result};
 use crate::opencode::catalog::{self, OpencodeCatalog};
@@ -740,7 +741,7 @@ impl ProviderService<'_> {
             cwd: std::env::temp_dir(),
             prior_turns: Default::default(),
             owed_cut: None,
-            posture: CodexPosture::from_permission_mode(claude::PermissionMode::Plan),
+            posture: CodexPosture::from_permission_mode(PermissionMode::Plan),
             add_dirs: Vec::new(),
             skill_roots: Vec::new(),
             resume: None,
@@ -787,7 +788,7 @@ impl ProviderService<'_> {
             .require(BinaryKind::Antigravity)
             .await?;
         let path = self.runtime.binaries.augmented_path().await;
-        let posture = AgyPosture::for_stage(Stage::General, claude::PermissionMode::DontAsk);
+        let posture = AgyPosture::for_stage(Stage::General, PermissionMode::DontAsk);
         let mut policy = AgyGuardPolicy {
             stage_guard: posture.stage_guard(),
             dont_ask: posture.dont_ask,
@@ -826,7 +827,7 @@ impl ProviderService<'_> {
             agy_bin: bin.clone(),
             cwd: std::env::temp_dir(),
             stage: Stage::General,
-            permission_mode: claude::PermissionMode::DontAsk,
+            permission_mode: PermissionMode::DontAsk,
             posture,
             policy,
             shell_check: None,
@@ -898,6 +899,7 @@ impl ProviderService<'_> {
             None,
             None,
             Default::default(),
+            crate::skills::local_skill_names,
         )
         .await
         .map_err(|detail| CoreError::Opencode { detail })?;

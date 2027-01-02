@@ -17,16 +17,14 @@ use crate::agent::{
     AskReply, AskTaken, ContextReply, KillFlag, LiveRewind, Message, Pace, UsageSoFar,
     declined_message, echoed_id, read_message,
 };
+use crate::contract::turns::{Rewinds, questions_from_value};
 use crate::error::{CoreError, Result};
 use crate::pipeline::from_hyprlayer;
 use crate::process::{Identity, orphan::force_kill_group};
-use crate::store::Rewinds;
-use crate::store::session_event_codec::questions_from_value;
+use hyprlayer_models::agent::PermissionMode;
 use hyprlayer_models::session::{
     ClientRef, CommandCause, ExitOutcome, QuestionAnswers, QuestionSubject, SessionEvent,
 };
-
-pub use hyprlayer_models::agent::PermissionMode;
 
 pub(crate) fn permission_mode_flag(mode: PermissionMode) -> &'static str {
     mode.as_str()
@@ -883,7 +881,7 @@ impl PlanAutoApprove {
 
     fn helper_blocks(&self, helper: &HelperPlanGuard, tool_name: &str, input: &Value) -> bool {
         use crate::agent_protections::{RuleVerdict, claude_rule_matches_tool, evaluate_rules};
-        use crate::runtime::agent_control::inject::READ_TOOLS;
+        use crate::mcp_tools::READ_TOOLS;
 
         let is_read_only = tool_name
             .strip_prefix("mcp__hyprlayer__")
@@ -916,7 +914,7 @@ impl PlanAutoApprove {
         use crate::agent_protections::{
             RuleVerdict, claude_rule_matches_tool, claude_settings_ask_or_deny_tool, evaluate_rules,
         };
-        use crate::runtime::agent_control::inject::is_hyprlayer_mcp_tool;
+        use crate::mcp_tools::is_hyprlayer_mcp_tool;
 
         if !self.enabled
             || *lock(&self.permission_mode) != PermissionMode::Plan

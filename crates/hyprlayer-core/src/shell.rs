@@ -1,5 +1,20 @@
 use std::mem::take;
 
+pub fn toml_literal(value: &str) -> Option<String> {
+    if value
+        .chars()
+        .any(|c| matches!(c, '\0'..='\x08' | '\n'..='\x1f' | '\x7f'))
+        || (cfg!(windows) && value.contains('"'))
+    {
+        return None;
+    }
+    if !value.contains('\'') {
+        return Some(format!("'{value}'"));
+    }
+    (!value.contains("'''") && !value.starts_with("''") && !value.ends_with('\''))
+        .then(|| format!("'''{value}'''"))
+}
+
 pub const KEYWORDS: [&str; 10] = [
     "!", "if", "then", "else", "elif", "do", "while", "until", "{", "}",
 ];

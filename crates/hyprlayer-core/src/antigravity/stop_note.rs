@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use hyprlayer_models::Harness;
 use hyprlayer_models::session::{ExitOutcome, SessionEvent, SessionLogEntry, TurnStatus};
 
+use crate::contract::turns::SessionStop;
 use crate::slash;
-use crate::store::SessionStop;
 
 pub const STOP_NOTE: &str = "The user stopped the previous request before it finished. Do not resume it on your own: do not finish it or run any command it asked for, unless the user's message in the next block asks you to continue or redo it. Act only on the next block.";
 

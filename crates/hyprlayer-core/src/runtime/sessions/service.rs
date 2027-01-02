@@ -6,8 +6,8 @@ use std::time::{Duration, SystemTime};
 use hyprlayer_models::goal::GoalEndReason;
 use hyprlayer_models::session::{CommandCause, QuestionAnswers};
 use hyprlayer_models::{
-    AgentCaller, ContextBreakdown, PermissionModeOrigin, RelaunchReason, SessionContext,
-    SessionGlance, SessionOrigin,
+    AgentCaller, ContextBreakdown, ExitOutcome, PermissionMode, PermissionModeOrigin,
+    RelaunchReason, SessionContext, SessionEvent, SessionGlance, SessionOrigin, SessionState,
 };
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -24,9 +24,7 @@ use crate::chat_agent::{
 };
 use crate::claude::driver::{self as claude_driver, Leftover};
 use crate::claude::history::{self, Aside, Start};
-use crate::claude::{
-    ClaudeDriver, ExitOutcome, PermissionMode, SessionEvent, SessionState, SpawnConfig, memory,
-};
+use crate::claude::{ClaudeDriver, SpawnConfig, memory};
 use crate::codex::{
     self, AgentSandbox, CodexDriver, CollabMode, LeadSandbox, PriorTurns,
     SpawnConfig as CodexSpawnConfig, config_sets_developer_instructions,
@@ -4063,11 +4061,11 @@ impl SessionService<'_> {
                     resumed_id.as_deref(),
                     owed_cut.as_ref(),
                     session_opts,
+                    crate::skills::local_skill_names,
                 )
                 .await
                 .map_err(|detail| CoreError::Opencode { detail })?;
-                let driver: Arc<dyn AgentDriver> = driver;
-                Ok((driver, rx, None, None))
+                Ok((driver as Arc<dyn AgentDriver>, rx, None, None))
             }
             Harness::Codex => {
                 let bin = self.runtime.binaries.require(BinaryKind::Codex).await?;

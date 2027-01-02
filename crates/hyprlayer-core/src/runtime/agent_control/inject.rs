@@ -237,20 +237,7 @@ pub fn codex_hook_args(ctl: &Path) -> Option<Vec<String>> {
 
 // WHY: keeps `"` out of `-c` argv because Windows PowerShell 5.1 strips it; falls back to
 // multi-line literal strings (`'''...'''`) when a shell-quoted value contains `'`.
-pub fn toml_literal(value: &str) -> Option<String> {
-    if value
-        .chars()
-        .any(|c| matches!(c, '\0'..='\x08' | '\n'..='\x1f' | '\x7f'))
-        || (cfg!(windows) && value.contains('"'))
-    {
-        return None;
-    }
-    if !value.contains('\'') {
-        return Some(format!("'{value}'"));
-    }
-    (!value.contains("'''") && !value.starts_with("''") && !value.ends_with('\''))
-        .then(|| format!("'''{value}'''"))
-}
+pub use crate::shell::toml_literal;
 
 /// Runs the TUI with a server of its own, which inherits the launch's env: opencode's default
 /// background service is shared, and started without this launch's identity, config or plugin.

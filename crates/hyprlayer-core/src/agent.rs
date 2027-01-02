@@ -5,13 +5,15 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use tokio::sync::broadcast;
 
 pub use hyprlayer_models::agent::Harness;
-use hyprlayer_models::agent::Stage;
-use hyprlayer_models::session::{ClientRef, PriorTurns, QuestionAnswers, WITHDRAWN};
+use hyprlayer_models::agent::{PermissionMode, Stage};
+use hyprlayer_models::session::{
+    ClientRef, ExitOutcome, PriorTurns, QuestionAnswers, SessionEvent, WITHDRAWN,
+};
 use hyprlayer_models::{ContextBreakdown, LeadWriteScope};
 use serde::{Deserialize, Serialize};
 
 use crate::antigravity::{AgyDriver, AgyPosture};
-use crate::claude::{ClaudeDriver, ExitOutcome, PermissionMode, SessionEvent};
+use crate::claude::ClaudeDriver;
 use crate::codex::{CodexDriver, CollabMode};
 use crate::error::{CoreError, Result};
 

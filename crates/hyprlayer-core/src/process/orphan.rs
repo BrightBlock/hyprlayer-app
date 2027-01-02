@@ -177,7 +177,7 @@ pub fn started_at_ms(pid: u32) -> Option<f64> {
         return None;
     }
     let elapsed = parse_etime(String::from_utf8_lossy(&out.stdout).trim())?;
-    Some(crate::store::now_ms() - elapsed as f64 * 1000.0)
+    Some(crate::contract::files::now_ms() - elapsed as f64 * 1000.0)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]

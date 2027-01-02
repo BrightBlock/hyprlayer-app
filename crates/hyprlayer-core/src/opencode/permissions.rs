@@ -745,7 +745,7 @@ pub fn spawn_rules(
 
 pub fn hyprlayer_mcp_rules(files: &[PathBuf], inline: Option<&str>) -> Vec<serde_json::Value> {
     let user = load_user_rules(files, inline);
-    crate::runtime::agent_control::inject::all_mcp_tools()
+    crate::mcp_tools::all_mcp_tools()
         .filter(|tool| !user_restricts_tool(&user, tool))
         .map(|tool| {
             serde_json::json!({

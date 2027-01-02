@@ -116,10 +116,17 @@ impl Live {
         let model = free_model(&server).await;
         println!("model: {model}");
         let cwd = cwd.to_string_lossy().into_owned();
-        let (driver, events) =
-            OpenCodeDriver::spawn(server, &cwd, Some(model), None, None, Default::default())
-                .await
-                .expect("open an opencode session");
+        let (driver, events) = OpenCodeDriver::spawn(
+            server,
+            &cwd,
+            Some(model),
+            None,
+            None,
+            Default::default(),
+            hyprlayer_core::skills::local_skill_names,
+        )
+        .await
+        .expect("open an opencode session");
         Self {
             runtime,
             driver,

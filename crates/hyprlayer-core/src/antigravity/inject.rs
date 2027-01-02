@@ -21,12 +21,12 @@ pub async fn include_pre_tool_use_for_command(
 ) -> bool {
     let custom = !command.is_empty() && command != "agy" && detected_path != Some(command);
     let version = if custom {
-        crate::process::binaries::probe_version(Path::new(command))
+        crate::process::version::probe_version(Path::new(command))
             .await
             .as_deref()
-            .and_then(crate::process::binaries::parse_semver)
+            .and_then(crate::process::version::parse_semver)
     } else {
-        detected_version.and_then(crate::process::binaries::parse_semver)
+        detected_version.and_then(crate::process::version::parse_semver)
     };
     include_pre_tool_use(version)
 }

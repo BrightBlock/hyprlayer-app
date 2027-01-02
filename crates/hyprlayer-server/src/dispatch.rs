@@ -12,7 +12,7 @@ use hyprlayer_core::agents::{
 };
 use hyprlayer_core::antigravity::AntigravityProbe;
 use hyprlayer_core::branch_prefix::{self, BranchPrefix};
-use hyprlayer_core::claude::{ClaudeProbe, PermissionMode};
+use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::codex::CodexProbe;
 use hyprlayer_core::config::ThoughtsProfile;
 use hyprlayer_core::docs::frontmatter::FmPatch;
@@ -24,7 +24,7 @@ use hyprlayer_core::index::{DocCounts, DocMeta, QueryResult, ThoughtQuery};
 use hyprlayer_core::models::AgentCaller;
 use hyprlayer_core::models::goal::{Goal, GoalDetail, GoalSpec};
 use hyprlayer_core::models::session::QuestionAnswers;
-use hyprlayer_core::models::{ProjectIcon, ReleaseNotes, SkillScope, SkillTarget};
+use hyprlayer_core::models::{PermissionMode, ProjectIcon, ReleaseNotes, SkillScope, SkillTarget};
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use hyprlayer_core::opencode::config::{
     OpencodeAuthEntry, OpencodeSignInAttempt, OpencodeSignInMethod, OpencodeSignInStatus,

@@ -4,13 +4,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hyprlayer_models::{
-    AgentCaller, ClientRef, Harness, LeadLaunch, LeadSend, LeadView, RuntimeEvent, WorktreeMode,
+    AgentCaller, ClientRef, Harness, LeadLaunch, LeadSend, LeadView, PermissionMode, RuntimeEvent,
+    WorktreeMode,
 };
 use tokio::sync::OwnedMutexGuard;
 
 use super::{AgentControlService, blocking};
 use crate::agent::{self, LeadRemoteControl};
-use crate::claude::PermissionMode;
 use crate::error::{CoreError, Result};
 use crate::gitops;
 use crate::pipeline::Stage;

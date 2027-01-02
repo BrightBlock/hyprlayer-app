@@ -6,13 +6,12 @@ use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use hyprlayer_models::{
-    Asking, ClientRef, ContextBreakdown, CutBy, GoalStatus, RevisedTurn, RuntimeEvent,
-    SessionTurns, UiRequest,
+    Asking, ClientRef, ContextBreakdown, CutBy, ExitOutcome, GoalStatus, RevisedTurn, RuntimeEvent,
+    SessionEvent, SessionState, SessionTurns, TurnStatus, UiRequest,
     session::{PriorTurns, WITHDRAWN},
 };
 
 use crate::agent::{AgentDriver, LiveRewind};
-use crate::claude::{ExitOutcome, SessionEvent, SessionState, TurnStatus};
 use crate::error::{CoreError, Result};
 use crate::runtime::agent_control::spawn::agent_label;
 use crate::runtime::attribution::{self, DocAttribution};

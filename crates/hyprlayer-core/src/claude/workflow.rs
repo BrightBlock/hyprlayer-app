@@ -16,8 +16,8 @@ use tokio::task::JoinHandle;
 
 use super::driver::parsed_to_events;
 use super::protocol::{self, ParsedLine};
+use crate::contract::files::{notify_to_core, signals_change};
 use crate::error::{CoreError, Result};
-use crate::index::watcher::{notify_to_core, signals_change};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowLaunch {

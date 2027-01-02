@@ -64,11 +64,7 @@ pub fn decode_session_log(session_id: &str, rows: Vec<StoredEvent>) -> Vec<Sessi
         .collect()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionStop {
-    pub seq: i64,
-    pub client_message_id: Option<String>,
-}
+pub use crate::contract::turns::SessionStop;
 
 pub struct NewSession {
     pub id: String,
@@ -150,13 +146,7 @@ pub(crate) struct SessionRowMutation {
     pub reads: Option<HeldRelease>,
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct Rewinds {
-    pub any: bool,
-    pub kept: PriorTurns,
-    pub removed: HashSet<String>,
-    pub owed: Vec<PriorTurns>,
-}
+pub(crate) use crate::contract::turns::Rewinds;
 
 pub(crate) struct AskedRewind {
     pub session_id: String,

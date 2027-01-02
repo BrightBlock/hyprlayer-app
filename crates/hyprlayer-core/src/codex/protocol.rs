@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 
 use crate::agent::{Pace, declined_message};
 use crate::codex::PriorTurns;
-use crate::store::session_event_codec::questions_from_value;
+use crate::contract::turns::questions_from_value;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Incoming {

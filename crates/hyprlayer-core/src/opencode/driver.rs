@@ -7,6 +7,7 @@
 //! waits for the delivery, and a stop that withdraws it first hands it back.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -17,10 +18,9 @@ use crate::agent::{
     AgentDriver, AskReply, AskTaken, KillFlag, Message, OwedCut, UsageSoFar, declined_message,
     echoed_id,
 };
-use crate::claude::{ExitOutcome, SessionEvent};
 use crate::error::Result as CoreResult;
 use crate::models::Harness;
-use crate::models::session::{ClientRef, QuestionAnswers};
+use crate::models::session::{ClientRef, ExitOutcome, QuestionAnswers, SessionEvent};
 use crate::opencode::runtime::{OpenCodeServer, OpenCodeSessionOpts};
 use crate::opencode::translate::{
     OcEvent, Outcome, Translator, failure_text, form_answer, form_ask, form_fields, permission_ask,
@@ -1311,6 +1311,7 @@ impl OpenCodeDriver {
         resume: Option<&str>,
         owed_cut: Option<&OwedCut>,
         opts: OpenCodeSessionOpts,
+        local_skills: fn(&str, &Path) -> HashSet<String>,
     ) -> Result<(Arc<Self>, broadcast::Receiver<SessionEvent>), String> {
         let model = model.as_deref().and_then(parse_model);
         let (session_id, lost) = match resume {
@@ -1362,15 +1363,7 @@ impl OpenCodeDriver {
         let skill_scan = tokio::task::spawn_blocking({
             let cwd = cwd.to_string();
             let home = server.home().to_path_buf();
-            move || {
-                crate::skills::list_skills(
-                    Some(std::path::Path::new(&cwd)),
-                    &crate::skills::SkillHome::under(&home),
-                )
-                .into_iter()
-                .map(|skill| skill.name)
-                .collect::<HashSet<String>>()
-            }
+            move || local_skills(&cwd, &home)
         });
         let (skills, commands, invocable_skills) = tokio::join!(
             skill_scan,
