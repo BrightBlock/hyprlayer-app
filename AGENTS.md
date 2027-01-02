@@ -299,6 +299,9 @@ write one only when a name or a type cannot carry the reason.
 | No private names, signing values, `thoughts/`, env or key files | `cargo xtask lint` (check-private) |
 | No `thoughts/` or secrets in any commit of a PR | `Lint` in CI (gitleaks) |
 | No comment without a `WHY:` / `SAFETY:` marker | `cargo xtask lint` (check-comments) |
+| No new provider code in shared files (splits and reverts allowed; diffs `origin/$GITHUB_BASE_REF` in CI) | `cargo xtask lint` (check-providers) |
+| No new provider-folder uses of shared app modules, `lib.rs` re-exports of them, or other providers | `cargo xtask lint` (check-provider-deps) |
+| No new function over 100 lines (brace-to-brace), and no function over 100 lines gets longer (moves, renames and reverts allowed) | `cargo xtask lint` (check-fn-length) |
 | `affected.toml` names real files and scenarios | `cargo xtask lint` (affected-map) |
 | Every E2E platform gate names its blocker, and no item gate leaves a platform without assertions | `cargo xtask lint` (platform-gates) |
 | The app's RPCs exist at `MIN_SERVER_VERSION` | `cargo xtask lint` (check-server-compat) |
@@ -333,6 +336,39 @@ let names: Vec<String> = branches
     .filter_map(|(branch, _)| branch.name().ok().flatten().map(str::to_string))
     .filter(|name| !name.ends_with("/HEAD"))
     .collect();
+```
+
+**Think before you type.** Name the values, the function that turns one into the next, and the one place that
+decides. Then write it. Code that sets flags as it goes, nests three levels deep or runs past a screen is not
+done: split it into small functions that return values. This holds for a bug fix too: leave the function you fix
+in this style, and don't add another branch to a long one.
+
+### Provider code stays with its provider
+
+Shared code never asks which provider it runs. It asks what the provider can do, or calls it.
+
+| If it is... | Put it in... |
+|---|---|
+| How one provider behaves: launch flags, wire format, hooks, its tool names, parsing its output | That provider's folder, `crates/hyprlayer-core/src/{claude,codex,opencode,antigravity}/`, behind a method of `AgentDriver` (`core/src/agent.rs`) |
+| A fact about a provider that core or the desktop needs: its name, minimum version, whether it can be Lead | One method on `Harness` in `crates/hyprlayer-models/src/agent.rs`, with one `match` over all four |
+| What a stage may do on a provider | `launch_policy` in `crates/hyprlayer-core/src/capability.rs` (ADR-0007) |
+
+- No `harness == Harness::X` and no `match harness` in any other file, except the one that builds the driver.
+  `runtime/`, `settings.rs`, `agent_protections.rs`, the server's `dispatch.rs` and `hook.rs`, and the desktop's
+  views are shared.
+- **The crate test:** every provider folder must be able to compile as its own crate, never adding uses of
+  `crate::{runtime,store,settings,index,skills,chat_agent}` or another provider's folder. Pass what it needs
+  as an argument, or move the shared part to neutral code.
+- A new fact is one new method, and every caller uses it. The same question asked in two files is the sign that
+  the method is missing.
+- Write each `match` over providers without `_`, so a fifth provider fails to compile until someone answers for it.
+- A shared file you touch that already breaks this: move the part you change, and name the rest in your report.
+
+```rust
+// before, in a shared file
+let always_ask = if harness == Harness::Opencode { opencode_rule_asks(ask) } else { false };
+// after: each driver answers for itself
+let always_ask = driver.rule_asks(ask);
 ```
 
 ## ADRs

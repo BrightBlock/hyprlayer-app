@@ -50,6 +50,14 @@ fn strip_rust(src: &str) -> String {
 }
 
 pub fn blank_rust(src: &str, comments: bool) -> String {
+    blank_rust_parts(src, comments, true)
+}
+
+pub fn strip_comments(src: &str) -> String {
+    blank_rust_parts(src, true, false)
+}
+
+fn blank_rust_parts(src: &str, comments: bool, strings: bool) -> String {
     let bytes = src.as_bytes();
     let mut out = String::with_capacity(src.len());
     let blank = |out: &mut String, text: &str| {
@@ -58,7 +66,7 @@ pub fn blank_rust(src: &str, comments: bool) -> String {
             c => (0..c.len_utf8()).for_each(|_| out.push(' ')),
         })
     };
-    let keep_or_blank = |out: &mut String, text: &str| match comments {
+    let emit = |out: &mut String, text: &str, do_blank: bool| match do_blank {
         true => blank(out, text),
         false => out.push_str(text),
     };
@@ -66,7 +74,6 @@ pub fn blank_rust(src: &str, comments: bool) -> String {
     let mut i = 0;
     while i < bytes.len() {
         let rest = &src[i..];
-        // A raw string: an optional b or c, then r, hashes and a quote. Nothing inside it escapes.
         let raw = {
             let prefix = usize::from(matches!(at(i), b'b' | b'c'));
             let hashes = (i + prefix + 1..).take_while(|&j| at(j) == b'#').count();
@@ -77,7 +84,7 @@ pub fn blank_rust(src: &str, comments: bool) -> String {
         };
         if rest.starts_with("//") {
             let stop = rest.find('\n').map_or(src.len(), |n| i + n);
-            keep_or_blank(&mut out, &src[i..stop]);
+            emit(&mut out, &src[i..stop], comments);
             i = stop;
         } else if rest.starts_with("/*") {
             let (mut depth, mut j) = (0usize, i);
@@ -96,7 +103,7 @@ pub fn blank_rust(src: &str, comments: bool) -> String {
                 }
             }
             let j = j.min(src.len());
-            keep_or_blank(&mut out, &src[i..j]);
+            emit(&mut out, &src[i..j], comments);
             i = j;
         } else if let Some((prefix, hashes)) = raw {
             let open = prefix + 2 + hashes;
@@ -104,7 +111,7 @@ pub fn blank_rust(src: &str, comments: bool) -> String {
             let stop = src[i + open..]
                 .find(&close)
                 .map_or(src.len(), |n| i + open + n + close.len());
-            blank(&mut out, &src[i..stop]);
+            emit(&mut out, &src[i..stop], strings);
             i = stop;
         } else if at(i) == b'"'
             || (matches!(at(i), b'b' | b'c')
@@ -116,11 +123,11 @@ pub fn blank_rust(src: &str, comments: bool) -> String {
             while j < bytes.len() && at(j) != b'"' {
                 j += if at(j) == b'\\' { 2 } else { 1 };
             }
-            let stop = src.ceil_char_boundary(j + 1);
-            blank(&mut out, &src[i..stop]);
+            let stop = src.ceil_char_boundary((j + 1).min(bytes.len()));
+            emit(&mut out, &src[i..stop], strings);
             i = stop;
         } else if let Some(len) = char_literal(rest) {
-            blank(&mut out, &rest[..len]);
+            emit(&mut out, &rest[..len], strings);
             i += len;
         } else if rest.starts_with(is_ident_start) {
             let len = rest

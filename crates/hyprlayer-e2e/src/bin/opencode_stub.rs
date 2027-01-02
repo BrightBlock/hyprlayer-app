@@ -767,6 +767,32 @@ impl Stub {
                 self.step_failed(id, &assistant, &error);
                 return self.end(id, "failed", json!({ "sessionID": id, "error": error }));
             }
+            if let Some(eval_reply) = self.eval_prompt_tool(id, &asked, &assistant, control, stop) {
+                match eval_reply {
+                    EvalOutcome::Reply(text) => {
+                        if !pause(control.reply, stop)
+                            || !self.say(id, &assistant, &text, control, stop)
+                        {
+                            return self.stopped(id, stop, Some(&assistant));
+                        }
+                        self.step_ended(id, &assistant, "stop");
+                        continue;
+                    }
+                    EvalOutcome::Refused => {
+                        self.step_failed(id, &assistant, &aborted());
+                        let reason = if control.parks { "user" } else { "shutdown" };
+                        if control.parks {
+                            self.live.lock().unwrap().get_mut(id).unwrap().pending = false;
+                        }
+                        return self.end(
+                            id,
+                            "interrupted",
+                            json!({ "sessionID": id, "reason": reason }),
+                        );
+                    }
+                    EvalOutcome::Stopped => return self.stopped(id, stop, Some(&assistant)),
+                }
+            }
             if control.interleaved || control.call_mid_text {
                 if !self.call_mid_text(id, &assistant, control, stop)
                     || (control.interleaved && !self.reply_mid_thought(id, control, stop))
@@ -1200,7 +1226,9 @@ impl Stub {
             }] })
         } else {
             let action = control.ask_action.as_deref().unwrap_or("shell");
-            let resources = if action == "shell" {
+            let resources = if let Some(res) = control.ask_resource.as_deref() {
+                vec![res]
+            } else if action == "shell" {
                 vec![control.ask_command.as_deref().unwrap_or("echo stub")]
             } else {
                 vec!["*"]
@@ -1498,6 +1526,7 @@ impl Stub {
             ask: on("ask"),
             ask_action: control["askAction"].as_str().map(str::to_string),
             ask_command: control["askCommand"].as_str().map(str::to_string),
+            ask_resource: control["askResource"].as_str().map(str::to_string),
             question: on("question"),
             aside: on("aside"),
             child: on("child"),
@@ -1570,6 +1599,187 @@ impl Stub {
         replace(&self.file(id), &session);
         Some(edited)
     }
+
+    fn effective_permissions(&self, id: &str) -> Vec<Value> {
+        let defaults = [
+            json!({ "action": "*", "resource": "*", "effect": "allow" }),
+            json!({ "action": "read", "resource": "*.env", "effect": "ask" }),
+            json!({ "action": "read", "resource": "*.env.*", "effect": "ask" }),
+            json!({ "action": "read", "resource": "*.env.example", "effect": "allow" }),
+        ];
+        let session_rules = self
+            .load(id)
+            .and_then(|session| {
+                session
+                    .get("permissions")
+                    .and_then(Value::as_array)
+                    .or_else(|| {
+                        session
+                            .pointer("/createBody/permissions")
+                            .and_then(Value::as_array)
+                    })
+                    .cloned()
+            })
+            .unwrap_or_default();
+        defaults
+            .into_iter()
+            .chain(load_user_config_rules())
+            .chain(session_rules)
+            .collect()
+    }
+
+    fn eval_prompt_tool(
+        &self,
+        id: &str,
+        asked: &str,
+        assistant: &str,
+        control: &Control,
+        stop: &AtomicBool,
+    ) -> Option<EvalOutcome> {
+        if let Some(raw_url) = asked.strip_prefix("E2E_EVAL_REDIRECT:") {
+            let url = normalize_redirect_url(raw_url.trim());
+            let rules = self.effective_permissions(id);
+            let effect = opencode_eval_permission(&rules, "webfetch", &url);
+            return Some(EvalOutcome::Reply(if effect == "deny" {
+                format!("EVAL_REDIRECT:DENY:{url}")
+            } else {
+                format!("EVAL_REDIRECT:PASS:{url}")
+            }));
+        }
+        let spec = asked.strip_prefix("E2E_EVAL_TOOL:")?.trim();
+        let (action, resource) = spec.split_once('|')?;
+        let rules = self.effective_permissions(id);
+        let effect = opencode_eval_permission(&rules, action, resource);
+        match effect {
+            "deny" => Some(EvalOutcome::Reply(format!("EVAL:DENY:{action}:{resource}"))),
+            "allow" => Some(EvalOutcome::Reply(format!(
+                "EVAL:ALLOW:{action}:{resource}"
+            ))),
+            _ => {
+                let mut ask_control = control.clone();
+                ask_control.ask_action = Some(action.to_string());
+                ask_control.ask_resource = Some(resource.to_string());
+                match self.asked(id, assistant, false, &ask_control, stop, None) {
+                    Asked::Allowed => Some(EvalOutcome::Reply(format!(
+                        "EVAL:ASK_ALLOWED:{action}:{resource}"
+                    ))),
+                    Asked::Refused => Some(EvalOutcome::Refused),
+                    Asked::Stopped => Some(EvalOutcome::Stopped),
+                }
+            }
+        }
+    }
+}
+
+enum EvalOutcome {
+    Reply(String),
+    Refused,
+    Stopped,
+}
+
+// WHY: OpenCode checks redirect URLs against `new URL(location, url).href`, which lowercases scheme and host, canonicalizes IPv6, and drops default ports.
+fn normalize_redirect_url(raw: &str) -> String {
+    let Some((scheme, after_scheme)) = raw.split_once("://") else {
+        return raw.to_string();
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    let auth_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let (authority, tail) = after_scheme.split_at(auth_end);
+    let (userinfo, hostport) = match authority.rsplit_once('@') {
+        Some((user, rest)) => (format!("{user}@"), rest),
+        None => (String::new(), authority),
+    };
+    let (host, port) = if let Some(rest) = hostport.strip_prefix('[') {
+        if let Some((addr, after_bracket)) = rest.split_once(']') {
+            let norm_host = addr.parse::<std::net::Ipv6Addr>().map_or_else(
+                |_| format!("[{}]", addr.to_ascii_lowercase()),
+                |ip| format!("[{ip}]"),
+            );
+            (norm_host, after_bracket.strip_prefix(':'))
+        } else {
+            (hostport.to_ascii_lowercase(), None)
+        }
+    } else if let Some((h, p)) = hostport.rsplit_once(':') {
+        (h.to_ascii_lowercase(), Some(p))
+    } else {
+        (hostport.to_ascii_lowercase(), None)
+    };
+    let port_str = match (scheme.as_str(), port) {
+        ("http", Some("80")) | ("https", Some("443")) | (_, None) => String::new(),
+        (_, Some(p)) => format!(":{p}"),
+    };
+    let path_tail = if tail.is_empty() { "/" } else { tail };
+    format!("{scheme}://{userinfo}{host}{port_str}{path_tail}")
+}
+
+fn opencode_ignores_case(action: &str) -> bool {
+    cfg!(target_os = "macos") && matches!(action, "external_directory" | "read" | "edit")
+}
+
+// WHY: mirrors anomalyco/opencode@v2.4.2 packages/core/src/util/wildcard.ts Wildcard.match.
+fn opencode_wildcard_match(input: &str, pattern: &str, ignore_case: bool) -> bool {
+    let norm_in = input.replace('\\', "/");
+    let norm_pat = pattern.replace('\\', "/");
+    let (in_s, pat_s) = if cfg!(windows) || ignore_case {
+        (norm_in.to_ascii_lowercase(), norm_pat.to_ascii_lowercase())
+    } else {
+        (norm_in, norm_pat)
+    };
+    if let Some(prefix) = pat_s.strip_suffix(" *") {
+        if wildcard_chars(in_s.as_str(), prefix) {
+            return true;
+        }
+        let with_space = format!("{prefix} *");
+        return wildcard_chars(in_s.as_str(), &with_space);
+    }
+    wildcard_chars(in_s.as_str(), pat_s.as_str())
+}
+
+fn wildcard_chars(text: &str, pat: &str) -> bool {
+    let t: Vec<char> = text.chars().collect();
+    let p: Vec<char> = pat.chars().collect();
+    let (mut ti, mut pi) = (0usize, 0usize);
+    let (mut star_p, mut star_t) = (None::<usize>, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_p = Some(pi);
+            star_t = ti;
+            pi += 1;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn opencode_eval_permission<'a>(rules: &'a [Value], action: &str, resource: &str) -> &'a str {
+    let ignore_case = opencode_ignores_case(action);
+    rules
+        .iter()
+        .rev()
+        .find(|r| {
+            let a = r.get("action").and_then(Value::as_str).unwrap_or_default();
+            let res = r
+                .get("resource")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            opencode_wildcard_match(action, a, false)
+                && opencode_wildcard_match(resource, res, ignore_case)
+        })
+        .and_then(|r| r.get("effect").and_then(Value::as_str))
+        .unwrap_or("ask")
 }
 
 enum Asked {
@@ -1587,6 +1797,7 @@ struct Control {
     ask: bool,
     ask_action: Option<String>,
     ask_command: Option<String>,
+    ask_resource: Option<String>,
     question: bool,
     aside: bool,
     child: bool,
@@ -1786,4 +1997,63 @@ fn conflict(stream: TcpStream, tag: &str, id: &str) {
 fn not_found(stream: TcpStream, id: &str) {
     let body = json!({ "_tag": "SessionNotFoundError", "sessionID": id, "message": format!("Session not found: {id}") });
     respond(stream, 404, &body)
+}
+
+fn load_user_config_rules() -> Vec<Value> {
+    let Some(dir) = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    else {
+        return Vec::new();
+    };
+    ["opencode.json", "opencode.jsonc"]
+        .into_iter()
+        .filter_map(|name| std::fs::read_to_string(dir.join("opencode").join(name)).ok())
+        .filter_map(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .flat_map(parse_user_config_doc)
+        .collect()
+}
+
+fn parse_user_config_doc(doc: Value) -> Vec<Value> {
+    let from_permission = doc
+        .get("permission")
+        .map(parse_permission_block)
+        .unwrap_or_default();
+    let from_permissions = doc
+        .get("permissions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    from_permission
+        .into_iter()
+        .chain(from_permissions)
+        .collect()
+}
+
+fn parse_permission_block(perm: &Value) -> Vec<Value> {
+    if let Some(eff) = perm.as_str() {
+        return vec![json!({ "action": "*", "resource": "*", "effect": eff })];
+    }
+    perm.as_object()
+        .into_iter()
+        .flatten()
+        .flat_map(|(act, val)| {
+            let act = if act == "bash" { "shell" } else { act.as_str() };
+            parse_permission_entry(act, val)
+        })
+        .collect()
+}
+
+fn parse_permission_entry(act: &str, val: &Value) -> Vec<Value> {
+    if let Some(eff) = val.as_str() {
+        return vec![json!({ "action": act, "resource": "*", "effect": eff })];
+    }
+    val.as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(res, eff)| {
+            eff.as_str()
+                .map(|eff| json!({ "action": act, "resource": res, "effect": eff }))
+        })
+        .collect()
 }

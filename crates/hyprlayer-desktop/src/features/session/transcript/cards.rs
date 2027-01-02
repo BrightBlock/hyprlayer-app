@@ -611,19 +611,21 @@ impl Transcript {
                                 allow.update(cx, |m, cx| m.respond_permission(&r1, true, None, cx))
                             }),
                     ))
-                    .child(tracked(
-                        button("session"),
-                        web_button(
+                    .when(!p.always_ask, |el| {
+                        el.child(tracked(
                             button("session"),
-                            "Allow for this agent",
-                            Look::Ghost,
-                            Scale::Md,
-                            cx,
-                        )
-                        .on_click(move |_, _, cx| {
-                            session.update(cx, |m, cx| m.allow_for_session(&r2, &tool, cx))
-                        }),
-                    ))
+                            web_button(
+                                button("session"),
+                                "Allow for this agent",
+                                Look::Ghost,
+                                Scale::Md,
+                                cx,
+                            )
+                            .on_click(move |_, _, cx| {
+                                session.update(cx, |m, cx| m.allow_for_session(&r2, &tool, cx))
+                            }),
+                        ))
+                    })
                     .child(tracked(
                         button("deny"),
                         web_button(button("deny"), "Deny", Look::Danger, Scale::Md, cx).on_click(

@@ -3,11 +3,12 @@ use std::ops::Range;
 use std::path::Path;
 
 use gpui::{App, Context, Window};
-use hyprlayer_core::agent_protections::{ProtectionPolicy, protection_block_for_overlay};
+use hyprlayer_core::agent_protections::{ProtectionPolicy, agent_limit_block};
 use hyprlayer_core::agents::{
     AgentFile, AgentOverlay, canonical_claude_model, claude_agent_name, effective_effort,
     effective_permission_mode, overlay_key, overlay_lookup_keys, resolve_overlay,
 };
+use hyprlayer_core::chat_agent::agent_has_agent_tool;
 use hyprlayer_models::{Harness, PermissionMode, Stage, WorktreeMode};
 use hyprlayer_ui::input::{InlineToken, InputContent};
 
@@ -311,9 +312,12 @@ impl Composer {
             .and_then(|l| l.agent_overrides.permission)
             .or_else(|| effective_permission_mode(agent, &overlay))
             .unwrap_or_else(|| hyprlayer_core::pipeline::policy_for(self.stage).permission_mode);
-        if let Some((message, can_allow_network)) = protection_block_for_overlay(
+        let has_agent_tool =
+            agent_has_agent_tool(&agent.tools, agent.tools_explicit, &agent.disallowed_tools);
+        if let Some((message, can_allow_network)) = agent_limit_block(
             &agent.name,
             &overlay,
+            has_agent_tool,
             harness,
             Some(effective_mode),
             allow_network,

@@ -10,8 +10,10 @@ mod compat;
 mod config;
 mod contrast;
 mod dev_install;
+mod diff;
 mod e2e;
 mod files;
+mod fn_length;
 mod gate;
 mod gates;
 mod git;
@@ -25,6 +27,8 @@ mod notes;
 mod platforms;
 mod preflight;
 mod processes;
+mod provider_deps;
+mod providers;
 mod prune;
 mod publish;
 mod release;
@@ -99,6 +103,12 @@ cargo xtask [--dry-run] <command>
   check-comments [--base <rev>] [--root <repo>]
       Fails on each comment line the branch adds to a Rust file since its merge-base with origin/main (or
       since <rev>) that no `// WHY:`, `// SAFETY:` or tool-directive marker justifies (AGENTS.md \"Comments\").
+  check-providers [--base <rev>] [--head <rev>] [--root <repo>]
+      Fails when shared crates/ Rust files add provider-specific imports or code references since origin/$GITHUB_BASE_REF or origin/main.
+  check-provider-deps [--base <rev>] [--head <rev>] [--root <repo>]
+      Fails when a provider folder adds uses of crate::{runtime,store,settings,index,skills,chat_agent} (including lib.rs re-exports) or another provider.
+  check-fn-length [--base <rev>] [--head <rev>] [--root <repo>]
+      Fails when a Rust function outside E2E and klaw models is added over 100 lines (brace-to-brace) or grows past 100 lines.
   prune-target [--target-dir <dir>]
       Removes from the cargo build dir (default: the one cargo resolves here) each unit no recorded step uses any
       more, each crate's incremental dirs past the newest max(4, its units in use) and an hour old, and each
@@ -193,6 +203,7 @@ const VALUED: &[&str] = &[
     "--identity",
     "--root",
     "--base",
+    "--head",
     "--since",
     "--publisher",
     "--ref",
@@ -291,31 +302,8 @@ fn run(raw: Vec<String>) -> Result<()> {
         return Ok(());
     }
     let root = repo_root()?;
-    if command == "lint" {
-        args.only(&["--root"])?;
-        args.at_most(1)?;
-        return lint::run(&args.value("--root").map(PathBuf::from).unwrap_or(root));
-    }
-    if command == "check-comments" {
-        args.only(&["--root", "--base"])?;
-        args.at_most(1)?;
-        let root = args.value("--root").map(PathBuf::from).unwrap_or(root);
-        return comments::check(&root, args.value("--base").as_deref());
-    }
-    if command == "check-server-compat" {
-        args.only(&["--root"])?;
-        args.at_most(1)?;
-        let root = args.value("--root").map(PathBuf::from).unwrap_or(root);
-        return match compat::check(&root) {
-            Ok(line) => {
-                println!("{line}");
-                Ok(())
-            }
-            Err(failures) => {
-                eprintln!("{}", compat::render(&failures));
-                std::process::exit(1)
-            }
-        };
+    if let Some(done) = run_lint_command(&command, &args, &root) {
+        return done;
     }
     if command == "dev-install" {
         args.only(&[
@@ -597,6 +585,74 @@ fn run(raw: Vec<String>) -> Result<()> {
             )
         }
         other => bail!("unknown command {other} (cargo xtask help)"),
+    }
+}
+
+fn run_lint_command(command: &str, args: &Args, default_root: &Path) -> Option<Result<()>> {
+    let target = |args: &Args| {
+        args.value("--root")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| default_root.to_path_buf())
+    };
+    match command {
+        "lint" => Some(
+            args.only(&["--root"])
+                .and_then(|()| args.at_most(1))
+                .and_then(|()| lint::run(&target(args))),
+        ),
+        "check-comments" => Some(
+            args.only(&["--root", "--base"])
+                .and_then(|()| args.at_most(1))
+                .and_then(|()| comments::check(&target(args), args.value("--base").as_deref())),
+        ),
+        "check-providers" => Some(
+            args.only(&["--root", "--base", "--head"])
+                .and_then(|()| args.at_most(1))
+                .and_then(|()| {
+                    providers::check(
+                        &target(args),
+                        args.value("--base").as_deref(),
+                        args.value("--head").as_deref(),
+                    )
+                }),
+        ),
+        "check-provider-deps" => Some(
+            args.only(&["--root", "--base", "--head"])
+                .and_then(|()| args.at_most(1))
+                .and_then(|()| {
+                    provider_deps::check(
+                        &target(args),
+                        args.value("--base").as_deref(),
+                        args.value("--head").as_deref(),
+                    )
+                }),
+        ),
+        "check-fn-length" => Some(
+            args.only(&["--root", "--base", "--head"])
+                .and_then(|()| args.at_most(1))
+                .and_then(|()| {
+                    fn_length::check(
+                        &target(args),
+                        args.value("--base").as_deref(),
+                        args.value("--head").as_deref(),
+                    )
+                }),
+        ),
+        "check-server-compat" => Some(
+            args.only(&["--root"])
+                .and_then(|()| args.at_most(1))
+                .and_then(|()| match compat::check(&target(args)) {
+                    Ok(line) => {
+                        println!("{line}");
+                        Ok(())
+                    }
+                    Err(failures) => {
+                        eprintln!("{}", compat::render(&failures));
+                        std::process::exit(1)
+                    }
+                }),
+        ),
+        _ => None,
     }
 }
 

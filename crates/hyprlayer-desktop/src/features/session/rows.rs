@@ -327,6 +327,7 @@ pub struct Permission {
     pub summary: String,
     pub file: Option<String>,
     pub ask: Ask,
+    pub always_ask: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1293,6 +1294,7 @@ impl<'a> Fold<'a> {
                 tool_name,
                 input,
                 decision,
+                always_ask,
                 ..
             } => Body::Permission(Permission {
                 request_id: request_id.clone(),
@@ -1305,6 +1307,7 @@ impl<'a> Fold<'a> {
                     Some(PermissionDecision::Expired) => Ask::Expired,
                     Some(_) => Ask::Denied,
                 },
+                always_ask: *always_ask,
             }),
             ItemKind::Error { detail, raw } => Body::Error {
                 detail: detail.clone(),

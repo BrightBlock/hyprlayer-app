@@ -371,7 +371,7 @@ async fn lead_antigravity() {
     };
     let safe_artifacts = sandbox.home.join("safe-artifacts");
     std::fs::create_dir_all(&safe_artifacts).expect("create safe_artifacts");
-    folder_link(&repo, &safe_artifacts.join("repo-link")).expect("link repo inside artifacts");
+    folder_link(&repo, safe_artifacts.join("repo-link")).expect("link repo inside artifacts");
     let guard_inputs = GuardInputs {
         repo: &repo,
         owned: &owned.1,
@@ -2600,7 +2600,7 @@ async fn wait_merge_kind(c: &RpcClient, project: &str, ws_id: &str, wanted: &str
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lead_antigravity_orchestration() {
     let mut sandbox = Sandbox::new();
-    let gh_state = fake_gh::stage(&mut sandbox, env!("CARGO_BIN_EXE_fake_gh"));
+    let gh_state = fake_gh::stage(&sandbox, env!("CARGO_BIN_EXE_fake_gh"));
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
     let _bare = fake_gh::github(&mut sandbox, &gh_state, &repo);
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
@@ -3415,7 +3415,7 @@ async fn lead_antigravity_orchestration() {
     let mut burst_ws = Vec::new();
     for i in 1..=4 {
         let ws = create_ws(&mut mcp, &format!("burst-{i}")).await;
-        j.alias(&ws.0, &format!("$WS_BURST_{i}"));
+        j.alias(&ws.0, format!("$WS_BURST_{i}"));
         burst_ws.push(ws.0);
     }
 
@@ -3468,7 +3468,7 @@ async fn lead_antigravity_orchestration() {
             )
             .await;
         let cid = text(&parsed(&spawned), "/sessionId");
-        j.alias(&cid, &format!("$BURST_CHILD_{n}"));
+        j.alias(&cid, format!("$BURST_CHILD_{n}"));
         turns_done(&c, &cid, 1).await;
     }
     tokio::time::sleep(Duration::from_millis(200)).await;
