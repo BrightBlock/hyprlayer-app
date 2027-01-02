@@ -63,9 +63,9 @@ pub struct TerminalHooks {
 }
 
 pub struct TerminalPaths<'a> {
-    pub home: &'a Path,
-    pub claude_config_dir: &'a Path,
-    pub codex_home: &'a Path,
+    pub home: Option<&'a Path>,
+    pub claude_config_dir: Option<&'a Path>,
+    pub codex_home: Option<&'a Path>,
     pub worktree: Option<&'a str>,
 }
 
@@ -82,6 +82,7 @@ pub struct TerminalSupport {
     pub starting_quiet_spell_ready: bool,
     pub auto_approves_plan_mcp: bool,
     pub screen_read: bool,
+    pub reads_task_log: bool,
     pub watches_startup_screen: bool,
     pub supports_remote_app_server: bool,
     pub probes_version_for_hooks: bool,

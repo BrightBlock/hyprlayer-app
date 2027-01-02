@@ -330,7 +330,6 @@ impl AgentControlService<'_> {
                 row.provider_session_id.as_deref().unwrap_or_default()
             )));
         }
-        // Only claude starts a new conversation under an id we name.
         let session_id = row
             .provider_session_id
             .clone()
@@ -657,9 +656,9 @@ fn transcript_last_reply(
     session_id: &str,
 ) -> Option<String> {
     let paths = TerminalPaths {
-        home: &dirs.home,
-        claude_config_dir: &dirs.claude_config_dir,
-        codex_home: &dirs.codex_home,
+        home: Some(&dirs.home),
+        claude_config_dir: Some(&dirs.claude_config_dir),
+        codex_home: Some(&dirs.codex_home),
         worktree,
     };
     let session_path =

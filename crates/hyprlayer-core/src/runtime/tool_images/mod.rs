@@ -198,9 +198,9 @@ fn codex_logs(wanted: &Wanted) -> Vec<PathBuf> {
         .flat_map(|thread| {
             (wanted.homes.codex.iter()).filter_map(move |home| {
                 let paths = TerminalPaths {
-                    home: Path::new(""),
-                    claude_config_dir: Path::new(""),
-                    codex_home: home,
+                    home: None,
+                    claude_config_dir: None,
+                    codex_home: Some(home),
                     worktree: None,
                 };
                 (support(Harness::Codex).terminal.session_path)(&paths, thread)

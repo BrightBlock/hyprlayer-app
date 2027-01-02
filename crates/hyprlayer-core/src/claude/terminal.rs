@@ -60,6 +60,7 @@ pub const TERMINAL: TerminalSupport = TerminalSupport {
     starting_quiet_spell_ready: false,
     auto_approves_plan_mcp: true,
     screen_read: false,
+    reads_task_log: true,
     watches_startup_screen: true,
     supports_remote_app_server: false,
     probes_version_for_hooks: false,
@@ -170,9 +171,9 @@ pub fn capture(_paths: &TerminalPaths<'_>, _after_ms: f64, _exclude: &[String]) 
 }
 
 pub fn session_path(paths: &TerminalPaths<'_>, session_id: &str) -> Option<PathBuf> {
+    let config_dir = paths.claude_config_dir?;
     let worktree = paths.worktree?;
-    let path = paths
-        .claude_config_dir
+    let path = config_dir
         .join("projects")
         .join(project_key(&canonical(Path::new(worktree))))
         .join(format!("{session_id}.jsonl"));
@@ -181,15 +182,6 @@ pub fn session_path(paths: &TerminalPaths<'_>, session_id: &str) -> Option<PathB
 
 pub fn saved(paths: &TerminalPaths<'_>, session_id: &str) -> bool {
     session_path(paths, session_id).is_some()
-}
-
-pub fn pty_tool_args(stage: Stage) -> Vec<String> {
-    let (allowed, deny) = stage_tool_lists(Some(stage));
-    [("--allowedTools", allowed), ("--disallowedTools", deny)]
-        .into_iter()
-        .filter(|(_, tools)| !tools.is_empty())
-        .flat_map(|(flag, tools)| [flag.to_string(), tools.join(",")])
-        .collect()
 }
 
 fn stage_tool_lists(stage: Option<Stage>) -> (Vec<String>, Vec<String>) {
@@ -278,33 +270,41 @@ pub fn assemble_helper_args(
     user_agents.retain(|name, _| !blocked_helper_names.contains(name));
 
     if !input.entries.is_empty() || !user_agents.is_empty() {
-        pack_terminal_helpers(
-            input.entries,
+        let pack = PackTerminalHelpers {
+            entries: input.entries,
             user_agents,
-            input.can_carry_inline_json,
-            input.ctl,
+            can_carry_inline_json: input.can_carry_inline_json,
+            ctl: input.ctl,
             log_ctx,
-            &mut disallowed,
-            &mut args,
-            write_policy,
-        );
+        };
+        pack_terminal_helpers(pack, &mut disallowed, &mut args, write_policy);
     }
 
     push_tool_flags(&mut args, &allowed, &disallowed);
     args
 }
 
-#[expect(clippy::too_many_arguments)]
-fn pack_terminal_helpers(
+struct PackTerminalHelpers<'a> {
     entries: Vec<ResolvedHelper>,
     user_agents: serde_json::Map<String, serde_json::Value>,
     can_carry_inline_json: bool,
-    ctl: Option<&Path>,
-    log_ctx: &str,
+    ctl: Option<&'a Path>,
+    log_ctx: &'a str,
+}
+
+fn pack_terminal_helpers(
+    pack: PackTerminalHelpers<'_>,
     disallowed: &mut Vec<String>,
     args: &mut Vec<String>,
     write_policy: &mut dyn FnMut(&str, &[u8]) -> std::io::Result<PathBuf>,
 ) {
+    let PackTerminalHelpers {
+        entries,
+        user_agents,
+        can_carry_inline_json,
+        ctl,
+        log_ctx,
+    } = pack;
     if !can_carry_inline_json {
         let dropped: Vec<String> = entries.into_iter().map(|h| h.name).collect();
         if !dropped.is_empty() {

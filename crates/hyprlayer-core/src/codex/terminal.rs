@@ -50,6 +50,7 @@ pub const TERMINAL: TerminalSupport = TerminalSupport {
     starting_quiet_spell_ready: true,
     auto_approves_plan_mcp: false,
     screen_read: false,
+    reads_task_log: false,
     watches_startup_screen: false,
     supports_remote_app_server: true,
     probes_version_for_hooks: false,
@@ -173,7 +174,7 @@ fn codex_session_meta(file: &Path) -> Option<(String, String)> {
 }
 
 pub fn capture(paths: &TerminalPaths<'_>, after_ms: f64, exclude: &[String]) -> Option<String> {
-    let root = paths.codex_home.join("sessions");
+    let root = paths.codex_home?.join("sessions");
     let cutoff = after_ms - CAPTURE_SKEW_MS;
     let mut best: Option<(f64, String)> = None;
     for (file, mtime) in recent_jsonl(&root, 4, cutoff) {
@@ -191,7 +192,7 @@ pub fn capture(paths: &TerminalPaths<'_>, after_ms: f64, exclude: &[String]) -> 
 }
 
 pub fn session_path(paths: &TerminalPaths<'_>, session_id: &str) -> Option<PathBuf> {
-    recent_jsonl(&paths.codex_home.join("sessions"), 4, 0.0)
+    recent_jsonl(&paths.codex_home?.join("sessions"), 4, 0.0)
         .into_iter()
         .filter(|(p, _)| {
             p.file_name()

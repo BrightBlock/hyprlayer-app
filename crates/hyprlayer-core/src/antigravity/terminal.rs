@@ -46,6 +46,7 @@ pub const TERMINAL: TerminalSupport = TerminalSupport {
     starting_quiet_spell_ready: false,
     auto_approves_plan_mcp: false,
     screen_read: true,
+    reads_task_log: false,
     watches_startup_screen: false,
     supports_remote_app_server: false,
     probes_version_for_hooks: true,
@@ -129,7 +130,7 @@ pub fn hook_args(input: &TerminalHookInputs<'_>) -> Option<TerminalHooks> {
 }
 
 pub fn capture(paths: &TerminalPaths<'_>, after_ms: f64, exclude: &[String]) -> Option<String> {
-    let base = paths.home.join(".gemini").join("antigravity-cli");
+    let base = paths.home?.join(".gemini").join("antigravity-cli");
     let root = base.join("brain");
     let cutoff = after_ms - CAPTURE_SKEW_MS;
     let Ok(rd) = std::fs::read_dir(&root) else {
@@ -174,7 +175,10 @@ pub fn session_path(_paths: &TerminalPaths<'_>, _session_id: &str) -> Option<Pat
 }
 
 pub fn saved(paths: &TerminalPaths<'_>, session_id: &str) -> bool {
-    let root = paths.home.join(".gemini").join("antigravity-cli");
+    let Some(home) = paths.home else {
+        return false;
+    };
+    let root = home.join(".gemini").join("antigravity-cli");
     root.join("brain").join(session_id).is_dir()
         || root
             .join("conversations")

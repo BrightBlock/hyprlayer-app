@@ -38,7 +38,6 @@ const DEFERRED_ASK_POLL: Duration = Duration::from_millis(100);
 pub(crate) const ANTIGRAVITY_ENGINE: &str = "antigravity";
 pub(crate) const OPENCODE_ENGINE: &str = "opencode";
 
-/// The engines a launch can hook, so that they report their turns, asks and sessions.
 pub(crate) fn hookable(engine_id: &str) -> bool {
     crate::agent::terminal_by_engine(engine_id).is_some()
 }

@@ -37,6 +37,7 @@ pub const TERMINAL: TerminalSupport = TerminalSupport {
     starting_quiet_spell_ready: false,
     auto_approves_plan_mcp: false,
     screen_read: false,
+    reads_task_log: false,
     watches_startup_screen: false,
     supports_remote_app_server: false,
     probes_version_for_hooks: false,

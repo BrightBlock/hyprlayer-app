@@ -101,7 +101,6 @@ impl Observed {
     }
 }
 
-/// Only claude's launch applies a stage's guardrails; codex's sandbox posture is the session's.
 fn carries_stage(engine_id: &str, stage: Stage) -> bool {
     stage == Stage::General
         || crate::agent::terminal_by_engine(engine_id).is_some_and(|(_, t)| t.carries_stage)
@@ -1595,8 +1594,6 @@ pub(super) fn holds_mode(snapshot: &PtySnapshot) -> bool {
     snapshot.agent.hooked && snapshot.mode_held
 }
 
-/// claude takes in a slash command sent mid-turn as a queued prompt, and can run it as plain text.
-/// What Antigravity does with anything typed mid-turn is unproven, so it all waits.
 fn waits_for_idle(agents: &PtyAgents, terminal_id: &str, text: &str) -> bool {
     agents.snapshot(terminal_id).is_some_and(|now| {
         let should_wait =

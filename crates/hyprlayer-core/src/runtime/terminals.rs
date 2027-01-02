@@ -745,7 +745,6 @@ impl TerminalService<'_> {
             .as_ref()
             .filter(|_| terminal.is_some_and(|t| t.carries_stage))
             .map(|fp| fp.stage);
-        // A claude stage turn opens in its stage's mode, as a native start does (Implement accepts edits).
         if let Some(stage) = launch_stage.filter(|_| session.permission_mode.is_none()) {
             let mode = pipeline::policy_for(stage).permission_mode;
             if mode != PermissionMode::Default {
@@ -1022,7 +1021,6 @@ impl TerminalService<'_> {
                 .await;
             spawn::send_first_prompt(self.runtime.pty_agents.clone(), &terminal_id, text);
         }
-        // A resume with its app-server learns its thread loaded instead (CodexRemote::resume).
         if hooked_remote {
             let composer_idles = !(remote.is_some() && session.resume);
             self.runtime
@@ -1089,11 +1087,11 @@ impl TerminalService<'_> {
             } else {
                 Vec::new()
             };
-            let claude_tail = spec.filter(|t| t.supports_terminal_helpers).and_then(|t| {
+            let claude_tail = spec.filter(|t| t.reads_task_log).and_then(|t| {
                 let paths = TerminalPaths {
-                    home: &home,
-                    claude_config_dir: &claude_dir,
-                    codex_home: &codex_home,
+                    home: Some(&home),
+                    claude_config_dir: Some(&claude_dir),
+                    codex_home: Some(&codex_home),
                     worktree: Some(&wt),
                 };
                 (t.session_path)(&paths, &sid)
@@ -1266,7 +1264,6 @@ impl TerminalService<'_> {
         )
     }
 
-    /// Hooks plus the MCP server, ahead of the engine's own args; `None` leaves it on the regex detector.
     #[expect(clippy::too_many_arguments)]
     async fn injected_args(
         &self,
@@ -1508,9 +1505,9 @@ impl TerminalService<'_> {
         } = req;
         blocking(move || {
             let paths = TerminalPaths {
-                home: &home,
-                claude_config_dir: &claude_config_dir,
-                codex_home: &codex_home,
+                home: Some(&home),
+                claude_config_dir: Some(&claude_config_dir),
+                codex_home: Some(&codex_home),
                 worktree: worktree.as_deref(),
             };
             Ok(terminal_by_engine(&engine_id)
@@ -1545,9 +1542,9 @@ impl TerminalService<'_> {
         let session_id = req.session_id;
         blocking(move || {
             let paths = TerminalPaths {
-                home: &home,
-                claude_config_dir: &claude_config_dir,
-                codex_home: &codex_home,
+                home: Some(&home),
+                claude_config_dir: Some(&claude_config_dir),
+                codex_home: Some(&codex_home),
                 worktree: worktree.as_deref(),
             };
             Ok(terminal_by_engine(&engine_id)

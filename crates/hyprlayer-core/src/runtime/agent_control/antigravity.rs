@@ -454,9 +454,9 @@ fn spawn_capture(
                     );
                 }
                 let paths = TerminalPaths {
-                    home: &home,
-                    claude_config_dir: Path::new(""),
-                    codex_home: Path::new(""),
+                    home: Some(&home),
+                    claude_config_dir: None,
+                    codex_home: None,
                     worktree: Some(&wt),
                 };
                 terminal_by_engine(ANTIGRAVITY_ENGINE)
