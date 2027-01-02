@@ -787,7 +787,7 @@ impl HyprlayerRuntime {
     /// as a reason to restart.
     pub async fn missing_required_binaries_when_idle(&self) -> Vec<BinaryKind> {
         let busy =
-            !self.terminals.is_empty().await || !self.session_registry.live_ids().await.is_empty();
+            !self.terminals.is_empty().await || self.session_registry.has_any_process().await;
         if busy {
             return Vec::new();
         }
