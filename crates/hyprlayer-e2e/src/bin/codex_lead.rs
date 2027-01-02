@@ -18,10 +18,27 @@ fn main() {
             Ok(text) => print!("{text}"),
             Err(_) => println!("codex-cli 0.174.0"),
         },
+        Some("--help") => {}
+        Some("app-server") if args.get(1).map(String::as_str) == Some("--help") => {}
         Some("app-server") => app_server(&args),
         Some("login") => login(&args),
-        Some("exec") => println!(r#"{{"type":"thread.started","thread_id":"minted-thread-e2e"}}"#),
-        _ => {}
+        Some("exec") => {
+            let _ = hyprlayer_e2e::launch_capture::begin_launch(
+                &root(),
+                "codex-exec",
+                &args,
+                Some(&home()),
+            );
+            println!(r#"{{"type":"thread.started","thread_id":"minted-thread-e2e"}}"#);
+        }
+        _ => {
+            let _ = hyprlayer_e2e::launch_capture::begin_launch(
+                &root(),
+                "codex-terminal",
+                &args,
+                Some(&home()),
+            );
+        }
     }
 }
 
@@ -181,6 +198,11 @@ fn app_server(args: &[String]) {
     let dir = root().join("agent-control").join(session);
     let _ = fs::create_dir_all(&dir);
     record_launch(&dir, args);
+    let capture =
+        hyprlayer_e2e::launch_capture::begin_launch(&root(), "codex", args, Some(&home()));
+    if control("exit-early").exists() {
+        std::process::exit(1);
+    }
     let profile_id = config(args, "default_permissions")
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_else(|| "hyprlayer-lead".into());
@@ -225,6 +247,7 @@ fn app_server(args: &[String]) {
     let slash_tmp_excluded = !has_special_slash_tmp;
     let mut trusted = false;
     let mut turns = 0;
+    let mut recorded_first_turn = false;
     let mut held: Option<(Turn, Held)> = None;
     let mut active_reviewer = "user".to_string();
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -232,6 +255,29 @@ fn app_server(args: &[String]) {
         let Ok(request) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
+        if let Some(handle) = &capture
+            && let Some(method) = request["method"].as_str()
+        {
+            let keep = matches!(
+                method,
+                "initialize"
+                    | "account/read"
+                    | "config/read"
+                    | "configRequirements/read"
+                    | "hooks/list"
+                    | "thread/start"
+                    | "thread/resume"
+                    | "thread/fork"
+                    | "thread/turns/list"
+                    | "thread/rollback"
+            ) || (method == "turn/start" && !recorded_first_turn);
+            if keep {
+                if method == "turn/start" {
+                    recorded_first_turn = true;
+                }
+                handle.record_message(&request);
+            }
+        }
         if request.get("method").is_none()
             && request.get("id").and_then(Value::as_u64) == Some(APPROVAL)
             && let Some((turn, Held::ReviewerAsk | Held::AutoHandover)) = held
@@ -431,8 +477,16 @@ fn app_server(args: &[String]) {
                 active_reviewer = reviewer.clone();
                 let _ = fs::create_dir_all(thread.parent().expect("the threads dir"));
                 let _ = fs::write(&thread, &reviewer);
+                let saved_turns = read_saved_turns();
+                if method == "thread/start" {
+                    write_saved_turns(&[]);
+                }
                 json!({
-                    "thread": { "id": THREAD },
+                    "thread": {
+                        "id": THREAD,
+                        "historyMode": "legacy",
+                        "turns": if method == "thread/resume" { saved_turns } else { Vec::new() },
+                    },
                     "model": "stub-model",
                     "approvalPolicy": request["params"]["approvalPolicy"],
                     "approvalsReviewer": reviewer,
@@ -444,9 +498,39 @@ fn app_server(args: &[String]) {
                     "sandbox": sandbox,
                 })
             }
+            "thread/turns/list" => {
+                let mut saved = read_saved_turns();
+                saved.reverse();
+                json!({ "data": saved, "nextCursor": null })
+            }
+            "thread/fork" => {
+                hold_start();
+                let before = request["params"]["beforeTurnId"]
+                    .as_str()
+                    .unwrap_or_default();
+                let mut saved = read_saved_turns();
+                if let Some(at) = saved.iter().position(|t| t["id"].as_str() == Some(before)) {
+                    saved.truncate(at);
+                }
+                write_saved_turns(&saved);
+                json!({
+                    "thread": {
+                        "id": THREAD,
+                        "historyMode": "legacy",
+                        "turns": saved,
+                    },
+                    "model": "stub-model",
+                    "approvalPolicy": request["params"]["approvalPolicy"],
+                    "approvalsReviewer": active_reviewer,
+                })
+            }
             "turn/start" => {
-                turns += 1;
-                json!({ "turn": { "id": format!("turn-{turns}") } })
+                let mut saved = read_saved_turns();
+                turns = (saved.len() as u32) + 1;
+                let turn_id = format!("turn-{turns}");
+                saved.push(json!({ "id": turn_id }));
+                write_saved_turns(&saved);
+                json!({ "turn": { "id": turn_id } })
             }
             _ => json!({}),
         };
@@ -774,6 +858,18 @@ fn record_launch(dir: &Path, args: &[String]) {
         .map(|(key, value)| format!("{key}={value}\n"))
         .collect();
     let _ = fs::write(dir.join("env"), env);
+}
+
+fn read_saved_turns() -> Vec<Value> {
+    fs::read_to_string(control("saved-turns.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn write_saved_turns(turns: &[Value]) {
+    let _ = fs::create_dir_all(root().join("codex-control"));
+    let _ = fs::write(control("saved-turns.json"), json!(turns).to_string());
 }
 
 fn emit(value: &Value) {
