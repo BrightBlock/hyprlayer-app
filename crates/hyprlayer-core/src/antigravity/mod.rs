@@ -1,6 +1,9 @@
 pub mod driver;
 pub mod guard;
+pub mod inject;
+pub mod launch;
 pub mod lead;
+pub mod lead_guard;
 pub mod probe;
 pub mod protocol;
 pub mod stop_note;

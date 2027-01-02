@@ -1,4 +1,5 @@
 pub const MCP_SERVER: &str = "hyprlayer";
+pub const AGENT_CTL_ENV: &str = "HYPRLAYER_CTL";
 
 pub const READ_TOOLS: [&str; 14] = [
     "whoami",

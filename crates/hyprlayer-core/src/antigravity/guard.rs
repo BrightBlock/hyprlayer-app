@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use crate::agent_protections::{RuleVerdict, evaluate_rules};
 use crate::agents::AgentRule;
 use crate::error::Result;
-use crate::runtime::agent_control::inject;
-use crate::runtime::terminals::sh_quote;
+use crate::mcp_tools;
+use crate::process::sh_quote;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -309,20 +309,6 @@ pub fn lead_guard_timeout_deny_json() -> String {
     )
 }
 
-pub fn lead_guard_watchdog() -> Option<(std::time::Duration, String)> {
-    Some((
-        std::time::Duration::from_secs(LEAD_GUARD_WATCHDOG_SECS),
-        lead_guard_timeout_deny_json(),
-    ))
-}
-
-pub fn format_lead_guard_output(refusal: Option<&str>) -> Option<String> {
-    Some(match refusal {
-        None => json!({ "decision": "allow" }).to_string(),
-        Some(reason) => json!({ "decision": "deny", "reason": reason }).to_string(),
-    })
-}
-
 const VALIDATE_READ_ONLY_TOOLS: &[&str] = &[
     "read_file",
     "list_dir",
@@ -458,15 +444,17 @@ fn mcp_server_and_tool<'a>(
 }
 
 pub fn is_hyprlayer_read_mcp(tool_name: &str, args: Option<&Value>) -> bool {
-    mcp_server_and_tool(tool_name, args)
-        .is_some_and(|(server, tool)| server == "hyprlayer" && inject::READ_TOOLS.contains(&tool))
+    mcp_server_and_tool(tool_name, args).is_some_and(|(server, tool)| {
+        server == mcp_tools::MCP_SERVER && mcp_tools::READ_TOOLS.contains(&tool)
+    })
 }
 
 pub fn is_hyprlayer_mcp_tool(tool_name: &str, args: Option<&Value>) -> bool {
-    inject::is_hyprlayer_mcp_tool(tool_name)
+    mcp_tools::is_hyprlayer_mcp_tool(tool_name)
         || (tool_name == "call_mcp_tool"
-            && mcp_server_and_tool(tool_name, args)
-                .is_some_and(|(server, tool)| server == "hyprlayer" && inject::is_mcp_tool(tool)))
+            && mcp_server_and_tool(tool_name, args).is_some_and(|(server, tool)| {
+                server == mcp_tools::MCP_SERVER && mcp_tools::is_mcp_tool(tool)
+            }))
 }
 
 pub fn evaluate_non_shell_tool(

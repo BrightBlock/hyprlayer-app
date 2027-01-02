@@ -8,6 +8,7 @@ pub use hyprlayer_models::agent::Harness;
 use hyprlayer_models::session::{ClientRef, PriorTurns, QuestionAnswers, WITHDRAWN};
 
 use crate::antigravity::AgyDriver;
+pub use crate::antigravity::{AgyLeadGuardConfig as LeadGuardConfig, LeadAskCheck, ShellCheck};
 use crate::claude::{ClaudeDriver, ExitOutcome, PermissionMode, SessionEvent};
 use crate::codex::{CodexDriver, CollabMode};
 use crate::error::{CoreError, Result};
@@ -672,6 +673,7 @@ pub trait LeadGuardContext {
         resolved: &std::path::Path,
         artifact_dir: Option<&std::path::Path>,
     ) -> bool;
+    fn resolve_path(&self, cwd: &std::path::Path, raw: &str) -> Option<std::path::PathBuf>;
     fn shell_refusal(&self, cwd: &std::path::Path, command: &str) -> Option<String>;
     fn format_refusal(&self, what: &str) -> String;
     fn unreadable_reason(&self) -> &'static str;
@@ -740,5 +742,16 @@ pub fn format_lead_guard_output(harness: Harness, refusal: Option<&str>) -> Opti
         Harness::Codex => crate::codex::lead::format_lead_guard_output(refusal),
         Harness::Antigravity => crate::antigravity::lead::format_lead_guard_output(refusal),
         Harness::Opencode => crate::opencode::lead::format_lead_guard_output(refusal),
+    }
+}
+
+pub fn eval_lead_guard(
+    harness: Harness,
+    ctx: &dyn LeadGuardContext,
+    payload: &serde_json::Value,
+) -> Option<String> {
+    match harness {
+        Harness::Antigravity => crate::antigravity::lead_guard::eval_lead_guard(ctx, payload),
+        Harness::Claude | Harness::Codex | Harness::Opencode => None,
     }
 }

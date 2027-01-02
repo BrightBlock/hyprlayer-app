@@ -275,7 +275,6 @@
 "crates/hyprlayer-core/src/opencode/lead.rs" = ["leads_across_projects", "lead_codex", "lead_antigravity", "lead_stage_spawn", "lead_old_claude", "gpui_settings", "gpui_onboarding", "gpui_board_lead"]
 "crates/hyprlayer-core/src/mcp_tools.rs" = ["agent_control_read", "hyprlayer_mcp_auto_approve", "lead_antigravity", "pty_hook_signals", "chat_agent_protections"]
 "crates/hyprlayer-core/src/lead_engineer.md" = ["leads_across_projects", "lead_codex", "lead_antigravity", "lead_stage_spawn", "lead_old_claude"]
-"crates/hyprlayer-core/src/lead_antigravity.md" = ["lead_antigravity"]
 "crates/hyprlayer-server/assets/agent-control/SKILL.md" = ["pty_hook_signals", "agent_control_read", "agent_spawn_in_cli", "agent_breadth", "lead_codex", "gpui_session"]
 "crates/hyprlayer-e2e/src/leads.rs" = ["leads_across_projects", "gpui_lead_reviews", "gpui_lead_clear"]
 "crates/hyprlayer-core/src/runtime/agent_control/leads.rs" = ["lead_antigravity", "lead_codex", "lead_old_claude", "lead_stage_spawn", "agent_child_notices", "agent_spawn_and_message", "gpui_board_lead", "gpui_lead_ask", "lead_codex_sign_in", "gpui_lead_codex_sign_in", "leads_across_projects", "gpui_lead_clear", "gpui_failed_start", "stop_then_resume"]
