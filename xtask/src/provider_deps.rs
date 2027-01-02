@@ -1,14 +1,16 @@
 use crate::diff::{
-    ChangedFile, is_generated, normalize_path, read_after, read_at_rev, resolve_base,
+    ChangedFile, FileStore, ImportPath, ImportSet, RevertDiff, changed_rust_files, collect_specs,
+    flatten_use_tree, is_generated, normalize_path, resolve_base, revert_diffs,
 };
 use anyhow::{Result, bail};
 use proc_macro2::{TokenStream, TokenTree};
 use std::collections::BTreeMap;
 use std::path::Path;
 use syn::visit::{self, Visit};
-use syn::{ItemMod, ItemUse, Macro, Path as SynPath, UseTree};
+use syn::{Item, ItemMod, ItemUse, Macro, Path as SynPath, Visibility};
 
 const CORE_PREFIX: &str = "crates/hyprlayer-core/src/";
+const CORE_LIB_RS: &str = "crates/hyprlayer-core/src/lib.rs";
 const PROVIDERS: &[&str] = &["claude", "codex", "opencode", "antigravity"];
 const FORBIDDEN_MODULES: &[&str] = &[
     "runtime",
@@ -19,6 +21,8 @@ const FORBIDDEN_MODULES: &[&str] = &[
     "chat_agent",
 ];
 
+type ReexportMap = BTreeMap<String, Vec<String>>;
+
 #[derive(Debug, Clone)]
 struct DepHit {
     line: usize,
@@ -26,18 +30,35 @@ struct DepHit {
     text: String,
 }
 
+#[derive(Debug, Clone)]
+struct ImportDep {
+    path: ImportPath,
+    target: String,
+    line: usize,
+    text: String,
+}
+
+#[derive(Debug, Default)]
+struct FileDeps {
+    imports: Vec<ImportDep>,
+    code_hits: Vec<DepHit>,
+}
+
 struct FileDelta {
     path: String,
-    before: usize,
-    after: usize,
-    added: Vec<DepHit>,
+    code_before: usize,
+    code_after: usize,
+    new_imports: Vec<ImportDep>,
+    added_code: Vec<DepHit>,
 }
 
 struct FolderCheck<'a> {
     provider: &'a str,
     depth: usize,
     lines: &'a [&'a str],
-    hits: Vec<DepHit>,
+    reexports: &'a ReexportMap,
+    imports: Vec<ImportDep>,
+    code_hits: Vec<DepHit>,
 }
 
 fn provider_of(path: &str) -> Option<(&'static str, usize)> {
@@ -55,78 +76,90 @@ fn provider_of(path: &str) -> Option<(&'static str, usize)> {
     Some((provider, depth))
 }
 
+fn collect_item_reexports(item_use: &ItemUse, map: &mut ReexportMap) {
+    if matches!(item_use.vis, Visibility::Inherited) || item_use.leading_colon.is_some() {
+        return;
+    }
+    for raw in flatten_use_tree(&item_use.tree)
+        .into_iter()
+        .filter(|r| !r.glob)
+    {
+        let segs: Vec<String> = match raw.segments.first().map(String::as_str) {
+            Some("crate" | "self") => raw.segments[1..].to_vec(),
+            _ => raw.segments,
+        };
+        let exported = raw
+            .rename
+            .map(|(alias, _)| alias)
+            .or_else(|| segs.last().cloned());
+        if let Some(name) = exported.filter(|n| n != "_" && !segs.is_empty()) {
+            map.insert(name, segs);
+        }
+    }
+}
+
+fn parse_reexports(src: &str) -> Result<ReexportMap, syn::Error> {
+    let file = syn::parse_file(src)?;
+    let mut map = ReexportMap::new();
+    for item in &file.items {
+        if let Item::Use(item_use) = item {
+            collect_item_reexports(item_use, &mut map);
+        }
+    }
+    Ok(map)
+}
+
 fn is_forbidden(provider: &str, module: &str) -> bool {
     FORBIDDEN_MODULES.contains(&module) || (PROVIDERS.contains(&module) && module != provider)
 }
 
-fn forbidden_root<'a>(provider: &str, depth: usize, segments: &'a [String]) -> Option<&'a str> {
-    let target = match segments.first().map(String::as_str) {
-        Some("crate") => segments.get(1).map(String::as_str),
+fn crate_root_segments(depth: usize, segments: &[String]) -> Option<&[String]> {
+    match segments.first().map(String::as_str) {
+        Some("crate") => Some(&segments[1..]),
         Some("super") => {
             let supers = segments
                 .iter()
                 .take_while(|s| s.as_str() == "super")
                 .count();
-            (supers == depth)
-                .then(|| segments.get(supers).map(String::as_str))
-                .flatten()
+            (supers == depth).then(|| &segments[supers..])
         }
         _ => None,
-    }?;
-    is_forbidden(provider, target).then_some(target)
+    }
+}
+
+fn resolve_forbidden(
+    provider: &str,
+    depth: usize,
+    segments: &[String],
+    reexports: &ReexportMap,
+) -> Option<(String, Vec<String>)> {
+    let root_segs = crate_root_segments(depth, segments)?;
+    let first = root_segs.first()?;
+    let expanded: Vec<String> = match reexports.get(first) {
+        Some(target) => target
+            .iter()
+            .chain(root_segs[1..].iter())
+            .cloned()
+            .collect(),
+        None => root_segs.to_vec(),
+    };
+    let module = expanded.first()?.clone();
+    is_forbidden(provider, &module).then_some((module, expanded))
 }
 
 impl<'a> FolderCheck<'a> {
-    fn push_hit(&mut self, line: usize, target: &str) {
-        let text = self
-            .lines
+    fn line_text(&self, line: usize) -> String {
+        self.lines
             .get(line.saturating_sub(1))
             .copied()
             .unwrap_or_default()
             .trim()
-            .to_string();
-        self.hits.push(DepHit {
-            line,
-            target: target.to_string(),
-            text,
-        });
+            .to_string()
     }
 
-    fn walk_use_tree(&mut self, tree: &UseTree, prefix: &mut Vec<String>) {
-        match tree {
-            UseTree::Path(p) => {
-                prefix.push(p.ident.to_string());
-                self.walk_use_tree(&p.tree, prefix);
-                prefix.pop();
-            }
-            UseTree::Group(g) => {
-                for item in &g.items {
-                    self.walk_use_tree(item, prefix);
-                }
-            }
-            UseTree::Name(n) => {
-                prefix.push(n.ident.to_string());
-                if let Some(target) = forbidden_root(self.provider, self.depth, prefix) {
-                    let target = target.to_string();
-                    self.push_hit(n.ident.span().start().line, &target);
-                }
-                prefix.pop();
-            }
-            UseTree::Rename(r) => {
-                prefix.push(r.ident.to_string());
-                if let Some(target) = forbidden_root(self.provider, self.depth, prefix) {
-                    let target = target.to_string();
-                    self.push_hit(r.ident.span().start().line, &target);
-                }
-                prefix.pop();
-            }
-            UseTree::Glob(g) => {
-                if let Some(target) = forbidden_root(self.provider, self.depth, prefix) {
-                    let target = target.to_string();
-                    self.push_hit(g.star_token.span.start().line, &target);
-                }
-            }
-        }
+    fn push_code_hit(&mut self, line: usize, target: String) {
+        let text = self.line_text(line);
+        self.code_hits.push(DepHit { line, target, text });
     }
 
     fn scan_macro_tokens(&mut self, stream: TokenStream) {
@@ -140,8 +173,10 @@ impl<'a> FolderCheck<'a> {
                 }
                 TokenTree::Ident(_) => {
                     let (segs, line, next) = read_token_path(&trees, i);
-                    if let Some(target) = forbidden_root(self.provider, self.depth, &segs) {
-                        self.push_hit(line, target);
+                    if let Some((target, _)) =
+                        resolve_forbidden(self.provider, self.depth, &segs, self.reexports)
+                    {
+                        self.push_code_hit(line, target);
                     }
                     i = next;
                 }
@@ -188,22 +223,38 @@ impl<'ast> Visit<'ast> for FolderCheck<'_> {
     }
 
     fn visit_item_use(&mut self, node: &'ast ItemUse) {
-        if node.leading_colon.is_none() {
-            let mut prefix = Vec::new();
-            self.walk_use_tree(&node.tree, &mut prefix);
+        if node.leading_colon.is_some() {
+            return;
+        }
+        for raw in flatten_use_tree(&node.tree) {
+            if let Some((target, expanded)) =
+                resolve_forbidden(self.provider, self.depth, &raw.segments, self.reexports)
+            {
+                let text = self.line_text(raw.line);
+                self.imports.push(ImportDep {
+                    path: ImportPath {
+                        segments: expanded,
+                        glob: raw.glob,
+                    },
+                    target,
+                    line: raw.line,
+                    text,
+                });
+            }
         }
     }
 
     fn visit_path(&mut self, node: &'ast SynPath) {
         if node.leading_colon.is_none() {
             let segs: Vec<String> = node.segments.iter().map(|s| s.ident.to_string()).collect();
-            if let Some(target) = forbidden_root(self.provider, self.depth, &segs) {
-                let target = target.to_string();
+            if let Some((target, _)) =
+                resolve_forbidden(self.provider, self.depth, &segs, self.reexports)
+            {
                 let line = node
                     .segments
                     .first()
                     .map_or(1, |s| s.ident.span().start().line);
-                self.push_hit(line, &target);
+                self.push_code_hit(line, target);
             }
         }
         visit::visit_path(self, node);
@@ -215,12 +266,12 @@ impl<'ast> Visit<'ast> for FolderCheck<'_> {
     }
 }
 
-fn collect_deps(path: &str, src: &str) -> Result<Vec<DepHit>, syn::Error> {
+fn collect_deps(path: &str, src: &str, reexports: &ReexportMap) -> Result<FileDeps, syn::Error> {
     if is_generated(src) {
-        return Ok(Vec::new());
+        return Ok(FileDeps::default());
     }
     let Some((provider, depth)) = provider_of(path) else {
-        return Ok(Vec::new());
+        return Ok(FileDeps::default());
     };
     let file = syn::parse_file(src)?;
     let lines: Vec<&str> = src.lines().collect();
@@ -228,10 +279,15 @@ fn collect_deps(path: &str, src: &str) -> Result<Vec<DepHit>, syn::Error> {
         provider,
         depth,
         lines: &lines,
-        hits: Vec::new(),
+        reexports,
+        imports: Vec::new(),
+        code_hits: Vec::new(),
     };
     check.visit_file(&file);
-    Ok(check.hits)
+    Ok(FileDeps {
+        imports: check.imports,
+        code_hits: check.code_hits,
+    })
 }
 
 fn added_hits(before: &[DepHit], after: &[DepHit]) -> Vec<DepHit> {
@@ -259,25 +315,116 @@ fn added_hits(before: &[DepHit], after: &[DepHit]) -> Vec<DepHit> {
         .collect()
 }
 
-fn read_before_deps(root: &Path, base: &str, path: &str) -> Vec<DepHit> {
-    read_at_rev(root, base, path)
-        .and_then(|s| collect_deps(path, &s).ok())
+fn reexports_at_rev(store: &FileStore, rev: &str) -> ReexportMap {
+    store
+        .at_rev(rev, CORE_LIB_RS)
+        .and_then(|src| parse_reexports(src).ok())
         .unwrap_or_default()
 }
 
-fn read_after_deps(root: &Path, head: Option<&str>, path: &str) -> Result<Vec<DepHit>> {
-    match read_after(root, head, path) {
-        Some(s) => Ok(collect_deps(path, &s)?),
-        None => Ok(Vec::new()),
+fn reexports_after(root: &Path, head: Option<&str>, store: &FileStore) -> Result<ReexportMap> {
+    match store.after(root, head, CORE_LIB_RS)? {
+        Some(src) => Ok(parse_reexports(&src)?),
+        None => Ok(ReexportMap::new()),
     }
 }
 
-fn file_entries(
+fn deps_at_rev(store: &FileStore, rev: &str, path: &str, reexports: &ReexportMap) -> FileDeps {
+    store
+        .at_rev(rev, path)
+        .and_then(|src| collect_deps(path, src, reexports).ok())
+        .unwrap_or_default()
+}
+
+fn deps_after(
     root: &Path,
-    base: &str,
     head: Option<&str>,
+    path: &str,
+    store: &FileStore,
+    reexports: &ReexportMap,
+) -> Result<FileDeps> {
+    match store.after(root, head, path)? {
+        Some(src) => Ok(collect_deps(path, &src, reexports)?),
+        None => Ok(FileDeps::default()),
+    }
+}
+
+struct RawFolderFile {
+    path: String,
+    before: FileDeps,
+    after: FileDeps,
+}
+
+#[derive(Default)]
+struct FolderAllowance {
+    imports: ImportSet,
+    code_pool: BTreeMap<(String, String), usize>,
+}
+
+fn accumulate_revert_deps(
+    revert: &RevertDiff,
+    store: &FileStore,
+    by_provider: &mut BTreeMap<&'static str, FolderAllowance>,
+) {
+    let parent_re = reexports_at_rev(store, &revert.parent);
+    let sha_re = reexports_at_rev(store, &revert.sha);
+    let mut parent_code: BTreeMap<&'static str, Vec<DepHit>> = BTreeMap::new();
+    let mut sha_code: BTreeMap<&'static str, Vec<DepHit>> = BTreeMap::new();
+    for file in &revert.files {
+        if let Some((prov, p)) = file
+            .old_path
+            .as_deref()
+            .and_then(|p| provider_of(p).map(|(prov, _)| (prov, p)))
+        {
+            let deps = deps_at_rev(store, &revert.parent, p, &parent_re);
+            let entry = by_provider.entry(prov).or_default();
+            deps.imports
+                .iter()
+                .for_each(|i| entry.imports.insert(&i.path));
+            parent_code.entry(prov).or_default().extend(deps.code_hits);
+        }
+        if let Some((prov, p)) = file
+            .new_path
+            .as_deref()
+            .and_then(|p| provider_of(p).map(|(prov, _)| (prov, p)))
+        {
+            let deps = deps_at_rev(store, &revert.sha, p, &sha_re);
+            sha_code.entry(prov).or_default().extend(deps.code_hits);
+        }
+    }
+    for (prov, p_hits) in parent_code {
+        let s_hits = sha_code.remove(prov).unwrap_or_default();
+        let entry = by_provider.entry(prov).or_default();
+        for hit in added_hits(&s_hits, &p_hits) {
+            *entry.code_pool.entry((hit.target, hit.text)).or_default() += 1;
+        }
+    }
+}
+
+fn collect_revert_allowances(
+    reverts: &[RevertDiff],
+    store: &FileStore,
+) -> BTreeMap<&'static str, FolderAllowance> {
+    let mut by_provider = BTreeMap::new();
+    for revert in reverts {
+        accumulate_revert_deps(revert, store, &mut by_provider);
+    }
+    by_provider
+}
+
+struct FolderScanCtx<'a> {
+    root: &'a Path,
+    base: &'a str,
+    head: Option<&'a str>,
+    store: &'a FileStore,
+    base_re: &'a ReexportMap,
+    head_re: &'a ReexportMap,
+}
+
+fn scan_one_folder_change(
+    ctx: &FolderScanCtx<'_>,
     file: &ChangedFile,
-) -> Result<Vec<(&'static str, FileDelta)>> {
+) -> Result<Vec<(&'static str, RawFolderFile)>> {
     let old_info = file
         .old_path
         .as_deref()
@@ -287,50 +434,34 @@ fn file_entries(
         .as_deref()
         .and_then(|p| provider_of(p).map(|(prov, _)| (prov, p)));
     match (old_info, new_info) {
-        (Some((op, old_p)), Some((np, new_p))) if op == np => {
-            let before = read_before_deps(root, base, old_p);
-            let after = read_after_deps(root, head, new_p)?;
-            let added = if after.len() > before.len() {
-                added_hits(&before, &after)
-            } else {
-                Vec::new()
-            };
-            Ok(vec![(
-                np,
-                FileDelta {
-                    path: new_p.to_string(),
-                    before: before.len(),
-                    after: after.len(),
-                    added,
-                },
-            )])
-        }
+        (Some((op, old_p)), Some((np, new_p))) if op == np => Ok(vec![(
+            np,
+            RawFolderFile {
+                path: new_p.to_string(),
+                before: deps_at_rev(ctx.store, ctx.base, old_p, ctx.base_re),
+                after: deps_after(ctx.root, ctx.head, new_p, ctx.store, ctx.head_re)?,
+            },
+        )]),
         (old_pair, new_pair) => {
             let removed = old_pair.map(|(op, old_p)| {
-                let before = read_before_deps(root, base, old_p);
                 (
                     op,
-                    FileDelta {
+                    RawFolderFile {
                         path: old_p.to_string(),
-                        before: before.len(),
-                        after: 0,
-                        added: Vec::new(),
+                        before: deps_at_rev(ctx.store, ctx.base, old_p, ctx.base_re),
+                        after: FileDeps::default(),
                     },
                 )
             });
             let created = match new_pair {
-                Some((np, new_p)) => {
-                    let after = read_after_deps(root, head, new_p)?;
-                    Some((
-                        np,
-                        FileDelta {
-                            path: new_p.to_string(),
-                            before: 0,
-                            after: after.len(),
-                            added: after,
-                        },
-                    ))
-                }
+                Some((np, new_p)) => Some((
+                    np,
+                    RawFolderFile {
+                        path: new_p.to_string(),
+                        before: FileDeps::default(),
+                        after: deps_after(ctx.root, ctx.head, new_p, ctx.store, ctx.head_re)?,
+                    },
+                )),
                 None => None,
             };
             Ok(removed.into_iter().chain(created).collect())
@@ -338,47 +469,81 @@ fn file_entries(
     }
 }
 
-fn evaluate_changes(
+fn scan_folder_files(
     root: &Path,
     base: &str,
     head: Option<&str>,
     files: &[ChangedFile],
-) -> Result<BTreeMap<&'static str, Vec<FileDelta>>> {
+    store: &FileStore,
+) -> Result<BTreeMap<&'static str, Vec<RawFolderFile>>> {
+    let base_re = reexports_at_rev(store, base);
+    let head_re = reexports_after(root, head, store)?;
+    let ctx = FolderScanCtx {
+        root,
+        base,
+        head,
+        store,
+        base_re: &base_re,
+        head_re: &head_re,
+    };
     files.iter().try_fold(
-        BTreeMap::<&'static str, Vec<FileDelta>>::new(),
+        BTreeMap::<&'static str, Vec<RawFolderFile>>::new(),
         |mut by_folder, file| {
-            for (provider, delta) in file_entries(root, base, head, file)? {
-                by_folder.entry(provider).or_default().push(delta);
+            for (prov, entry) in scan_one_folder_change(&ctx, file)? {
+                by_folder.entry(prov).or_default().push(entry);
             }
             Ok(by_folder)
         },
     )
 }
 
-fn format_file_delta(d: &FileDelta) -> Vec<String> {
-    let header = format!(
-        "    {} (+{}: {} -> {})",
-        d.path,
-        d.after - d.before,
-        d.before,
-        d.after
-    );
-    let lines = d.added.iter().fold(
-        BTreeMap::<usize, (Vec<&str>, &str)>::new(),
-        |mut acc, hit| {
-            let entry = acc
+fn filter_reverted_code(
+    added: Vec<DepHit>,
+    pool: &mut BTreeMap<(String, String), usize>,
+) -> (Vec<DepHit>, usize) {
+    let mut kept = Vec::new();
+    let mut restored = 0usize;
+    for hit in added {
+        let key = (hit.target.clone(), hit.text.clone());
+        match pool.get_mut(&key) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
+                restored += 1;
+            }
+            _ => kept.push(hit),
+        }
+    }
+    (kept, restored)
+}
+
+fn format_file_delta(d: &FileDelta, show_code: bool) -> Vec<String> {
+    let mut lines: BTreeMap<usize, (Vec<String>, String)> = BTreeMap::new();
+    for imp in &d.new_imports {
+        let entry = lines
+            .entry(imp.line)
+            .or_insert_with(|| (Vec::new(), imp.text.clone()));
+        entry.0.push(format!("crate::{}", imp.target));
+    }
+    if show_code && d.code_after > d.code_before {
+        for hit in &d.added_code {
+            let entry = lines
                 .entry(hit.line)
-                .or_insert_with(|| (Vec::new(), hit.text.as_str()));
-            entry.0.push(hit.target.as_str());
-            acc
-        },
+                .or_insert_with(|| (Vec::new(), hit.text.clone()));
+            entry.0.push(format!("crate::{}", hit.target));
+        }
+    }
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let header = format!(
+        "    {} (new imports: {}, code uses: {} -> {})",
+        d.path,
+        d.new_imports.len(),
+        d.code_before,
+        d.code_after
     );
     let shown = lines.iter().take(10).map(|(line, (targets, text))| {
-        format!(
-            "      {}:{line} [crate::{}]: {text}",
-            d.path,
-            targets.join(", crate::")
-        )
+        format!("      {}:{line} [{}]: {text}", d.path, targets.join(", "))
     });
     let overflow = lines
         .len()
@@ -391,33 +556,83 @@ fn format_file_delta(d: &FileDelta) -> Vec<String> {
         .collect()
 }
 
+fn evaluate_folder(
+    provider: &str,
+    files: Vec<RawFolderFile>,
+    mut allowance: FolderAllowance,
+) -> Option<String> {
+    for f in &files {
+        for imp in &f.before.imports {
+            allowance.imports.insert(&imp.path);
+        }
+    }
+    let mut restored_code = 0usize;
+    let deltas: Vec<FileDelta> = files
+        .into_iter()
+        .map(|f| {
+            let new_imports = f
+                .after
+                .imports
+                .into_iter()
+                .filter(|imp| !allowance.imports.is_covered(&imp.path))
+                .collect();
+            let raw_added = added_hits(&f.before.code_hits, &f.after.code_hits);
+            let (added_code, restored) = filter_reverted_code(raw_added, &mut allowance.code_pool);
+            restored_code += restored;
+            FileDelta {
+                path: f.path,
+                code_before: f.before.code_hits.len(),
+                code_after: f.after.code_hits.len(),
+                new_imports,
+                added_code,
+            }
+        })
+        .collect();
+    let code_before: usize = deltas.iter().map(|d| d.code_before).sum();
+    let code_after: usize = deltas.iter().map(|d| d.code_after).sum();
+    let new_imports: usize = deltas.iter().map(|d| d.new_imports.len()).sum();
+    let net_code = code_after
+        .saturating_sub(restored_code)
+        .saturating_sub(code_before);
+    (new_imports > 0 || net_code > 0).then(|| {
+        let header = format!(
+            "  {CORE_PREFIX}{provider}/ (new imports: {new_imports}, code uses: {code_before} -> {code_after})"
+        );
+        let show_code = net_code > 0;
+        std::iter::once(header)
+            .chain(deltas.iter().flat_map(|d| format_file_delta(d, show_code)))
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
 pub fn check(root: &Path, base_rev: Option<&str>, head_rev: Option<&str>) -> Result<()> {
-    let Some(base) = resolve_base(root, base_rev, head_rev) else {
+    let Some(base) = resolve_base(root, base_rev, head_rev)? else {
         println!("check-provider-deps: no origin/main or main to diff against, skipped");
         return Ok(());
     };
-    let files = crate::diff::changed_rust_files(root, &base, head_rev)?;
-    let by_folder = evaluate_changes(root, &base, head_rev, &files)?;
+    let files = changed_rust_files(root, &base, head_rev)?;
+    let reverts = revert_diffs(root, &base, head_rev)?;
+    let mut specs = collect_specs(&base, head_rev, &files, &reverts, |p| {
+        provider_of(p).is_some()
+    });
+    specs.push((base.clone(), CORE_LIB_RS.to_string()));
+    if let Some(h) = head_rev {
+        specs.push((h.to_string(), CORE_LIB_RS.to_string()));
+    }
+    for revert in &reverts {
+        specs.push((revert.parent.clone(), CORE_LIB_RS.to_string()));
+        specs.push((revert.sha.clone(), CORE_LIB_RS.to_string()));
+    }
+    let store = FileStore::load(root, &specs)?;
+    let by_folder = scan_folder_files(root, &base, head_rev, &files, &store)?;
+    let mut allowances = collect_revert_allowances(&reverts, &store);
+    let count: usize = by_folder.values().map(Vec::len).sum();
     let failures: Vec<String> = by_folder
-        .iter()
-        .filter_map(|(provider, deltas)| {
-            let before: usize = deltas.iter().map(|d| d.before).sum();
-            let after: usize = deltas.iter().map(|d| d.after).sum();
-            (after > before).then(|| {
-                let header = format!(
-                    "  {CORE_PREFIX}{provider}/ (+{}: {before} -> {after})",
-                    after - before
-                );
-                std::iter::once(header)
-                    .chain(
-                        deltas
-                            .iter()
-                            .filter(|d| d.after > d.before)
-                            .flat_map(format_file_delta),
-                    )
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
+        .into_iter()
+        .filter_map(|(provider, folder_files)| {
+            let allowance = allowances.remove(provider).unwrap_or_default();
+            evaluate_folder(provider, folder_files, allowance)
         })
         .collect();
     if !failures.is_empty() {
@@ -427,7 +642,6 @@ pub fn check(root: &Path, base_rev: Option<&str>, head_rev: Option<&str>) -> Res
             failures.join("\n")
         );
     }
-    let count: usize = by_folder.values().map(Vec::len).sum();
     println!(
         "check-provider-deps: {} changed provider Rust file(s) since {} add no disallowed dependencies",
         count,
