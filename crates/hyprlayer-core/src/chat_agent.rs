@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use hyprlayer_models::{Harness, PermissionMode, SessionAgentHelpers};
 use serde::{Deserialize, Serialize};
@@ -12,8 +12,8 @@ use crate::agent_helpers::{
     load_context_appendix, push_unique, read_agent_file_safe,
 };
 use crate::agent_protections::{
-    ConfinedPaths, ProtectionPolicy, RuleTarget, claude_protected_settings_paths,
-    validate_and_normalize_rules, weaker_protection_reason,
+    AgentLimitConfig, ConfinedPaths, ProtectionPolicy, WorkshopCapabilities,
+    claude_protected_settings_paths, validate_and_normalize_rules, weaker_protection_reason,
 };
 use crate::agents::{
     self, AgentFile, AgentRule, AgentRuleAction, canonical_claude_model, claude_agent_name,
@@ -65,6 +65,8 @@ pub struct ChatAgentSnapshot {
     pub disallowed_tools: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_mcp_servers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known_mcp_servers: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -158,19 +160,31 @@ impl ChatAgentSnapshot {
     }
 
     pub fn has_agent_tool(&self) -> bool {
-        let denied = self
-            .disallowed_tools
-            .iter()
-            .any(|t| t == "Agent" || t == "Task");
-        if denied {
-            return false;
+        agent_has_agent_tool(&self.tools, self.tools_explicit, &self.disallowed_tools)
+    }
+
+    pub fn workshop_capabilities(&self) -> WorkshopCapabilities {
+        WorkshopCapabilities {
+            restrict_skills: self.restrict_skills,
+            has_delegates: !self.delegates.is_empty(),
+            has_agent_tool: self.has_agent_tool(),
         }
-        if !self.tools_explicit {
-            return true;
+    }
+
+    pub fn limit_config(&self) -> AgentLimitConfig {
+        AgentLimitConfig {
+            name: self.name.clone(),
+            tools: self.tools.clone(),
+            tools_explicit: self.tools_explicit,
+            disallowed_tools: self.disallowed_tools.clone(),
+            disabled_mcp_servers: self.disabled_mcp_servers.clone(),
+            known_mcp_servers: self.known_mcp_servers.clone(),
+            restrict_skills: self.restrict_skills,
+            skills: self.skills.clone(),
+            has_agent_tool: self.has_agent_tool(),
+            resolved_delegates: self.resolved_delegates.clone(),
+            rules: self.rules.clone(),
         }
-        self.tools
-            .iter()
-            .any(|t| t == "Agent" || t == "Task" || t.starts_with("Agent("))
     }
 
     pub fn session_helpers(&self) -> SessionAgentHelpers {
@@ -494,183 +508,14 @@ impl ChatAgentSnapshot {
         let servers = self.mcp_servers.as_ref()?;
         let mut out = Map::new();
         for (name, cfg) in servers {
-            if name != "hyprlayer" && cfg.is_object() {
+            if name != "hyprlayer"
+                && cfg.is_object()
+                && !self.disabled_mcp_servers.iter().any(|d| d == name)
+            {
                 out.insert(name.clone(), cfg.clone());
             }
         }
         (!out.is_empty()).then_some(out)
-    }
-
-    pub fn opencode_permissions(
-        &self,
-        mode: Option<PermissionMode>,
-        config_files: &[PathBuf],
-    ) -> Vec<Value> {
-        let mut rules = match mode {
-            Some(m) if m != PermissionMode::Auto => {
-                crate::opencode::permissions::spawn_rules(m, config_files, None)
-            }
-            _ => Vec::new(),
-        };
-        let push_rule = |rules: &mut Vec<Value>, action: &str, resource: &str, effect: &str| {
-            rules.push(json!({
-                "action": action,
-                "resource": resource,
-                "effect": effect,
-            }));
-        };
-        let tools_limited = self.tools_explicit || !self.tools.is_empty();
-        let allowed_actions = if tools_limited {
-            mapped_opencode_actions(&self.tools)
-        } else {
-            Vec::new()
-        };
-        if tools_limited {
-            for standard in [
-                "read",
-                "edit",
-                "shell",
-                "glob",
-                "grep",
-                "webfetch",
-                "websearch",
-                "task",
-                "skill",
-            ] {
-                if !allowed_actions.iter().any(|a| a == standard) {
-                    push_rule(&mut rules, standard, "*", "deny");
-                }
-            }
-            for server in &self.disabled_mcp_servers {
-                push_rule(
-                    &mut rules,
-                    &format!("{}_*", opencode_mcp_server(server)),
-                    "*",
-                    "deny",
-                );
-            }
-        }
-        let mut whole_disallowed = Vec::new();
-        let mut denied_skill_names = Vec::new();
-        let mut denied_task_names = Vec::new();
-        for tool in &self.disallowed_tools {
-            if let Some((base, rest)) = tool.split_once('(') {
-                let target = rest.trim_end_matches(')').trim();
-                match base.trim() {
-                    "Skill" if !target.is_empty() => {
-                        push_unique(&mut denied_skill_names, target.into())
-                    }
-                    "Agent" | "Task" if !target.is_empty() => {
-                        push_unique(&mut denied_task_names, target.into())
-                    }
-                    _ => {}
-                }
-            } else if let Some(action) = map_tool_to_opencode_action(tool) {
-                push_unique(&mut whole_disallowed, action.clone());
-                push_rule(&mut rules, &action, "*", "deny");
-            }
-        }
-        let skill_tool_enabled = (!tools_limited || allowed_actions.iter().any(|a| a == "skill"))
-            && !whole_disallowed.iter().any(|a| a == "skill");
-        if self.restrict_skills {
-            push_rule(&mut rules, "skill", "*", "deny");
-            if skill_tool_enabled {
-                for skill in &self.skills {
-                    if !denied_skill_names.iter().any(|d| d == skill) {
-                        push_rule(&mut rules, "skill", skill, "allow");
-                    }
-                }
-            }
-        } else if skill_tool_enabled {
-            for skill in &denied_skill_names {
-                push_rule(&mut rules, "skill", skill, "deny");
-            }
-        }
-        let task_tool_enabled = self.has_agent_tool()
-            && (!tools_limited || allowed_actions.iter().any(|a| a == "task"))
-            && !whole_disallowed.iter().any(|a| a == "task");
-        if !task_tool_enabled {
-            push_rule(&mut rules, "task", "*", "deny");
-        } else if let Some(allowed) = &self.resolved_delegates {
-            push_rule(&mut rules, "task", "*", "deny");
-            for name in allowed {
-                if !denied_task_names.iter().any(|d| d == name) {
-                    push_rule(&mut rules, "task", name, "allow");
-                }
-            }
-        } else {
-            for name in &denied_task_names {
-                push_rule(&mut rules, "task", name, "deny");
-            }
-        }
-        if let Ok(normalized) =
-            validate_and_normalize_rules(&self.rules, Harness::Opencode, &self.name)
-            && !normalized.is_empty()
-        {
-            let user_shell_denies: Vec<Value> = rules
-                .iter()
-                .filter(|r| {
-                    r.get("action").and_then(Value::as_str) == Some("shell")
-                        && r.get("effect").and_then(Value::as_str) == Some("deny")
-                })
-                .cloned()
-                .collect();
-            let shell_already_denied = opencode_action_blanket_denied(&rules, "shell");
-            let mut blanket_shell_deny = false;
-            let mut has_shell_rules = false;
-            // WHY: OpenCode evaluates permissions last-match-wins, so emit Allow, then Ask, then Deny.
-            for want in [
-                AgentRuleAction::Allow,
-                AgentRuleAction::Ask,
-                AgentRuleAction::Deny,
-            ] {
-                for rule in normalized.iter().filter(|r| r.action == want) {
-                    match &rule.target {
-                        RuleTarget::Bash { prefix, .. } | RuleTarget::PowerShell { prefix, .. } => {
-                            has_shell_rules = true;
-                            if want == AgentRuleAction::Deny && prefix.is_none() {
-                                blanket_shell_deny = true;
-                            }
-                        }
-                        RuleTarget::Tool { name, arg } => {
-                            if let Some(action) = map_tool_to_opencode_action(name) {
-                                if want == AgentRuleAction::Allow
-                                    && (mode == Some(PermissionMode::DontAsk)
-                                        || (mode == Some(PermissionMode::Plan) && action == "edit")
-                                        || opencode_action_blanket_denied(&rules, &action))
-                                {
-                                    continue;
-                                }
-                                if want == AgentRuleAction::Ask
-                                    && opencode_action_blanket_denied(&rules, &action)
-                                {
-                                    continue;
-                                }
-                                let resource = arg.as_deref().unwrap_or("*");
-                                let effect = match want {
-                                    AgentRuleAction::Allow => "allow",
-                                    AgentRuleAction::Ask
-                                        if mode == Some(PermissionMode::DontAsk) =>
-                                    {
-                                        "deny"
-                                    }
-                                    AgentRuleAction::Ask => "ask",
-                                    AgentRuleAction::Deny => "deny",
-                                };
-                                push_rule(&mut rules, &action, resource, effect);
-                            }
-                        }
-                    }
-                }
-            }
-            if blanket_shell_deny {
-                push_rule(&mut rules, "shell", "*", "deny");
-            } else if has_shell_rules && !shell_already_denied {
-                push_rule(&mut rules, "shell", "*", "ask");
-                rules.extend(user_shell_denies);
-            }
-        }
-        rules
     }
 
     pub fn agy_tool_restrictions(&self) -> (Option<Vec<String>>, Vec<String>) {
@@ -879,21 +724,13 @@ pub fn resolve_chat_agent(input: &ChatAgentResolveInput<'_>) -> Result<ChatAgent
             (None, Vec::new())
         };
 
-    let disabled_mcp_servers = if agent.tools_explicit {
-        agents::mcp_servers(Some(input.worktree), Some(input.home))
-            .into_iter()
-            .map(|s| s.name)
-            .filter(|name| {
-                name != "hyprlayer"
-                    && !agent
-                        .tools
-                        .iter()
-                        .any(|t| t.starts_with(&format!("mcp__{name}__")))
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let (known_mcp_servers, disabled_mcp_servers) = resolve_mcp_server_lists(
+        input.worktree,
+        input.home,
+        agent.tools_explicit,
+        &agent.tools,
+        mcp_servers.as_ref(),
+    );
 
     Ok(ChatAgentSnapshot {
         key: agents::overlay_key(agent, Some(input.project_root)),
@@ -910,6 +747,7 @@ pub fn resolve_chat_agent(input: &ChatAgentResolveInput<'_>) -> Result<ChatAgent
         tools_explicit: agent.tools_explicit,
         disallowed_tools: agent.disallowed_tools.clone(),
         disabled_mcp_servers,
+        known_mcp_servers,
         skills: agent.skills.clone(),
         restrict_skills,
         delegates: overlay.delegates.clone(),
@@ -1032,54 +870,53 @@ fn load_preloaded_skills(
     out
 }
 
-fn opencode_mcp_server(server: &str) -> String {
-    server.replace(['.', ' '], "_")
-}
-
-fn map_tool_to_opencode_action(tool: &str) -> Option<String> {
-    let base = tool.split_once('(').map_or(tool, |(b, _)| b).trim();
-    if let Some(rest) = base.strip_prefix("mcp__") {
-        return Some(match rest.split_once("__") {
-            Some((server, name)) if !server.is_empty() && !name.is_empty() => {
-                format!("{}_{name}", opencode_mcp_server(server))
-            }
-            _ if !rest.is_empty() => format!("{}_*", opencode_mcp_server(rest)),
-            _ => base.to_string(),
-        });
-    }
-    let mapped = match base {
-        "Read" => "read",
-        "Write" | "Edit" | "NotebookEdit" => "edit",
-        "Bash" | "PowerShell" => "shell",
-        "Glob" => "glob",
-        "Grep" => "grep",
-        "WebFetch" => "webfetch",
-        "WebSearch" => "websearch",
-        "Agent" | "Task" => "task",
-        "Skill" => "skill",
-        _ => return None,
+fn resolve_mcp_server_lists(
+    worktree: &Path,
+    home: &Path,
+    tools_explicit: bool,
+    tools: &[String],
+    agent_mcp: Option<&Map<String, Value>>,
+) -> (Vec<String>, Vec<String>) {
+    let discovered: Vec<String> = agents::mcp_servers(Some(worktree), Some(home))
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    let disabled = if tools_explicit {
+        discovered
+            .iter()
+            .filter(|name| {
+                name.as_str() != "hyprlayer"
+                    && !tools
+                        .iter()
+                        .any(|t| t.starts_with(&format!("mcp__{name}__")))
+            })
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
     };
-    Some(mapped.to_string())
+    let known = discovered
+        .into_iter()
+        .chain(agent_mcp.into_iter().flat_map(|m| m.keys().cloned()))
+        .fold(Vec::new(), |mut acc, name| {
+            push_unique(&mut acc, name);
+            acc
+        });
+    (known, disabled)
 }
 
-fn mapped_opencode_actions(tools: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    for tool in tools {
-        if let Some(action) = map_tool_to_opencode_action(tool) {
-            push_unique(&mut out, action);
-        }
+pub fn agent_has_agent_tool(
+    tools: &[String],
+    tools_explicit: bool,
+    disallowed_tools: &[String],
+) -> bool {
+    if disallowed_tools.iter().any(|t| t == "Agent" || t == "Task") {
+        return false;
     }
-    out
-}
-
-fn opencode_action_blanket_denied(rules: &[Value], action: &str) -> bool {
-    rules
+    if !tools_explicit {
+        return true;
+    }
+    tools
         .iter()
-        .rev()
-        .find(|r| {
-            let a = r.get("action").and_then(Value::as_str);
-            let res = r.get("resource").and_then(Value::as_str);
-            (a == Some(action) || a == Some("*")) && res == Some("*")
-        })
-        .is_some_and(|r| r.get("effect").and_then(Value::as_str) == Some("deny"))
+        .any(|t| t == "Agent" || t == "Task" || t.starts_with("Agent("))
 }

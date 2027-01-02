@@ -142,6 +142,31 @@ fn configured_reviewer(args: &[String], cwd: Option<&Path>) -> Option<String> {
         })
 }
 
+fn configured_mcp_servers(cwd: Option<&Path>) -> serde_json::Map<String, Value> {
+    let mut out = serde_json::Map::new();
+    let mut paths = vec![home().join("config.toml")];
+    if let Some(dir) = cwd {
+        paths.push(dir.join(".codex").join("config.toml"));
+    }
+    for path in paths {
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(table) = toml::from_str::<toml::Table>(&text) else {
+            continue;
+        };
+        let Some(servers) = table.get("mcp_servers").and_then(toml::Value::as_table) else {
+            continue;
+        };
+        for (name, val) in servers {
+            if let Ok(json_val) = serde_json::to_value(val) {
+                out.insert(name.clone(), json_val);
+            }
+        }
+    }
+    out
+}
+
 fn append(path: &Path, line: &str) {
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
         let _ = writeln!(file, "{line}");
@@ -232,6 +257,13 @@ fn app_server(args: &[String]) {
             } }));
             continue;
         }
+        if method == "config/read" && control("config-read-fails").exists() {
+            emit(&json!({ "id": id, "error": {
+                "code": -32000,
+                "message": "config read failed",
+            } }));
+            continue;
+        }
         if method == "thread/resume" && !thread_file(&profile_id).exists() {
             emit(&json!({ "id": id, "error": {
                 "code": -32600,
@@ -255,8 +287,19 @@ fn app_server(args: &[String]) {
         let result = match method {
             "account/read" => account(),
             "config/read" => {
-                let cwd = request["params"]["cwd"].as_str().map(Path::new);
-                json!({ "config": { "approvals_reviewer": configured_reviewer(args, cwd) } })
+                if let Ok(raw) = fs::read_to_string(control("config-read-bad-shape"))
+                    && let Ok(custom) = serde_json::from_str::<Value>(&raw)
+                {
+                    custom
+                } else {
+                    let cwd = request["params"]["cwd"].as_str().map(Path::new);
+                    let mut cfg = json!({ "approvals_reviewer": configured_reviewer(args, cwd) });
+                    let mcp = configured_mcp_servers(cwd);
+                    if !mcp.is_empty() {
+                        cfg["mcp_servers"] = Value::Object(mcp);
+                    }
+                    json!({ "config": cfg })
+                }
             }
             "configRequirements/read" => {
                 let requirements = control("auto-review-required")
@@ -277,6 +320,46 @@ fn app_server(args: &[String]) {
             })).collect::<Vec<_>>() }] }),
             "thread/start" | "thread/resume" => {
                 hold_start();
+                let cwd = request["params"]["cwd"].as_str().map(Path::new);
+                let mut merged_mcp = configured_mcp_servers(cwd);
+                if let Some(overrides) = request
+                    .pointer("/params/config/mcp_servers")
+                    .and_then(Value::as_object)
+                {
+                    let mut invalid: Option<String> = None;
+                    for (name, val) in overrides {
+                        let has_transport =
+                            val.get("command").is_some() || val.get("url").is_some();
+                        if !has_transport && !merged_mcp.contains_key(name) {
+                            invalid = Some(name.clone());
+                            break;
+                        }
+                        if let Some(existing) =
+                            merged_mcp.get_mut(name).and_then(Value::as_object_mut)
+                            && let Some(patch) = val.as_object()
+                        {
+                            for (k, v) in patch {
+                                existing.insert(k.clone(), v.clone());
+                            }
+                        } else {
+                            merged_mcp.insert(name.clone(), val.clone());
+                        }
+                    }
+                    if let Some(bad) = invalid {
+                        emit(&json!({
+                            "id": id,
+                            "error": {
+                                "code": -32600,
+                                "message": format!("failed to load configuration: invalid transport\nin `mcp_servers.{bad}`\n"),
+                            }
+                        }));
+                        continue;
+                    }
+                }
+                let _ = fs::write(
+                    dir.join("thread-mcp.json"),
+                    Value::Object(merged_mcp).to_string(),
+                );
                 let given = &request["params"]["config"]["hooks.state"][KEY]["trusted_hash"];
                 trusted = given == HASH && !control("distrust").exists();
                 let thread = thread_file(&profile_id);

@@ -759,3 +759,15 @@ pub fn lead_guard(harness: Harness) -> Option<&'static dyn StructuredLeadGuard> 
         Harness::Claude | Harness::Codex | Harness::Opencode => None,
     }
 }
+
+pub fn limit_support(
+    harness: Harness,
+    limit: crate::agent_protections::AgentLimit<'_>,
+) -> crate::agent_protections::LimitSupport {
+    match harness {
+        Harness::Claude => crate::claude::limits::limit_support(limit),
+        Harness::Codex => crate::codex::limits::limit_support(limit),
+        Harness::Opencode => crate::opencode::permissions::limit_support(limit),
+        Harness::Antigravity => crate::antigravity::limits::limit_support(limit),
+    }
+}

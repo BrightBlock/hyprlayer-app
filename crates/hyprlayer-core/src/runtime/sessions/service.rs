@@ -14,9 +14,9 @@ use tokio::sync::{broadcast, mpsc, watch};
 use crate::AgentControlEndpoint;
 use crate::agent::{self, AgentDriver, Harness, LiveRewind, Message, OwedCut};
 use crate::agent_protections::{
-    check_claude_sandbox_settings, check_provider_protections_for_mode, resolve_confined_paths,
+    check_agent_limits_for_mode, check_claude_sandbox_settings, resolve_confined_paths,
 };
-use crate::antigravity::{AgyDriver, AgyPosture, Debt, launch, stop_note::debt_after};
+use crate::antigravity::{AgyDriver, AgyPosture, Debt, stop_note::debt_after};
 use crate::capability::{LaunchPolicy, launch_policy};
 use crate::chat_agent::{
     ChatAgentResolveInput, ChatAgentSnapshot, agent_exists_in_list, is_linked_git_worktree,
@@ -1076,13 +1076,7 @@ impl SessionService<'_> {
                         let stage = row.as_ref().map_or(Stage::General, |r| r.stage);
                         pipeline::policy_for(stage).permission_mode
                     });
-                check_provider_protections_for_mode(
-                    &snap.name,
-                    &snap.protection_policy(),
-                    harness,
-                    Some(effective_mode),
-                    std::env::consts::OS,
-                )?;
+                check_snapshot_limits(&snap, harness, effective_mode)?;
                 let settings = self.runtime.settings.get().await;
                 let explicit_default = is_explicit_default_model(model.as_deref());
                 let resolved_model = if explicit_default {
@@ -1161,13 +1155,7 @@ impl SessionService<'_> {
         let effective_mode =
             mode.unwrap_or_else(|| pipeline::policy_for(row.stage).permission_mode);
         if let Some(snap) = self.require_chat_agent_snapshot(&row).await? {
-            check_provider_protections_for_mode(
-                &snap.name,
-                &snap.protection_policy(),
-                row.harness,
-                Some(effective_mode),
-                std::env::consts::OS,
-            )?;
+            check_snapshot_limits(&snap, row.harness, effective_mode)?;
         }
         let prev_requested = row.requested_permission_mode;
         let prev_origin = row.permission_mode_origin;
@@ -2753,13 +2741,7 @@ impl SessionService<'_> {
                 };
                 let effective_mode =
                     resolved_mode.unwrap_or_else(|| pipeline::policy_for(stage).permission_mode);
-                check_provider_protections_for_mode(
-                    &snapshot.name,
-                    &snapshot.protection_policy(),
-                    resolved_harness,
-                    Some(effective_mode),
-                    std::env::consts::OS,
-                )?;
+                check_snapshot_limits(&snapshot, resolved_harness, effective_mode)?;
                 let explicit_default = is_explicit_default_model(model.as_deref());
                 snapshot.use_default_model = explicit_default;
                 let resolved_model = if explicit_default {
@@ -3537,13 +3519,7 @@ impl SessionService<'_> {
                 params.permission_mode,
             )
             .permission_mode();
-            check_provider_protections_for_mode(
-                &snap.name,
-                &snap.protection_policy(),
-                params.session.harness,
-                Some(effective_mode),
-                std::env::consts::OS,
-            )?;
+            check_snapshot_limits(snap, params.session.harness, effective_mode)?;
         }
         // A relaunch that names no model keeps the session's model and effort, not the harness defaults.
         if params.resume && params.model.is_none() {
@@ -3816,7 +3792,7 @@ impl SessionService<'_> {
         session_id: &str,
         project_path: &str,
         check: crate::agent::LeadAskCheck,
-    ) -> launch::LeadAskFactory {
+    ) -> crate::antigravity::launch::LeadAskFactory {
         let rt = self.runtime.handle.clone();
         let sid = session_id.to_string();
         let project = project_path.to_string();
@@ -3861,7 +3837,7 @@ impl SessionService<'_> {
         review_notes: bool,
         thoughts_roots: Vec<PathBuf>,
         chat_agent: Option<&ChatAgentSnapshot>,
-    ) -> launch::ChatLaunch {
+    ) -> crate::antigravity::launch::ChatLaunch {
         let (allowed_tools, disallowed_tools) = chat_agent
             .map(ChatAgentSnapshot::agy_tool_restrictions)
             .unwrap_or((None, Vec::new()));
@@ -3869,7 +3845,7 @@ impl SessionService<'_> {
             review_notes.then(|| pipeline::review_notes_instruction(&session.workstream_id));
         let agent_prompt = chat_agent.and_then(|snap| snap.system_prompt_appendix(false));
         let ep = self.runtime.agent_control_endpoint.as_ref();
-        launch::ChatLaunch {
+        crate::antigravity::launch::ChatLaunch {
             base_posture: posture,
             report_only,
             thoughts_roots,
@@ -4060,52 +4036,31 @@ impl SessionService<'_> {
                         session.id
                     );
                 }
-                let session_opts = match chat_agent {
-                    Some(snap) => {
-                        let config_home = self
-                            .runtime
-                            .environment
-                            .var("XDG_CONFIG_HOME")
-                            .map(PathBuf::from)
-                            .unwrap_or_else(|| self.runtime.environment.home_dir.join(".config"));
-                        let custom = self
-                            .runtime
-                            .environment
-                            .var("OPENCODE_CONFIG")
-                            .map(PathBuf::from);
-                        let files = crate::opencode::permissions::config_files(
-                            &config_home,
-                            custom,
-                            Path::new(&session.cwd),
-                        );
-                        let stage = session.stage;
-                        let snap_for_mode = snap.clone();
-                        let build_permissions = Arc::new(move |mode: PermissionMode| {
-                            let mut permissions =
-                                snap_for_mode.opencode_permissions(Some(mode), &files);
-                            if stage == Stage::Validate {
-                                permissions.push(serde_json::json!({
-                                    "action": "edit",
-                                    "resource": "*",
-                                    "effect": "deny",
-                                }));
-                            }
-                            permissions
-                        });
-                        OpenCodeSessionOpts {
-                            effort: effort.as_deref().and_then(|e| {
-                                normalize_effort(e, Harness::Opencode, model.as_deref())
-                            }),
-                            permissions: build_permissions(permission_mode),
-                            update_permissions: true,
-                            permissions_for_mode: Some(build_permissions),
-                            system_prompt: snap.system_prompt_appendix(false),
-                            agent_rules: snap.rules.clone(),
-                            permission_mode: Some(permission_mode),
-                        }
-                    }
-                    None => OpenCodeSessionOpts::default(),
-                };
+                let session_opts = chat_agent
+                    .map(|snap| {
+                        let limits = snap.limit_config();
+                        let normalized_effort = effort
+                            .as_deref()
+                            .and_then(|e| normalize_effort(e, session.harness, model.as_deref()));
+                        OpenCodeSessionOpts::from_agent_limits(
+                            crate::agent_protections::AgentLaunch {
+                                limits: &limits,
+                                home_dir: &self.runtime.environment.home_dir,
+                                cwd: Path::new(&session.cwd),
+                                stage: session.stage,
+                                permission_mode,
+                                effort: normalized_effort,
+                                system_prompt: snap.system_prompt_appendix(false),
+                            },
+                            |key| {
+                                self.runtime
+                                    .environment
+                                    .var(key)
+                                    .map(std::ffi::OsStr::to_os_string)
+                            },
+                        )
+                    })
+                    .unwrap_or_default();
                 let (driver, rx) = OpenCodeDriver::spawn(
                     server,
                     &session.cwd,
@@ -4318,14 +4273,6 @@ impl SessionService<'_> {
                 } else {
                     None
                 };
-                if lead.is_none()
-                    && agent_sandbox.is_none()
-                    && let Some(snap) = chat_agent
-                    && snap.codex_disable_agents()
-                {
-                    extra_args.push("-c".into());
-                    extra_args.push("agents.enabled=false".into());
-                }
                 let mut skill_roots = skills::skill_roots(
                     Some(Path::new(&session.cwd)),
                     &self.runtime.skills().skill_home(),
@@ -4365,25 +4312,29 @@ impl SessionService<'_> {
                     .as_ref()
                     .and_then(|lead| lead.own_auth.clone())
                     .or(protected_own_auth);
-                let (driver, rx) = CodexDriver::spawn(CodexSpawnConfig {
-                    codex_bin: bin,
-                    cwd: PathBuf::from(&session.cwd),
-                    posture,
-                    add_dirs,
-                    skill_roots,
-                    resume: resume_thread,
-                    prior_turns,
-                    owed_cut,
-                    model,
-                    effort,
-                    ephemeral: false,
-                    env,
-                    developer_instructions,
-                    lead: lead.map(|lead| lead.sandbox),
-                    agent_sandbox,
-                    mcp_servers: codex_mcp_servers,
-                    extra_args,
-                })
+                let (driver, rx) = CodexDriver::spawn(
+                    CodexSpawnConfig {
+                        codex_bin: bin,
+                        cwd: PathBuf::from(&session.cwd),
+                        posture,
+                        add_dirs,
+                        skill_roots,
+                        resume: resume_thread,
+                        prior_turns,
+                        owed_cut,
+                        model,
+                        effort,
+                        ephemeral: false,
+                        env,
+                        developer_instructions,
+                        lead: lead.map(|lead| lead.sandbox),
+                        agent_sandbox,
+                        mcp_servers: codex_mcp_servers,
+                        disabled_mcp_servers: Vec::new(),
+                        extra_args,
+                    }
+                    .with_agent_limits(chat_agent.map(ChatAgentSnapshot::limit_config).as_ref()),
+                )
                 .await?;
                 if let Some(instructions) = instructions {
                     self.bring_instructions_current(&session.id, &driver, resumed, &instructions)
@@ -4772,7 +4723,7 @@ impl SessionService<'_> {
 
                 let mcp_servers = endpoint
                     .map(|endpoint| {
-                        vec![inject::antigravity_acp_mcp_server(
+                        vec![crate::antigravity::inject::antigravity_acp_mcp_server(
                             &endpoint.ctl,
                             &identity_env,
                         )]
@@ -4795,7 +4746,7 @@ impl SessionService<'_> {
                         .runtime
                         .agent_control_endpoint
                         .as_ref()
-                        .ok_or_else(launch::missing_lead_guard_ctl)?;
+                        .ok_or_else(crate::antigravity::launch::missing_lead_guard_ctl)?;
                     let ask = self.build_lead_ask_factory(
                         session.harness,
                         &session.id,
@@ -4809,14 +4760,16 @@ impl SessionService<'_> {
                         ),
                         None => None,
                     };
-                    launch::LaunchKind::Lead(launch::LeadLaunch {
-                        ctl: ep.ctl.clone(),
-                        scratch: (lead::LEAD_SCRATCH_ENV.into(), scratch),
-                        ask,
-                        system_prompt,
-                    })
+                    crate::antigravity::launch::LaunchKind::Lead(
+                        crate::antigravity::launch::LeadLaunch {
+                            ctl: ep.ctl.clone(),
+                            scratch: (lead::LEAD_SCRATCH_ENV.into(), scratch),
+                            ask,
+                            system_prompt,
+                        },
+                    )
                 } else {
-                    launch::LaunchKind::Chat(self.build_chat_launch(
+                    crate::antigravity::launch::LaunchKind::Chat(self.build_chat_launch(
                         session,
                         posture,
                         *report_only,
@@ -4848,28 +4801,30 @@ impl SessionService<'_> {
                 };
                 let on_title = self.session_title_callback(session);
 
-                let spawn_config = launch::build_spawn_config(launch::LaunchInputs {
-                    agy_bin: bin,
-                    session_id: session.id.clone(),
-                    cwd: PathBuf::from(&session.cwd),
-                    project_path: PathBuf::from(project_path),
-                    home_dir: self.runtime.environment.home_dir.clone(),
-                    stage: session.stage,
-                    permission_mode,
-                    add_dirs,
-                    env,
-                    plugin_dir,
-                    launch_dir: self.runtime.pty_agents.chat_launch_dir(),
-                    mcp_servers,
-                    resume: resume_session,
-                    prior_thread_tokens,
-                    owed,
-                    owed_cut,
-                    model,
-                    effort,
-                    on_title: Some(on_title),
-                    kind,
-                })?;
+                let spawn_config = crate::antigravity::launch::build_spawn_config(
+                    crate::antigravity::launch::LaunchInputs {
+                        agy_bin: bin,
+                        session_id: session.id.clone(),
+                        cwd: PathBuf::from(&session.cwd),
+                        project_path: PathBuf::from(project_path),
+                        home_dir: self.runtime.environment.home_dir.clone(),
+                        stage: session.stage,
+                        permission_mode,
+                        add_dirs,
+                        env,
+                        plugin_dir,
+                        launch_dir: self.runtime.pty_agents.chat_launch_dir(),
+                        mcp_servers,
+                        resume: resume_session,
+                        prior_thread_tokens,
+                        owed,
+                        owed_cut,
+                        model,
+                        effort,
+                        on_title: Some(on_title),
+                        kind,
+                    },
+                )?;
                 let (driver, rx) = AgyDriver::spawn(spawn_config).await?;
                 let driver: Arc<dyn AgentDriver> = Arc::new(driver);
                 Ok((driver, rx, Some(permission_mode), None))
@@ -5630,4 +5585,20 @@ fn write_private_launch_file(dir: &Path, name: &str, contents: &[u8]) -> Result<
         std::io::Write::write_all(&mut options.open(&path)?, contents)?;
     }
     Ok(path)
+}
+
+fn check_snapshot_limits(
+    snap: &ChatAgentSnapshot,
+    harness: Harness,
+    mode: PermissionMode,
+) -> Result<()> {
+    check_agent_limits_for_mode(
+        &snap.name,
+        &snap.protection_policy(),
+        snap.workshop_capabilities(),
+        harness,
+        Some(mode),
+        std::env::consts::OS,
+    )
+    .map(drop)
 }

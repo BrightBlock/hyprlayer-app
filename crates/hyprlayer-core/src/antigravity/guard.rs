@@ -1,11 +1,11 @@
 use std::path::{Component, Path, PathBuf};
 
-use hyprlayer_models::agent::{PermissionMode, Stage};
+use hyprlayer_models::agent::{Harness, PermissionMode, Stage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::agent::{LeadGuardConfig, ShellCheck};
-use crate::agent_protections::{RuleVerdict, evaluate_rules};
+use crate::agent_protections::{RuleVerdict, evaluate_rules, evaluate_rules_for_harness};
 use crate::agents::AgentRule;
 use crate::error::Result;
 use crate::mcp_tools;
@@ -277,7 +277,7 @@ pub enum GuardVerdict {
 pub enum AskAction {
     AutoAllow,
     AutoDeny(String),
-    AskUser,
+    AskUser { always_ask: bool },
 }
 
 const HOOK_TIMEOUT_SECS: u32 = 30;
@@ -395,7 +395,7 @@ pub fn user_antigravity_mcp_rule(
                             "Blocked by Antigravity ask rule \"{entry}\" in Don't ask mode."
                         ))
                     } else {
-                        AskAction::AskUser
+                        AskAction::AskUser { always_ask: true }
                     });
                 }
             }
@@ -663,10 +663,17 @@ pub fn evaluate_permission_ask(
         return AskAction::AutoDeny(reason);
     }
     let live_mode = policy.dont_ask.then_some(PermissionMode::DontAsk);
-    if let Some(verdict) = evaluate_rules(&policy.rules, tool_name, args, cwd, live_mode) {
+    if let Some(verdict) = evaluate_rules_for_harness(
+        &policy.rules,
+        tool_name,
+        args,
+        cwd,
+        live_mode,
+        Some(Harness::Antigravity),
+    ) {
         return match verdict {
             RuleVerdict::Deny(reason) => AskAction::AutoDeny(reason),
-            RuleVerdict::Ask(_) => AskAction::AskUser,
+            RuleVerdict::Ask(_) => AskAction::AskUser { always_ask: true },
             RuleVerdict::Allow => AskAction::AutoAllow,
         };
     }
@@ -681,7 +688,7 @@ pub fn evaluate_permission_ask(
     if policy.dont_ask {
         return AskAction::AutoDeny("Permission denied in dontAsk mode".into());
     }
-    bypass.map_or(AskAction::AskUser, |check| {
+    bypass.map_or(AskAction::AskUser { always_ask: false }, |check| {
         answer_in_bypass(policy, check, tool_name, args)
     })
 }
@@ -693,7 +700,7 @@ fn answer_in_bypass(
     args: Option<&Value>,
 ) -> AskAction {
     let shell = match tool_name {
-        "" => return AskAction::AskUser,
+        "" => return AskAction::AskUser { always_ask: false },
         "notebook_edit" | "edit_notebook" if policy.stage_guard == AgyStageGuard::Validate => {
             return AskAction::AutoDeny("Validate cannot edit notebooks".into());
         }

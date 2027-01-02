@@ -1,5 +1,6 @@
 pub mod driver;
 pub mod lead;
+pub mod limits;
 pub mod probe;
 pub mod protocol;
 

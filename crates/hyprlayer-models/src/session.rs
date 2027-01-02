@@ -301,6 +301,8 @@ pub enum SessionEvent {
         // Parallel asks can share a tool name; only this ties a result to its ask.
         #[serde(default)]
         tool_use_id: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        always_ask: bool,
     },
     QuestionAsk {
         request_id: String,
