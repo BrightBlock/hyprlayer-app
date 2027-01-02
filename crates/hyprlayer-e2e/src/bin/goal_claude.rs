@@ -476,6 +476,7 @@ impl Session {
         }
         let usage = self.usage();
         self.result("success", false, turns, &usage);
+        self.ask_after_turn(&prompt, stdin);
         if self.ctl("crash-after") {
             std::process::exit(1);
         }
@@ -615,6 +616,55 @@ impl Session {
     }
 
     fn ask(&self, prompt: &str, stdin: &mut impl BufRead) {
+        if let Some(spec) = prompt
+            .split_once("E2E_ASK_BG_HELPER:")
+            .map(|(_, rest)| rest.trim())
+            .filter(|s| !s.is_empty())
+            && let Some((helper, _)) = spec.split_once("||")
+        {
+            let helper = escape(helper.trim());
+            let agent_id = format!("toolu-bg-agent-{}", self.turn);
+            let task_id = format!("bg-task-{}", self.turn);
+            self.tool_use(
+                &agent_id,
+                "Task",
+                &format!(r#"{{"subagent_type":"{helper}","run_in_background":true}}"#),
+            );
+            emit(&format!(
+                r#"{{"type":"system","subtype":"task_started","task_id":"{task_id}","tool_use_id":"{agent_id}","session_id":"{}"}}"#,
+                self.sid
+            ));
+            emit(&format!(
+                r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"{agent_id}","content":"Async agent launched. agentId: {task_id}"}}]}},"session_id":"{}"}}"#,
+                self.sid
+            ));
+            return;
+        }
+        if let Some(cmd) = prompt
+            .split_once("E2E_ASK_UNKNOWN_HELPER:")
+            .map(|(_, rest)| rest.trim())
+            .filter(|s| !s.is_empty())
+        {
+            let cmd = escape(cmd);
+            let tool_id = format!("toolu-unk-{}", self.turn);
+            let req_id = format!("perm-unk-{}", self.turn);
+            let agent_id = format!("unknown-agent-{}", self.turn);
+            emit(&format!(
+                r#"{{"type":"control_request","request_id":"{req_id}","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"{cmd}"}},"tool_use_id":"{tool_id}","agent_id":"{agent_id}"}}}}"#
+            ));
+            loop {
+                match self.read(stdin) {
+                    Some(next) if next.contains("control_response") => break,
+                    Some(_) => {}
+                    None => std::process::exit(0),
+                }
+            }
+            emit(&format!(
+                r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"{tool_id}","content":"ok"}}]}},"session_id":"{}"}}"#,
+                self.sid
+            ));
+            return;
+        }
         if let Some(spec) = prompt
             .split_once("E2E_ASK_HELPER:")
             .map(|(_, rest)| rest.trim())
@@ -772,6 +822,46 @@ impl Session {
                 self.sid
             ));
         }
+    }
+
+    fn ask_after_turn(&self, prompt: &str, stdin: &mut impl BufRead) {
+        let Some(spec) = prompt
+            .split_once("E2E_ASK_BG_HELPER:")
+            .map(|(_, rest)| rest.trim())
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        let Some((_, cmd)) = spec.split_once("||") else {
+            return;
+        };
+        let cmd = escape(cmd.trim());
+        let agent_id = format!("toolu-bg-agent-{}", self.turn);
+        let task_id = format!("bg-task-{}", self.turn);
+        let child_id = format!("toolu-bg-cmd-{}", self.turn);
+        let req_id = format!("perm-bg-{}", self.turn);
+        emit(&format!(
+            r#"{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"tool_use","id":"{child_id}","name":"Bash","input":{{"command":"{cmd}"}}}}]}},"parent_tool_use_id":"{agent_id}","session_id":"{}"}}"#,
+            self.sid
+        ));
+        emit(&format!(
+            r#"{{"type":"control_request","request_id":"{req_id}","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"{cmd}"}},"tool_use_id":"{child_id}","agent_id":"{task_id}"}}}}"#
+        ));
+        loop {
+            match self.read(stdin) {
+                Some(next) if next.contains("control_response") => break,
+                Some(_) => {}
+                None => std::process::exit(0),
+            }
+        }
+        emit(&format!(
+            r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"{child_id}","content":"ok"}}]}},"parent_tool_use_id":"{agent_id}","session_id":"{}"}}"#,
+            self.sid
+        ));
+        emit(&format!(
+            r#"{{"type":"system","subtype":"task_notification","task_id":"{task_id}","tool_use_id":"{agent_id}","status":"completed","session_id":"{}"}}"#,
+            self.sid
+        ));
     }
 
     fn answer(&self) {

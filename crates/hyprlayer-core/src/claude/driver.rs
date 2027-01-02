@@ -668,6 +668,12 @@ enum SubagentChain {
     Unknown,
 }
 
+enum AskCaller<'a> {
+    Main,
+    Helper(&'a [String]),
+    Unknown,
+}
+
 #[derive(Default)]
 struct SubagentTracker {
     chains: HashMap<String, SubagentChain>,
@@ -745,7 +751,8 @@ impl SubagentTracker {
                 let is_bg_agent = self.chains.contains_key(tool_use_id)
                     && (self.background_tasks.contains(tool_use_id)
                         || content.contains("agentId")
-                        || content.contains("background"));
+                        || content.contains("background")
+                        || content.contains("Async agent launched"));
                 if is_bg_agent {
                     self.background_tasks.insert(tool_use_id.clone());
                 } else {
@@ -792,6 +799,20 @@ impl SubagentTracker {
         tool_use_id
             .and_then(|id| self.subagent_tools.get(id).map(String::as_str))
             .or_else(|| agent_id.and_then(|aid| self.task_to_parent.get(aid).map(String::as_str)))
+    }
+
+    fn caller_for(&self, tool_use_id: Option<&str>, agent_id: Option<&str>) -> AskCaller<'_> {
+        let parent_id = self.parent_for(tool_use_id, agent_id);
+        let maybe_unseen_subagent =
+            !self.chains.is_empty() && tool_use_id.is_none_or(|id| !self.main_tools.contains(id));
+        if parent_id.is_some() || agent_id.is_some() || maybe_unseen_subagent {
+            match parent_id.and_then(|pid| self.chains.get(pid)) {
+                Some(SubagentChain::Known(chain)) => AskCaller::Helper(chain),
+                Some(SubagentChain::Unknown) | None => AskCaller::Unknown,
+            }
+        } else {
+            AskCaller::Main
+        }
     }
 }
 
@@ -922,21 +943,17 @@ impl PlanAutoApprove {
             return false;
         }
         if !self.helpers.is_empty() {
-            let parent_id = tracker.parent_for(tool_use_id, agent_id);
-            let maybe_unseen_subagent = !tracker.chains.is_empty()
-                && tool_use_id.is_none_or(|id| !tracker.main_tools.contains(id));
-            if parent_id.is_some() || agent_id.is_some() || maybe_unseen_subagent {
-                let Some(SubagentChain::Known(chain)) =
-                    parent_id.and_then(|pid| tracker.chains.get(pid))
-                else {
-                    return false;
-                };
-                if chain.iter().any(|name| {
-                    self.helpers
-                        .get(name)
-                        .is_some_and(|h| self.helper_blocks(h, tool_name, input))
-                }) {
-                    return false;
+            match tracker.caller_for(tool_use_id, agent_id) {
+                AskCaller::Main => {}
+                AskCaller::Unknown => return false,
+                AskCaller::Helper(chain) => {
+                    if chain.iter().any(|name| {
+                        self.helpers
+                            .get(name)
+                            .is_some_and(|h| self.helper_blocks(h, tool_name, input))
+                    }) {
+                        return false;
+                    }
                 }
             }
         }
@@ -946,6 +963,49 @@ impl PlanAutoApprove {
             &self.managed_settings_files,
             tool_name,
         )
+    }
+
+    fn has_any_rules(&self) -> bool {
+        !self.chat_rules.is_empty() || self.helpers.values().any(|h| !h.rules.is_empty())
+    }
+
+    fn rule_forced_ask(
+        &self,
+        tool_name: &str,
+        input: &Value,
+        tool_use_id: Option<&str>,
+        agent_id: Option<&str>,
+        tracker: &SubagentTracker,
+    ) -> bool {
+        use crate::agent_protections::rule_forced_ask;
+
+        match tracker.caller_for(tool_use_id, agent_id) {
+            AskCaller::Main => {
+                !self.chat_rules.is_empty()
+                    && rule_forced_ask(
+                        &self.chat_rules,
+                        tool_name,
+                        Some(input),
+                        &self.cwd,
+                        None,
+                        crate::agent::Harness::Claude,
+                    )
+            }
+            AskCaller::Helper(chain) => chain.iter().any(|name| {
+                self.helpers.get(name).is_some_and(|h| {
+                    !h.rules.is_empty()
+                        && rule_forced_ask(
+                            &h.rules,
+                            tool_name,
+                            Some(input),
+                            &self.cwd,
+                            None,
+                            crate::agent::Harness::Claude,
+                        )
+                })
+            }),
+            AskCaller::Unknown => self.has_any_rules(),
+        }
     }
 }
 
@@ -1169,25 +1229,6 @@ impl ClaudeDriver {
 
         tokio::spawn(stderr_loop(stderr, stderr_ring.clone()));
 
-        let parent_rules = config
-            .chat_guard_policy
-            .as_ref()
-            .map(|p| p.rules.clone())
-            .unwrap_or_default();
-        let helper_rules: HashMap<String, Vec<crate::agents::AgentRule>> = config
-            .helper_agents
-            .iter()
-            .filter_map(|h| {
-                let rules = h.guard_policy.as_ref()?.rules.clone();
-                (!rules.is_empty()).then(|| (h.name.clone(), rules))
-            })
-            .collect();
-        let rule_scope = crate::agent_protections::RuleScope::new(
-            config.cwd.clone(),
-            parent_rules,
-            helper_rules,
-        );
-
         tokio::spawn(read_and_wait(
             child,
             stdout,
@@ -1202,7 +1243,6 @@ impl ClaudeDriver {
             stdin_tx.downgrade(),
             config.launch_dir.clone(),
             plan_approve,
-            rule_scope,
         ));
 
         Ok((
@@ -1956,7 +1996,6 @@ async fn read_and_wait(
     stdin: mpsc::WeakUnboundedSender<String>,
     launch_dir: PathBuf,
     plan_approve: PlanAutoApprove,
-    mut rule_scope: crate::agent_protections::RuleScope,
 ) {
     let mut saw_result = false;
     let mut saw_error_result = false;
@@ -1969,7 +2008,7 @@ async fn read_and_wait(
     loop {
         match lines.next_line().await {
             Ok(Some(line)) => {
-                let parsed = protocol::parse_line(&line);
+                let mut parsed = protocol::parse_line(&line);
                 let read = {
                     let mut inbox = lock(&inbox);
                     inbox.follow(&parsed);
@@ -1978,7 +2017,7 @@ async fn read_and_wait(
                 for event in read {
                     let _ = events.send(event);
                 }
-                match &parsed {
+                match &mut parsed {
                     ParsedLine::Init { model: m, .. } => {
                         model = m.clone();
                         let mut inbox = lock(&inbox);
@@ -2011,11 +2050,6 @@ async fn read_and_wait(
                         blocks, parent_id, ..
                     } => {
                         subagents.on_assistant(blocks, parent_id.as_deref());
-                        for block in blocks {
-                            if let Block::ToolUse { id, name, input } = block {
-                                rule_scope.observe_tool_use(id, name, input, parent_id.as_deref());
-                            }
-                        }
                     }
                     ParsedLine::TaskStarted {
                         task_id,
@@ -2062,7 +2096,7 @@ async fn read_and_wait(
                         input,
                         tool_use_id,
                         agent_id,
-                        ..
+                        rule_forced,
                     } => {
                         if plan_approve.allows(
                             tool_name,
@@ -2082,6 +2116,15 @@ async fn read_and_wait(
                                 );
                             }
                             continue;
+                        }
+                        if !*rule_forced {
+                            *rule_forced = plan_approve.rule_forced_ask(
+                                tool_name,
+                                input,
+                                tool_use_id.as_deref(),
+                                agent_id.as_deref(),
+                                &subagents,
+                            );
                         }
                         if let Ok(mut map) = pending_permissions.lock() {
                             let question = asked_questions(tool_name, input).is_some();
@@ -2193,40 +2236,19 @@ async fn read_and_wait(
                         let _ = stdin.send(line);
                     }
                 }
-                for mut event in parsed_to_events(parsed) {
-                    if let SessionEvent::PermissionAsk {
-                        tool_name,
-                        input,
-                        tool_use_id,
-                        always_ask,
-                        ..
-                    } = &mut event
-                        && !*always_ask
-                    {
-                        let parsed_input = serde_json::from_str::<Value>(input).ok();
-                        *always_ask = rule_scope.forced_ask(
-                            tool_name,
-                            parsed_input.as_ref(),
-                            tool_use_id.as_deref(),
-                            crate::agent::Harness::Claude,
-                        );
-                    }
+                for event in parsed_to_events(parsed) {
                     let settled = match &event {
                         SessionEvent::ToolResult {
                             tool_use_id,
                             content,
                             is_error,
                             ..
-                        } => {
-                            rule_scope.observe_tool_result(tool_use_id);
-                            withdrawn_tools.remove(tool_use_id).and_then(
-                                |(request_id, question, cut)| {
-                                    withdrawn_outcome(content, *is_error, cut).and_then(|allow| {
-                                        withdrawn_settle(request_id, question, allow)
-                                    })
-                                },
-                            )
-                        }
+                        } => withdrawn_tools.remove(tool_use_id).and_then(
+                            |(request_id, question, cut)| {
+                                withdrawn_outcome(content, *is_error, cut)
+                                    .and_then(|allow| withdrawn_settle(request_id, question, allow))
+                            },
+                        ),
                         _ => None,
                     };
                     let _ = events.send(event);

@@ -825,6 +825,32 @@ fn gpui_chat_agent_protections() {
     assert!(shell.click(&format!("permission:{h_rule_id}:allow")));
     wait_turn_idle(&mut shell, 3);
 
+    send_msg(
+        &mut shell,
+        "E2E_ASK_HELPER: general-purpose || echo plain-helper-ok",
+    );
+    let d_h_plain = wait_turn_idle(&mut shell, 4);
+    let claude_known_helper_no_rules_auto_allowed =
+        d_h_plain["session"]["pendingPermission"].is_null();
+
+    send_msg(
+        &mut shell,
+        "E2E_ASK_BG_HELPER: rule-ask-agent || cargo publish",
+    );
+    let (bg_rule_id, d_bg_rule) = wait_open_perm(&mut shell, "cargo publish");
+    let claude_bg_helper_rule_asked =
+        painted(&d_bg_rule, &format!("permission:{bg_rule_id}:allow"))
+            && !painted(&d_bg_rule, &format!("permission:{bg_rule_id}:session"));
+    assert!(shell.click(&format!("permission:{bg_rule_id}:allow")));
+    wait_turn_idle(&mut shell, 5);
+
+    send_msg(&mut shell, "E2E_ASK_UNKNOWN_HELPER: echo unknown-helper");
+    let (unk_id, d_unk) = wait_open_perm(&mut shell, "unknown-helper");
+    let claude_unknown_helper_asked = painted(&d_unk, &format!("permission:{unk_id}:allow"))
+        && !painted(&d_unk, &format!("permission:{unk_id}:session"));
+    assert!(shell.click(&format!("permission:{unk_id}:allow")));
+    wait_turn_idle(&mut shell, 6);
+
     open_new_rule_tab(&mut shell, "status:model:opencode:opencode/stub-free");
     send_msg(&mut shell, "E2E_ASK_CMD: echo hi");
     let (oc_ord_id, d_oc_ord1) = wait_open_perm(&mut shell, "echo hi");
@@ -893,6 +919,9 @@ fn gpui_chat_agent_protections() {
             && claude_user_rule_asked
             && claude_helper_ordinary_auto_allowed
             && claude_helper_rule_asked
+            && claude_known_helper_no_rules_auto_allowed
+            && claude_bg_helper_rule_asked
+            && claude_unknown_helper_asked
             && opencode_ordinary_auto_allowed
             && opencode_rule_asked
             && opencode_unreadable_asked
@@ -907,6 +936,9 @@ fn gpui_chat_agent_protections() {
             "claudeUserRuleAsked": claude_user_rule_asked,
             "claudeHelperOrdinaryAutoAllowed": claude_helper_ordinary_auto_allowed,
             "claudeHelperRuleAsked": claude_helper_rule_asked,
+            "claudeKnownHelperNoRulesAutoAllowed": claude_known_helper_no_rules_auto_allowed,
+            "claudeBgHelperRuleAsked": claude_bg_helper_rule_asked,
+            "claudeUnknownHelperAsked": claude_unknown_helper_asked,
             "opencodeOrdinaryAutoAllowed": opencode_ordinary_auto_allowed,
             "opencodeRuleAsked": opencode_rule_asked,
             "opencodeUnreadableAsked": opencode_unreadable_asked,

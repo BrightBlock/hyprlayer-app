@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use hyprlayer_models::{AgentProtectionKind, Harness, PermissionMode};
@@ -520,92 +520,6 @@ pub fn rule_forced_ask(
         evaluate_rules_for_harness(rules, tool_name, tool_input, cwd, live_mode, Some(harness)),
         Some(RuleVerdict::Ask(_))
     )
-}
-
-pub struct RuleScope {
-    cwd: PathBuf,
-    parent: Vec<AgentRule>,
-    helpers: HashMap<String, Vec<AgentRule>>,
-    subagent_calls: HashMap<String, String>,
-    call_parent: HashMap<String, String>,
-}
-
-impl RuleScope {
-    pub fn new(
-        cwd: PathBuf,
-        parent: Vec<AgentRule>,
-        helpers: HashMap<String, Vec<AgentRule>>,
-    ) -> Self {
-        Self {
-            cwd,
-            parent,
-            helpers,
-            subagent_calls: HashMap::new(),
-            call_parent: HashMap::new(),
-        }
-    }
-
-    pub fn observe_tool_use(
-        &mut self,
-        id: &str,
-        name: &str,
-        input: &Value,
-        parent_id: Option<&str>,
-    ) {
-        if id.is_empty() {
-            return;
-        }
-        if matches!(name, "Agent" | "Task")
-            && let Some(subagent) = input
-                .get("subagent_type")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        {
-            self.subagent_calls
-                .insert(id.to_string(), subagent.to_string());
-        }
-        if let Some(pid) = parent_id.filter(|p| !p.is_empty()) {
-            self.call_parent.insert(id.to_string(), pid.to_string());
-        }
-    }
-
-    pub fn observe_tool_result(&mut self, tool_use_id: &str) {
-        self.call_parent.remove(tool_use_id);
-        self.subagent_calls.remove(tool_use_id);
-    }
-
-    pub fn forced_ask(
-        &self,
-        tool_name: &str,
-        tool_input: Option<&Value>,
-        tool_use_id: Option<&str>,
-        harness: Harness,
-    ) -> bool {
-        let rules = self.rules_for_call(tool_use_id);
-        if rules.is_empty() {
-            return false;
-        }
-        rule_forced_ask(rules, tool_name, tool_input, &self.cwd, None, harness)
-    }
-
-    fn rules_for_call(&self, tool_use_id: Option<&str>) -> &[AgentRule] {
-        let Some(mut cur) = tool_use_id.filter(|id| !id.is_empty()) else {
-            return &self.parent;
-        };
-        let mut inside_subagent = false;
-        for _ in 0..16 {
-            let Some(parent) = self.call_parent.get(cur) else {
-                break;
-            };
-            inside_subagent = true;
-            if let Some(helper) = self.subagent_calls.get(parent) {
-                return self.helpers.get(helper).map_or(&[], Vec::as_slice);
-            }
-            cur = parent;
-        }
-        if inside_subagent { &[] } else { &self.parent }
-    }
 }
 
 pub fn evaluate_rules(
