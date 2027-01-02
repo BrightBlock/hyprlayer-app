@@ -3185,7 +3185,7 @@ impl SessionService<'_> {
 
     async fn launch_driver_checked(
         &self,
-        mut params: LaunchSessionParams,
+        params: LaunchSessionParams,
         expected_stop: Option<u64>,
     ) -> Result<Arc<dyn AgentDriver>> {
         if let Some(expected) = expected_stop
@@ -3219,16 +3219,14 @@ impl SessionService<'_> {
             .permission_mode();
             check_snapshot_limits(snap, params.session.harness, effective_mode)?;
         }
-        // A relaunch that names no model keeps the session's model and effort, not the harness defaults.
-        if params.resume && params.model.is_none() {
-            if !chat_agent.as_ref().is_some_and(|s| s.use_default_model) {
-                params.model = params.session.model.clone();
-            }
-            if params.effort.is_none() {
-                let (db, id) = (self.runtime.db.clone(), params.session.id.clone());
-                params.effort = blocking(move || db.session_effort(&id)).await?;
-            }
-        }
+        let (model, effort) = self
+            .relaunch_model_and_effort(&params, chat_agent.as_ref())
+            .await?;
+        let params = LaunchSessionParams {
+            model,
+            effort,
+            ..params
+        };
         self.wait_out_start_crashes(&params.session).await?;
         self.end_leftover(&params.session).await?;
         let session = &params.session;
@@ -3249,30 +3247,10 @@ impl SessionService<'_> {
             params.effort.as_deref().unwrap_or("default"),
         );
         let policy = launch_policy(session.harness, session.stage, params.permission_mode);
-        // WHY: a shared server has no per-session identity to attach a token to.
-        let identity = match session.harness.has_own_process() {
-            false => None,
-            true => {
-                let control = self.runtime.agent_control();
-                let (parent, depth) = control.session_lineage(session).await;
-                control
-                    .identity_env(AgentIdentity {
-                        caller: AgentCaller::Session {
-                            session_id: session_id.clone(),
-                        },
-                        workstream_id: session.workstream_id.clone(),
-                        project_path: params.project_path.clone(),
-                        depth,
-                        parent,
-                        launch_mode: Some(policy.permission_mode()),
-                        report_only: params.report_only,
-                        harness: Some(session.harness),
-                        lead: session.lead,
-                    })
-                    .await
-            }
-        };
-        let (identity_env, token) = identity.unzip();
+        let (identity_env, token) = self
+            .mint_session_identity(&params, policy.permission_mode())
+            .await
+            .unzip();
         let lead_prompt = match session.lead {
             true => Some(self.lead_prompt(&params.project_path).await),
             false => None,
@@ -3313,28 +3291,8 @@ impl SessionService<'_> {
             session.cwd
         );
 
-        // A running session's next restart wake comes from this launch's own rows, not a queued one.
-        let (db, sid) = (self.runtime.db.clone(), session_id.clone());
-        if let Err(e) = blocking(move || db.delete_pending_wake(&sid)).await {
-            tracing::warn!("session {session_id}: its queued restart wake stays: {e}");
-        }
-        if let Some(pid) = driver.pid() {
-            let db = self.runtime.db.clone();
-            let sid = session_id.clone();
-            if let Err(e) = blocking(move || db.record_orphan(pid as i64, &sid)).await {
-                tracing::warn!("session {session_id}: could not record pid {pid}: {e}");
-            }
-        }
-
-        // No harness reports its effort, so the row keeps the one it launched with.
-        let (db, sid, effort) = (
-            self.runtime.db.clone(),
-            session_id.clone(),
-            params.effort.clone(),
-        );
-        if let Err(e) = blocking(move || db.set_session_effort(&sid, effort.as_deref())).await {
-            tracing::warn!("session {session_id}: could not record its effort: {e}");
-        }
+        self.record_started_launch(&session_id, driver.pid(), params.effort.as_deref())
+            .await;
 
         if let Some(expected) = expected_stop
             && self.runtime.session_registry.stop_seq(&session_id).await != expected
@@ -3439,6 +3397,86 @@ impl SessionService<'_> {
         }
 
         Ok(driver)
+    }
+
+    // WHY: a relaunch that names no model keeps the session's model and effort, not the harness defaults.
+    async fn relaunch_model_and_effort(
+        &self,
+        params: &LaunchSessionParams,
+        chat_agent: Option<&ChatAgentSnapshot>,
+    ) -> Result<(Option<String>, Option<String>)> {
+        if !params.resume || params.model.is_some() {
+            return Ok((params.model.clone(), params.effort.clone()));
+        }
+        let model = match chat_agent.is_some_and(|s| s.use_default_model) {
+            true => None,
+            false => params.session.model.clone(),
+        };
+        let effort = match params.effort.clone() {
+            Some(effort) => Some(effort),
+            None => {
+                let (db, id) = (self.runtime.db.clone(), params.session.id.clone());
+                blocking(move || db.session_effort(&id)).await?
+            }
+        };
+        Ok((model, effort))
+    }
+
+    // WHY: a shared server has no per-session identity to attach a token to.
+    async fn mint_session_identity(
+        &self,
+        params: &LaunchSessionParams,
+        launch_mode: PermissionMode,
+    ) -> Option<(Vec<(String, String)>, TokenGuard)> {
+        let session = &params.session;
+        if !session.harness.has_own_process() {
+            return None;
+        }
+        let control = self.runtime.agent_control();
+        let (parent, depth) = control.session_lineage(session).await;
+        control
+            .identity_env(AgentIdentity {
+                caller: AgentCaller::Session {
+                    session_id: session.id.clone(),
+                },
+                workstream_id: session.workstream_id.clone(),
+                project_path: params.project_path.clone(),
+                depth,
+                parent,
+                launch_mode: Some(launch_mode),
+                report_only: params.report_only,
+                harness: Some(session.harness),
+                lead: session.lead,
+            })
+            .await
+    }
+
+    async fn record_started_launch(
+        &self,
+        session_id: &str,
+        pid: Option<u32>,
+        effort: Option<&str>,
+    ) {
+        // WHY: a running session's next restart wake comes from this launch's own rows, not a queued one.
+        let (db, sid) = (self.runtime.db.clone(), session_id.to_string());
+        if let Err(e) = blocking(move || db.delete_pending_wake(&sid)).await {
+            tracing::warn!("session {session_id}: its queued restart wake stays: {e}");
+        }
+        if let Some(pid) = pid {
+            let (db, sid) = (self.runtime.db.clone(), session_id.to_string());
+            if let Err(e) = blocking(move || db.record_orphan(pid as i64, &sid)).await {
+                tracing::warn!("session {session_id}: could not record pid {pid}: {e}");
+            }
+        }
+        // WHY: no harness reports its effort, so the row keeps the one it launched with.
+        let (db, sid, effort) = (
+            self.runtime.db.clone(),
+            session_id.to_string(),
+            effort.map(str::to_string),
+        );
+        if let Err(e) = blocking(move || db.set_session_effort(&sid, effort.as_deref())).await {
+            tracing::warn!("session {session_id}: could not record its effort: {e}");
+        }
     }
 
     async fn abort_stopped_launch(
