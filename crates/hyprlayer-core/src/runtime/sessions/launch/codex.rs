@@ -9,7 +9,6 @@ use crate::agent::{AgentDriver, EventWatch, Harness, Started};
 use crate::agent_protections::ProtectionPolicy;
 use crate::capability::CodexPolicy;
 use crate::chat_agent::ChatAgentSnapshot;
-use crate::claude::memory;
 use crate::codex::launch::{
     AgentInputs, DeveloperInstructions, LaunchInputs, LaunchKind, LeadInputs, McpArgsInputs,
     ProtectInputs, ProtectedAgent,
@@ -398,30 +397,16 @@ async fn codex_config_sets_developer_instructions(runtime: &HyprlayerRuntime) ->
 }
 
 async fn memory_instructions(runtime: &HyprlayerRuntime, workstream_id: &str) -> Option<String> {
-    let listing = runtime
-        .workstreams()
-        .project_memory(workstream_id)
-        .await
-        .ok()?;
-    if listing.key_check == memory::MemoryKeyCheck::Mismatch {
+    // WHY: a thread's developerInstructions replaces a configured developer_instructions
+    // rather than merging (observed on codex 0.154.0), so a user who keeps their own gets no
+    // memory instead of silently losing their rules.
+    if codex_config_sets_developer_instructions(runtime).await {
         return None;
     }
-    let dir = PathBuf::from(listing.dir);
-    let codex_config = runtime.paths.codex_home.join("config.toml");
-    blocking(move || {
-        // WHY: a thread's developerInstructions replaces a configured developer_instructions
-        // rather than merging (observed on codex 0.154.0), so a user who keeps their own gets no
-        // memory instead of silently losing their rules.
-        let user_has_own = std::fs::read_to_string(&codex_config)
-            .is_ok_and(|text| config_sets_developer_instructions(&text));
-        if user_has_own {
-            return Ok(None);
-        }
-        Ok(memory::read_index(&dir).map(|index| memory::developer_instructions(&dir, &index)))
-    })
-    .await
-    .ok()
-    .flatten()
+    runtime
+        .workstreams()
+        .project_memory_instructions(workstream_id)
+        .await
 }
 
 async fn bring_instructions_current(

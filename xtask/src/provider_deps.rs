@@ -12,7 +12,9 @@ use syn::{Item, ItemMod, ItemUse, Macro, Path as SynPath, Visibility};
 const CORE_PREFIX: &str = "crates/hyprlayer-core/src/";
 const CORE_LIB_RS: &str = "crates/hyprlayer-core/src/lib.rs";
 const PROVIDERS: &[&str] = &["claude", "codex", "opencode", "antigravity"];
+const CHECKED_FOLDERS: &[&str] = &["claude", "codex", "opencode", "antigravity", "contract"];
 const FORBIDDEN_MODULES: &[&str] = &[
+    "agent",
     "runtime",
     "store",
     "settings",
@@ -65,7 +67,7 @@ fn provider_of(path: &str) -> Option<(&'static str, usize)> {
     let norm = normalize_path(path);
     let rel = norm.strip_prefix(CORE_PREFIX)?;
     let parts: Vec<&str> = rel.split('/').collect();
-    let provider = PROVIDERS
+    let provider = CHECKED_FOLDERS
         .iter()
         .copied()
         .find(|&p| parts.first() == Some(&p))?;

@@ -884,6 +884,20 @@ impl WorkstreamService<'_> {
         .await
     }
 
+    pub(crate) async fn project_memory_instructions(&self, id: &str) -> Option<String> {
+        let listing = self.project_memory(id).await.ok()?;
+        if listing.key_check == MemoryKeyCheck::Mismatch {
+            return None;
+        }
+        let dir = PathBuf::from(listing.dir);
+        blocking(move || {
+            Ok(memory::read_index(&dir).map(|index| memory::developer_instructions(&dir, &index)))
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     pub async fn save_project_memory_file(
         &self,
         id: &str,
