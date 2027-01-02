@@ -587,9 +587,8 @@ fn emit_stage_guard_verdict(verdict: &GuardVerdict) -> i32 {
 }
 
 pub fn run_helper_guard(policy_path: &Path, codex: bool) -> i32 {
-    use hyprlayer_core::agent_helpers::{
-        HelperGuardPolicy, HelperGuardVerdict, evaluate_helper_guard_with_context,
-    };
+    use hyprlayer_core::agent::{HelperGuardPolicy, HelperGuardVerdict};
+    use hyprlayer_core::agent_helpers::evaluate_helper_guard_with_context;
     use hyprlayer_models::PermissionMode;
 
     let policy: HelperGuardPolicy = match std::fs::read_to_string(policy_path)
@@ -644,10 +643,10 @@ pub fn run_helper_guard(policy_path: &Path, codex: bool) -> i32 {
 }
 
 fn emit_helper_guard_verdict(
-    verdict: &hyprlayer_core::agent_helpers::HelperGuardVerdict,
+    verdict: &hyprlayer_core::agent::HelperGuardVerdict,
     codex: bool,
 ) -> i32 {
-    use hyprlayer_core::agent_helpers::HelperGuardVerdict;
+    use hyprlayer_core::agent::HelperGuardVerdict;
 
     let (decision, reason) = match verdict {
         HelperGuardVerdict::Allow if codex => {

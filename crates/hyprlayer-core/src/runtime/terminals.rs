@@ -1093,11 +1093,11 @@ impl TerminalService<'_> {
         parent_mode: PermissionMode,
         can_carry_inline_json: bool,
     ) -> Vec<String> {
-        use crate::agent_helpers::{
-            HelperResolveInput, attach_guard_hook, deny_rules_for_dropped, helper_guard_hook_entry,
-            inline_agents_limit, needed_git_vars, pack_inline_agents_with_context,
-            resolve_claude_helpers,
+        use crate::agent::{
+            attach_guard_hook, deny_rules_for_dropped, helper_guard_hook_entry,
+            inline_agents_limit, pack_inline_agents_with_context,
         };
+        use crate::agent_helpers::{HelperResolveInput, needed_git_vars, resolve_claude_helpers};
 
         let settings = self.runtime.settings.get().await;
         let library = settings.agents;

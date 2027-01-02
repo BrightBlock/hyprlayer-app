@@ -1,6 +1,14 @@
 pub use hyprlayer_models::agent::Harness;
 use hyprlayer_models::agent::{PermissionMode, Stage};
 
+pub use crate::claude::helpers::{
+    HelperGuardPolicy, HelperGuardVerdict, INLINE_AGENTS_MAX_UNIX, INLINE_AGENTS_MAX_WIN,
+    ResolvedHelper, attach_guard_hook, helper_guard_hook_entry, inline_agents_limit,
+    is_windows_batch_command, pack_inline_agents,
+};
+pub(crate) use crate::claude::helpers::{
+    deny_rules_for_dropped, pack_inline_agents_with_context, push_unique,
+};
 pub use crate::contract::*;
 
 use crate::error::{CoreError, Result};

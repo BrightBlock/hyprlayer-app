@@ -258,13 +258,13 @@ fn webfetch_url_decision(
 
     let dont_ask = mode == Some(crate::models::PermissionMode::DontAsk);
     let input = json!({ "url": url });
-    let verdict = crate::agent_protections::evaluate_rules_for_harness(
+    let verdict = crate::agent_protections::evaluate_rules_for_reading(
         rules,
         "WebFetch",
         Some(&input),
         cwd,
         mode,
-        Some(Harness::Opencode),
+        super::support::SUPPORT.shell_reading,
     );
     match (verdict, user_webfetch.effect_for(url)) {
         (Some(RuleVerdict::Deny(_)), _) | (_, WebFetchEffect::Deny) => WebFetchDecision::Reject,
@@ -898,16 +898,16 @@ impl Core {
     }
 
     fn judge_shell_permission(&self, input: &Value) -> AskOutcome {
-        use crate::agent_protections::{RuleVerdict, evaluate_rules_for_harness};
+        use crate::agent_protections::{RuleVerdict, evaluate_rules_for_reading};
         use crate::models::PermissionMode;
 
-        let verdict = evaluate_rules_for_harness(
+        let verdict = evaluate_rules_for_reading(
             &self.agent_rules,
             "Bash",
             Some(input),
             &self.cwd,
             self.permission_mode,
-            Some(Harness::Opencode),
+            super::support::SUPPORT.shell_reading,
         );
         match (self.permission_mode, verdict) {
             (Some(PermissionMode::DontAsk), _) | (_, Some(RuleVerdict::Deny(_))) => {
