@@ -287,13 +287,19 @@ fn app_server(args: &[String]) {
         let result = match method {
             "account/read" => account(),
             "config/read" => {
-                let cwd = request["params"]["cwd"].as_str().map(Path::new);
-                let mut cfg = json!({ "approvals_reviewer": configured_reviewer(args, cwd) });
-                let mcp = configured_mcp_servers(cwd);
-                if !mcp.is_empty() {
-                    cfg["mcp_servers"] = Value::Object(mcp);
+                if let Ok(raw) = fs::read_to_string(control("config-read-bad-shape"))
+                    && let Ok(custom) = serde_json::from_str::<Value>(&raw)
+                {
+                    custom
+                } else {
+                    let cwd = request["params"]["cwd"].as_str().map(Path::new);
+                    let mut cfg = json!({ "approvals_reviewer": configured_reviewer(args, cwd) });
+                    let mcp = configured_mcp_servers(cwd);
+                    if !mcp.is_empty() {
+                        cfg["mcp_servers"] = Value::Object(mcp);
+                    }
+                    json!({ "config": cfg })
                 }
-                json!({ "config": cfg })
             }
             "configRequirements/read" => {
                 let requirements = control("auto-review-required")

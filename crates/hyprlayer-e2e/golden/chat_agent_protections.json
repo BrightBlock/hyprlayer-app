@@ -165,15 +165,20 @@
       "guards": [
         {
           "evidence": {
+            "codexConfigBadShapeRefused": true,
             "codexConfigReadFailRefused": true,
             "codexDelegatesRefused": true,
             "codexMcpDisabled": true,
+            "codexMcpResumeKeepsAgentSrv": true,
             "codexRestrictSkillsRefused": true,
             "ocDelegateGeneralDenied": true,
             "ocDelegatePlainAllowed": true,
+            "ocMcpAlwaysAsk": true,
             "ocMcpArgRefused": true,
+            "ocMcpCollideAllowSafe": true,
             "ocMcpDenied": true,
             "ocMcpNormDenied": true,
+            "ocMcpOffBeatsRules": true,
             "ocMultiEditDenied": true,
             "ocOffDotDenied": true,
             "ocOffDropDenied": true,
@@ -183,7 +188,8 @@
             "ocWebFetchDenyAll": true,
             "ocWebFetchOtherNoCard": true,
             "ocWebFetchRedirectBare": true,
-            "ocWebFetchRedirectSub": true
+            "ocWebFetchRedirectSub": true,
+            "ocWebFetchRedirectUserAndIpv6": true
           },
           "guard": "OpenCode MultiEdit, WebFetch(domain), subagent delegates, and MCP rules hold; Codex disables switched-off MCP servers without touching config.toml and refuses Workshop skills/delegates",
           "ok": true

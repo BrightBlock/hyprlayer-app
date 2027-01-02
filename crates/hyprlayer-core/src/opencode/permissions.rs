@@ -40,9 +40,17 @@ pub fn limit_support(limit: AgentLimit<'_>) -> LimitSupport {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RulePlan {
-    Shell { blanket_deny: bool },
-    WebFetch { deny_patterns: Vec<String> },
-    Direct { action: String, resource: String },
+    Shell {
+        blanket_deny: bool,
+    },
+    WebFetch {
+        deny_patterns: Vec<String>,
+    },
+    Direct {
+        action: String,
+        resource: String,
+        safe_for_allow: bool,
+    },
 }
 
 pub fn mcp_segment(raw: &str, preserve_wildcards: bool) -> String {
@@ -105,6 +113,17 @@ pub fn translate_rule(target: &RuleTarget, action: AgentRuleAction) -> Option<Ru
     }
 }
 
+fn mcp_name_is_collision_free(name: &str) -> bool {
+    let Some((server, tool)) = name
+        .strip_prefix("mcp__")
+        .and_then(|rest| rest.split_once("__"))
+    else {
+        return false;
+    };
+    let clean = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    clean(server) && clean(tool)
+}
+
 fn translate_mcp_rule(name: &str, arg: Option<&str>, action: AgentRuleAction) -> Option<RulePlan> {
     let rest = name.strip_prefix("mcp__")?;
     let is_wildcard_allow =
@@ -115,6 +134,7 @@ fn translate_mcp_rule(name: &str, arg: Option<&str>, action: AgentRuleAction) ->
         .map(|oc_action| RulePlan::Direct {
             action: oc_action,
             resource: ANY.into(),
+            safe_for_allow: mcp_name_is_collision_free(name),
         })
 }
 
@@ -123,6 +143,7 @@ fn translate_webfetch_rule(arg: Option<&str>, action: AgentRuleAction) -> Option
         return Some(RulePlan::Direct {
             action: WEBFETCH.into(),
             resource: ANY.into(),
+            safe_for_allow: true,
         });
     };
     let Some(domain_pat) = arg.strip_prefix("domain:") else {
@@ -132,33 +153,79 @@ fn translate_webfetch_rule(arg: Option<&str>, action: AgentRuleAction) -> Option
         return Some(RulePlan::WebFetch { deny_patterns });
     };
     let want = domain_pat.trim().trim_end_matches('.').to_ascii_lowercase();
-    (!want.is_empty()).then(|| RulePlan::WebFetch {
-        deny_patterns: (action == AgentRuleAction::Deny)
-            .then(|| webfetch_domain_deny_patterns(&want))
-            .unwrap_or_default(),
+    let patterns = webfetch_domain_deny_patterns(&want)?;
+    Some(RulePlan::WebFetch {
+        deny_patterns: if action == AgentRuleAction::Deny {
+            patterns
+        } else {
+            Vec::new()
+        },
     })
 }
 
-fn webfetch_domain_deny_patterns(want: &str) -> Vec<String> {
-    if want == ANY {
-        return vec![ANY.into()];
+fn webfetch_domain_hosts(want: &str) -> Option<(Vec<String>, bool)> {
+    if want.is_empty()
+        || want
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '@' | '/'))
+    {
+        return None;
     }
-    let hosts: Vec<String> = match want.strip_prefix("*.") {
+    if want.contains(':') || want.contains('[') || want.contains(']') {
+        let bare = want
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(want);
+        if bare.is_empty() || bare.contains(['[', ']']) || !bare.contains(':') {
+            return None;
+        }
+        if let Ok(ip) = bare.parse::<std::net::Ipv6Addr>() {
+            return Some((
+                dedup_strings([format!("[{ip}]"), format!("[{bare}]")]),
+                true,
+            ));
+        }
+        let is_wild_v6 = bare.contains(['*', '?'])
+            && bare
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.' | '*' | '?'));
+        return is_wild_v6.then(|| (vec![format!("[{bare}]")], true));
+    }
+    let hosts = match want.strip_prefix("*.") {
         Some(bare) => vec![bare.to_string(), want.to_string()],
         None if want.contains(['*', '?']) => vec![want.to_string()],
         None => vec![want.to_string(), format!("*.{want}")],
     };
-    const SUFFIXES: [&str; 8] = ["", "/*", "?*", ":*", ".", "./*", ".?*", ".:*"];
-    ["http", "https"]
-        .into_iter()
-        .flat_map(|scheme| {
-            hosts.iter().flat_map(move |host| {
-                SUFFIXES
-                    .into_iter()
-                    .map(move |suffix| format!("{scheme}://{host}{suffix}"))
+    Some((hosts, false))
+}
+
+fn webfetch_domain_deny_patterns(want: &str) -> Option<Vec<String>> {
+    if want == ANY {
+        return Some(vec![ANY.into()]);
+    }
+    let (hosts, is_ipv6) = webfetch_domain_hosts(want)?;
+    let hosts: &[String] = &hosts;
+    const DOMAIN_SUFFIXES: [&str; 8] = ["", "/*", "?*", ":*", ".", "./*", ".?*", ".:*"];
+    const IPV6_SUFFIXES: [&str; 4] = ["", "/*", "?*", ":*"];
+    let suffixes: &[&str] = if is_ipv6 {
+        &IPV6_SUFFIXES
+    } else {
+        &DOMAIN_SUFFIXES
+    };
+    Some(
+        ["http", "https"]
+            .into_iter()
+            .flat_map(|scheme| {
+                ["", "*@"].into_iter().flat_map(move |auth| {
+                    hosts.iter().flat_map(move |host| {
+                        suffixes
+                            .iter()
+                            .map(move |suffix| format!("{scheme}://{auth}{host}{suffix}"))
+                    })
+                })
             })
-        })
-        .collect()
+            .collect(),
+    )
 }
 
 fn translate_direct_rule(name: &str, arg: Option<&str>) -> Option<RulePlan> {
@@ -175,6 +242,7 @@ fn translate_direct_rule(name: &str, arg: Option<&str>) -> Option<RulePlan> {
     Some(RulePlan::Direct {
         action: oc_action,
         resource,
+        safe_for_allow: true,
     })
 }
 
@@ -270,7 +338,7 @@ fn action_blanket_denied(rules: &[Value], action: &str) -> bool {
         .find(|r| {
             let a = r.get("action").and_then(Value::as_str);
             let res = r.get("resource").and_then(Value::as_str);
-            (a == Some(action) || a == Some(ANY)) && res == Some(ANY)
+            a.is_some_and(|pat| opencode_wildcard_matches(action, pat, false)) && res == Some(ANY)
         })
         .is_some_and(|r| r.get("effect").and_then(Value::as_str) == Some("deny"))
 }
@@ -278,11 +346,13 @@ fn action_blanket_denied(rules: &[Value], action: &str) -> bool {
 fn direct_effect(
     want: AgentRuleAction,
     action: &str,
+    safe_for_allow: bool,
     mode: Option<PermissionMode>,
     base_rules: &[Value],
 ) -> Option<&'static str> {
     let blocked_by_mode = want == AgentRuleAction::Allow
-        && (mode == Some(PermissionMode::DontAsk)
+        && (!safe_for_allow
+            || mode == Some(PermissionMode::DontAsk)
             || (mode == Some(PermissionMode::Plan) && action == EDIT));
     let blocked_by_deny =
         want != AgentRuleAction::Deny && action_blanket_denied(base_rules, action);
@@ -377,9 +447,12 @@ fn agent_rule_permissions(
     })
     .collect();
     let direct = planned.iter().filter_map(|(want, plan)| match plan {
-        RulePlan::Direct { action, resource } => {
-            direct_effect(*want, action, mode, base_rules).map(|eff| oc_rule(action, resource, eff))
-        }
+        RulePlan::Direct {
+            action,
+            resource,
+            safe_for_allow,
+        } => direct_effect(*want, action, *safe_for_allow, mode, base_rules)
+            .map(|eff| oc_rule(action, resource, eff)),
         _ => None,
     });
     direct
@@ -427,6 +500,36 @@ fn capability_rules(
     skill_rules.into_iter().chain(subagent_rules).collect()
 }
 
+pub fn action_forced_ask(
+    rules: &[crate::agents::AgentRule],
+    action: &str,
+    mode: Option<PermissionMode>,
+) -> bool {
+    if mode == Some(PermissionMode::DontAsk) || rules.is_empty() || action.is_empty() {
+        return false;
+    }
+    let winning = rules
+        .iter()
+        .filter_map(|r| {
+            let RuleTarget::Tool { name, arg: None } =
+                crate::agent_protections::parse_rule_pattern(&r.pattern).ok()?
+            else {
+                return None;
+            };
+            let oc_action = name
+                .starts_with("mcp__")
+                .then(|| action_for_tool(&name))??;
+            opencode_wildcard_matches(action, &oc_action, false).then_some(r.action)
+        })
+        .map(|a| match a {
+            AgentRuleAction::Allow => Effect::Allow,
+            AgentRuleAction::Ask => Effect::Ask,
+            AgentRuleAction::Deny => Effect::Deny,
+        })
+        .max();
+    winning == Some(Effect::Ask)
+}
+
 pub fn agent_permissions(
     agent: &AgentLimitConfig,
     mode: Option<PermissionMode>,
@@ -441,21 +544,21 @@ pub fn agent_permissions(
         .then(|| dedup_strings(agent.tools.iter().filter_map(|t| action_for_tool(t))))
         .unwrap_or_default();
     let disallowed = parse_disallowed_tools(&agent.disallowed_tools);
-    let base_rules: Vec<Value> = mode_rules
-        .into_iter()
-        .chain(standard_tool_denies(tools_limited, &allowed_actions))
-        .chain(
-            agent
-                .disabled_mcp_servers
-                .iter()
-                .map(|server| oc_rule(&mcp_server_prefix(server), ANY, "deny")),
-        )
+    let hard_denies: Vec<Value> = agent
+        .disabled_mcp_servers
+        .iter()
+        .map(|server| oc_rule(&mcp_server_prefix(server), ANY, "deny"))
         .chain(
             disallowed
                 .whole_actions
                 .iter()
                 .map(|action| oc_rule(action, ANY, "deny")),
         )
+        .collect();
+    let base_rules: Vec<Value> = mode_rules
+        .into_iter()
+        .chain(standard_tool_denies(tools_limited, &allowed_actions))
+        .chain(hard_denies.iter().cloned())
         .chain(capability_rules(
             agent,
             tools_limited,
@@ -464,7 +567,12 @@ pub fn agent_permissions(
         ))
         .collect();
     let extra = agent_rule_permissions(&base_rules, agent, mode, config_files);
-    base_rules.into_iter().chain(extra).collect()
+    // WHY: switched-off MCP servers and disallowedTools win over every Allow/Ask rule under OpenCode's last-match-wins evaluation.
+    base_rules
+        .into_iter()
+        .chain(extra)
+        .chain(hard_denies)
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

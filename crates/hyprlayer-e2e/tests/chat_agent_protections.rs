@@ -1542,7 +1542,7 @@ async fn chat_agent_protections() {
     let codex_mcp_off_agent = user_agents.join("codex-mcp-off.md");
     write_file(
         &codex_mcp_off_agent,
-        "---\nname: codex-mcp-off\ndescription: Codex with switched-off MCP servers\ntools: Read, Write, Edit, Bash, WebFetch, WebSearch, Task, NotebookEdit, Skill, mcp__keep_me__*\n---\nCodex MCP.\n",
+        "---\nname: codex-mcp-off\ndescription: Codex with switched-off MCP servers\ntools: Read, Write, Edit, Bash, WebFetch, WebSearch, Task, NotebookEdit, Skill, mcp__keep_me__*\nmcpServers:\n  agent_srv:\n    command: echo\n    args: [hi]\n---\nCodex MCP.\n",
     );
     let codex_restrict_skills = user_agents.join("codex-restrict-skills.md");
     write_file(
@@ -1559,6 +1559,21 @@ async fn chat_agent_protections() {
         &oc_mcp_off_agent,
         "---\nname: oc-mcp-off\ndescription: OpenCode with switched-off MCP server\ntools: Read, Write, Edit, Bash, WebFetch, WebSearch, Task, NotebookEdit, Skill, mcp__keep_me__*\n---\nOC MCP.\n",
     );
+    let oc_mcp_prec_agent = user_agents.join("oc-mcp-prec.md");
+    write_file(
+        &oc_mcp_prec_agent,
+        "---\nname: oc-mcp-prec\ndescription: OpenCode switched-off MCP and disallowedTools beat rules\ntools: Read, Write, Edit, Bash, WebFetch, WebSearch, Task, NotebookEdit, Skill, mcp__keep_me__*\ndisallowedTools: mcp__keep_me__secret\n---\nOC MCP precedence.\n",
+    );
+    let oc_mcp_collide_agent = user_agents.join("oc-mcp-collide.md");
+    write_file(
+        &oc_mcp_collide_agent,
+        "---\nname: oc-mcp-collide\ndescription: OpenCode colliding normalized MCP names\n---\nOC MCP collide.\n",
+    );
+    let oc_mcp_ask_agent = user_agents.join("oc-mcp-ask.md");
+    write_file(
+        &oc_mcp_ask_agent,
+        "---\nname: oc-mcp-ask\ndescription: OpenCode Ask on MCP tool forces always_ask\n---\nOC MCP ask.\n",
+    );
 
     let mcp_json_path = wt_path.join(".mcp.json");
     write_file(
@@ -1569,6 +1584,9 @@ async fn chat_agent_protections() {
                 "drop_me": { "command": "echo" },
                 "dot.name": { "command": "echo" },
                 "claude_only": { "command": "echo" },
+                "docs": { "command": "echo" },
+                "docs.api": { "command": "echo" },
+                "docs_api": { "command": "echo" },
             }
         })
         .to_string(),
@@ -1592,6 +1610,9 @@ async fn chat_agent_protections() {
     let codex_restrict_skills_key = codex_restrict_skills.to_string_lossy().into_owned();
     let codex_delegates_on_key = codex_delegates_on.to_string_lossy().into_owned();
     let oc_mcp_off_key = oc_mcp_off_agent.to_string_lossy().into_owned();
+    let oc_mcp_prec_key = oc_mcp_prec_agent.to_string_lossy().into_owned();
+    let oc_mcp_collide_key = oc_mcp_collide_agent.to_string_lossy().into_owned();
+    let oc_mcp_ask_key = oc_mcp_ask_agent.to_string_lossy().into_owned();
 
     update_settings(&mut j, &c, {
         let oc_multiedit_key = oc_multiedit_key.clone();
@@ -1599,6 +1620,9 @@ async fn chat_agent_protections() {
         let oc_webfetch_allow_key = oc_webfetch_allow_key.clone();
         let oc_delegate_key = oc_delegate_key.clone();
         let oc_mcp_arg_key = oc_mcp_arg_key.clone();
+        let oc_mcp_prec_key = oc_mcp_prec_key.clone();
+        let oc_mcp_collide_key = oc_mcp_collide_key.clone();
+        let oc_mcp_ask_key = oc_mcp_ask_key.clone();
         let codex_restrict_skills_key = codex_restrict_skills_key.clone();
         let codex_delegates_on_key = codex_delegates_on_key.clone();
         let plain_key = plain_key.clone();
@@ -1631,10 +1655,87 @@ async fn chat_agent_protections() {
                 oc_webfetch_deny_key.clone(),
                 AgentOverlay {
                     harness: Some(Harness::Opencode),
+                    rules: vec![
+                        AgentRule {
+                            id: "r-wf-deny".into(),
+                            action: AgentRuleAction::Deny,
+                            pattern: "WebFetch(domain:example.com)".into(),
+                        },
+                        AgentRule {
+                            id: "r-wf-deny-v6".into(),
+                            action: AgentRuleAction::Deny,
+                            pattern: "WebFetch(domain:[::1])".into(),
+                        },
+                    ],
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                oc_mcp_prec_key.clone(),
+                AgentOverlay {
+                    harness: Some(Harness::Opencode),
+                    rules: vec![
+                        AgentRule {
+                            id: "r-prec-allow".into(),
+                            action: AgentRuleAction::Allow,
+                            pattern: "mcp__docs__lookup".into(),
+                        },
+                        AgentRule {
+                            id: "r-prec-ask".into(),
+                            action: AgentRuleAction::Ask,
+                            pattern: "mcp__docs__search".into(),
+                        },
+                        AgentRule {
+                            id: "r-prec-keep-wild".into(),
+                            action: AgentRuleAction::Allow,
+                            pattern: "mcp__keep_me__*".into(),
+                        },
+                        AgentRule {
+                            id: "r-prec-keep-secret".into(),
+                            action: AgentRuleAction::Allow,
+                            pattern: "mcp__keep_me__secret".into(),
+                        },
+                        AgentRule {
+                            id: "r-prec-collide".into(),
+                            action: AgentRuleAction::Allow,
+                            pattern: "mcp__docs.api__lookup".into(),
+                        },
+                    ],
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                oc_mcp_collide_key.clone(),
+                AgentOverlay {
+                    harness: Some(Harness::Opencode),
+                    rules: vec![
+                        AgentRule {
+                            id: "r-col-dot".into(),
+                            action: AgentRuleAction::Allow,
+                            pattern: "mcp__docs.api__lookup".into(),
+                        },
+                        AgentRule {
+                            id: "r-col-under".into(),
+                            action: AgentRuleAction::Allow,
+                            pattern: "mcp__docs_api__lookup".into(),
+                        },
+                        AgentRule {
+                            id: "r-col-clean".into(),
+                            action: AgentRuleAction::Allow,
+                            pattern: "mcp__clean__lookup".into(),
+                        },
+                    ],
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                oc_mcp_ask_key.clone(),
+                AgentOverlay {
+                    harness: Some(Harness::Opencode),
                     rules: vec![AgentRule {
-                        id: "r-wf-deny".into(),
-                        action: AgentRuleAction::Deny,
-                        pattern: "WebFetch(domain:example.com)".into(),
+                        id: "r-ask-docs".into(),
+                        action: AgentRuleAction::Ask,
+                        pattern: "mcp__docs__lookup".into(),
                     }],
                     ..AgentOverlay::default()
                 },
@@ -1828,6 +1929,10 @@ async fn chat_agent_protections() {
         "https://example.com:8443/a?b=c",
         "HTTPS://EXAMPLE.COM/Secret",
         "https://SUB.Example.Com:443/x",
+        "https://user@example.com/secret",
+        "https://[::1]/secret",
+        "https://[0:0:0:0:0:0:0:1]/secret",
+        "https://user@[::1]/secret",
     ] {
         let (asked, status, out) = oc_send_eval(
             &c,
@@ -1856,6 +1961,27 @@ async fn chat_agent_protections() {
         "E2E_EVAL_REDIRECT:https://sub.example.com/secret",
     )
     .await;
+    let mut wfd_redir_extra_ok = true;
+    for url in [
+        "HTTPS://EXAMPLE.COM/Secret",
+        "https://user@example.com/secret",
+        "https://user:pass@sub.example.com:8443/secret",
+        "https://[::1]/secret",
+        "http://[::1]:8080/x",
+        "https://user@[::1]/secret",
+        "https://[0:0:0:0:0:0:0:1]/secret",
+    ] {
+        let (_, _, out) = oc_send_eval(
+            &c,
+            &oc_wfd_sess.id,
+            &mut oc_wfd_ev,
+            &format!("E2E_EVAL_REDIRECT:{url}"),
+        )
+        .await;
+        if !out.contains("EVAL_REDIRECT:DENY:") {
+            wfd_redir_extra_ok = false;
+        }
+    }
     let (wfd_other_asked, wfd_other_status, wfd_other_out) = oc_send_eval(
         &c,
         &oc_wfd_sess.id,
@@ -1930,6 +2056,119 @@ async fn chat_agent_protections() {
         }
     }
     let _ = c.kill_session(oc_wfa_sess.id.clone()).await;
+    let _ = std::fs::remove_file(&user_oc_cfg);
+
+    let (oc_prec_sess, _, _, mut oc_prec_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "oc mcp precedence start",
+        StreamStartOpts {
+            harness: Some(Harness::Opencode),
+            agent_key: Some(oc_mcp_prec_key.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut oc_prec_ev).await;
+    let (_, _, oc_prec_allow_off) = oc_send_eval(
+        &c,
+        &oc_prec_sess.id,
+        &mut oc_prec_ev,
+        "E2E_EVAL_TOOL:docs_lookup|*",
+    )
+    .await;
+    let (_, _, oc_prec_ask_off) = oc_send_eval(
+        &c,
+        &oc_prec_sess.id,
+        &mut oc_prec_ev,
+        "E2E_EVAL_TOOL:docs_search|*",
+    )
+    .await;
+    let (_, _, oc_prec_disallowed) = oc_send_eval(
+        &c,
+        &oc_prec_sess.id,
+        &mut oc_prec_ev,
+        "E2E_EVAL_TOOL:keep_me_secret|*",
+    )
+    .await;
+    let (_, _, oc_prec_collide_off) = oc_send_eval(
+        &c,
+        &oc_prec_sess.id,
+        &mut oc_prec_ev,
+        "E2E_EVAL_TOOL:docs_api_lookup|*",
+    )
+    .await;
+    let _ = c.kill_session(oc_prec_sess.id.clone()).await;
+
+    write_file(
+        &user_oc_cfg,
+        &json!({
+            "permission": {
+                "docs_api_lookup": "ask",
+                "clean_lookup": "ask",
+                "other_lookup": "ask",
+            }
+        })
+        .to_string(),
+    );
+    let (oc_col_sess, _, _, mut oc_col_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "oc mcp collide start",
+        StreamStartOpts {
+            harness: Some(Harness::Opencode),
+            agent_key: Some(oc_mcp_collide_key.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut oc_col_ev).await;
+    let (oc_col_asked, _, _) = oc_send_eval(
+        &c,
+        &oc_col_sess.id,
+        &mut oc_col_ev,
+        "E2E_EVAL_TOOL:docs_api_lookup|*",
+    )
+    .await;
+    let (oc_clean_asked, _, oc_clean_out) = oc_send_eval(
+        &c,
+        &oc_col_sess.id,
+        &mut oc_col_ev,
+        "E2E_EVAL_TOOL:clean_lookup|*",
+    )
+    .await;
+    let _ = c.kill_session(oc_col_sess.id.clone()).await;
+
+    let (oc_ask_sess, _, _, mut oc_ask_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "oc mcp ask start",
+        StreamStartOpts {
+            harness: Some(Harness::Opencode),
+            agent_key: Some(oc_mcp_ask_key.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut oc_ask_ev).await;
+    let (oc_ask_docs_always, _, _) = oc_send_eval_with_ask(
+        &c,
+        &oc_ask_sess.id,
+        &mut oc_ask_ev,
+        "E2E_EVAL_TOOL:docs_lookup|*",
+    )
+    .await;
+    let (oc_ask_other_always, _, _) = oc_send_eval_with_ask(
+        &c,
+        &oc_ask_sess.id,
+        &mut oc_ask_ev,
+        "E2E_EVAL_TOOL:other_lookup|*",
+    )
+    .await;
+    let _ = c.kill_session(oc_ask_sess.id.clone()).await;
     let _ = std::fs::remove_file(&user_oc_cfg);
 
     let (rev_oc_sess, _, _, mut rev_oc_ev) = start_and_launch(
@@ -2017,6 +2256,7 @@ async fn chat_agent_protections() {
         && cx_mcp_state.pointer("/dot.name/enabled") == Some(&json!(false))
         && cx_mcp_state.pointer("/keep_me/enabled") != Some(&json!(false))
         && cx_mcp_state.get("keep_me").is_some()
+        && cx_mcp_state.pointer("/agent_srv/command") == Some(&json!("echo"))
         && cx_mcp_state.get("claude_only").is_none()
         && codex_config_after == codex_config_before;
     let _ = c.kill_session(cx_mcp_sess.id.clone()).await;
@@ -2062,6 +2302,7 @@ async fn chat_agent_protections() {
     let cx_mcp_resume_ok = cx_mcp_resumed_state.pointer("/drop_me/enabled") == Some(&json!(false))
         && cx_mcp_resumed_state.pointer("/dot.name/enabled") == Some(&json!(false))
         && cx_mcp_resumed_state.get("keep_me").is_some()
+        && cx_mcp_resumed_state.pointer("/agent_srv/command") == Some(&json!("echo"))
         && cx_mcp_resumed_state.get("claude_only").is_none();
     let _ = c.kill_session(cx_mcp_sess.id.clone()).await;
 
@@ -2102,6 +2343,71 @@ async fn chat_agent_protections() {
     let _ = c.kill_session(cx_plain_cfg_fail_sess.id.clone()).await;
     let _ = std::fs::remove_file(&cx_cfg_fail_flag);
 
+    let cx_cfg_shape_flag = sandbox
+        .root
+        .join("codex-control")
+        .join("config-read-bad-shape");
+    write_file(&cx_cfg_shape_flag, r#"{"unexpected":true}"#);
+    let (cx_no_cfg_sess, _, _, _) = c
+        .start_stage_session_stream(
+            wt_ws.clone(),
+            Stage::General,
+            "codex mcp off missing config".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Codex),
+                agent_key: Some(codex_mcp_off_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("create codex missing config session");
+    let cx_bad_shape_no_cfg_refused = c
+        .launch_and_converse(cx_no_cfg_sess.id.clone())
+        .await
+        .err()
+        .is_some_and(|e| e.message.contains("MCP"));
+    let _ = c.kill_session(cx_no_cfg_sess.id.clone()).await;
+    write_file(
+        &cx_cfg_shape_flag,
+        r#"{"config":{"mcp_servers":"not-an-object"}}"#,
+    );
+    let (cx_bad_mcp_sess, _, _, _) = c
+        .start_stage_session_stream(
+            wt_ws.clone(),
+            Stage::General,
+            "codex mcp off non-object mcp_servers".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Codex),
+                agent_key: Some(codex_mcp_off_key.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("create codex bad mcp_servers session");
+    let cx_bad_shape_non_obj_refused = c
+        .launch_and_converse(cx_bad_mcp_sess.id.clone())
+        .await
+        .err()
+        .is_some_and(|e| e.message.contains("MCP"));
+    let _ = c.kill_session(cx_bad_mcp_sess.id.clone()).await;
+    let (cx_plain_bad_shape_sess, _, _, mut cx_plain_bad_shape_ev) = start_and_launch(
+        &c,
+        &wt_ws,
+        Stage::General,
+        "codex plain when config/read bad shape",
+        StreamStartOpts {
+            harness: Some(Harness::Codex),
+            agent_key: Some(plain_key.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    wait_turn_done(&mut cx_plain_bad_shape_ev).await;
+    let _ = c.kill_session(cx_plain_bad_shape_sess.id.clone()).await;
+    let _ = std::fs::remove_file(&cx_cfg_shape_flag);
+
     let cx_restrict_skills_err = c
         .start_stage_session_stream(
             wt_ws.clone(),
@@ -2134,6 +2440,14 @@ async fn chat_agent_protections() {
     let _ = std::fs::remove_file(&mcp_json_path);
     let _ = std::fs::remove_file(&codex_config_path);
 
+    let oc_mcp_prec_ok = oc_prec_allow_off.contains("EVAL:DENY:")
+        && oc_prec_ask_off.contains("EVAL:DENY:")
+        && oc_prec_disallowed.contains("EVAL:DENY:")
+        && oc_prec_collide_off.contains("EVAL:DENY:");
+    let oc_mcp_collide_ok = oc_col_asked && !oc_clean_asked && oc_clean_out.contains("EVAL:ALLOW:");
+    let oc_mcp_always_ask_ok =
+        oc_ask_docs_always == Some(true) && oc_ask_other_always == Some(false);
+
     j.guard(
         "OpenCode MultiEdit, WebFetch(domain), subagent delegates, and MCP rules hold; Codex disables switched-off MCP servers without touching config.toml and refuses Workshop skills/delegates",
         me_edit_out.contains("EVAL:DENY:")
@@ -2148,12 +2462,18 @@ async fn chat_agent_protections() {
             && wfd_blocked_all
             && wfd_redir_bare.contains("EVAL_REDIRECT:DENY:")
             && wfd_redir_sub.contains("EVAL_REDIRECT:DENY:")
+            && wfd_redir_extra_ok
             && wfd_other_no_card
             && wfa_allowed_all
             && wfa_rejected_evil
+            && oc_mcp_prec_ok
+            && oc_mcp_collide_ok
+            && oc_mcp_always_ask_ok
             && cx_mcp_disabled_ok
             && cx_mcp_resume_ok
             && cx_cfg_read_fail_refused
+            && cx_bad_shape_no_cfg_refused
+            && cx_bad_shape_non_obj_refused
             && cx_restrict_skills_err
                 .as_ref()
                 .is_some_and(|e| e.message.contains("Codex"))
@@ -2173,11 +2493,17 @@ async fn chat_agent_protections() {
             "ocWebFetchDenyAll": wfd_blocked_all,
             "ocWebFetchRedirectBare": wfd_redir_bare.contains("EVAL_REDIRECT:DENY:"),
             "ocWebFetchRedirectSub": wfd_redir_sub.contains("EVAL_REDIRECT:DENY:"),
+            "ocWebFetchRedirectUserAndIpv6": wfd_redir_extra_ok,
             "ocWebFetchOtherNoCard": wfd_other_no_card,
             "ocWebFetchAllowAll": wfa_allowed_all,
             "ocWebFetchAllowRejectsEvil": wfa_rejected_evil,
+            "ocMcpOffBeatsRules": oc_mcp_prec_ok,
+            "ocMcpCollideAllowSafe": oc_mcp_collide_ok,
+            "ocMcpAlwaysAsk": oc_mcp_always_ask_ok,
             "codexMcpDisabled": cx_mcp_disabled_ok,
+            "codexMcpResumeKeepsAgentSrv": cx_mcp_resume_ok,
             "codexConfigReadFailRefused": cx_cfg_read_fail_refused,
+            "codexConfigBadShapeRefused": cx_bad_shape_no_cfg_refused && cx_bad_shape_non_obj_refused,
             "codexRestrictSkillsRefused": cx_restrict_skills_err.is_some(),
             "codexDelegatesRefused": cx_delegates_err.is_some(),
         }),
@@ -3585,6 +3911,16 @@ async fn oc_send_eval(
     ev: &mut EventStream<SessionEvent>,
     msg: &str,
 ) -> (bool, Option<String>, String) {
+    let (asked, status, out) = oc_send_eval_with_ask(c, sid, ev, msg).await;
+    (asked.is_some(), status, out)
+}
+
+async fn oc_send_eval_with_ask(
+    c: &RpcClient,
+    sid: &str,
+    ev: &mut EventStream<SessionEvent>,
+    msg: &str,
+) -> (Option<bool>, Option<String>, String) {
     c.send_user_message(
         sid.to_string(),
         msg.to_string(),
@@ -3595,14 +3931,18 @@ async fn oc_send_eval(
     )
     .await
     .expect("send eval prompt");
-    let mut asked = false;
+    let mut asked = None;
     let mut text_out = String::new();
     let mut status = None;
     let deadline = tokio::time::Instant::now() + IO;
     while tokio::time::Instant::now() < deadline {
         match tokio::time::timeout(Duration::from_secs(5), ev.recv()).await {
-            Ok(Some(SessionEvent::PermissionAsk { request_id, .. })) => {
-                asked = true;
+            Ok(Some(SessionEvent::PermissionAsk {
+                request_id,
+                always_ask,
+                ..
+            })) => {
+                asked = Some(always_ask);
                 let _ = c
                     .respond_permission(sid.to_string(), request_id, false, None)
                     .await;

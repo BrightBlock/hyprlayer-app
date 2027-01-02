@@ -1777,10 +1777,20 @@ fn is_any_os_absolute(norm: &str) -> bool {
             && bytes[2] == b'/')
 }
 
+fn normalize_domain_pattern(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    let bare = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(&trimmed);
+    bare.parse::<std::net::Ipv6Addr>()
+        .map_or_else(|_| bare.to_string(), |ip| ip.to_string())
+}
+
 fn webfetch_matches(pattern: &str, raw_url: &str, is_allow: bool) -> bool {
     let trimmed_url = raw_url.trim();
     if let Some(domain_pat) = pattern.strip_prefix("domain:") {
-        let want = domain_pat.trim().trim_end_matches('.').to_ascii_lowercase();
+        let want = normalize_domain_pattern(domain_pat);
         if want.is_empty() {
             return false;
         }
@@ -1871,6 +1881,10 @@ pub fn parse_url_host(raw: &str) -> Option<String> {
         }
         h
     };
+    normalize_parsed_host(host)
+}
+
+fn normalize_parsed_host(host: &str) -> Option<String> {
     let normalized = host.trim_end_matches('.').to_ascii_lowercase();
     if normalized.is_empty()
         || normalized.contains("..")
@@ -1880,7 +1894,11 @@ pub fn parse_url_host(raw: &str) -> Option<String> {
     {
         return None;
     }
-    Some(normalized)
+    Some(
+        normalized
+            .parse::<std::net::Ipv6Addr>()
+            .map_or(normalized, |ip| ip.to_string()),
+    )
 }
 
 pub fn extract_file_paths(input: &Value) -> Vec<String> {

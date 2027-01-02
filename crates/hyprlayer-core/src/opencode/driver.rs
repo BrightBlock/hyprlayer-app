@@ -836,8 +836,9 @@ impl Core {
             return AskOutcome::Card { always_ask: false };
         }
         let calls = permission_calls(data);
+        let action = data.get("action").and_then(Value::as_str);
         if !id.is_empty() {
-            match data.get("action").and_then(Value::as_str) {
+            match action {
                 Some("shell") => {
                     return calls
                         .first()
@@ -848,7 +849,19 @@ impl Core {
                 _ => {}
             }
         }
-        let always_ask = calls.iter().any(|(tool, input)| {
+        AskOutcome::Card {
+            always_ask: self.is_forced_ask(action, &calls),
+        }
+    }
+
+    fn is_forced_ask(&self, action: Option<&str>, calls: &[(String, Value)]) -> bool {
+        action.is_some_and(|a| {
+            crate::opencode::permissions::action_forced_ask(
+                &self.agent_rules,
+                a,
+                self.permission_mode,
+            )
+        }) || calls.iter().any(|(tool, input)| {
             crate::agent_protections::rule_forced_ask(
                 &self.agent_rules,
                 tool,
@@ -857,8 +870,7 @@ impl Core {
                 self.permission_mode,
                 Harness::Opencode,
             )
-        });
-        AskOutcome::Card { always_ask }
+        })
     }
 
     fn judge_webfetch_permission(&self, calls: &[(String, Value)]) -> AskOutcome {

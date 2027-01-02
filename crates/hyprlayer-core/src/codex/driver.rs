@@ -509,12 +509,15 @@ impl CodexDriver {
         if config.lead.is_none() && self.prefers_user_reviewer_with(codex_config.as_ref()).await {
             params["approvalsReviewer"] = json!("user");
         }
-        if let Some(patch) = crate::codex::limits::disabled_mcp_servers_config(
+        crate::codex::limits::apply_disabled_mcp_servers(
+            &mut params,
             codex_config.as_ref(),
             &config.disabled_mcp_servers,
-        ) {
-            merge_config_object(&mut params, patch);
-        }
+            config
+                .agent_sandbox
+                .as_ref()
+                .map_or("this agent", |s| s.agent_name.as_str()),
+        )?;
         if let Some(lead) = &config.lead {
             params["config"] = self.trust_lead_guard(lead, &config.cwd).await?;
         } else if let Some(sandbox) = &config.agent_sandbox

@@ -1636,10 +1636,10 @@ impl Stub {
         control: &Control,
         stop: &AtomicBool,
     ) -> Option<EvalOutcome> {
-        if let Some(url) = asked.strip_prefix("E2E_EVAL_REDIRECT:") {
-            let url = url.trim();
+        if let Some(raw_url) = asked.strip_prefix("E2E_EVAL_REDIRECT:") {
+            let url = normalize_redirect_url(raw_url.trim());
             let rules = self.effective_permissions(id);
-            let effect = opencode_eval_permission(&rules, "webfetch", url);
+            let effect = opencode_eval_permission(&rules, "webfetch", &url);
             return Some(EvalOutcome::Reply(if effect == "deny" {
                 format!("EVAL_REDIRECT:DENY:{url}")
             } else {
@@ -1675,6 +1675,43 @@ enum EvalOutcome {
     Reply(String),
     Refused,
     Stopped,
+}
+
+// WHY: OpenCode checks redirect URLs against `new URL(location, url).href`, which lowercases scheme and host, canonicalizes IPv6, and drops default ports.
+fn normalize_redirect_url(raw: &str) -> String {
+    let Some((scheme, after_scheme)) = raw.split_once("://") else {
+        return raw.to_string();
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    let auth_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let (authority, tail) = after_scheme.split_at(auth_end);
+    let (userinfo, hostport) = match authority.rsplit_once('@') {
+        Some((user, rest)) => (format!("{user}@"), rest),
+        None => (String::new(), authority),
+    };
+    let (host, port) = if let Some(rest) = hostport.strip_prefix('[') {
+        if let Some((addr, after_bracket)) = rest.split_once(']') {
+            let norm_host = addr.parse::<std::net::Ipv6Addr>().map_or_else(
+                |_| format!("[{}]", addr.to_ascii_lowercase()),
+                |ip| format!("[{ip}]"),
+            );
+            (norm_host, after_bracket.strip_prefix(':'))
+        } else {
+            (hostport.to_ascii_lowercase(), None)
+        }
+    } else if let Some((h, p)) = hostport.rsplit_once(':') {
+        (h.to_ascii_lowercase(), Some(p))
+    } else {
+        (hostport.to_ascii_lowercase(), None)
+    };
+    let port_str = match (scheme.as_str(), port) {
+        ("http", Some("80")) | ("https", Some("443")) | (_, None) => String::new(),
+        (_, Some(p)) => format!(":{p}"),
+    };
+    let path_tail = if tail.is_empty() { "/" } else { tail };
+    format!("{scheme}://{userinfo}{host}{port_str}{path_tail}")
 }
 
 fn opencode_ignores_case(action: &str) -> bool {
