@@ -259,14 +259,47 @@ impl SessionModel {
         }
     }
 
+    fn handle_read_landed(
+        &mut self,
+        purpose: store::ReadFor,
+        fetched: store::Fetched,
+        cx: &mut Context<Self>,
+    ) {
+        let failed = self.step_checked(cx, |e, ctx| store::read_landed(e, purpose, fetched, ctx));
+        if purpose == store::ReadFor::Refresh
+            && !failed
+            && self
+                .entry
+                .as_ref()
+                .is_some_and(|e| store::open_failed_start(&e.view).is_some())
+        {
+            self.clear_error(cx);
+        }
+    }
+
+    fn handle_lead_retried(&mut self, result: Result<String, WireError>, cx: &mut Context<Self>) {
+        match result {
+            Ok(successor) => {
+                self.clear_error(cx);
+                self.step(cx, |e, _| {
+                    e.link = Link::Detached;
+                    e.live = false;
+                    Vec::new()
+                });
+                cx.emit(SessionNotice::LeadHandoff(successor));
+            }
+            Err(error) => {
+                self.step(cx, |e, ctx| store::attach_failed(e, error, 0, ctx));
+            }
+        }
+    }
+
     pub(super) fn handle(&mut self, msg: Msg, cx: &mut Context<Self>) {
         match msg {
             Msg::Opened(result) => self.opened(result, cx),
             Msg::Read(epoch, purpose, _)
                 if matches!(purpose, store::ReadFor::Resume { .. }) && epoch != self.epoch => {}
-            Msg::Read(_, purpose, Ok(fetched)) => {
-                self.step(cx, |e, ctx| store::read_landed(e, purpose, fetched, ctx))
-            }
+            Msg::Read(_, purpose, Ok(fetched)) => self.handle_read_landed(purpose, fetched, cx),
             Msg::Read(_, purpose, Err(error)) => {
                 self.step(cx, |e, ctx| store::read_failed(e, purpose, error, ctx))
             }
@@ -319,6 +352,8 @@ impl SessionModel {
                     effects
                 });
             }
+            Msg::LeadRetried(epoch, _) if epoch != self.epoch => {}
+            Msg::LeadRetried(_, result) => self.handle_lead_retried(result, cx),
             Msg::Rewound(_, Err(error)) => {
                 // WHY: the session runs on, so the reattach that follows clears the composer's error.
                 if error.code == "rewind_refused" {

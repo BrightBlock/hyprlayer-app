@@ -14,7 +14,10 @@ const APPROVAL: u64 = 9000;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("--version") => println!("codex-cli 0.174.0"),
+        Some("--version") => match fs::read_to_string(control("version")) {
+            Ok(text) => print!("{text}"),
+            Err(_) => println!("codex-cli 0.174.0"),
+        },
         Some("app-server") => app_server(&args),
         Some("login") => login(&args),
         Some("exec") => println!(r#"{{"type":"thread.started","thread_id":"minted-thread-e2e"}}"#),

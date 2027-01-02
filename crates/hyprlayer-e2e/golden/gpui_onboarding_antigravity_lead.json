@@ -1,0 +1,78 @@
+{
+  "scenario": "gpui_onboarding_antigravity_lead",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "equalWidths": true,
+            "hasInstallOrGet": true,
+            "notSelectable": true,
+            "selected": "claude"
+          },
+          "guard": "Antigravity renders beside Claude and Codex with equal width and cannot be selected when missing",
+          "ok": true
+        }
+      ],
+      "step": "missing Antigravity paints three equal cards with Install/Get and cannot be selected"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "canContinue": false,
+            "need": {
+              "kind": "update",
+              "min": "1.6.7"
+            },
+            "selected": "antigravity",
+            "showSkip": true,
+            "updatePainted": true
+          },
+          "guard": "Antigravity 1.6.4 shows the 1.6.7 update prompt, disables Next, and offers Skip",
+          "ok": true
+        }
+      ],
+      "step": "Antigravity 1.6.4 selects, requires 1.6.7 update, disables Next, and shows Skip"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "backward": [
+              true,
+              true,
+              true
+            ],
+            "canContinue": true,
+            "equalWidths": true,
+            "forward": [
+              true,
+              true,
+              true
+            ],
+            "savedHarness": "antigravity",
+            "showSkip": false
+          },
+          "guard": "Right and Left cycle all three cards, Next enables for Antigravity 1.6.7, and saving stores Antigravity",
+          "ok": true
+        }
+      ],
+      "step": "Antigravity 1.6.7 cycles with Left/Right keys and saves as Lead on Next"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "antigravityPainted": false,
+            "equalTwoCards": true,
+            "selected": null
+          },
+          "guard": "without antigravity_lead, only Claude and Codex cards paint and selected stays null",
+          "ok": true
+        }
+      ],
+      "step": "older server without antigravity_lead hides Antigravity card and does not fake Claude"
+    }
+  ]
+}

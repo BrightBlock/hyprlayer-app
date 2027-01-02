@@ -30,6 +30,24 @@ use tokio::net::UnixStream;
 const IO: Duration = Duration::from_secs(30);
 const PLAN: &str = "---\ntitle: Spawned plan\ntype: plan\nstatus: draft\nauthor: e2e\n---\n\n# Spawned plan\n\n## Phase 1\n";
 
+fn parse_quitter_report(report: Option<&str>, quitter: &str) -> (bool, Option<String>, bool) {
+    let body = report.and_then(|t| t.split_once("\n\n")).map(|(_, b)| b);
+    let head = body
+        .and_then(|b| b.lines().next())
+        .map(|line| line.replace(quitter, "$QUITTER"));
+    let trust_tail = body.is_some_and(|b| {
+        b.contains("Quick safety check: Is this a project you created or one you trust?")
+    });
+    let ok = report.is_some_and(|t| {
+        t.starts_with("[from hyprlayer · wake ")
+            && t.contains(&format!(
+                "terminal {quitter}: the agent exited (code 0) before the message could be sent"
+            ))
+            && trust_tail
+    });
+    (ok, head, trust_tail)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_spawn_in_cli() {
     let sandbox = Sandbox::new();
@@ -314,24 +332,16 @@ async fn agent_spawn_in_cli() {
     j.alias(&quitter, "$QUITTER");
     let asked = reaches(&c, &main, &quitter, Some(PtyAgentState::AwaitingPermission)).await;
     keys(&c, &quitter, "\r").await;
-    let report = lead_turn(
-        &c,
-        &lead,
-        &format!("terminal {quitter} exited before it was ready"),
-    )
-    .await;
+    let report = lead_turn(&c, &lead, &format!("terminal {quitter}: the agent exited")).await;
     let stdin = lines(&launch_log(&sandbox, &quitter).join("stdin.log"));
+    let (report_ok, reported, has_trust_tail) = parse_quitter_report(report.as_deref(), &quitter);
     j.guard(
         "the spawner reads a hyprlayer turn saying its prompt was never delivered, and the prompt was never typed",
-        asked
-            && report.as_deref().is_some_and(|t| {
-                t.starts_with("[from hyprlayer · wake ")
-                    && t.ends_with("so the prompt you spawned it with was never delivered")
-            })
-            && stdin == ["no"],
+        asked && report_ok && stdin == ["no"],
         json!({
             "asked": asked,
-            "reported": report.as_deref().and_then(|t| t.split_once("\n\n")).map(|(_, body)| body.replace(&quitter, "$QUITTER")),
+            "reported": reported,
+            "hasTrustTail": has_trust_tail,
             "typed": stdin,
         }),
     );

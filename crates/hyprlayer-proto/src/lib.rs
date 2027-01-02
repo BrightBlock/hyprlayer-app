@@ -298,6 +298,15 @@ impl Features {
         }
     }
 
+    pub fn saves_lead_defaults(&self, harness: &str) -> bool {
+        match harness {
+            "claude" => true,
+            "codex" => self.lead_chat_handoff,
+            "antigravity" => self.antigravity_lead,
+            _ => false,
+        }
+    }
+
     pub fn supports_lead_sign_in(&self, harness: &str) -> bool {
         match harness {
             "codex" => self.lead_codex_sign_in,

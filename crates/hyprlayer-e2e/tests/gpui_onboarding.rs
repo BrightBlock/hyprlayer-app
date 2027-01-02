@@ -543,10 +543,16 @@ fn gpui_onboarding() {
     } else {
         (false, shell.dump())
     };
-    let equal_lead_cards = shell
-        .bounds_of("setup-lead-card:claude")
-        .zip(shell.bounds_of("setup-lead-card:codex"))
-        .is_some_and(|(a, b)| (f32::from(a.size.width) - f32::from(b.size.width)).abs() < 1.0);
+    let equal_lead_cards = [
+        "setup-lead-card:claude",
+        "setup-lead-card:codex",
+        "setup-lead-card:antigravity",
+    ]
+    .into_iter()
+    .filter(|id| painted(&d, id))
+    .map(|id| shell.bounds_of(id).map(|b| f32::from(b.size.width)))
+    .collect::<Option<Vec<f32>>>()
+    .is_some_and(|ws| ws.len() >= 2 && ws.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 1.0));
     j.guard(
         "Lead Engineer preselects Claude Code and enables Next",
         lead_step && setup(&d)["state"]["selected"] == json!("claude") && equal_lead_cards,
@@ -2494,6 +2500,281 @@ fn gpui_onboarding() {
     }
 }
 
+fn stage_agy_version(sandbox: &Sandbox, version: &str) -> PathBuf {
+    let real = sandbox.root.join("bin").join(if cfg!(windows) {
+        "agy-real.exe"
+    } else {
+        "agy-real"
+    });
+    if !real.exists() {
+        let exe = Path::new(env!("CARGO_BIN_EXE_agy_stub"));
+        std::fs::hard_link(exe, &real)
+            .or_else(|_| hyprlayer_core::process::copy_executable(exe, &real))
+            .expect("stage agy-real");
+    }
+    let real_sh = real.to_string_lossy().replace('\\', "/");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"{version}\"; exit 0; fi\nexec \"{real_sh}\" \"$@\"\n"
+    );
+    sandbox.stage_tool("antigravity", &script)
+}
+
+fn equal_painted_lead_cards(shell: &mut Shell, d: &Value) -> bool {
+    [
+        "setup-lead-card:claude",
+        "setup-lead-card:codex",
+        "setup-lead-card:antigravity",
+    ]
+    .into_iter()
+    .filter(|id| painted(d, id))
+    .map(|id| shell.bounds_of(id).map(|b| f32::from(b.size.width)))
+    .collect::<Option<Vec<f32>>>()
+    .is_some_and(|ws| ws.len() >= 2 && ws.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 1.0))
+}
+
+fn prepare_lead_setup_sandbox(sandbox: &Sandbox) {
+    std::fs::remove_file(sandbox.cli_config()).expect("remove CLI config");
+    let standin = StandInSetupCli::stage(sandbox, "1.6.6");
+    standin.write_status(
+        "status",
+        &["claude", "codex", "opencode", "antigravity"],
+        json!([]),
+    );
+    set_override_in_settings(sandbox, "hyprlayer", &standin.bin);
+    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+    sandbox.stage_tool("codex", "#!/bin/sh\necho 'codex-cli 0.180.0'\n");
+}
+
+#[test]
+fn gpui_onboarding_antigravity_lead() {
+    let io = Io::start();
+    let sandbox = Sandbox::new();
+    let mut j = Journey::new("gpui_onboarding_antigravity_lead", &sandbox);
+
+    j.step("missing Antigravity paints three equal cards with Install/Get and cannot be selected");
+    {
+        let s_missing = Sandbox::new();
+        prepare_lead_setup_sandbox(&s_missing);
+        let srv = io.handle().block_on(Server::start(&s_missing));
+        let mut sh = Shell::open_fresh(&io, &s_missing);
+        let (shown, d) = sh.wait(SETTLE, |d| {
+            step(d) == 2
+                && painted(d, "setup-lead-card:claude")
+                && painted(d, "setup-lead-card:codex")
+                && painted(d, "setup-lead-card:antigravity")
+                && (painted(d, "setup-lead-install:antigravity")
+                    || painted(d, "setup-lead-get:antigravity"))
+        });
+        let equal = equal_painted_lead_cards(&mut sh, &d);
+        let has_action = painted(&d, "setup-lead-install:antigravity")
+            || painted(&d, "setup-lead-get:antigravity");
+        let not_selectable = !painted(&d, "setup-lead:antigravity");
+        sh.click("setup-lead-card:antigravity");
+        sh.next_frames(2);
+        let d_after = sh.dump();
+        j.guard(
+            "Antigravity renders beside Claude and Codex with equal width and cannot be selected when missing",
+            shown
+                && equal
+                && has_action
+                && not_selectable
+                && setup(&d_after)["state"]["selected"] == json!("claude"),
+            json!({
+                "equalWidths": equal,
+                "hasInstallOrGet": has_action,
+                "notSelectable": not_selectable,
+                "selected": setup(&d_after)["state"]["selected"],
+            }),
+        );
+        sh.quit();
+        drop(srv);
+    }
+
+    j.step("Antigravity 1.6.4 selects, requires 1.6.7 update, disables Next, and shows Skip");
+    {
+        let s_old = Sandbox::new();
+        prepare_lead_setup_sandbox(&s_old);
+        stage_agy_version(&s_old, "1.6.4");
+        let srv = io.handle().block_on(Server::start(&s_old));
+        let mut sh = Shell::open_fresh(&io, &s_old);
+        let (ready, _) = sh.wait(SETTLE, |d| {
+            step(d) == 2 && painted(d, "setup-lead:antigravity")
+        });
+        sh.click("setup-lead:antigravity");
+        let (selected, d) = sh.wait(SETTLE, |d| {
+            setup(d)["state"]["selected"] == json!("antigravity") && painted(d, "setup-lead-update")
+        });
+        j.guard(
+            "Antigravity 1.6.4 shows the 1.6.7 update prompt, disables Next, and offers Skip",
+            ready
+                && selected
+                && setup(&d)["state"]["need"] == json!({ "kind": "update", "min": "1.6.7" })
+                && setup(&d)["canContinue"] == json!(false)
+                && setup(&d)["state"]["showSkip"] == json!(true)
+                && painted(&d, "setup-skip"),
+            json!({
+                "selected": setup(&d)["state"]["selected"],
+                "need": setup(&d)["state"]["need"],
+                "canContinue": setup(&d)["canContinue"],
+                "showSkip": setup(&d)["state"]["showSkip"],
+                "updatePainted": painted(&d, "setup-lead-update"),
+            }),
+        );
+        sh.quit();
+        drop(srv);
+    }
+
+    j.step("Antigravity 1.6.7 cycles with Left/Right keys and saves as Lead on Next");
+    prepare_lead_setup_sandbox(&sandbox);
+    stage_agy_version(&sandbox, "1.6.7");
+    let srv = io.handle().block_on(Server::start(&sandbox));
+    let client = srv.client();
+    let mut sh = Shell::open_fresh(&io, &sandbox);
+    let (ready, d_ready) = sh.wait(SETTLE, |d| {
+        step(d) == 2
+            && setup(d)["state"]["selected"] == json!("claude")
+            && painted(d, "setup-lead:antigravity")
+    });
+    let equal_ready = equal_painted_lead_cards(&mut sh, &d_ready);
+    let mut cycle = |key: &str, want: &str| {
+        sh.key(key);
+        sh.wait(SETTLE, |d| setup(d)["state"]["selected"] == json!(want))
+            .0
+    };
+    let forward = [
+        cycle("right", "codex"),
+        cycle("right", "antigravity"),
+        cycle("right", "claude"),
+    ];
+    let backward = [
+        cycle("left", "antigravity"),
+        cycle("left", "codex"),
+        cycle("left", "claude"),
+    ];
+    sh.click("setup-lead:antigravity");
+    let (picked, d_picked) = sh.wait(SETTLE, |d| {
+        setup(d)["state"]["selected"] == json!("antigravity")
+            && setup(d)["canContinue"] == json!(true)
+            && setup(d)["state"]["showSkip"] == json!(false)
+    });
+    sh.click("setup-next");
+    let (at_thoughts, _) = sh.wait(SETTLE, |d| step(d) == 3);
+    let saved_harness = io
+        .handle()
+        .block_on(client.get_app_settings())
+        .expect("get_app_settings")
+        .agent_control
+        .lead()
+        .harness;
+    j.guard(
+        "Right and Left cycle all three cards, Next enables for Antigravity 1.6.7, and saving stores Antigravity",
+        ready
+            && equal_ready
+            && forward.into_iter().all(|ok| ok)
+            && backward.into_iter().all(|ok| ok)
+            && picked
+            && !painted(&d_picked, "setup-skip")
+            && at_thoughts
+            && saved_harness == Some(hyprlayer_core::Harness::Antigravity),
+        json!({
+            "equalWidths": equal_ready,
+            "forward": forward,
+            "backward": backward,
+            "canContinue": setup(&d_picked)["canContinue"],
+            "showSkip": setup(&d_picked)["state"]["showSkip"],
+            "savedHarness": saved_harness.map(|h| h.as_str()),
+        }),
+    );
+
+    j.step("older server without antigravity_lead hides Antigravity card and does not fake Claude");
+    sh.link().hide_features(&["antigravity_lead"]);
+    let mut sh = sh.reopen(&io, &sandbox);
+    let (reopened, d_reopened) = sh.wait(SETTLE, |d| step(d) == 2 || step(d) == 3);
+    if step(&d_reopened) == 3 {
+        sh.click("setup-back");
+    }
+    let (on_lead, d_old) = sh.wait(SETTLE, |d| {
+        step(d) == 2 && painted(d, "setup-lead-card:claude") && painted(d, "setup-lead-card:codex")
+    });
+    let agy_hidden = !painted(&d_old, "setup-lead-card:antigravity");
+    let equal_two = equal_painted_lead_cards(&mut sh, &d_old);
+    j.guard(
+        "without antigravity_lead, only Claude and Codex cards paint and selected stays null",
+        reopened
+            && on_lead
+            && agy_hidden
+            && equal_two
+            && setup(&d_old)["state"]["selected"].is_null(),
+        json!({
+            "antigravityPainted": !agy_hidden,
+            "equalTwoCards": equal_two,
+            "selected": setup(&d_old)["state"]["selected"],
+        }),
+    );
+    sh.quit();
+    drop(srv);
+    j.finish();
+}
+
+#[test]
+fn gpui_onboarding_codex_sign_in_legacy_server() {
+    let io = Io::start();
+    let mut sandbox = Sandbox::new();
+    prepare_lead_setup_sandbox(&sandbox);
+    let bin = sandbox.root.join("bin");
+    install_isolated_shell(&mut sandbox, &[&bin]);
+    let marker = sandbox.root.join("codex-login-ran");
+    let marker_sh = marker.to_string_lossy().replace('\\', "/");
+    let codex_script = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"login\" ]; then touch \"{marker_sh}\"; exit 0; fi\necho 'codex-cli 0.180.0'\n"
+    );
+    sandbox.stage_tool("codex", &codex_script);
+    let srv = io.handle().block_on(Server::start(&sandbox));
+    let sh = Shell::open_fresh(&io, &sandbox);
+    sh.link().hide_features(&["lead_codex_sign_in"]);
+    sh.link().replace_text(
+        r#""lead":{"harness":"claude","chosen":false,"needs":null}"#,
+        r#""lead":{"harness":"codex","chosen":false,"needs":{"kind":"signIn"}}"#,
+    );
+    let mut sh = sh.reopen(&io, &sandbox);
+    let (ready, d_ready) = sh.wait(SETTLE, |d| {
+        step(d) == 2
+            && setup(d)["state"]["selected"] == json!("codex")
+            && painted(d, "setup-lead-sign-in")
+    });
+    assert!(
+        ready,
+        "expected Codex Lead sign-in button on legacy server, got {d_ready}"
+    );
+    let status_before = sh.link().said("get_setup_status");
+    sh.click("setup-lead-sign-in");
+    let (ran, d_after) = sh.wait(Duration::from_secs(10), |_| marker.exists());
+    assert!(
+        ran && sh.link().said("spawn_shell_terminal") >= 1
+            && sh.link().said("spawn_lead_codex_sign_in") == 0,
+        "expected plain `codex login` terminal on a server lacking lead_codex_sign_in, ran={ran}, shell_calls={}, lead_codex_calls={}, state={}",
+        sh.link().said("spawn_shell_terminal"),
+        sh.link().said("spawn_lead_codex_sign_in"),
+        setup(&d_after)["state"]
+    );
+    let (settled, d_settled) = sh.wait(SETTLE, |d| {
+        setup(d)["state"]["signingIn"] == json!(false)
+            && !painted(d, "settings:harness:login:terminal")
+    });
+    let deadline = Instant::now() + SETTLE;
+    while sh.link().said("get_setup_status") <= status_before && Instant::now() < deadline {
+        sh.next_frames(2);
+    }
+    assert!(
+        settled && sh.link().said("get_setup_status") > status_before,
+        "expected onboarding to close the login dialog, clear signingIn, and refresh status after codex login exits 0, status_calls={} (was {status_before}), got {}",
+        sh.link().said("get_setup_status"),
+        setup(&d_settled)
+    );
+    sh.quit();
+    drop(srv);
+}
+
 #[cfg(feature = "render-capture")]
 mod capture {
     use std::path::{Path, PathBuf};
@@ -2933,7 +3214,7 @@ mod capture {
         }
 
         fn assert_equal_lead_cards(&mut self, label: &str) {
-            self.dump();
+            let d = self.dump();
             let a = self
                 .cx
                 .update(|cx| Tracker::find(cx, "setup-lead-card:claude"))
@@ -2948,6 +3229,17 @@ mod capture {
                 (wa - wb).abs() < 1.0,
                 "{label}: lead card widths differ ({wa} vs {wb})"
             );
+            if painted(&d, "setup-lead-card:antigravity") {
+                let c = self
+                    .cx
+                    .update(|cx| Tracker::find(cx, "setup-lead-card:antigravity"))
+                    .expect("antigravity lead card bounds");
+                let wc = f32::from(c.size.width);
+                assert!(
+                    (wa - wc).abs() < 1.0 && (wb - wc).abs() < 1.0,
+                    "{label}: antigravity lead card width differs ({wa} vs {wb} vs {wc})"
+                );
+            }
         }
 
         fn save(&mut self, out_dir: &Path, name: &str) {

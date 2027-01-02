@@ -13,7 +13,7 @@ mod opencode;
 mod providers_dialog;
 mod sign_in;
 
-pub(crate) use login::open_lead_codex as open_lead_codex_login;
+pub(crate) use login::{open_lead as open_lead_login, open_lead_codex as open_lead_codex_login};
 
 use std::sync::Arc;
 

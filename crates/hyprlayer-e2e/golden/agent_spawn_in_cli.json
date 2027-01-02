@@ -215,7 +215,8 @@
         {
           "evidence": {
             "asked": true,
-            "reported": "terminal $QUITTER exited before it was ready, so the prompt you spawned it with was never delivered",
+            "hasTrustTail": true,
+            "reported": "terminal $QUITTER: the agent exited (code 0) before the message could be sent:",
             "typed": [
               "no"
             ]

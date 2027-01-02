@@ -1860,3 +1860,872 @@ done
     drop(server);
     j.finish();
 }
+
+fn stage_agy_version(sandbox: &Sandbox, version: &str) -> std::path::PathBuf {
+    let real = sandbox.root.join("bin").join(if cfg!(windows) {
+        "agy-real.exe"
+    } else {
+        "agy-real"
+    });
+    if !real.exists() {
+        let exe = std::path::Path::new(env!("CARGO_BIN_EXE_agy_stub"));
+        std::fs::hard_link(exe, &real)
+            .or_else(|_| hyprlayer_core::process::copy_executable(exe, &real))
+            .expect("stage agy-real");
+    }
+    let real_sh = real.to_string_lossy().replace('\\', "/");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"{version}\"; exit 0; fi\nexec \"{real_sh}\" \"$@\"\n"
+    );
+    sandbox.stage_tool("antigravity", &script)
+}
+
+fn lead_dock(d: &Value) -> &Value {
+    &d["shell"]["lead"]
+}
+
+fn lead_view(d: &Value) -> &Value {
+    &lead_dock(d)["view"]
+}
+
+fn psettings(d: &Value) -> &Value {
+    &d["shell"]["projectSettings"]
+}
+
+fn in_viewport(bounds: gpui::Bounds<gpui::Pixels>, w: f32, h: f32) -> bool {
+    let bw = f32::from(bounds.size.width);
+    let bh = f32::from(bounds.size.height);
+    let left = f32::from(bounds.left());
+    let right = f32::from(bounds.right());
+    let top = f32::from(bounds.top());
+    let bottom = f32::from(bounds.bottom());
+    bw > 0.0 && bh > 0.0 && left >= -1.0 && right <= w + 1.0 && top >= -1.0 && bottom <= h + 1.0
+}
+
+fn tips(dump: &Value) -> Vec<String> {
+    dump["painted"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.as_str()?.strip_prefix("tooltip:").map(str::to_string))
+        .collect()
+}
+
+fn hover_tips(shell: &mut Shell, id: &str) -> Vec<String> {
+    shell.move_to(gpui::point(gpui::px(600.0), gpui::px(300.0)));
+    shell
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(400));
+    shell.cx.run_until_parked();
+    let Some(at) = shell.bounds_of(id).map(|b| b.center()) else {
+        return Vec::new();
+    };
+    shell.move_to(at);
+    shell
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(700));
+    shell.cx.run_until_parked();
+    tips(&shell.dump())
+}
+
+#[test]
+fn gpui_antigravity_lead() {
+    let io = Io::start();
+    #[cfg(feature = "render-capture")]
+    if let Ok(out) = std::env::var("HYPRLAYER_CAPTURE_AGY_LEAD") {
+        capture::run(&io, std::path::Path::new(&out));
+        return;
+    }
+    let sandbox = Sandbox::new();
+    hyprlayer_e2e::goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+    stage_agy_version(&sandbox, "1.6.7");
+    let mut j = Journey::new("gpui_antigravity_lead", &sandbox);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    io.handle().block_on(async {
+        client
+            .announce_client(
+                "e2e".into(),
+                "e2e".into(),
+                hyprlayer_server::events::TARGETED_EVENTS
+                    .map(str::to_string)
+                    .to_vec(),
+            )
+            .await
+            .expect("announce_client");
+    });
+    let project = io
+        .handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+    io.handle().block_on(async {
+        let mut settings = client.get_app_settings().await.expect("get_app_settings");
+        settings.tab_titles.enabled = false;
+        client
+            .set_app_settings(settings)
+            .await
+            .expect("disable tab titles");
+    });
+
+    let mut shell = Shell::open(&io, &sandbox);
+    shell.resize(1280.0, 900.0);
+    let (connected, _) = shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected") && painted(d, &format!("projects:{project}"))
+    });
+
+    j.step("Project settings Lead Engineer selects Antigravity, disables Remote Control, and preserves choice on older server");
+    let path = project.clone();
+    shell.nav(move |n, window, cx| n.project_settings(&path, window, cx));
+    let (nav_ready, _) = shell.wait(SETTLE, |d| painted(d, "psettings-nav:lead"));
+    shell.click("psettings-nav:lead");
+    let (lead_tab, _) = shell.wait(SETTLE, |d| {
+        painted(d, "psettings-lead")
+            && painted(d, "psettings-lead:harness:default")
+            && painted(d, "psettings-lead:harness:claude")
+            && painted(d, "psettings-lead:harness:codex")
+            && painted(d, "psettings-lead:harness:antigravity")
+    });
+    shell.click("psettings-lead:harness:antigravity");
+    let (saved_agy, _) = shell.wait(SETTLE, |d| {
+        psettings(d)["lead"]["harness"] == json!("antigravity")
+            && psettings(d)["lead"]["saving"] == json!(false)
+    });
+    let server_project_harness = io
+        .handle()
+        .block_on(client.get_app_settings())
+        .expect("get_app_settings")
+        .agent_control
+        .lead()
+        .project_harnesses
+        .get(&project)
+        .copied();
+    shell.click("psettings-lead:remote");
+    shell.next_frames(3);
+    let d_remote_try = shell.dump();
+    let remote_stayed_off = psettings(&d_remote_try)["lead"]["remoteControl"] == json!(false)
+        && io
+            .handle()
+            .block_on(client.list_leads())
+            .expect("list_leads")
+            .into_iter()
+            .find(|l| l.project_path == project)
+            .is_some_and(|l| !l.remote_control);
+
+    let old_proxy_dir = sandbox.root.join("p2");
+    let old_proxy =
+        hyprlayer_e2e::proxy::Proxy::start(io.handle(), &old_proxy_dir, sandbox.socket());
+    old_proxy.hide_features(&["antigravity_lead"]);
+    let mut old_shell = Shell::open_as(&io, &sandbox, "old", |c| {
+        hyprlayer_desktop::config::Config {
+            target: hyprlayer_client::hosts::Target::LocalProfile(old_proxy_dir.clone()),
+            ..c
+        }
+    });
+    old_shell.resize(1280.0, 900.0);
+    old_shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected") && painted(d, &format!("projects:{project}"))
+    });
+    let old_path = project.clone();
+    old_shell.nav(move |n, window, cx| n.project_settings(&old_path, window, cx));
+    old_shell.wait(SETTLE, |d| painted(d, "psettings-nav:lead"));
+    old_shell.click("psettings-nav:lead");
+    let (old_lead_tab, d_old_ps) = old_shell.wait(SETTLE, |d| {
+        painted(d, "psettings-lead")
+            && painted(d, "psettings-lead:rules-file")
+            && psettings(d)["lead"]["harness"] == json!("antigravity")
+    });
+    let old_agy_hidden = !painted(&d_old_ps, "psettings-lead:harness:antigravity");
+    let rules_before = psettings(&d_old_ps)["lead"]["followsRulesFile"]
+        .as_bool()
+        .unwrap_or(false);
+    old_shell.click("psettings-lead:rules-file");
+    let (rules_flipped, _) = old_shell.wait(SETTLE, |d| {
+        psettings(d)["lead"]["followsRulesFile"] == json!(!rules_before)
+            && io
+                .handle()
+                .block_on(client.get_app_settings())
+                .ok()
+                .and_then(|s| s.agent_control.lead().projects.get(&project).copied())
+                .is_some()
+    });
+    let harness_preserved = io
+        .handle()
+        .block_on(client.get_app_settings())
+        .expect("get_app_settings")
+        .agent_control
+        .lead()
+        .project_harnesses
+        .get(&project)
+        .copied();
+    old_shell.quit();
+    drop(old_proxy);
+    shell.click("psettings-close");
+    shell.wait(PAINT, |d| psettings(d).is_null());
+
+    j.guard(
+        "Project settings selects Antigravity, keeps Remote Control disabled, and an older server preserves Antigravity across rules toggle",
+        connected
+            && nav_ready
+            && lead_tab
+            && saved_agy
+            && server_project_harness == Some(Harness::Antigravity)
+            && remote_stayed_off
+            && old_lead_tab
+            && old_agy_hidden
+            && rules_flipped
+            && harness_preserved == Some(Harness::Antigravity),
+        json!({
+            "projectHarness": server_project_harness.map(|h| h.as_str()),
+            "remoteStayedOff": remote_stayed_off,
+            "oldAgyHidden": old_agy_hidden,
+            "oldDumpHarness": psettings(&d_old_ps)["lead"]["harness"],
+            "rulesFlipped": rules_flipped,
+            "preservedHarness": harness_preserved.map(|h| h.as_str()),
+        }),
+    );
+
+    j.step("Antigravity Lead starts from board dock, shows model/effort/ctx, and hides Remote Control even when previously on");
+    io.handle().block_on(async {
+        client
+            .set_lead_harness(project.clone(), Some(Harness::Claude))
+            .await
+            .expect("switch to claude");
+        client
+            .set_lead_remote_control(project.clone(), true)
+            .await
+            .expect("enable remote control on claude");
+        client
+            .set_lead_harness(project.clone(), Some(Harness::Antigravity))
+            .await
+            .expect("switch back to antigravity");
+    });
+    let ps_path = project.clone();
+    shell.nav(move |n, window, cx| n.project_settings(&ps_path, window, cx));
+    shell.wait(SETTLE, |d| painted(d, "psettings-nav:lead"));
+    shell.click("psettings-nav:lead");
+    let (ps_off_for_agy, d_ps_rc) = shell.wait(SETTLE, |d| {
+        painted(d, "psettings-lead:remote") && psettings(d)["lead"]["remoteControl"] == json!(false)
+    });
+    shell.click("psettings-lead:remote");
+    shell.next_frames(3);
+    let rc_still_saved_for_claude = io
+        .handle()
+        .block_on(client.list_leads())
+        .expect("list_leads")
+        .into_iter()
+        .find(|l| l.project_path == project)
+        .is_some_and(|l| l.remote_control);
+    shell.click("psettings-close");
+    shell.wait(PAINT, |d| psettings(d).is_null());
+
+    shell.click(&format!("projects:{project}"));
+    let (dock_ready, d_dock) = shell.wait(SETTLE, |d| {
+        painted(d, "lead-dock")
+            && painted(d, "lead-dock-input")
+            && painted(d, "lead-dock-remote")
+            && lead_dock(d)["harness"] == json!("antigravity")
+    });
+    let dock_remote_tip = hover_tips(&mut shell, "lead-dock-remote");
+    shell.click("lead-dock-remote");
+    shell.next_frames(3);
+    let d_dock_after_click = shell.dump();
+    let dock_remote_disabled = painted(&d_dock, "lead-dock-remote")
+        && !painted(&d_dock, "lead-dock-open")
+        && !painted(&d_dock, "lead-dock-copy")
+        && dock_remote_tip
+            .iter()
+            .any(|t| t == "Antigravity can't share a chat that runs inside Hyprlayer yet.")
+        && lead_dock(&d_dock_after_click)["remoteControl"] == json!(false)
+        && lead_dock(&d_dock_after_click)["remoteUrl"].is_null()
+        && d_dock_after_click["shell"]["toast"].is_null();
+    shell.click("lead-dock-input");
+    shell.type_text("E2E_STREAM");
+    shell.click("lead-ask-send");
+    let (agy_lead_open, d_open) = shell.wait(Duration::from_secs(120), |d| {
+        lead_dock(d)["dock"] == json!("open")
+            && controls(d)["harness"] == json!("antigravity")
+            && lead_view(d)["link"] == json!("attached")
+            && lead_view(d)["streaming"] == json!(false)
+            && lead_dock(d)["chat"].as_array().is_some_and(|rows| {
+                rows.iter().any(|r| {
+                    r["kind"] == "assistant"
+                        && r["text"]
+                            .as_str()
+                            .is_some_and(|t| t.contains("Streamed reply."))
+                })
+            })
+            && painted(d, "status:model")
+            && painted(d, "status:effort")
+            && painted(d, "status:ctx")
+    });
+    let panel_remote_tip = hover_tips(&mut shell, "lead-dock-panel-remote");
+    shell.click("lead-dock-panel-remote");
+    shell.next_frames(3);
+    let d_panel_after_click = shell.dump();
+    let panel_remote_disabled = painted(&d_open, "lead-dock-panel-remote")
+        && !painted(&d_open, "lead-dock-open")
+        && !painted(&d_open, "lead-dock-panel-open")
+        && !painted(&d_open, "lead-dock-panel-copy")
+        && panel_remote_tip
+            .iter()
+            .any(|t| t == "Antigravity can't share a chat that runs inside Hyprlayer yet.")
+        && lead_dock(&d_panel_after_click)["remoteControl"] == json!(false)
+        && lead_dock(&d_panel_after_click)["remoteUrl"].is_null()
+        && lead_dock(&d_panel_after_click)["error"].is_null()
+        && d_panel_after_click["shell"]["toast"].is_null();
+    let rc_still_saved_after_header_clicks = io
+        .handle()
+        .block_on(client.list_leads())
+        .expect("list_leads")
+        .into_iter()
+        .find(|l| l.project_path == project)
+        .is_some_and(|l| l.remote_control);
+    j.guard(
+        "Antigravity Lead shows disabled Remote Control button with reason tooltip, no link or error, and keeps saved Remote Control untouched",
+        ps_off_for_agy
+            && psettings(&d_ps_rc)["lead"]["remoteControl"] == json!(false)
+            && rc_still_saved_for_claude
+            && rc_still_saved_after_header_clicks
+            && dock_ready
+            && dock_remote_disabled
+            && agy_lead_open
+            && panel_remote_disabled,
+        json!({
+            "projectSettingsRemoteOff": ps_off_for_agy,
+            "remoteSavedForClaude": rc_still_saved_for_claude && rc_still_saved_after_header_clicks,
+            "dockRemoteDisabled": dock_remote_disabled,
+            "panelRemoteDisabled": panel_remote_disabled,
+            "harness": controls(&d_open)["harness"],
+            "model": controls(&d_open)["model"]["active"],
+            "effort": controls(&d_open)["effort"]["label"],
+            "context": controls(&d_open)["context"],
+        }),
+    );
+
+    j.step("AgyPosture::for_lead keeps Auto/Plan/Default in-process and relaunches with accurate bar modes for AcceptEdits/DontAsk/Bypass");
+    let (starts_auto, _) = shell.wait(SETTLE, |d| {
+        controls(d)["permission"]["mode"] == json!("auto")
+    });
+    let launches_before = agy_stub::launches(&sandbox).len();
+    let pick_mode = |shell: &mut Shell, mode: &str| {
+        shell.click("status:permission");
+        let item = format!("status:permission:{mode}");
+        let clicked = shell.wait(PAINT, |d| painted(d, &item)).0 && shell.click(&item);
+        let (shown, d) = shell.wait(SETTLE, |d| {
+            controls(d)["permission"]["mode"] == json!(mode)
+                && lead_view(d)["link"] == json!("attached")
+        });
+        (clicked && shown, controls(&d)["permission"]["mode"].clone())
+    };
+    let (to_plan, m_plan) = pick_mode(&mut shell, "plan");
+    let (to_default, m_default) = pick_mode(&mut shell, "default");
+    let (to_auto, m_auto) = pick_mode(&mut shell, "auto");
+    let launches_in_process = agy_stub::launches(&sandbox).len() - launches_before;
+
+    let (to_accept, m_accept) = pick_mode(&mut shell, "acceptEdits");
+    let (r1, _) = shell.wait(SETTLE, |_| {
+        agy_stub::launches(&sandbox).len() - launches_before == 1
+    });
+    let (to_dont_ask, m_dont_ask) = pick_mode(&mut shell, "dontAsk");
+    let (r2, _) = shell.wait(SETTLE, |_| {
+        agy_stub::launches(&sandbox).len() - launches_before == 2
+    });
+    let (to_bypass, m_bypass) = pick_mode(&mut shell, "bypassPermissions");
+    let (r3, _) = shell.wait(SETTLE, |_| {
+        agy_stub::launches(&sandbox).len() - launches_before == 3
+    });
+    let total_relaunches = agy_stub::launches(&sandbox).len() - launches_before;
+    j.guard(
+        "Auto/Plan/Default cause zero relaunches while AcceptEdits, DontAsk, and Bypass each relaunch once and display their picked mode",
+        starts_auto
+            && to_plan
+            && to_default
+            && to_auto
+            && launches_in_process == 0
+            && to_accept
+            && r1
+            && to_dont_ask
+            && r2
+            && to_bypass
+            && r3
+            && total_relaunches == 3,
+        json!({
+            "inProcessRelaunches": launches_in_process,
+            "inProcessModes": [m_plan, m_default, m_auto],
+            "relaunchModes": [m_accept, m_dont_ask, m_bypass],
+            "totalRelaunches": total_relaunches,
+        }),
+    );
+
+    j.step("switching a running project Lead Antigravity <-> Claude shows pending banner and opens successor in the same panel");
+    let first_agy_sid = lead_dock(&shell.dump())["session"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    shell.click("lead-dock-minimize");
+    shell.wait(SETTLE, |d| lead_dock(d)["dock"] == json!("closed"));
+    io.handle()
+        .block_on(client.set_lead_harness(project.clone(), Some(Harness::Claude)))
+        .expect("switch running lead to claude");
+    let (claude_pending, _) = shell.wait(SETTLE, |d| {
+        painted(d, "lead-dock-harness-pending") && lead_dock(d)["harness"] == json!("claude")
+    });
+    shell.click("lead-dock-input");
+    shell.type_text("E2E_SWITCH_TO_CLAUDE");
+    shell.click("lead-ask-send");
+    let (claude_open, d_claude) = shell.wait(Duration::from_secs(120), |d| {
+        lead_dock(d)["dock"] == json!("open")
+            && controls(d)["harness"] == json!("claude")
+            && lead_dock(d)["session"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty() && s != first_agy_sid)
+            && lead_view(d)["link"] == json!("attached")
+            && lead_view(d)["streaming"] == json!(false)
+            && lead_dock(d)["remoteControl"] == json!(true)
+            && lead_dock(d)["remoteUrl"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("https://claude.ai/code/"))
+            && painted(d, "lead-dock-panel-remote")
+            && painted(d, "lead-dock-panel-open")
+    });
+    let claude_sid = lead_dock(&d_claude)["session"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    shell.click("lead-dock-minimize");
+    shell.wait(SETTLE, |d| lead_dock(d)["dock"] == json!("closed"));
+    io.handle()
+        .block_on(client.set_lead_harness(project.clone(), Some(Harness::Antigravity)))
+        .expect("switch running lead back to antigravity");
+    let (agy_pending, agy_pending_keeps_live_remote) =
+        verify_pending_antigravity_live_remote(&io, &client, &mut shell, &project);
+    shell.click("lead-dock-input");
+    shell.type_text("E2E_SWITCH_BACK_AGY");
+    shell.click("lead-ask-send");
+    let (agy_back_open, d_agy_back) = shell.wait(Duration::from_secs(120), |d| {
+        lead_dock(d)["dock"] == json!("open")
+            && controls(d)["harness"] == json!("antigravity")
+            && lead_dock(d)["session"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty() && s != claude_sid)
+            && lead_view(d)["link"] == json!("attached")
+            && lead_view(d)["streaming"] == json!(false)
+    });
+    let agy_back_clean = painted(&d_agy_back, "lead-dock-panel-remote")
+        && !painted(&d_agy_back, "lead-dock-panel-open")
+        && !painted(&d_agy_back, "lead-dock-panel-copy")
+        && lead_dock(&d_agy_back)["remoteControl"] == json!(false)
+        && lead_dock(&d_agy_back)["remoteUrl"].is_null()
+        && lead_dock(&d_agy_back)["error"].is_null()
+        && d_agy_back["shell"]["toast"].is_null();
+    j.guard(
+        "both Antigravity -> Claude and Claude -> Antigravity hand off cleanly while keeping live Remote Control controllable until handoff",
+        claude_pending
+            && claude_open
+            && agy_pending
+            && agy_pending_keeps_live_remote
+            && agy_back_open
+            && agy_back_clean,
+        json!({
+            "claudePending": claude_pending,
+            "claudeHarness": controls(&d_claude)["harness"],
+            "claudeRemoteRestored": lead_dock(&d_claude)["remoteControl"],
+            "claudeHasRemoteUrl": lead_dock(&d_claude)["remoteUrl"].is_string(),
+            "agyPending": agy_pending,
+            "agyPendingKeepsLiveRemote": agy_pending_keeps_live_remote,
+            "agyBackHarness": controls(&d_agy_back)["harness"],
+            "agyBackClean": agy_back_clean,
+        }),
+    );
+
+    j.step("narrow 1000x620 window keeps Antigravity Lead controls painted inside the viewport");
+    shell.resize(1000.0, 620.0);
+    let (narrow_ready, _) = shell.wait(PAINT, |d| {
+        painted(d, "status:model")
+            && painted(d, "status:permission")
+            && painted(d, "composer:input")
+            && painted(d, "lead-dock-panel-header")
+    });
+    let ids = [
+        "status:model",
+        "status:permission",
+        "composer:input",
+        "lead-dock-panel-header",
+    ];
+    let checks: Vec<(&str, bool)> = ids
+        .into_iter()
+        .map(|id| {
+            let ok = shell
+                .bounds_of(id)
+                .is_some_and(|b| in_viewport(b, 1000.0, 620.0));
+            (id, ok)
+        })
+        .collect();
+    j.guard(
+        "all key Lead controls have non-empty bounds inside 1000x620",
+        narrow_ready && checks.iter().all(|(_, ok)| *ok),
+        json!({
+            "boundsOk": checks.iter().map(|(id, ok)| json!({ "id": id, "ok": ok })).collect::<Vec<_>>(),
+        }),
+    );
+
+    shell.quit();
+    drop(server);
+    j.finish();
+}
+
+fn verify_pending_antigravity_live_remote(
+    io: &Io,
+    client: &hyprlayer_server::client::RpcClient,
+    shell: &mut Shell,
+    project: &str,
+) -> (bool, bool) {
+    let (agy_pending, d_pending) = shell.wait(SETTLE, |d| {
+        painted(d, "lead-dock-harness-pending") && lead_dock(d)["harness"] == json!("antigravity")
+    });
+    let dock_keeps_live = painted(&d_pending, "lead-dock-remote")
+        && painted(&d_pending, "lead-dock-open")
+        && painted(&d_pending, "lead-dock-copy")
+        && lead_dock(&d_pending)["remoteControl"] == json!(true)
+        && lead_dock(&d_pending)["remoteUrl"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("https://claude.ai/code/"));
+
+    let ps_path = project.to_string();
+    shell.nav(move |n, window, cx| n.project_settings(&ps_path, window, cx));
+    shell.wait(SETTLE, |d| painted(d, "psettings-nav:lead"));
+    shell.click("psettings-nav:lead");
+    let (ps_shows_on, _) = shell.wait(SETTLE, |d| {
+        painted(d, "psettings-lead:remote") && psettings(d)["lead"]["remoteControl"] == json!(true)
+    });
+    shell.click("psettings-lead:remote");
+    let (ps_turned_off, _) = shell.wait(SETTLE, |d| {
+        psettings(d)["lead"]["remoteControl"] == json!(false)
+    });
+    shell.click("psettings-close");
+    shell.wait(PAINT, |d| psettings(d).is_null());
+
+    io.handle().block_on(async {
+        client
+            .set_lead_harness(project.to_string(), Some(Harness::Claude))
+            .await
+            .expect("switch to claude to re-enable remote control");
+        client
+            .set_lead_remote_control(project.to_string(), true)
+            .await
+            .expect("re-enable remote control");
+        client
+            .set_lead_harness(project.to_string(), Some(Harness::Antigravity))
+            .await
+            .expect("switch back to antigravity pending");
+    });
+    let (dock_live_again, _) = shell.wait(SETTLE, |d| {
+        painted(d, "lead-dock-harness-pending")
+            && painted(d, "lead-dock-open")
+            && painted(d, "lead-dock-remote")
+            && lead_dock(d)["remoteControl"] == json!(true)
+    });
+    shell.click("lead-dock-remote");
+    let (dock_turned_off, d_off) = shell.wait(SETTLE, |d| {
+        lead_dock(d)["remoteControl"] == json!(false)
+            && lead_dock(d)["remoteUrl"].is_null()
+            && !painted(d, "lead-dock-open")
+            && !painted(d, "lead-dock-copy")
+            && painted(d, "lead-dock-remote")
+    });
+    let off_tip = hover_tips(shell, "lead-dock-remote");
+    let off_is_unavailable = off_tip
+        .iter()
+        .any(|t| t == "Antigravity can't share a chat that runs inside Hyprlayer yet.")
+        && d_off["shell"]["toast"].is_null();
+
+    io.handle().block_on(async {
+        client
+            .set_lead_harness(project.to_string(), Some(Harness::Claude))
+            .await
+            .expect("switch to claude for handoff check");
+        client
+            .set_lead_remote_control(project.to_string(), true)
+            .await
+            .expect("enable remote control before handoff");
+        client
+            .set_lead_harness(project.to_string(), Some(Harness::Antigravity))
+            .await
+            .expect("switch to antigravity before handoff");
+    });
+    shell.wait(SETTLE, |d| {
+        painted(d, "lead-dock-harness-pending") && lead_dock(d)["harness"] == json!("antigravity")
+    });
+
+    (
+        agy_pending,
+        dock_keeps_live
+            && ps_shows_on
+            && ps_turned_off
+            && dock_live_again
+            && dock_turned_off
+            && off_is_unavailable,
+    )
+}
+
+#[cfg(feature = "render-capture")]
+mod capture {
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use gpui::{AppContext as _, Entity, HeadlessAppContext, MouseButton, WindowHandle, px, size};
+    use gpui_component::Root;
+    use hyprlayer_client::hosts::Target;
+    use hyprlayer_client::paths::AppPaths;
+    use hyprlayer_core::Harness;
+    use hyprlayer_desktop::config::Config;
+    use hyprlayer_desktop::desktop::Desktop;
+    use hyprlayer_desktop::drive;
+    use hyprlayer_desktop::io::Io;
+    use hyprlayer_desktop::shell;
+    use hyprlayer_e2e::desktop::{painted, settle};
+    use hyprlayer_e2e::flows::onboard_and_import;
+    use hyprlayer_e2e::proxy::Proxy;
+    use hyprlayer_e2e::{Journey, Sandbox, Server, Value, json};
+
+    use super::{SETTLE, controls, lead_dock, lead_view, psettings, stage_agy_version};
+
+    fn headless_text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
+        #[cfg(target_os = "macos")]
+        {
+            std::sync::Arc::new(gpui_apple::AppleTextSystem::new())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            gpui_platform::current_platform(true).text_system()
+        }
+    }
+
+    struct HeadlessShell {
+        cx: HeadlessAppContext,
+        window: WindowHandle<Root>,
+        desktop: Entity<Desktop>,
+        _proxy: Proxy,
+    }
+
+    impl HeadlessShell {
+        fn open(io: &Io, sandbox: &Sandbox, width: f32, height: f32) -> Self {
+            let proxy_dir = sandbox.root.join("cap-proxy");
+            let proxy = Proxy::start(io.handle(), &proxy_dir, sandbox.socket());
+            let dir = sandbox.root.join("cap-desktop");
+            let paths = AppPaths {
+                config: dir.join("config"),
+                data: dir.join("data"),
+                log: dir.join("logs"),
+            };
+            let config = settle(
+                Config::new(
+                    "ai.brightblock.hyprlayer.e2e".into(),
+                    paths,
+                    Some(Target::LocalProfile(proxy_dir)),
+                )
+                .expect("prepare capture profile"),
+            );
+            let mut cx = HeadlessAppContext::with_platform(
+                headless_text_system(),
+                std::sync::Arc::new(hyprlayer_ui::art::Assets),
+                gpui_platform::current_headless_renderer,
+            );
+            cx.allow_parking();
+            cx.update(shell::init);
+            let mut desktop = None;
+            let io = io.clone();
+            let window = cx
+                .open_window(size(px(width), px(height)), |window, cx| {
+                    let view = cx.new(|cx| Desktop::new(config, io, window, cx));
+                    desktop = Some(view.clone());
+                    cx.new(|cx| Root::new(view, window, cx))
+                })
+                .expect("open headless window");
+            cx.simulate_window_scale_factor_change(window.into(), 2.0);
+            cx.run_until_parked();
+            Self {
+                cx,
+                window,
+                desktop: desktop.expect("desktop root"),
+                _proxy: proxy,
+            }
+        }
+
+        fn dump(&mut self) -> Value {
+            let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            self.cx.run_until_parked();
+            let desktop = self.desktop.clone();
+            self.cx.read_entity(&desktop, |d, cx| d.dump(cx))
+        }
+
+        fn wait(&mut self, within: Duration, done: impl Fn(&Value) -> bool) -> Value {
+            let deadline = Instant::now() + within;
+            loop {
+                let d = self.dump();
+                if done(&d) {
+                    return d;
+                }
+                assert!(Instant::now() < deadline, "capture wait timed out");
+                std::thread::sleep(Duration::from_millis(50));
+                self.cx.advance_clock(Duration::from_millis(50));
+            }
+        }
+
+        fn click(&mut self, id: &str) {
+            self.dump();
+            let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                drive::press_id(window, id, MouseButton::Left, cx)
+            });
+            self.cx.run_until_parked();
+        }
+
+        fn type_text(&mut self, text: &str) {
+            for ch in text.chars() {
+                let ks = gpui::Keystroke {
+                    key: ch.to_string(),
+                    key_char: Some(ch.to_string()),
+                    ..Default::default()
+                };
+                let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                    window.dispatch_keystroke(ks, cx)
+                });
+                self.cx.run_until_parked();
+            }
+        }
+
+        fn open_project_settings(&mut self, path: &str) {
+            let nav = self
+                .cx
+                .read_entity(&self.desktop, |d, _| d.navigation.clone());
+            let path = path.to_string();
+            let _ = self.cx.update_window(self.window.into(), |_, window, cx| {
+                nav.update(cx, |n, cx| n.project_settings(&path, window, cx));
+            });
+            self.cx.run_until_parked();
+        }
+
+        fn save(&mut self, out: &Path, name: &str) {
+            self.cx.advance_clock(Duration::from_millis(200));
+            self.dump();
+            let image = self
+                .cx
+                .capture_screenshot(self.window.into())
+                .expect("render offscreen screenshot");
+            std::fs::create_dir_all(out).expect("create screenshot dir");
+            image
+                .save(out.join(format!("{name}.png")))
+                .expect("save screenshot png");
+        }
+    }
+
+    pub fn run(io: &Io, out: &Path) {
+        let sandbox = Sandbox::new();
+        hyprlayer_e2e::goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
+        stage_agy_version(&sandbox, "1.6.7");
+        let mut j = Journey::new("gpui_antigravity_lead_capture", &sandbox);
+        let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+        let server = io.handle().block_on(Server::start(&sandbox));
+        let client = server.client();
+        io.handle().block_on(async {
+            client
+                .announce_client(
+                    "e2e".into(),
+                    "e2e".into(),
+                    hyprlayer_server::events::TARGETED_EVENTS
+                        .map(str::to_string)
+                        .to_vec(),
+                )
+                .await
+                .expect("announce_client");
+        });
+        let project = io
+            .handle()
+            .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+        io.handle().block_on(async {
+            let mut settings = client.get_app_settings().await.expect("get_app_settings");
+            settings.tab_titles.enabled = false;
+            client
+                .set_app_settings(settings)
+                .await
+                .expect("disable tab titles");
+            client
+                .set_lead_harness(project.clone(), Some(Harness::Claude))
+                .await
+                .expect("set claude");
+            client
+                .set_lead_remote_control(project.clone(), true)
+                .await
+                .expect("enable remote control");
+            client
+                .set_lead_harness(project.clone(), Some(Harness::Antigravity))
+                .await
+                .expect("switch to antigravity");
+        });
+
+        let mut shell = HeadlessShell::open(io, &sandbox, 1280.0, 860.0);
+        shell.wait(SETTLE, |d| {
+            d["connection"]["state"] == json!("connected")
+                && painted(d, &format!("projects:{project}"))
+        });
+        shell.click(&format!("projects:{project}"));
+        shell.wait(SETTLE, |d| painted(d, "lead-dock"));
+
+        shell.open_project_settings(&project);
+        shell.wait(SETTLE, |d| painted(d, "psettings-nav:lead"));
+        shell.click("psettings-nav:lead");
+        shell.wait(SETTLE, |d| {
+            painted(d, "psettings-lead:remote")
+                && psettings(d)["lead"]["harness"] == json!("antigravity")
+                && psettings(d)["lead"]["remoteControl"] == json!(false)
+        });
+        shell.save(out, "01-project-settings-rc-disabled-agy");
+
+        shell.click("psettings-close");
+        shell.wait(SETTLE, |d| psettings(d).is_null());
+        shell.click("lead-dock-input");
+        shell.type_text("E2E_STREAM");
+        shell.click("lead-ask-send");
+        let d_agy = shell.wait(Duration::from_secs(120), |d| {
+            lead_dock(d)["dock"] == json!("open")
+                && controls(d)["harness"] == json!("antigravity")
+                && lead_view(d)["link"] == json!("attached")
+                && lead_view(d)["streaming"] == json!(false)
+        });
+        let agy_sid = lead_dock(&d_agy)["session"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        shell.save(out, "02-lead-panel-agy-after-claude-rc");
+
+        shell.click("lead-dock-minimize");
+        shell.wait(SETTLE, |d| lead_dock(d)["dock"] == json!("closed"));
+        io.handle()
+            .block_on(client.set_lead_harness(project.clone(), Some(Harness::Claude)))
+            .expect("switch back to claude");
+        shell.wait(SETTLE, |d| painted(d, "lead-dock-harness-pending"));
+        shell.click("lead-dock-input");
+        shell.type_text("E2E_SWITCH_TO_CLAUDE");
+        shell.click("lead-ask-send");
+        shell.wait(Duration::from_secs(120), |d| {
+            lead_dock(d)["dock"] == json!("open")
+                && controls(d)["harness"] == json!("claude")
+                && lead_dock(d)["session"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty() && s != agy_sid)
+                && lead_view(d)["link"] == json!("attached")
+                && lead_view(d)["streaming"] == json!(false)
+                && lead_dock(d)["remoteControl"] == json!(true)
+                && lead_dock(d)["remoteUrl"].is_string()
+                && painted(d, "lead-dock-panel-open")
+        });
+        shell.save(out, "03-lead-panel-claude-after-agy-claude");
+        drop(server);
+    }
+}

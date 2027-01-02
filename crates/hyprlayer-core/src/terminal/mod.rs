@@ -599,6 +599,10 @@ pub struct PtySession {
     pub workstream_id: String,
 }
 
+fn should_forward_env(key: &str, value: &str) -> bool {
+    !(key == "TERM" && (value.is_empty() || value == "dumb"))
+}
+
 impl PtySession {
     pub fn spawn(cfg: SpawnTerminal) -> std::io::Result<Arc<Self>> {
         let pair = native_pty_system()
@@ -622,7 +626,7 @@ impl PtySession {
                 None => cmd.env_remove(key),
             }
         }
-        for (k, v) in &cfg.env {
+        for (k, v) in cfg.env.iter().filter(|(k, v)| should_forward_env(k, v)) {
             cmd.env(k, v);
         }
         let mut child = pair.slave.spawn_command(cmd).map_err(to_io)?;

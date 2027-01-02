@@ -106,6 +106,7 @@ pub struct Connection {
     tx: UnboundedSender<Msg>,
     status: Status,
     client: Option<Arc<RpcClient>>,
+    last_features: Option<hyprlayer_proto::Features>,
     /// Bumped per attempt; messages from an older attempt's client are dropped.
     generation: u64,
     attempting: bool,
@@ -143,6 +144,7 @@ impl Connection {
             tx,
             status: Status::Connecting,
             client: None,
+            last_features: None,
             generation: 0,
             attempting: false,
             halted: None,
@@ -170,6 +172,13 @@ impl Connection {
 
     pub fn client(&self) -> Option<Arc<RpcClient>> {
         self.client.clone()
+    }
+
+    pub fn server_features(&self) -> Option<hyprlayer_proto::Features> {
+        self.client
+            .as_ref()
+            .map(|client| client.server_features())
+            .or(self.last_features)
     }
 
     pub fn antigravity_supported(&self) -> bool {
@@ -402,6 +411,29 @@ impl Connection {
         }
     }
 
+    fn handle_attached(
+        &mut self,
+        client: Arc<RpcClient>,
+        outdated: bool,
+        transcript_sync: bool,
+        cx: &mut Context<Self>,
+    ) {
+        log::info!("attached to {}", self.config.target.name());
+        self.attempting = false;
+        self.retry_queued = false;
+        self.halted = None;
+        self.stop_pacer();
+        self.pacer_step = 0;
+        self.transient_drops = 0;
+        self.last_features = Some(client.server_features());
+        self.client = Some(client);
+        self.transcript_sync = transcript_sync;
+        self.connects += 1;
+        self.status = Status::Connected { outdated };
+        cx.emit(Notice::Connected);
+        cx.notify();
+    }
+
     fn handle(&mut self, msg: Msg, cx: &mut Context<Self>) {
         match msg {
             Msg::Attached {
@@ -410,19 +442,7 @@ impl Connection {
                 outdated,
                 transcript_sync,
             } if generation == self.generation => {
-                log::info!("attached to {}", self.config.target.name());
-                self.attempting = false;
-                self.retry_queued = false;
-                self.halted = None;
-                self.stop_pacer();
-                self.pacer_step = 0;
-                self.transient_drops = 0;
-                self.client = Some(client);
-                self.transcript_sync = transcript_sync;
-                self.connects += 1;
-                self.status = Status::Connected { outdated };
-                cx.emit(Notice::Connected);
-                cx.notify();
+                self.handle_attached(client, outdated, transcript_sync, cx);
             }
             Msg::Failed {
                 generation,

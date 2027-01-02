@@ -340,9 +340,12 @@ impl SessionModel {
     }
 
     pub fn sign_in_at(&self, cx: &App) -> SignInAt {
-        let legacy = (self.connection.read(cx).client())
-            .is_some_and(|client| !client.server_features().lead_codex_sign_in);
-        match self.lead && self.auth_card() == Some(Harness::Codex) && !legacy {
+        let features = self.connection.read(cx).server_features();
+        let in_app = self.auth_card().is_some_and(|h| {
+            crate::features::lead::harness::lead_sign_in_step(h, features.as_ref())
+                == crate::features::lead::harness::LeadSignInStep::InAppFlow
+        });
+        match self.lead && in_app {
             true => self.sign_in_at,
             false => SignInAt::Harness,
         }
@@ -461,11 +464,11 @@ impl SessionModel {
         &mut self,
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut SessionEntry, &Ctx) -> Vec<Effect>,
-    ) -> bool {
+    ) -> Option<bool> {
         let (send_now, asks_again) = (self.sends_now(cx), self.asks_again(cx));
         let effects = {
             let Some(entry) = self.entry.as_mut() else {
-                return false;
+                return None;
             };
             let ctx = Ctx {
                 now: now_ms(),
@@ -476,8 +479,11 @@ impl SessionModel {
             };
             f(entry, &ctx)
         };
+        let failed = effects
+            .iter()
+            .any(|ef| matches!(ef, store::Effect::Failed(_)));
         self.run(effects, cx);
-        true
+        Some(failed)
     }
 
     pub(super) fn finish_step(&mut self, cx: &mut Context<Self>) {
@@ -497,15 +503,25 @@ impl SessionModel {
         cx.notify();
     }
 
+    pub(super) fn step_checked(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut SessionEntry, &Ctx) -> Vec<Effect>,
+    ) -> bool {
+        let Some(failed) = self.apply_step(cx, f) else {
+            return false;
+        };
+        self.structural_rev += 1;
+        self.finish_step(cx);
+        failed
+    }
+
     pub(super) fn step(
         &mut self,
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut SessionEntry, &Ctx) -> Vec<Effect>,
     ) {
-        if self.apply_step(cx, f) {
-            self.structural_rev += 1;
-            self.finish_step(cx);
-        }
+        let _ = self.step_checked(cx, f);
     }
 
     pub(super) fn sent(

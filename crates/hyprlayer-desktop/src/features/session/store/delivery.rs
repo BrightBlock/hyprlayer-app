@@ -586,7 +586,12 @@ pub fn send_waiting_now(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
     effects
 }
 
-/// A send came back refused.
+fn direct_send_failure(message: QueuedMessage, stale: bool, error: WireError) -> Vec<Effect> {
+    std::iter::once(Effect::Returned(vec![message]))
+        .chain((!stale).then_some(Effect::Failed(error)))
+        .collect()
+}
+
 pub fn send_failed(
     entry: &mut SessionEntry,
     send: Outgoing,
@@ -662,8 +667,7 @@ pub fn send_failed(
                 effects.extend(requeued(entry, ctx));
                 return effects;
             }
-            effects.push(Effect::Returned(vec![send.message]));
-            effects.push(Effect::Failed(error));
+            effects.extend(direct_send_failure(send.message, stale.is_some(), error));
         }
         SendHow::HandOver { now } => {
             let at = entry.queued.iter().position(|m| m.is(&id));

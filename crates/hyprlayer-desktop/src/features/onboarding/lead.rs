@@ -4,13 +4,13 @@ use gpui::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div,
 };
 use hyprlayer_client::setup::{
-    self, LEAD_HARNESSES, first_available_method, harness_kind, lead_need_for, lead_show_skip,
-    tool_link, tool_name,
+    self, first_available_method, harness_kind, lead_need_for, lead_show_skip,
+    supported_lead_harnesses, tool_link, tool_name,
 };
 use hyprlayer_core::Harness;
 use hyprlayer_core::process::binaries::BinaryState;
 use hyprlayer_core::runtime::setup::{LeadNeed, SetupStatus};
-use hyprlayer_ui::brand::{Brand, mark};
+use hyprlayer_ui::brand::mark;
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
 use hyprlayer_ui::scale::zpx;
 use hyprlayer_ui::theme::{Ground, Tokens, tokens};
@@ -60,8 +60,9 @@ impl Onboarding {
             .cloned()
             .unwrap_or_default();
         let can_tools = self.can_install_tools(cx);
+        let features = self.server_features(cx);
 
-        let cards: Vec<AnyElement> = LEAD_HARNESSES
+        let cards: Vec<AnyElement> = supported_lead_harnesses(&features)
             .into_iter()
             .map(|harness| {
                 self.render_lead_card(
@@ -76,6 +77,7 @@ impl Onboarding {
                 .into_any_element()
             })
             .collect();
+        let cols = cards.len() as u16;
 
         let notice = self
             .lead
@@ -100,33 +102,13 @@ impl Onboarding {
             .map(|e| error_note(e, None, t));
 
         let can_next = self.can_continue(cx);
-        let show_skip = lead_show_skip(self.lead.selected, &status);
+        let show_skip = lead_show_skip(self.lead.selected, &status, &features);
         let back = self.back_visible();
         let next_label = self.lead_next_label();
         let busy = self.lead.saving || self.lead.installing.is_some();
 
-        let footer = show_skip.then(|| {
-            div()
-                .flex()
-                .items_center()
-                .gap(zpx(10.0))
-                .child(tracked(
-                    "setup-skip",
-                    skip_button("setup-skip", "Skip for now", !busy, t).when(!busy, |el| {
-                        el.on_click(cx.listener(|this, _, window, cx| this.skip(window, cx)))
-                    }),
-                ))
-                .child(tracked(
-                    "setup-next",
-                    cta("setup-next", can_next, cx)
-                        .when(can_next, |el| {
-                            el.on_click(cx.listener(|this, _, window, cx| this.next(window, cx)))
-                        })
-                        .child(next_label)
-                        .child(icon(Key::ArrowRight, IconSize::Sm)),
-                ))
-                .into_any_element()
-        });
+        let footer =
+            show_skip.then(|| self.render_lead_skip_footer(can_next, next_label, busy, t, cx));
 
         Shell {
             title: "Choose your Lead",
@@ -134,7 +116,7 @@ impl Onboarding {
                 .flex()
                 .flex_col()
                 .gap(zpx(12.0))
-                .child(div().grid().grid_cols(2).gap(zpx(8.0)).children(cards))
+                .child(div().grid().grid_cols(cols).gap(zpx(8.0)).children(cards))
                 .children(notice)
                 .children(install_err)
                 .children(save_err)
@@ -144,6 +126,102 @@ impl Onboarding {
             footer,
             show_hint: !show_skip && can_next && back,
         }
+    }
+
+    fn render_lead_skip_footer(
+        &self,
+        can_next: bool,
+        next_label: &'static str,
+        busy: bool,
+        t: Tokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(zpx(10.0))
+            .child(tracked(
+                "setup-skip",
+                skip_button("setup-skip", "Skip for now", !busy, t).when(!busy, |el| {
+                    el.on_click(cx.listener(|this, _, window, cx| this.skip(window, cx)))
+                }),
+            ))
+            .child(tracked(
+                "setup-next",
+                cta("setup-next", can_next, cx)
+                    .when(can_next, |el| {
+                        el.on_click(cx.listener(|this, _, window, cx| this.next(window, cx)))
+                    })
+                    .child(next_label)
+                    .child(icon(Key::ArrowRight, IconSize::Sm)),
+            ))
+            .into_any_element()
+    }
+
+    fn render_missing_lead_action(
+        &self,
+        harness: Harness,
+        has_installer: bool,
+        t: Tokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let kind = harness_kind(harness);
+        if self.lead.installing == Some(harness) {
+            return div()
+                .flex()
+                .items_center()
+                .gap(zpx(6.0))
+                .typed(Type::Ui)
+                .text_color(t.ink_dim)
+                .child(spinner(t))
+                .child("Installing…")
+                .into_any_element();
+        }
+        if self.clis.methods_loading {
+            return div().into_any_element();
+        }
+        if has_installer {
+            let id = format!("setup-lead-install:{}", harness.as_str());
+            return tracked(
+                id.clone(),
+                button(
+                    SharedString::from(id),
+                    false,
+                    self.lead.installing.is_none(),
+                    Ground::Panel,
+                    t,
+                )
+                .h(zpx(26.0))
+                .px(zpx(10.0))
+                .py_0()
+                .typed(Type::Ui)
+                .bg(gpui::transparent_black())
+                .text_color(t.ink_2)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.install_lead_provider(harness, window, cx);
+                }))
+                .child("Install"),
+            )
+            .into_any_element();
+        }
+        let id = format!("setup-lead-get:{}", harness.as_str());
+        let url = tool_link(kind).url.to_string();
+        tracked(
+            id.clone(),
+            button(SharedString::from(id), false, true, Ground::Panel, t)
+                .h(zpx(26.0))
+                .px(zpx(10.0))
+                .py_0()
+                .typed(Type::Ui)
+                .bg(gpui::transparent_black())
+                .text_color(t.ink_2)
+                .on_click(move |_, _, cx| {
+                    crate::effects::open_link(url.clone(), cx);
+                })
+                .child("Get")
+                .child(icon(Key::External, IconSize::Xs)),
+        )
+        .into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -161,7 +239,6 @@ impl Onboarding {
         let agent = status.agents.iter().find(|a| a.harness == harness);
         let found = agent.is_some_and(|a| a.binary.state != BinaryState::Missing);
         let selected = found && self.lead.selected == Some(harness);
-        let installing = self.lead.installing == Some(harness);
         let card_id = format!("setup-lead:{}", harness.as_str());
         let box_id = format!("setup-lead-card:{}", harness.as_str());
 
@@ -173,10 +250,10 @@ impl Onboarding {
                 .w_full()
                 .min_w_0()
                 .h(zpx(60.0))
-                .px(zpx(14.0))
+                .px(zpx(12.0))
                 .flex()
                 .items_center()
-                .gap(zpx(10.0))
+                .gap(zpx(8.0))
                 .rounded(zpx(5.0))
                 .border_1()
                 .cursor_pointer()
@@ -211,68 +288,16 @@ impl Onboarding {
 
         let has_installer =
             first_available_method(kind, cli_methods, tool_methods, can_tools).is_some();
-        let action: AnyElement = if installing {
-            div()
-                .flex()
-                .items_center()
-                .gap(zpx(6.0))
-                .typed(Type::Ui)
-                .text_color(t.ink_dim)
-                .child(spinner(t))
-                .child("Installing…")
-                .into_any_element()
-        } else if self.clis.methods_loading {
-            div().into_any_element()
-        } else if has_installer {
-            let id = format!("setup-lead-install:{}", harness.as_str());
-            tracked(
-                id.clone(),
-                button(
-                    SharedString::from(id),
-                    false,
-                    self.lead.installing.is_none(),
-                    Ground::Panel,
-                    t,
-                )
-                .h(zpx(26.0))
-                .py_0()
-                .typed(Type::Ui)
-                .bg(gpui::transparent_black())
-                .text_color(t.ink_2)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.install_lead_provider(harness, window, cx);
-                }))
-                .child("Install"),
-            )
-            .into_any_element()
-        } else {
-            let id = format!("setup-lead-get:{}", harness.as_str());
-            let url = tool_link(kind).url.to_string();
-            tracked(
-                id.clone(),
-                button(SharedString::from(id), false, true, Ground::Panel, t)
-                    .h(zpx(26.0))
-                    .py_0()
-                    .typed(Type::Ui)
-                    .bg(gpui::transparent_black())
-                    .text_color(t.ink_2)
-                    .on_click(move |_, _, cx| {
-                        crate::effects::open_link(url.clone(), cx);
-                    })
-                    .child("Get")
-                    .child(icon(Key::External, IconSize::Xs)),
-            )
-            .into_any_element()
-        };
+        let action = self.render_missing_lead_action(harness, has_installer, t, cx);
 
         let missing_el = div()
             .w_full()
             .min_w_0()
             .h(zpx(60.0))
-            .px(zpx(14.0))
+            .px(zpx(12.0))
             .flex()
             .items_center()
-            .gap(zpx(10.0))
+            .gap(zpx(8.0))
             .rounded(zpx(5.0))
             .border_1()
             .border_color(t.edge)
@@ -348,7 +373,7 @@ impl Onboarding {
                             .tab_index(0)
                             .focus_visible(move |s| s.text_color(t.ink))
                             .hover(move |s| s.text_color(t.ink))
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_codex_sign_in(cx)))
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_lead_sign_in(cx)))
                             .child("Cancel"),
                     ))
                     .child(tracked(
@@ -358,8 +383,8 @@ impl Onboarding {
                             .py_0()
                             .typed(Type::Ui)
                             .bg(t.panel_2)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_codex_sign_in(window, cx);
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.start_lead_sign_in(harness, window, cx);
                             }))
                             .child("Open again"),
                     )),
@@ -370,14 +395,14 @@ impl Onboarding {
                         div()
                             .flex_none()
                             .text_color(t.ink_dim)
-                            .child(mark(Brand::OpenAi, IconSize::Sm)),
+                            .child(mark(brand_for(harness), IconSize::Sm)),
                     )
                     .child(
                         div()
                             .typed(Type::Body)
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(t.ink)
-                            .child("Sign in to Codex for your Lead"),
+                            .child(format!("Sign in to {} for your Lead", tool_name(kind))),
                     )
                     .child(div().flex_1())
                     .child(tracked(
@@ -387,8 +412,8 @@ impl Onboarding {
                             .py_0()
                             .typed(Type::Ui)
                             .bg(t.panel_2)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_codex_sign_in(window, cx);
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.start_lead_sign_in(harness, window, cx);
                             }))
                             .child("Sign in")
                             .child(icon(Key::External, IconSize::Xs)),

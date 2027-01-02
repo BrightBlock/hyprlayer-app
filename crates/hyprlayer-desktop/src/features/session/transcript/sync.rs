@@ -76,6 +76,19 @@ pub(super) struct PlanFacts {
     mtime: Option<f64>,
 }
 
+fn open_auth_or_failed_start(entry: &store::SessionEntry) -> Option<&str> {
+    store::open_auth_prompt(&entry.view)
+        .or_else(|| store::open_failed_start(&entry.view))
+        .or_else(|| {
+            (entry.link == store::Link::Resuming)
+                .then(|| {
+                    store::trailing_failed_start(&entry.view)
+                        .or_else(|| store::trailing_auth_prompt(&entry.view))
+                })
+                .flatten()
+        })
+}
+
 impl Transcript {
     pub fn set_replaced(&mut self, replaced: bool, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.replaced, replaced) != replaced {
@@ -109,8 +122,7 @@ impl Transcript {
                 titles: Some(&titles),
             },
             harness_label: harness_label(entry.harness),
-            auth_open: store::open_auth_prompt(&entry.view)
-                .or_else(|| store::open_failed_start(&entry.view)),
+            auth_open: open_auth_or_failed_start(entry),
             compacting: entry.view.compacting,
             agents: lines.as_ref(),
             letters: Some(&letters),
