@@ -105,6 +105,12 @@ pub fn parse_rule_pattern(raw: &str) -> std::result::Result<RuleTarget, String> 
                 arg: None,
             });
         }
+        if tool == "WebFetch"
+            && let Some(domain) = arg.strip_prefix("domain:")
+            && domain.trim().trim_end_matches('.').is_empty()
+        {
+            return Err(format!("rule '{trimmed}' has an empty domain"));
+        }
         Ok(RuleTarget::Tool {
             name: tool.to_string(),
             arg: Some(arg.to_string()),
@@ -174,6 +180,177 @@ fn canonical_target_key(target: &RuleTarget) -> String {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenCodeRulePlan {
+    Shell { blanket_deny: bool },
+    WebFetch { deny_patterns: Vec<String> },
+    Direct { action: String, resource: String },
+}
+
+pub fn opencode_mcp_segment(raw: &str, preserve_wildcards: bool) -> String {
+    raw.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric()
+                || matches!(c, '_' | '-')
+                || (preserve_wildcards && matches!(c, '*' | '?'))
+            {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+pub fn opencode_mcp_server_prefix(server: &str) -> String {
+    format!("{}_*", opencode_mcp_segment(server, false))
+}
+
+pub fn opencode_action_for_tool(tool: &str) -> Option<String> {
+    let base = tool.split_once('(').map_or(tool, |(b, _)| b).trim();
+    if let Some(rest) = base.strip_prefix("mcp__") {
+        return match rest.split_once("__") {
+            Some((server, name)) if !server.is_empty() && !name.is_empty() => Some(format!(
+                "{}_{}",
+                opencode_mcp_segment(server, true),
+                opencode_mcp_segment(name, true)
+            )),
+            _ if !rest.is_empty() => Some(format!("{}_*", opencode_mcp_segment(rest, true))),
+            _ => None,
+        };
+    }
+    let mapped = match base {
+        "Read" => "read",
+        "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => "edit",
+        "Bash" | "PowerShell" => "shell",
+        "Glob" => "glob",
+        "Grep" => "grep",
+        "WebFetch" => "webfetch",
+        "WebSearch" => "websearch",
+        "Agent" | "Task" => "subagent",
+        "Skill" => "skill",
+        _ => return None,
+    };
+    Some(mapped.to_string())
+}
+
+fn opencode_webfetch_domain_deny_patterns(domain_pat: &str) -> Vec<String> {
+    let want = domain_pat.trim().trim_end_matches('.').to_ascii_lowercase();
+    if want.is_empty() {
+        return Vec::new();
+    }
+    if want == "*" {
+        return vec!["*".into()];
+    }
+    let hosts: Vec<String> = if let Some(bare) = want.strip_prefix("*.") {
+        vec![bare.to_string(), want]
+    } else if want.contains(['*', '?']) {
+        vec![want]
+    } else {
+        vec![want.clone(), format!("*.{want}")]
+    };
+    let mut out = Vec::new();
+    for scheme in ["http", "https"] {
+        for host in &hosts {
+            out.push(format!("{scheme}://{host}"));
+            out.push(format!("{scheme}://{host}/*"));
+            out.push(format!("{scheme}://{host}?*"));
+            out.push(format!("{scheme}://{host}:*"));
+            out.push(format!("{scheme}://{host}."));
+            out.push(format!("{scheme}://{host}./*"));
+            out.push(format!("{scheme}://{host}.?*"));
+            out.push(format!("{scheme}://{host}.:*"));
+        }
+    }
+    out
+}
+
+fn normalize_opencode_file_resource(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(abs) = trimmed.strip_prefix("//") {
+        return format!("/{abs}");
+    }
+    if let Some(rel) = trimmed.strip_prefix("./") {
+        return rel.to_string();
+    }
+    if let Some(rel) = trimmed.strip_prefix('/') {
+        return rel.to_string();
+    }
+    trimmed.to_string()
+}
+
+pub fn translate_opencode_rule(
+    target: &RuleTarget,
+    action: AgentRuleAction,
+) -> Option<OpenCodeRulePlan> {
+    match target {
+        RuleTarget::Bash { prefix, .. } | RuleTarget::PowerShell { prefix, .. } => {
+            Some(OpenCodeRulePlan::Shell {
+                blanket_deny: action == AgentRuleAction::Deny && prefix.is_none(),
+            })
+        }
+        RuleTarget::Tool { name, arg } => {
+            if let Some(rest) = name.strip_prefix("mcp__") {
+                if arg.is_some() {
+                    return None;
+                }
+                if action == AgentRuleAction::Allow
+                    && rest.split_once("__").map_or(rest, |(s, _)| s) == "*"
+                {
+                    return None;
+                }
+                return opencode_action_for_tool(name).map(|oc_action| OpenCodeRulePlan::Direct {
+                    action: oc_action,
+                    resource: "*".into(),
+                });
+            }
+            if name == "WebFetch" {
+                let Some(arg) = arg.as_deref() else {
+                    return Some(OpenCodeRulePlan::Direct {
+                        action: "webfetch".into(),
+                        resource: "*".into(),
+                    });
+                };
+                if let Some(domain_pat) = arg.strip_prefix("domain:") {
+                    let deny_patterns = if action == AgentRuleAction::Deny {
+                        let pats = opencode_webfetch_domain_deny_patterns(domain_pat);
+                        if pats.is_empty() {
+                            return None;
+                        }
+                        pats
+                    } else if domain_pat.trim().trim_end_matches('.').is_empty() {
+                        return None;
+                    } else {
+                        Vec::new()
+                    };
+                    return Some(OpenCodeRulePlan::WebFetch { deny_patterns });
+                }
+                let deny_patterns = (action == AgentRuleAction::Deny)
+                    .then(|| vec![arg.to_string()])
+                    .unwrap_or_default();
+                return Some(OpenCodeRulePlan::WebFetch { deny_patterns });
+            }
+            let oc_action = opencode_action_for_tool(name)?;
+            let resource = match arg.as_deref() {
+                None => "*".into(),
+                Some(a)
+                    if matches!(
+                        name.as_str(),
+                        "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit"
+                    ) =>
+                {
+                    normalize_opencode_file_resource(a)
+                }
+                Some(a) => a.to_string(),
+            };
+            Some(OpenCodeRulePlan::Direct {
+                action: oc_action,
+                resource,
+            })
+        }
+    }
+}
+
 pub fn rule_supported_on(target: &RuleTarget, harness: Harness) -> bool {
     match harness {
         Harness::Codex => matches!(target, RuleTarget::Bash { .. }),
@@ -196,27 +373,7 @@ pub fn rule_supported_on(target: &RuleTarget, harness: Harness) -> bool {
                     )
             }
         },
-        Harness::Opencode => match target {
-            RuleTarget::Bash { .. } | RuleTarget::PowerShell { .. } => true,
-            RuleTarget::Tool { name, .. } => {
-                name.starts_with("mcp__")
-                    || matches!(
-                        name.as_str(),
-                        "Read"
-                            | "Write"
-                            | "Edit"
-                            | "MultiEdit"
-                            | "NotebookEdit"
-                            | "Glob"
-                            | "Grep"
-                            | "WebFetch"
-                            | "WebSearch"
-                            | "Skill"
-                            | "Agent"
-                            | "Task"
-                    )
-            }
-        },
+        Harness::Opencode => translate_opencode_rule(target, AgentRuleAction::Deny).is_some(),
         Harness::Antigravity => match target {
             RuleTarget::Bash { .. } | RuleTarget::PowerShell { .. } => true,
             RuleTarget::Tool { name, .. } => {
@@ -384,18 +541,76 @@ pub fn check_provider_protections_for_mode(
     validate_and_normalize_rules(&policy.rules, harness, agent_name)
 }
 
-pub fn protection_block_for_overlay(
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorkshopCapabilities {
+    pub restrict_skills: bool,
+    pub has_delegates: bool,
+    pub has_agent_tool: bool,
+}
+
+impl WorkshopCapabilities {
+    pub fn from_overlay(overlay: &AgentOverlay, has_agent_tool: bool) -> Self {
+        Self {
+            restrict_skills: overlay.restrict_skills == Some(true),
+            has_delegates: !overlay.delegates.is_empty(),
+            has_agent_tool,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !self.restrict_skills && !self.has_delegates
+    }
+}
+
+pub fn check_agent_limits_for_mode(
+    agent_name: &str,
+    policy: &ProtectionPolicy,
+    caps: WorkshopCapabilities,
+    harness: Harness,
+    permission_mode: Option<PermissionMode>,
+    server_os: &str,
+) -> Result<Vec<NormalizedRule>> {
+    let normalized = check_provider_protections_for_mode(
+        agent_name,
+        policy,
+        harness,
+        permission_mode,
+        server_os,
+    )?;
+    if harness == Harness::Codex && caps.restrict_skills {
+        return Err(CoreError::ChatAgentRuleUntranslatable {
+            name: agent_name.to_string(),
+            harness,
+            pattern: "restrict_skills".into(),
+            detail: format!("Codex can't restrict skills for \"{agent_name}\"."),
+        });
+    }
+    if harness == Harness::Codex && caps.has_delegates && caps.has_agent_tool {
+        return Err(CoreError::ChatAgentRuleUntranslatable {
+            name: agent_name.to_string(),
+            harness,
+            pattern: "delegates".into(),
+            detail: format!("Codex can't limit which helpers \"{agent_name}\" can delegate to."),
+        });
+    }
+    Ok(normalized)
+}
+
+pub fn agent_limit_block(
     agent_name: &str,
     overlay: &AgentOverlay,
+    has_agent_tool: bool,
     harness: Harness,
     permission_mode: Option<PermissionMode>,
     allow_network: bool,
     server_os: &str,
 ) -> Option<(String, bool)> {
+    let caps = WorkshopCapabilities::from_overlay(overlay, has_agent_tool);
     let policy = ProtectionPolicy::from_overlay(overlay, allow_network);
-    let err = check_provider_protections_for_mode(
+    let err = check_agent_limits_for_mode(
         agent_name,
         &policy,
+        caps,
         harness,
         permission_mode,
         server_os,
@@ -408,9 +623,10 @@ pub fn protection_block_for_overlay(
             ..
         } => {
             let without_net = ProtectionPolicy::from_overlay(overlay, true);
-            match check_provider_protections_for_mode(
+            match check_agent_limits_for_mode(
                 agent_name,
                 &without_net,
+                caps,
                 harness,
                 permission_mode,
                 server_os,
@@ -440,6 +656,25 @@ pub fn protection_block_for_overlay(
         | CoreError::ChatAgentRuleUntranslatable { detail, .. } => (detail, false),
         other => (other.to_string(), false),
     })
+}
+
+pub fn protection_block_for_overlay(
+    agent_name: &str,
+    overlay: &AgentOverlay,
+    harness: Harness,
+    permission_mode: Option<PermissionMode>,
+    allow_network: bool,
+    server_os: &str,
+) -> Option<(String, bool)> {
+    agent_limit_block(
+        agent_name,
+        overlay,
+        true,
+        harness,
+        permission_mode,
+        allow_network,
+        server_os,
+    )
 }
 
 pub fn weaker_protection_reason(

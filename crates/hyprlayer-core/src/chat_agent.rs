@@ -12,8 +12,9 @@ use crate::agent_helpers::{
     load_context_appendix, push_unique, read_agent_file_safe,
 };
 use crate::agent_protections::{
-    ConfinedPaths, ProtectionPolicy, RuleTarget, claude_protected_settings_paths,
-    validate_and_normalize_rules, weaker_protection_reason,
+    ConfinedPaths, OpenCodeRulePlan, ProtectionPolicy, WorkshopCapabilities,
+    claude_protected_settings_paths, opencode_action_for_tool, opencode_mcp_server_prefix,
+    translate_opencode_rule, validate_and_normalize_rules, weaker_protection_reason,
 };
 use crate::agents::{
     self, AgentFile, AgentRule, AgentRuleAction, canonical_claude_model, claude_agent_name,
@@ -158,19 +159,15 @@ impl ChatAgentSnapshot {
     }
 
     pub fn has_agent_tool(&self) -> bool {
-        let denied = self
-            .disallowed_tools
-            .iter()
-            .any(|t| t == "Agent" || t == "Task");
-        if denied {
-            return false;
+        agent_has_agent_tool(&self.tools, self.tools_explicit, &self.disallowed_tools)
+    }
+
+    pub fn workshop_capabilities(&self) -> WorkshopCapabilities {
+        WorkshopCapabilities {
+            restrict_skills: self.restrict_skills,
+            has_delegates: !self.delegates.is_empty(),
+            has_agent_tool: self.has_agent_tool(),
         }
-        if !self.tools_explicit {
-            return true;
-        }
-        self.tools
-            .iter()
-            .any(|t| t == "Agent" || t == "Task" || t.starts_with("Agent("))
     }
 
     pub fn session_helpers(&self) -> SessionAgentHelpers {
@@ -494,7 +491,10 @@ impl ChatAgentSnapshot {
         let servers = self.mcp_servers.as_ref()?;
         let mut out = Map::new();
         for (name, cfg) in servers {
-            if name != "hyprlayer" && cfg.is_object() {
+            if name != "hyprlayer"
+                && cfg.is_object()
+                && !self.disabled_mcp_servers.iter().any(|d| d == name)
+            {
                 out.insert(name.clone(), cfg.clone());
             }
         }
@@ -534,21 +534,16 @@ impl ChatAgentSnapshot {
                 "grep",
                 "webfetch",
                 "websearch",
-                "task",
+                "subagent",
                 "skill",
             ] {
                 if !allowed_actions.iter().any(|a| a == standard) {
                     push_rule(&mut rules, standard, "*", "deny");
                 }
             }
-            for server in &self.disabled_mcp_servers {
-                push_rule(
-                    &mut rules,
-                    &format!("{}_*", opencode_mcp_server(server)),
-                    "*",
-                    "deny",
-                );
-            }
+        }
+        for server in &self.disabled_mcp_servers {
+            push_rule(&mut rules, &opencode_mcp_server_prefix(server), "*", "deny");
         }
         let mut whole_disallowed = Vec::new();
         let mut denied_skill_names = Vec::new();
@@ -565,7 +560,7 @@ impl ChatAgentSnapshot {
                     }
                     _ => {}
                 }
-            } else if let Some(action) = map_tool_to_opencode_action(tool) {
+            } else if let Some(action) = opencode_action_for_tool(tool) {
                 push_unique(&mut whole_disallowed, action.clone());
                 push_rule(&mut rules, &action, "*", "deny");
             }
@@ -586,21 +581,21 @@ impl ChatAgentSnapshot {
                 push_rule(&mut rules, "skill", skill, "deny");
             }
         }
-        let task_tool_enabled = self.has_agent_tool()
-            && (!tools_limited || allowed_actions.iter().any(|a| a == "task"))
-            && !whole_disallowed.iter().any(|a| a == "task");
-        if !task_tool_enabled {
-            push_rule(&mut rules, "task", "*", "deny");
+        let subagent_tool_enabled = self.has_agent_tool()
+            && (!tools_limited || allowed_actions.iter().any(|a| a == "subagent"))
+            && !whole_disallowed.iter().any(|a| a == "subagent");
+        if !subagent_tool_enabled {
+            push_rule(&mut rules, "subagent", "*", "deny");
         } else if let Some(allowed) = &self.resolved_delegates {
-            push_rule(&mut rules, "task", "*", "deny");
+            push_rule(&mut rules, "subagent", "*", "deny");
             for name in allowed {
                 if !denied_task_names.iter().any(|d| d == name) {
-                    push_rule(&mut rules, "task", name, "allow");
+                    push_rule(&mut rules, "subagent", name, "allow");
                 }
             }
         } else {
             for name in &denied_task_names {
-                push_rule(&mut rules, "task", name, "deny");
+                push_rule(&mut rules, "subagent", name, "deny");
             }
         }
         if let Ok(normalized) =
@@ -618,6 +613,9 @@ impl ChatAgentSnapshot {
             let shell_already_denied = opencode_action_blanket_denied(&rules, "shell");
             let mut blanket_shell_deny = false;
             let mut has_shell_rules = false;
+            let mut blanket_webfetch_deny = false;
+            let mut has_webfetch_arg_rules = false;
+            let mut webfetch_deny_patterns = Vec::new();
             // WHY: OpenCode evaluates permissions last-match-wins, so emit Allow, then Ask, then Deny.
             for want in [
                 AgentRuleAction::Allow,
@@ -625,40 +623,46 @@ impl ChatAgentSnapshot {
                 AgentRuleAction::Deny,
             ] {
                 for rule in normalized.iter().filter(|r| r.action == want) {
-                    match &rule.target {
-                        RuleTarget::Bash { prefix, .. } | RuleTarget::PowerShell { prefix, .. } => {
+                    let Some(plan) = translate_opencode_rule(&rule.target, want) else {
+                        continue;
+                    };
+                    match plan {
+                        OpenCodeRulePlan::Shell { blanket_deny } => {
                             has_shell_rules = true;
-                            if want == AgentRuleAction::Deny && prefix.is_none() {
-                                blanket_shell_deny = true;
+                            blanket_shell_deny |= blanket_deny;
+                        }
+                        OpenCodeRulePlan::WebFetch { deny_patterns } => {
+                            has_webfetch_arg_rules = true;
+                            for pat in deny_patterns {
+                                if pat == "*" {
+                                    blanket_webfetch_deny = true;
+                                } else {
+                                    push_unique(&mut webfetch_deny_patterns, pat);
+                                }
                             }
                         }
-                        RuleTarget::Tool { name, arg } => {
-                            if let Some(action) = map_tool_to_opencode_action(name) {
-                                if want == AgentRuleAction::Allow
-                                    && (mode == Some(PermissionMode::DontAsk)
-                                        || (mode == Some(PermissionMode::Plan) && action == "edit")
-                                        || opencode_action_blanket_denied(&rules, &action))
-                                {
-                                    continue;
-                                }
-                                if want == AgentRuleAction::Ask
-                                    && opencode_action_blanket_denied(&rules, &action)
-                                {
-                                    continue;
-                                }
-                                let resource = arg.as_deref().unwrap_or("*");
-                                let effect = match want {
-                                    AgentRuleAction::Allow => "allow",
-                                    AgentRuleAction::Ask
-                                        if mode == Some(PermissionMode::DontAsk) =>
-                                    {
-                                        "deny"
-                                    }
-                                    AgentRuleAction::Ask => "ask",
-                                    AgentRuleAction::Deny => "deny",
-                                };
-                                push_rule(&mut rules, &action, resource, effect);
+                        OpenCodeRulePlan::Direct { action, resource } => {
+                            if want == AgentRuleAction::Allow
+                                && (mode == Some(PermissionMode::DontAsk)
+                                    || (mode == Some(PermissionMode::Plan) && action == "edit")
+                                    || opencode_action_blanket_denied(&rules, &action))
+                            {
+                                continue;
                             }
+                            if want == AgentRuleAction::Ask
+                                && opencode_action_blanket_denied(&rules, &action)
+                            {
+                                continue;
+                            }
+                            let effect = match want {
+                                AgentRuleAction::Allow => "allow",
+                                AgentRuleAction::Ask if mode == Some(PermissionMode::DontAsk) => {
+                                    "deny"
+                                }
+                                AgentRuleAction::Ask => "ask",
+                                AgentRuleAction::Deny => "deny",
+                            };
+                            push_rule(&mut rules, &action, &resource, effect);
                         }
                     }
                 }
@@ -668,6 +672,18 @@ impl ChatAgentSnapshot {
             } else if has_shell_rules && !shell_already_denied {
                 push_rule(&mut rules, "shell", "*", "ask");
                 rules.extend(user_shell_denies);
+            }
+            let user_wf = crate::opencode::permissions::user_webfetch_policy(config_files, None);
+            let webfetch_already_denied =
+                opencode_action_blanket_denied(&rules, "webfetch") || user_wf.is_blanket_denied();
+            if blanket_webfetch_deny {
+                push_rule(&mut rules, "webfetch", "*", "deny");
+            } else if has_webfetch_arg_rules && !webfetch_already_denied {
+                push_rule(&mut rules, "webfetch", "*", "ask");
+                rules.extend(user_wf.deny_rules());
+                for pat in &webfetch_deny_patterns {
+                    push_rule(&mut rules, "webfetch", pat, "deny");
+                }
             }
         }
         rules
@@ -1032,40 +1048,26 @@ fn load_preloaded_skills(
     out
 }
 
-fn opencode_mcp_server(server: &str) -> String {
-    server.replace(['.', ' '], "_")
-}
-
-fn map_tool_to_opencode_action(tool: &str) -> Option<String> {
-    let base = tool.split_once('(').map_or(tool, |(b, _)| b).trim();
-    if let Some(rest) = base.strip_prefix("mcp__") {
-        return Some(match rest.split_once("__") {
-            Some((server, name)) if !server.is_empty() && !name.is_empty() => {
-                format!("{}_{name}", opencode_mcp_server(server))
-            }
-            _ if !rest.is_empty() => format!("{}_*", opencode_mcp_server(rest)),
-            _ => base.to_string(),
-        });
+pub fn agent_has_agent_tool(
+    tools: &[String],
+    tools_explicit: bool,
+    disallowed_tools: &[String],
+) -> bool {
+    if disallowed_tools.iter().any(|t| t == "Agent" || t == "Task") {
+        return false;
     }
-    let mapped = match base {
-        "Read" => "read",
-        "Write" | "Edit" | "NotebookEdit" => "edit",
-        "Bash" | "PowerShell" => "shell",
-        "Glob" => "glob",
-        "Grep" => "grep",
-        "WebFetch" => "webfetch",
-        "WebSearch" => "websearch",
-        "Agent" | "Task" => "task",
-        "Skill" => "skill",
-        _ => return None,
-    };
-    Some(mapped.to_string())
+    if !tools_explicit {
+        return true;
+    }
+    tools
+        .iter()
+        .any(|t| t == "Agent" || t == "Task" || t.starts_with("Agent("))
 }
 
 fn mapped_opencode_actions(tools: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for tool in tools {
-        if let Some(action) = map_tool_to_opencode_action(tool) {
+        if let Some(action) = opencode_action_for_tool(tool) {
             push_unique(&mut out, action);
         }
     }

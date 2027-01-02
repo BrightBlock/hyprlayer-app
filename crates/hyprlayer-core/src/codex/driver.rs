@@ -126,6 +126,7 @@ pub struct SpawnConfig {
     pub lead: Option<LeadSandbox>,
     pub agent_sandbox: Option<AgentSandbox>,
     pub mcp_servers: Option<serde_json::Map<String, Value>>,
+    pub disabled_mcp_servers: Vec<String>,
     /// Per-spawn `-c` pairs after the fixed app-server args.
     pub extra_args: Vec<String>,
 }
@@ -485,8 +486,63 @@ impl CodexDriver {
         }
 
         let (method, mut params) = thread_params(config);
-        if config.lead.is_none() && self.prefers_user_reviewer(&config.cwd).await {
+        let codex_config = if config.lead.is_none() {
+            match self
+                .request(
+                    "config/read",
+                    json!({ "cwd": config.cwd.to_string_lossy() }),
+                )
+                .await
+            {
+                Ok(cfg) => Some(cfg),
+                Err(err) if !config.disabled_mcp_servers.is_empty() => {
+                    return Err(CoreError::ChatAgentSandboxUnavailable {
+                        name: config
+                            .agent_sandbox
+                            .as_ref()
+                            .map_or_else(|| "this agent".into(), |s| s.agent_name.clone()),
+                        harness: Harness::Codex,
+                        detail: format!(
+                            "Codex couldn't read its MCP configuration while MCP servers are switched off ({err})."
+                        ),
+                    });
+                }
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        if config.lead.is_none() && self.prefers_user_reviewer_with(codex_config.as_ref()).await {
             params["approvalsReviewer"] = json!("user");
+        }
+        if !config.disabled_mcp_servers.is_empty()
+            && let Some(configured) = codex_config
+                .as_ref()
+                .and_then(|c| c.pointer("/config/mcp_servers"))
+                .and_then(Value::as_object)
+        {
+            let to_disable: Vec<&String> = config
+                .disabled_mcp_servers
+                .iter()
+                .filter(|name| configured.contains_key(name.as_str()))
+                .collect();
+            if !to_disable.is_empty() {
+                if !params.get("config").is_some_and(Value::is_object) {
+                    params["config"] = json!({});
+                }
+                let cfg_obj = params["config"].as_object_mut().expect("config object");
+                let mcp_entry = cfg_obj
+                    .entry("mcp_servers".to_string())
+                    .or_insert_with(|| json!({}));
+                if !mcp_entry.is_object() {
+                    *mcp_entry = json!({});
+                }
+                if let Some(mcp_obj) = mcp_entry.as_object_mut() {
+                    for name in to_disable {
+                        mcp_obj.insert(name.clone(), json!({ "enabled": false }));
+                    }
+                }
+            }
         }
         if let Some(lead) = &config.lead {
             params["config"] = self.trust_lead_guard(lead, &config.cwd).await?;
@@ -660,16 +716,12 @@ impl CodexDriver {
             })
     }
 
-    async fn prefers_user_reviewer(&self, cwd: &Path) -> bool {
-        let config = self
-            .request("config/read", json!({ "cwd": cwd.to_string_lossy() }))
-            .await
-            .ok();
+    async fn prefers_user_reviewer_with(&self, config: Option<&Value>) -> bool {
         let requirements = self
             .request("configRequirements/read", json!({}))
             .await
             .ok();
-        !keeps_configured_reviewer(config.as_ref(), requirements.as_ref())
+        !keeps_configured_reviewer(config, requirements.as_ref())
     }
 
     async fn open_thread(&self, method: &str, params: Value) -> Result<Value> {

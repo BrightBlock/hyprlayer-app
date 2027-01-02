@@ -54,6 +54,7 @@ pub struct OpenCodeSessionOpts {
     pub system_prompt: Option<String>,
     pub agent_rules: Vec<crate::agents::AgentRule>,
     pub permission_mode: Option<crate::models::PermissionMode>,
+    pub user_webfetch: crate::opencode::permissions::UserWebFetchPolicy,
 }
 
 pub(crate) fn now_ms() -> u64 {

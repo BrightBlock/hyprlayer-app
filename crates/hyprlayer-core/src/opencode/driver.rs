@@ -246,6 +246,7 @@ struct Core {
     stop: Stop,
     agent_rules: Vec<crate::agents::AgentRule>,
     permission_mode: Option<crate::models::PermissionMode>,
+    user_webfetch: crate::opencode::permissions::UserWebFetchPolicy,
 }
 
 type Shared = Arc<StdMutex<Core>>;
@@ -764,7 +765,103 @@ impl Core {
         }
     }
 
+    fn handle_webfetch_ask(&mut self, id: &str, owner: &str, data: &Value) -> bool {
+        if self.agent_rules.is_empty()
+            || id.is_empty()
+            || data.get("action").and_then(Value::as_str) != Some("webfetch")
+        {
+            return false;
+        }
+        let urls: Vec<&str> = data
+            .get("resources")
+            .and_then(Value::as_array)
+            .map(|r| r.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        if urls.is_empty() {
+            return false;
+        }
+        let dont_ask = self.permission_mode == Some(crate::models::PermissionMode::DontAsk);
+        let mut any_ask = false;
+        for url in &urls {
+            let input = json!({ "url": url });
+            let verdict = crate::agent_protections::evaluate_rules_for_harness(
+                &self.agent_rules,
+                "WebFetch",
+                Some(&input),
+                std::path::Path::new("."),
+                self.permission_mode,
+                Some(Harness::Opencode),
+            );
+            let user_effect = self.user_webfetch.effect_for(url);
+            match verdict {
+                Some(crate::agent_protections::RuleVerdict::Deny(_)) => {
+                    self.post(Post::PermissionReply {
+                        owner: owner.to_string(),
+                        id: id.to_string(),
+                        decision: "reject",
+                    });
+                    return true;
+                }
+                Some(crate::agent_protections::RuleVerdict::Ask(_)) => {
+                    if dont_ask {
+                        self.post(Post::PermissionReply {
+                            owner: owner.to_string(),
+                            id: id.to_string(),
+                            decision: "reject",
+                        });
+                        return true;
+                    }
+                    any_ask = true;
+                }
+                Some(crate::agent_protections::RuleVerdict::Allow) => {
+                    if user_effect == crate::opencode::permissions::WebFetchEffect::Deny {
+                        self.post(Post::PermissionReply {
+                            owner: owner.to_string(),
+                            id: id.to_string(),
+                            decision: "reject",
+                        });
+                        return true;
+                    }
+                }
+                None => match user_effect {
+                    crate::opencode::permissions::WebFetchEffect::Deny => {
+                        self.post(Post::PermissionReply {
+                            owner: owner.to_string(),
+                            id: id.to_string(),
+                            decision: "reject",
+                        });
+                        return true;
+                    }
+                    crate::opencode::permissions::WebFetchEffect::Ask => {
+                        if dont_ask {
+                            self.post(Post::PermissionReply {
+                                owner: owner.to_string(),
+                                id: id.to_string(),
+                                decision: "reject",
+                            });
+                            return true;
+                        }
+                        any_ask = true;
+                    }
+                    crate::opencode::permissions::WebFetchEffect::Allow => {}
+                },
+            }
+        }
+        if any_ask {
+            return false;
+        }
+        self.post(Post::PermissionReply {
+            owner: owner.to_string(),
+            id: id.to_string(),
+            decision: "once",
+        });
+        true
+    }
+
     fn handle_permission_ask(&mut self, id: &str, owner: &str, data: &Value) {
+        if self.handle_webfetch_ask(id, owner, data) {
+            return;
+        }
         if !self.agent_rules.is_empty()
             && !id.is_empty()
             && data.get("action").and_then(Value::as_str) == Some("shell")
@@ -1311,6 +1408,7 @@ impl OpenCodeDriver {
             stop: Stop::default(),
             agent_rules: opts.agent_rules,
             permission_mode: opts.permission_mode,
+            user_webfetch: opts.user_webfetch,
         }));
         if let (true, Some(model)) = (resumed, &model) {
             let mut m = model_ref(model);

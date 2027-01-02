@@ -40,9 +40,85 @@ struct Rule {
     effect: Effect,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebFetchEffect {
+    Allow,
+    Ask,
+    Deny,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UserWebFetchPolicy {
+    rules: Vec<Rule>,
+}
+
+impl UserWebFetchPolicy {
+    pub fn is_blanket_denied(&self) -> bool {
+        self.rules
+            .iter()
+            .rev()
+            .find(|r| r.resource == ANY)
+            .is_some_and(|r| r.effect == Effect::Deny)
+    }
+
+    pub fn deny_rules(&self) -> Vec<serde_json::Value> {
+        self.rules
+            .iter()
+            .filter(|r| r.effect == Effect::Deny)
+            .map(|r| {
+                serde_json::json!({
+                    "action": WEBFETCH,
+                    "resource": r.resource,
+                    "effect": Effect::Deny.as_str(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn effect_for(&self, url: &str) -> WebFetchEffect {
+        let matched = self
+            .rules
+            .iter()
+            .rev()
+            .find(|r| opencode_wildcard_matches(url, &r.resource, cfg!(windows)));
+        match matched.map(|r| r.effect) {
+            Some(Effect::Deny) => WebFetchEffect::Deny,
+            Some(Effect::Ask) => WebFetchEffect::Ask,
+            Some(Effect::Allow) | None => WebFetchEffect::Allow,
+        }
+    }
+}
+
 const ANY: &str = "*";
 const SHELL: &str = "shell";
 const EDIT: &str = "edit";
+const WEBFETCH: &str = "webfetch";
+
+pub fn user_webfetch_policy(files: &[PathBuf], inline: Option<&str>) -> UserWebFetchPolicy {
+    let rules = load_user_rules(files, inline)
+        .into_iter()
+        .filter(|r| opencode_wildcard_matches(WEBFETCH, &r.action, false))
+        .collect();
+    UserWebFetchPolicy { rules }
+}
+
+fn opencode_wildcard_matches(input: &str, pattern: &str, ignore_case: bool) -> bool {
+    let norm_in = input.replace('\\', "/");
+    let norm_pat = pattern.replace('\\', "/");
+    let (in_s, pat_s) = if ignore_case {
+        (norm_in.to_ascii_lowercase(), norm_pat.to_ascii_lowercase())
+    } else {
+        (norm_in, norm_pat)
+    };
+    if let Some(prefix) = pat_s.strip_suffix(" *") {
+        if crate::agent_protections::glob_match(prefix, &in_s) {
+            return true;
+        }
+        let with_space = format!("{prefix} *");
+        return crate::agent_protections::glob_match(&with_space, &in_s);
+    }
+    crate::agent_protections::glob_match(&pat_s, &in_s)
+}
 
 fn mode_effects(mode: PermissionMode) -> &'static [(&'static str, Effect)] {
     match mode {

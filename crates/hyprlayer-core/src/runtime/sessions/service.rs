@@ -14,7 +14,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use crate::AgentControlEndpoint;
 use crate::agent::{self, AgentDriver, Harness, LiveRewind, Message, OwedCut};
 use crate::agent_protections::{
-    check_claude_sandbox_settings, check_provider_protections_for_mode, resolve_confined_paths,
+    check_agent_limits_for_mode, check_claude_sandbox_settings, resolve_confined_paths,
 };
 use crate::antigravity::{
     AgyDriver, AgyGuardPolicy, Debt, SpawnConfig as AgySpawnConfig, guard as agy_guard,
@@ -1079,9 +1079,10 @@ impl SessionService<'_> {
                         let stage = row.as_ref().map_or(Stage::General, |r| r.stage);
                         pipeline::policy_for(stage).permission_mode
                     });
-                check_provider_protections_for_mode(
+                check_agent_limits_for_mode(
                     &snap.name,
                     &snap.protection_policy(),
+                    snap.workshop_capabilities(),
                     harness,
                     Some(effective_mode),
                     std::env::consts::OS,
@@ -1164,9 +1165,10 @@ impl SessionService<'_> {
         let effective_mode =
             mode.unwrap_or_else(|| pipeline::policy_for(row.stage).permission_mode);
         if let Some(snap) = self.require_chat_agent_snapshot(&row).await? {
-            check_provider_protections_for_mode(
+            check_agent_limits_for_mode(
                 &snap.name,
                 &snap.protection_policy(),
+                snap.workshop_capabilities(),
                 row.harness,
                 Some(effective_mode),
                 std::env::consts::OS,
@@ -2715,9 +2717,10 @@ impl SessionService<'_> {
                 };
                 let effective_mode =
                     resolved_mode.unwrap_or_else(|| pipeline::policy_for(stage).permission_mode);
-                check_provider_protections_for_mode(
+                check_agent_limits_for_mode(
                     &snapshot.name,
                     &snapshot.protection_policy(),
+                    snapshot.workshop_capabilities(),
                     resolved_harness,
                     Some(effective_mode),
                     std::env::consts::OS,
@@ -3499,9 +3502,10 @@ impl SessionService<'_> {
                 params.permission_mode,
             )
             .permission_mode();
-            check_provider_protections_for_mode(
+            check_agent_limits_for_mode(
                 &snap.name,
                 &snap.protection_policy(),
+                snap.workshop_capabilities(),
                 params.session.harness,
                 Some(effective_mode),
                 std::env::consts::OS,
@@ -3891,6 +3895,15 @@ impl SessionService<'_> {
                             custom,
                             Path::new(&session.cwd),
                         );
+                        let inline = self
+                            .runtime
+                            .environment
+                            .var("OPENCODE_CONFIG_CONTENT")
+                            .and_then(|v| v.to_str().map(str::to_string));
+                        let user_webfetch = crate::opencode::permissions::user_webfetch_policy(
+                            &files,
+                            inline.as_deref(),
+                        );
                         let stage = session.stage;
                         let snap_for_mode = snap.clone();
                         let build_permissions = Arc::new(move |mode: PermissionMode| {
@@ -3915,6 +3928,7 @@ impl SessionService<'_> {
                             system_prompt: snap.system_prompt_appendix(false),
                             agent_rules: snap.rules.clone(),
                             permission_mode: Some(permission_mode),
+                            user_webfetch,
                         }
                     }
                     None => OpenCodeSessionOpts::default(),
@@ -4131,6 +4145,13 @@ impl SessionService<'_> {
                 } else {
                     None
                 };
+                let codex_disabled_mcp_servers = if lead.is_none() {
+                    chat_agent
+                        .map(|snap| snap.disabled_mcp_servers.clone())
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 if lead.is_none()
                     && agent_sandbox.is_none()
                     && let Some(snap) = chat_agent
@@ -4138,6 +4159,10 @@ impl SessionService<'_> {
                 {
                     extra_args.push("-c".into());
                     extra_args.push("agents.enabled=false".into());
+                    extra_args.push("-c".into());
+                    extra_args.push("features.multi_agent=false".into());
+                    extra_args.push("-c".into());
+                    extra_args.push("features.multi_agent_v2=false".into());
                 }
                 let mut skill_roots = skills::skill_roots(
                     Some(Path::new(&session.cwd)),
@@ -4195,6 +4220,7 @@ impl SessionService<'_> {
                     lead: lead.map(|lead| lead.sandbox),
                     agent_sandbox,
                     mcp_servers: codex_mcp_servers,
+                    disabled_mcp_servers: codex_disabled_mcp_servers,
                     extra_args,
                 })
                 .await?;
