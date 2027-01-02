@@ -183,10 +183,13 @@
             "ocOffDotDenied": true,
             "ocOffDropDenied": true,
             "ocOffKeepAllowed": true,
+            "ocScopedDisallowedBeatsAllow": true,
             "ocWebFetchAllowAll": true,
             "ocWebFetchAllowRejectsEvil": true,
             "ocWebFetchDenyAll": true,
+            "ocWebFetchIdnRefused": true,
             "ocWebFetchOtherNoCard": true,
+            "ocWebFetchRawUrlCase": true,
             "ocWebFetchRedirectBare": true,
             "ocWebFetchRedirectSub": true,
             "ocWebFetchRedirectUserAndIpv6": true
