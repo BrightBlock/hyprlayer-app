@@ -624,3 +624,15 @@ impl AgentDriver for AgyDriver {
         self.pid()
     }
 }
+
+pub fn limit_support(
+    harness: Harness,
+    limit: crate::agent_protections::AgentLimit<'_>,
+) -> crate::agent_protections::LimitSupport {
+    match harness {
+        Harness::Claude => crate::claude::limits::limit_support(limit),
+        Harness::Codex => crate::codex::limits::limit_support(limit),
+        Harness::Opencode => crate::opencode::permissions::limit_support(limit),
+        Harness::Antigravity => crate::antigravity::limits::limit_support(limit),
+    }
+}

@@ -3,9 +3,612 @@
 
 use std::path::{Path, PathBuf};
 
-use hyprlayer_models::PermissionMode;
+use hyprlayer_models::{Harness, PermissionMode};
 use serde::Deserialize;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde_json::{Value, json};
+
+use crate::agent_protections::{
+    AgentLimit, AgentLimitConfig, LimitSupport, RuleTarget, validate_and_normalize_rules,
+};
+use crate::agents::AgentRuleAction;
+
+pub fn limit_support(limit: AgentLimit<'_>) -> LimitSupport {
+    match limit {
+        AgentLimit::SkillsPreload | AgentLimit::Memory | AgentLimit::AutoMode => {
+            LimitSupport::disabled("Not on OpenCode")
+        }
+        AgentLimit::NetworkOff { .. } => LimitSupport::disabled_and_refused(
+            "Not on OpenCode",
+            "OpenCode can't keep this agent offline",
+        ),
+        AgentLimit::OutsideWorktree { .. } => LimitSupport::disabled_and_refused(
+            "Not on OpenCode",
+            "OpenCode can't keep this agent in the worktree",
+        ),
+        AgentLimit::Rule { target, action } if translate_rule(target, action).is_none() => {
+            LimitSupport::UNSUPPORTED
+        }
+        AgentLimit::Tools
+        | AgentLimit::Mcp
+        | AgentLimit::RestrictSkills
+        | AgentLimit::Delegates
+        | AgentLimit::SandboxDefaultMode
+        | AgentLimit::Rule { .. } => LimitSupport::Supported,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RulePlan {
+    Shell {
+        blanket_deny: bool,
+    },
+    WebFetch {
+        deny_patterns: Vec<String>,
+    },
+    Direct {
+        action: String,
+        resource: String,
+        mcp_server: Option<String>,
+    },
+}
+
+pub fn mcp_segment(raw: &str, preserve_wildcards: bool) -> String {
+    raw.chars()
+        .map(|c| {
+            let keep = c.is_ascii_alphanumeric()
+                || matches!(c, '_' | '-')
+                || (preserve_wildcards && matches!(c, '*' | '?'));
+            if keep { c } else { '_' }
+        })
+        .collect()
+}
+
+pub fn mcp_server_prefix(server: &str) -> String {
+    format!("{}_*", mcp_segment(server, false))
+}
+
+pub fn action_for_tool(tool: &str) -> Option<String> {
+    let base = tool.split_once('(').map_or(tool, |(b, _)| b).trim();
+    if let Some(rest) = base.strip_prefix("mcp__") {
+        return match rest.split_once("__") {
+            Some((server, name)) if !server.is_empty() && !name.is_empty() => Some(format!(
+                "{}_{}",
+                mcp_segment(server, true),
+                mcp_segment(name, true)
+            )),
+            _ if !rest.is_empty() => Some(format!("{}_*", mcp_segment(rest, true))),
+            _ => None,
+        };
+    }
+    match base {
+        "Read" => Some("read"),
+        "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => Some("edit"),
+        "Bash" | "PowerShell" => Some("shell"),
+        "Glob" => Some("glob"),
+        "Grep" => Some("grep"),
+        "WebFetch" => Some("webfetch"),
+        "WebSearch" => Some("websearch"),
+        "Agent" | "Task" => Some("subagent"),
+        "Skill" => Some("skill"),
+        _ => None,
+    }
+    .map(str::to_string)
+}
+
+pub fn translate_rule(target: &RuleTarget, action: AgentRuleAction) -> Option<RulePlan> {
+    match target {
+        RuleTarget::Bash { prefix, .. } | RuleTarget::PowerShell { prefix, .. } => {
+            Some(RulePlan::Shell {
+                blanket_deny: action == AgentRuleAction::Deny && prefix.is_none(),
+            })
+        }
+        RuleTarget::Tool { name, arg } if name.starts_with("mcp__") => {
+            translate_mcp_rule(name, arg.as_deref(), action)
+        }
+        RuleTarget::Tool { name, arg } if name == "WebFetch" => {
+            translate_webfetch_rule(arg.as_deref(), action)
+        }
+        RuleTarget::Tool { name, arg } => translate_direct_rule(name, arg.as_deref()),
+    }
+}
+
+fn mcp_allow_collides(rule_server: &str, oc_action: &str, known_servers: &[String]) -> bool {
+    if rule_server.contains(['*', '?']) {
+        return true;
+    }
+    let literal_prefix = oc_action.find(['*', '?']).map(|pos| &oc_action[..pos]);
+    known_servers.iter().any(|other| {
+        if other == rule_server {
+            return false;
+        }
+        let prefix = format!("{}_", mcp_segment(other, false));
+        match literal_prefix {
+            Some(lit) => lit.starts_with(&prefix) || prefix.starts_with(lit),
+            None => oc_action.starts_with(&prefix),
+        }
+    })
+}
+
+fn translate_mcp_rule(name: &str, arg: Option<&str>, action: AgentRuleAction) -> Option<RulePlan> {
+    let rest = name.strip_prefix("mcp__")?;
+    let server = rest.split_once("__").map_or(rest, |(s, _)| s);
+    let is_wildcard_allow = action == AgentRuleAction::Allow && server == "*";
+    (arg.is_none() && !is_wildcard_allow)
+        .then(|| action_for_tool(name))
+        .flatten()
+        .map(|oc_action| RulePlan::Direct {
+            action: oc_action,
+            resource: ANY.into(),
+            mcp_server: Some(server.to_string()),
+        })
+}
+
+fn translate_webfetch_rule(arg: Option<&str>, action: AgentRuleAction) -> Option<RulePlan> {
+    let Some(arg) = arg else {
+        return Some(RulePlan::Direct {
+            action: WEBFETCH.into(),
+            resource: ANY.into(),
+            mcp_server: None,
+        });
+    };
+    let Some(domain_pat) = arg.strip_prefix("domain:") else {
+        let deny_patterns = if action == AgentRuleAction::Deny {
+            let (normalized, ascii_host) = crate::agent_protections::normalize_webfetch_url(arg);
+            if !ascii_host {
+                return None;
+            }
+            vec![normalized]
+        } else {
+            Vec::new()
+        };
+        return Some(RulePlan::WebFetch { deny_patterns });
+    };
+    let want = domain_pat.trim().trim_end_matches('.').to_ascii_lowercase();
+    if action != AgentRuleAction::Deny {
+        return (!want.is_empty()).then(|| RulePlan::WebFetch {
+            deny_patterns: Vec::new(),
+        });
+    }
+    if !want.is_ascii() {
+        return None;
+    }
+    let patterns = webfetch_domain_deny_patterns(&want)?;
+    Some(RulePlan::WebFetch {
+        deny_patterns: patterns,
+    })
+}
+
+fn webfetch_domain_hosts(want: &str) -> Option<(Vec<String>, bool)> {
+    if want.is_empty()
+        || want
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '@' | '/'))
+    {
+        return None;
+    }
+    if want.contains(':') || want.contains('[') || want.contains(']') {
+        let bare = want
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(want);
+        if bare.is_empty() || bare.contains(['[', ']']) || !bare.contains(':') {
+            return None;
+        }
+        if let Ok(ip) = bare.parse::<std::net::Ipv6Addr>() {
+            return Some((
+                dedup_strings([format!("[{ip}]"), format!("[{bare}]")]),
+                true,
+            ));
+        }
+        let is_wild_v6 = bare.contains(['*', '?'])
+            && bare
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.' | '*' | '?'));
+        return is_wild_v6.then(|| (vec![format!("[{bare}]")], true));
+    }
+    let hosts = match want.strip_prefix("*.") {
+        Some(bare) => vec![bare.to_string(), want.to_string()],
+        None if want.contains(['*', '?']) => vec![want.to_string()],
+        None => vec![want.to_string(), format!("*.{want}")],
+    };
+    Some((hosts, false))
+}
+
+fn webfetch_domain_deny_patterns(want: &str) -> Option<Vec<String>> {
+    if want == ANY {
+        return Some(vec![ANY.into()]);
+    }
+    let (hosts, is_ipv6) = webfetch_domain_hosts(want)?;
+    let hosts: &[String] = &hosts;
+    const DOMAIN_SUFFIXES: [&str; 8] = ["", "/*", "?*", ":*", ".", "./*", ".?*", ".:*"];
+    const IPV6_SUFFIXES: [&str; 4] = ["", "/*", "?*", ":*"];
+    let suffixes: &[&str] = if is_ipv6 {
+        &IPV6_SUFFIXES
+    } else {
+        &DOMAIN_SUFFIXES
+    };
+    Some(
+        ["http", "https"]
+            .into_iter()
+            .flat_map(|scheme| {
+                ["", "*@"].into_iter().flat_map(move |auth| {
+                    hosts.iter().flat_map(move |host| {
+                        suffixes
+                            .iter()
+                            .map(move |suffix| format!("{scheme}://{auth}{host}{suffix}"))
+                    })
+                })
+            })
+            .collect(),
+    )
+}
+
+fn translate_direct_rule(name: &str, arg: Option<&str>) -> Option<RulePlan> {
+    let oc_action = action_for_tool(name)?;
+    let is_file_tool = matches!(
+        name,
+        "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit"
+    );
+    let resource = match arg {
+        None => ANY.into(),
+        Some(a) if is_file_tool => normalize_file_resource(a),
+        Some(a) => a.to_string(),
+    };
+    Some(RulePlan::Direct {
+        action: oc_action,
+        resource,
+        mcp_server: None,
+    })
+}
+
+fn normalize_file_resource(raw: &str) -> String {
+    let trimmed = raw.trim();
+    trimmed
+        .strip_prefix("//")
+        .map(|abs| format!("/{abs}"))
+        .or_else(|| trimmed.strip_prefix("./").map(str::to_string))
+        .or_else(|| trimmed.strip_prefix('/').map(str::to_string))
+        .unwrap_or_else(|| trimmed.to_string())
+}
+
+const STANDARD_ACTIONS: [&str; 9] = [
+    "read",
+    "edit",
+    "shell",
+    "glob",
+    "grep",
+    "webfetch",
+    "websearch",
+    "subagent",
+    "skill",
+];
+
+struct DisallowedSplits {
+    whole_actions: Vec<String>,
+    skills: Vec<String>,
+    subagents: Vec<String>,
+}
+
+fn oc_rule(action: &str, resource: &str, effect: &str) -> Value {
+    json!({ "action": action, "resource": resource, "effect": effect })
+}
+
+fn dedup_strings(items: impl IntoIterator<Item = String>) -> Vec<String> {
+    items.into_iter().fold(Vec::new(), |mut acc, item| {
+        if !acc.contains(&item) {
+            acc.push(item);
+        }
+        acc
+    })
+}
+
+fn parse_disallowed_tools(disallowed: &[String]) -> DisallowedSplits {
+    let split = |prefix_a: &str, prefix_b: &str| {
+        dedup_strings(disallowed.iter().filter_map(|tool| {
+            let (base, rest) = tool.split_once('(')?;
+            let target = rest.trim_end_matches(')').trim();
+            let base = base.trim();
+            ((base == prefix_a || base == prefix_b) && !target.is_empty())
+                .then(|| target.to_string())
+        }))
+    };
+    let whole_actions = dedup_strings(
+        disallowed
+            .iter()
+            .filter(|tool| !tool.contains('('))
+            .filter_map(|tool| action_for_tool(tool)),
+    );
+    DisallowedSplits {
+        whole_actions,
+        skills: split("Skill", "Skill"),
+        subagents: split("Agent", "Task"),
+    }
+}
+
+fn scoped_target_rules(
+    action: &str,
+    allowlist: Option<&[String]>,
+    denied: &[String],
+) -> Vec<Value> {
+    match allowlist {
+        Some(allowed) => std::iter::once(oc_rule(action, ANY, "deny"))
+            .chain(
+                allowed
+                    .iter()
+                    .filter(|name| !denied.iter().any(|d| d == *name))
+                    .map(|name| oc_rule(action, name, "allow")),
+            )
+            .collect(),
+        None => denied
+            .iter()
+            .map(|name| oc_rule(action, name, "deny"))
+            .collect(),
+    }
+}
+
+fn action_blanket_denied(rules: &[Value], action: &str) -> bool {
+    rules
+        .iter()
+        .rev()
+        .find(|r| {
+            let a = r.get("action").and_then(Value::as_str);
+            let res = r.get("resource").and_then(Value::as_str);
+            a.is_some_and(|pat| opencode_wildcard_matches(action, pat, false)) && res == Some(ANY)
+        })
+        .is_some_and(|r| r.get("effect").and_then(Value::as_str) == Some("deny"))
+}
+
+fn direct_effect(
+    want: AgentRuleAction,
+    action: &str,
+    safe_for_allow: bool,
+    mode: Option<PermissionMode>,
+    base_rules: &[Value],
+) -> Option<&'static str> {
+    let blocked_by_mode = want == AgentRuleAction::Allow
+        && (!safe_for_allow
+            || mode == Some(PermissionMode::DontAsk)
+            || (mode == Some(PermissionMode::Plan) && action == EDIT));
+    let blocked_by_deny =
+        want != AgentRuleAction::Deny && action_blanket_denied(base_rules, action);
+    if blocked_by_mode || blocked_by_deny {
+        return None;
+    }
+    Some(match want {
+        AgentRuleAction::Allow => "allow",
+        AgentRuleAction::Ask if mode == Some(PermissionMode::DontAsk) => "deny",
+        AgentRuleAction::Ask => "ask",
+        AgentRuleAction::Deny => "deny",
+    })
+}
+
+fn shell_plan_rules(base_rules: &[Value], planned: &[(AgentRuleAction, RulePlan)]) -> Vec<Value> {
+    let shell_plans: Vec<bool> = planned
+        .iter()
+        .filter_map(|(_, plan)| match plan {
+            RulePlan::Shell { blanket_deny } => Some(*blanket_deny),
+            _ => None,
+        })
+        .collect();
+    if shell_plans.iter().any(|&blanket| blanket) {
+        return vec![oc_rule(SHELL, ANY, "deny")];
+    }
+    if shell_plans.is_empty() || action_blanket_denied(base_rules, SHELL) {
+        return Vec::new();
+    }
+    let user_shell_denies = base_rules.iter().filter(|r| {
+        r.get("action").and_then(Value::as_str) == Some(SHELL)
+            && r.get("effect").and_then(Value::as_str) == Some("deny")
+    });
+    std::iter::once(oc_rule(SHELL, ANY, "ask"))
+        .chain(user_shell_denies.cloned())
+        .collect()
+}
+
+fn webfetch_plan_rules(
+    base_rules: &[Value],
+    config_files: &[PathBuf],
+    planned: &[(AgentRuleAction, RulePlan)],
+) -> Vec<Value> {
+    let wf_plans: Vec<&[String]> = planned
+        .iter()
+        .filter_map(|(_, plan)| match plan {
+            RulePlan::WebFetch { deny_patterns } => Some(deny_patterns.as_slice()),
+            _ => None,
+        })
+        .collect();
+    if wf_plans.is_empty() {
+        return Vec::new();
+    }
+    let patterns = dedup_strings(wf_plans.iter().flat_map(|p| p.iter().cloned()));
+    if patterns.iter().any(|p| p == ANY) {
+        return vec![oc_rule(WEBFETCH, ANY, "deny")];
+    }
+    let user_wf = user_webfetch_policy(config_files, None);
+    if action_blanket_denied(base_rules, WEBFETCH) || user_wf.is_blanket_denied() {
+        return Vec::new();
+    }
+    std::iter::once(oc_rule(WEBFETCH, ANY, "ask"))
+        .chain(user_wf.deny_rules())
+        .chain(patterns.iter().map(|pat| oc_rule(WEBFETCH, pat, "deny")))
+        .collect()
+}
+
+fn agent_rule_permissions(
+    base_rules: &[Value],
+    agent: &AgentLimitConfig,
+    mode: Option<PermissionMode>,
+    config_files: &[PathBuf],
+) -> Vec<Value> {
+    let Ok(normalized) = validate_and_normalize_rules(&agent.rules, Harness::Opencode, &agent.name)
+    else {
+        return Vec::new();
+    };
+    if normalized.is_empty() {
+        return Vec::new();
+    }
+    // WHY: OpenCode evaluates permissions last-match-wins, so emit Allow, then Ask, then Deny.
+    let planned: Vec<(AgentRuleAction, RulePlan)> = [
+        AgentRuleAction::Allow,
+        AgentRuleAction::Ask,
+        AgentRuleAction::Deny,
+    ]
+    .into_iter()
+    .flat_map(|want| {
+        normalized
+            .iter()
+            .filter(move |r| r.action == want)
+            .filter_map(move |r| translate_rule(&r.target, want).map(|p| (want, p)))
+    })
+    .collect();
+    let direct = planned.iter().filter_map(|(want, plan)| match plan {
+        RulePlan::Direct {
+            action,
+            resource,
+            mcp_server,
+        } => {
+            let safe_for_allow = mcp_server
+                .as_deref()
+                .is_none_or(|server| !mcp_allow_collides(server, action, &agent.known_mcp_servers));
+            direct_effect(*want, action, safe_for_allow, mode, base_rules)
+                .map(|eff| oc_rule(action, resource, eff))
+        }
+        _ => None,
+    });
+    direct
+        .chain(shell_plan_rules(base_rules, &planned))
+        .chain(webfetch_plan_rules(base_rules, config_files, &planned))
+        .collect()
+}
+
+fn standard_tool_denies(tools_limited: bool, allowed_actions: &[String]) -> Vec<Value> {
+    if !tools_limited {
+        return Vec::new();
+    }
+    STANDARD_ACTIONS
+        .into_iter()
+        .filter(|standard| !allowed_actions.iter().any(|a| a == standard))
+        .map(|standard| oc_rule(standard, ANY, "deny"))
+        .collect()
+}
+
+fn capability_rules(
+    agent: &AgentLimitConfig,
+    tools_limited: bool,
+    allowed_actions: &[String],
+    disallowed: &DisallowedSplits,
+) -> Vec<Value> {
+    let is_enabled = |action: &str| {
+        (!tools_limited || allowed_actions.iter().any(|a| a == action))
+            && !disallowed.whole_actions.iter().any(|a| a == action)
+    };
+    let skill_rules = match (agent.restrict_skills, is_enabled("skill")) {
+        (true, false) => vec![oc_rule("skill", ANY, "deny")],
+        (true, true) => scoped_target_rules("skill", Some(&agent.skills), &disallowed.skills),
+        (false, true) => scoped_target_rules("skill", None, &disallowed.skills),
+        (false, false) => Vec::new(),
+    };
+    let subagent_rules = if !agent.has_agent_tool || !is_enabled("subagent") {
+        vec![oc_rule("subagent", ANY, "deny")]
+    } else {
+        scoped_target_rules(
+            "subagent",
+            agent.resolved_delegates.as_deref(),
+            &disallowed.subagents,
+        )
+    };
+    skill_rules.into_iter().chain(subagent_rules).collect()
+}
+
+pub fn action_forced_ask(
+    rules: &[crate::agents::AgentRule],
+    action: &str,
+    mode: Option<PermissionMode>,
+) -> bool {
+    if mode == Some(PermissionMode::DontAsk) || rules.is_empty() || action.is_empty() {
+        return false;
+    }
+    let winning = rules
+        .iter()
+        .filter_map(|r| {
+            let RuleTarget::Tool { name, arg: None } =
+                crate::agent_protections::parse_rule_pattern(&r.pattern).ok()?
+            else {
+                return None;
+            };
+            let oc_action = name
+                .starts_with("mcp__")
+                .then(|| action_for_tool(&name))??;
+            opencode_wildcard_matches(action, &oc_action, false).then_some(r.action)
+        })
+        .map(|a| match a {
+            AgentRuleAction::Allow => Effect::Allow,
+            AgentRuleAction::Ask => Effect::Ask,
+            AgentRuleAction::Deny => Effect::Deny,
+        })
+        .max();
+    winning == Some(Effect::Ask)
+}
+
+pub fn agent_permissions(
+    agent: &AgentLimitConfig,
+    mode: Option<PermissionMode>,
+    config_files: &[PathBuf],
+) -> Vec<Value> {
+    let mode_rules = match mode {
+        Some(m) if m != PermissionMode::Auto => spawn_rules(m, config_files, None),
+        _ => Vec::new(),
+    };
+    let tools_limited = agent.tools_explicit || !agent.tools.is_empty();
+    let allowed_actions = if tools_limited {
+        dedup_strings(agent.tools.iter().filter_map(|t| action_for_tool(t)))
+    } else {
+        Vec::new()
+    };
+    let disallowed = parse_disallowed_tools(&agent.disallowed_tools);
+    let hard_denies: Vec<Value> = agent
+        .disabled_mcp_servers
+        .iter()
+        .map(|server| oc_rule(&mcp_server_prefix(server), ANY, "deny"))
+        .chain(
+            disallowed
+                .whole_actions
+                .iter()
+                .map(|action| oc_rule(action, ANY, "deny")),
+        )
+        .chain(
+            disallowed
+                .skills
+                .iter()
+                .map(|skill| oc_rule("skill", skill, "deny")),
+        )
+        .chain(
+            disallowed
+                .subagents
+                .iter()
+                .map(|sub| oc_rule("subagent", sub, "deny")),
+        )
+        .collect();
+    let base_rules: Vec<Value> = mode_rules
+        .into_iter()
+        .chain(standard_tool_denies(tools_limited, &allowed_actions))
+        .chain(hard_denies.iter().cloned())
+        .chain(capability_rules(
+            agent,
+            tools_limited,
+            &allowed_actions,
+            &disallowed,
+        ))
+        .collect();
+    let extra = agent_rule_permissions(&base_rules, agent, mode, config_files);
+    // WHY: switched-off MCP servers and disallowedTools win over every Allow/Ask rule under OpenCode's last-match-wins evaluation.
+    base_rules
+        .into_iter()
+        .chain(extra)
+        .chain(hard_denies)
+        .collect()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Effect {
@@ -40,9 +643,85 @@ struct Rule {
     effect: Effect,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebFetchEffect {
+    Allow,
+    Ask,
+    Deny,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UserWebFetchPolicy {
+    rules: Vec<Rule>,
+}
+
+impl UserWebFetchPolicy {
+    pub fn is_blanket_denied(&self) -> bool {
+        self.rules
+            .iter()
+            .rev()
+            .find(|r| r.resource == ANY)
+            .is_some_and(|r| r.effect == Effect::Deny)
+    }
+
+    pub fn deny_rules(&self) -> Vec<serde_json::Value> {
+        self.rules
+            .iter()
+            .filter(|r| r.effect == Effect::Deny)
+            .map(|r| {
+                serde_json::json!({
+                    "action": WEBFETCH,
+                    "resource": r.resource,
+                    "effect": Effect::Deny.as_str(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn effect_for(&self, url: &str) -> WebFetchEffect {
+        let matched = self
+            .rules
+            .iter()
+            .rev()
+            .find(|r| opencode_wildcard_matches(url, &r.resource, cfg!(windows)));
+        match matched.map(|r| r.effect) {
+            Some(Effect::Deny) => WebFetchEffect::Deny,
+            Some(Effect::Ask) => WebFetchEffect::Ask,
+            Some(Effect::Allow) | None => WebFetchEffect::Allow,
+        }
+    }
+}
+
 const ANY: &str = "*";
 const SHELL: &str = "shell";
 const EDIT: &str = "edit";
+const WEBFETCH: &str = "webfetch";
+
+pub fn user_webfetch_policy(files: &[PathBuf], inline: Option<&str>) -> UserWebFetchPolicy {
+    let rules = load_user_rules(files, inline)
+        .into_iter()
+        .filter(|r| opencode_wildcard_matches(WEBFETCH, &r.action, false))
+        .collect();
+    UserWebFetchPolicy { rules }
+}
+
+fn opencode_wildcard_matches(input: &str, pattern: &str, ignore_case: bool) -> bool {
+    let norm_in = input.replace('\\', "/");
+    let norm_pat = pattern.replace('\\', "/");
+    let (in_s, pat_s) = if ignore_case {
+        (norm_in.to_ascii_lowercase(), norm_pat.to_ascii_lowercase())
+    } else {
+        (norm_in, norm_pat)
+    };
+    if let Some(prefix) = pat_s.strip_suffix(" *") {
+        if crate::agent_protections::glob_match(prefix, &in_s) {
+            return true;
+        }
+        let with_space = format!("{prefix} *");
+        return crate::agent_protections::glob_match(&with_space, &in_s);
+    }
+    crate::agent_protections::glob_match(&pat_s, &in_s)
+}
 
 fn mode_effects(mode: PermissionMode) -> &'static [(&'static str, Effect)] {
     match mode {

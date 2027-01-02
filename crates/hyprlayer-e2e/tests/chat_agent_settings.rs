@@ -473,6 +473,35 @@ async fn chat_agent_settings() {
         &no_agent_tool,
         "---\nname: no-subagents\ndescription: Codex no agents\ntools: Read\nskills: commit\n---\nCODEX_NO_AGENTS\n",
     );
+    let codex_no_agent_tool = user_agents.join("codex-no-subagents.md");
+    write_file(
+        &codex_no_agent_tool,
+        "---\nname: codex-no-subagents\ndescription: Codex no agents without Workshop restrict_skills\ntools: Read\nskills: commit\n---\nCODEX_NO_AGENTS\n",
+    );
+    let codex_full_agent = user_agents.join("codex-full-agent.md");
+    write_file(
+        &codex_full_agent,
+        concat!(
+            "---\n",
+            "name: codex-full-agent\n",
+            "description: Codex chat agent\n",
+            "model: opus-4-8\n",
+            "effort: low\n",
+            "permissionMode: acceptEdits\n",
+            "tools: Read, Edit, Agent, Skill, mcp__docs__*\n",
+            "disallowedTools: WebFetch\n",
+            "skills: commit\n",
+            "mcpServers:\n",
+            "  docs:\n",
+            "    command: echo\n",
+            "    args:\n",
+            "      - docs-server\n",
+            "    env:\n",
+            "      API_TOKEN: SECRET_TOKEN_XYZ\n",
+            "---\n",
+            "CHAT_PROMPT_V1 branch={{branch}} base={{base_branch}} keep={{unknown}} raw={{ ok\n",
+        ),
+    );
 
     let full_key = full_agent.to_string_lossy().into_owned();
     let empty_tools_key = empty_tools_agent.to_string_lossy().into_owned();
@@ -486,6 +515,8 @@ async fn chat_agent_settings() {
     let plugin_key = "plugin:myplug/plug-agent".to_string();
     let helper_a_key = helper_a.to_string_lossy().into_owned();
     let no_subagents_key = no_agent_tool.to_string_lossy().into_owned();
+    let codex_no_subagents_key = codex_no_agent_tool.to_string_lossy().into_owned();
+    let codex_full_key = codex_full_agent.to_string_lossy().into_owned();
 
     update_settings(&mut j, &c, {
         let full_key = full_key.clone();
@@ -495,6 +526,8 @@ async fn chat_agent_settings() {
         let confined_key = confined_key.clone();
         let helper_a_key = helper_a_key.clone();
         let no_subagents_key = no_subagents_key.clone();
+        let codex_no_subagents_key = codex_no_subagents_key.clone();
+        let codex_full_key = codex_full_key.clone();
         move |s| {
             s.providers.claude.default_model = Some("claude-sonnet-4-6".into());
             s.providers.claude.default_effort = Some("high".into());
@@ -521,10 +554,35 @@ async fn chat_agent_settings() {
             s.agents.overlays.insert(
                 no_subagents_key.clone(),
                 AgentOverlay {
-                    harness: Some(Harness::Codex),
-                    harness_models: BTreeMap::from([("codex".into(), "gpt-5.4-codex".into())]),
+                    harness: Some(Harness::Opencode),
+                    harness_models: BTreeMap::from([(
+                        "opencode".into(),
+                        "opencode/stub-free".into(),
+                    )]),
                     restrict_skills: Some(true),
                     delegates: vec![helper_a_key.clone()],
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                codex_no_subagents_key.clone(),
+                AgentOverlay {
+                    harness: Some(Harness::Codex),
+                    harness_models: BTreeMap::from([("codex".into(), "gpt-5.4-codex".into())]),
+                    delegates: vec![helper_a_key.clone()],
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                codex_full_key.clone(),
+                AgentOverlay {
+                    context: vec![
+                        "CLAUDE.md".into(),
+                        "missing.md".into(),
+                        "bin.dat".into(),
+                        "../outside-secret.md".into(),
+                    ],
+                    harness_models: BTreeMap::from([("codex".into(), "gpt-5.4-codex".into())]),
                     ..AgentOverlay::default()
                 },
             );
@@ -1064,7 +1122,7 @@ async fn chat_agent_settings() {
         "codex agent turn",
         StreamStartOpts {
             harness: Some(Harness::Codex),
-            agent_key: Some(full_key.clone()),
+            agent_key: Some(codex_full_key.clone()),
             ..Default::default()
         },
     )
@@ -1111,7 +1169,7 @@ async fn chat_agent_settings() {
         Stage::Validate,
         "codex no agents validate",
         StreamStartOpts {
-            agent_key: Some(no_subagents_key.clone()),
+            agent_key: Some(codex_no_subagents_key.clone()),
             ..Default::default()
         },
     )
@@ -1201,9 +1259,9 @@ async fn chat_agent_settings() {
             .any(|p| p["action"] == "skill" && p["resource"] == "commit" && p["effect"] == "allow");
     let oc_has_delegate_restrict = oc_perms
         .iter()
-        .any(|p| p["action"] == "task" && p["resource"] == "*" && p["effect"] == "deny")
+        .any(|p| p["action"] == "subagent" && p["resource"] == "*" && p["effect"] == "deny")
         && oc_perms.iter().any(|p| {
-            p["action"] == "task" && p["resource"] == "helper-a" && p["effect"] == "allow"
+            p["action"] == "subagent" && p["resource"] == "helper-a" && p["effect"] == "allow"
         });
     let oc_count_start = oc_data_1["agentPrompts"].as_array().map_or(0, Vec::len);
     let oc_control = sandbox
@@ -1306,10 +1364,10 @@ async fn chat_agent_settings() {
             .any(|p| p["action"] == "skill" && p["effect"] == "allow")
         && oc_no_skill_perms
             .iter()
-            .any(|p| p["action"] == "task" && p["resource"] == "*" && p["effect"] == "deny")
+            .any(|p| p["action"] == "subagent" && p["resource"] == "*" && p["effect"] == "deny")
         && !oc_no_skill_perms
             .iter()
-            .any(|p| p["action"] == "task" && p["effect"] == "allow");
+            .any(|p| p["action"] == "subagent" && p["effect"] == "allow");
     let _ = c.kill_session(oc_no_skill_sess.id).await;
 
     drop(oc_resumed_ev);

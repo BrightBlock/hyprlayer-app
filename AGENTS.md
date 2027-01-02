@@ -299,6 +299,9 @@ write one only when a name or a type cannot carry the reason.
 | No private names, signing values, `thoughts/`, env or key files | `cargo xtask lint` (check-private) |
 | No `thoughts/` or secrets in any commit of a PR | `Lint` in CI (gitleaks) |
 | No comment without a `WHY:` / `SAFETY:` marker | `cargo xtask lint` (check-comments) |
+| No new provider code in shared files (splits and reverts allowed; diffs `origin/$GITHUB_BASE_REF` in CI) | `cargo xtask lint` (check-providers) |
+| No new provider-folder uses of shared app modules, `lib.rs` re-exports of them, or other providers | `cargo xtask lint` (check-provider-deps) |
+| No new function over 100 lines (brace-to-brace), and no function over 100 lines gets longer (moves, renames and reverts allowed) | `cargo xtask lint` (check-fn-length) |
 | `affected.toml` names real files and scenarios | `cargo xtask lint` (affected-map) |
 | Every E2E platform gate names its blocker, and no item gate leaves a platform without assertions | `cargo xtask lint` (platform-gates) |
 | The app's RPCs exist at `MIN_SERVER_VERSION` | `cargo xtask lint` (check-server-compat) |
@@ -353,6 +356,9 @@ Shared code never asks which provider it runs. It asks what the provider can do,
 - No `harness == Harness::X` and no `match harness` in any other file, except the one that builds the driver.
   `runtime/`, `settings.rs`, `agent_protections.rs`, the server's `dispatch.rs` and `hook.rs`, and the desktop's
   views are shared.
+- **The crate test:** every provider folder must be able to compile as its own crate, never adding uses of
+  `crate::{runtime,store,settings,index,skills,chat_agent}` or another provider's folder. Pass what it needs
+  as an argument, or move the shared part to neutral code.
 - A new fact is one new method, and every caller uses it. The same question asked in two files is the sign that
   the method is missing.
 - Write each `match` over providers without `_`, so a fifth provider fails to compile until someone answers for it.

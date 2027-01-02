@@ -105,6 +105,12 @@ pub fn parse_rule_pattern(raw: &str) -> std::result::Result<RuleTarget, String> 
                 arg: None,
             });
         }
+        if tool == "WebFetch"
+            && let Some(domain) = arg.strip_prefix("domain:")
+            && domain.trim().trim_end_matches('.').is_empty()
+        {
+            return Err(format!("rule '{trimmed}' has an empty domain"));
+        }
         Ok(RuleTarget::Tool {
             name: tool.to_string(),
             arg: Some(arg.to_string()),
@@ -174,70 +180,189 @@ fn canonical_target_key(target: &RuleTarget) -> String {
     }
 }
 
-pub fn rule_supported_on(target: &RuleTarget, harness: Harness) -> bool {
-    match harness {
-        Harness::Codex => matches!(target, RuleTarget::Bash { .. }),
-        Harness::Claude => match target {
-            RuleTarget::Bash { .. } | RuleTarget::PowerShell { .. } => true,
-            RuleTarget::Tool { name, .. } => {
-                name.starts_with("mcp__")
-                    || matches!(
-                        name.as_str(),
-                        "Read"
-                            | "Write"
-                            | "Edit"
-                            | "MultiEdit"
-                            | "NotebookEdit"
-                            | "WebFetch"
-                            | "WebSearch"
-                            | "Skill"
-                            | "Agent"
-                            | "Task"
-                    )
-            }
-        },
-        Harness::Opencode => match target {
-            RuleTarget::Bash { .. } | RuleTarget::PowerShell { .. } => true,
-            RuleTarget::Tool { name, .. } => {
-                name.starts_with("mcp__")
-                    || matches!(
-                        name.as_str(),
-                        "Read"
-                            | "Write"
-                            | "Edit"
-                            | "MultiEdit"
-                            | "NotebookEdit"
-                            | "Glob"
-                            | "Grep"
-                            | "WebFetch"
-                            | "WebSearch"
-                            | "Skill"
-                            | "Agent"
-                            | "Task"
-                    )
-            }
-        },
-        Harness::Antigravity => match target {
-            RuleTarget::Bash { .. } | RuleTarget::PowerShell { .. } => true,
-            RuleTarget::Tool { name, .. } => {
-                name.starts_with("mcp__")
-                    || matches!(
-                        name.as_str(),
-                        "Read"
-                            | "Write"
-                            | "Edit"
-                            | "MultiEdit"
-                            | "NotebookEdit"
-                            | "Glob"
-                            | "Grep"
-                            | "WebFetch"
-                            | "WebSearch"
-                            | "Agent"
-                            | "Task"
-                    )
-            }
-        },
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentLimitConfig {
+    pub name: String,
+    pub tools: Vec<String>,
+    pub tools_explicit: bool,
+    pub disallowed_tools: Vec<String>,
+    pub disabled_mcp_servers: Vec<String>,
+    pub known_mcp_servers: Vec<String>,
+    pub restrict_skills: bool,
+    pub skills: Vec<String>,
+    pub has_agent_tool: bool,
+    pub resolved_delegates: Option<Vec<String>>,
+    pub rules: Vec<AgentRule>,
+}
+
+pub struct AgentLaunch<'a> {
+    pub limits: &'a AgentLimitConfig,
+    pub home_dir: &'a Path,
+    pub cwd: &'a Path,
+    pub stage: crate::pipeline::Stage,
+    pub permission_mode: PermissionMode,
+    pub effort: Option<String>,
+    pub system_prompt: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentLimit<'a> {
+    Tools,
+    Mcp,
+    SkillsPreload,
+    RestrictSkills,
+    Delegates,
+    Memory,
+    AutoMode,
+    NetworkOff {
+        is_windows: bool,
+    },
+    OutsideWorktree {
+        is_windows: bool,
+        network_off: bool,
+    },
+    SandboxDefaultMode,
+    Rule {
+        target: &'a RuleTarget,
+        action: AgentRuleAction,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitSupport {
+    Supported,
+    Unsupported {
+        ui_label: Option<&'static str>,
+        refusal: Option<&'static str>,
+    },
+}
+
+impl LimitSupport {
+    pub const UNSUPPORTED: Self = Self::Unsupported {
+        ui_label: None,
+        refusal: None,
+    };
+
+    pub const fn disabled(ui_label: &'static str) -> Self {
+        Self::Unsupported {
+            ui_label: Some(ui_label),
+            refusal: None,
+        }
     }
+
+    pub const fn refused(refusal: &'static str) -> Self {
+        Self::Unsupported {
+            ui_label: None,
+            refusal: Some(refusal),
+        }
+    }
+
+    pub const fn disabled_and_refused(ui_label: &'static str, refusal: &'static str) -> Self {
+        Self::Unsupported {
+            ui_label: Some(ui_label),
+            refusal: Some(refusal),
+        }
+    }
+
+    pub fn is_supported(self) -> bool {
+        matches!(self, Self::Supported)
+    }
+
+    pub fn ui_label(self) -> Option<&'static str> {
+        match self {
+            Self::Supported => None,
+            Self::Unsupported { ui_label, .. } => ui_label,
+        }
+    }
+
+    pub fn refusal(self) -> Option<&'static str> {
+        match self {
+            Self::Supported => None,
+            Self::Unsupported { refusal, .. } => refusal,
+        }
+    }
+}
+
+pub fn rule_supported_on(target: &RuleTarget, harness: Harness) -> bool {
+    crate::agent::limit_support(
+        harness,
+        AgentLimit::Rule {
+            target,
+            action: AgentRuleAction::Deny,
+        },
+    )
+    .is_supported()
+}
+
+fn unsupported_rule_detail(
+    support: LimitSupport,
+    action: AgentRuleAction,
+    pattern: &str,
+    harness: Harness,
+    agent_name: &str,
+) -> Option<String> {
+    match (support.refusal(), action) {
+        (Some(custom), _) => Some(custom.to_string()),
+        (None, AgentRuleAction::Deny) => Some(format!(
+            "{} can't enforce the deny rule \"{}\" for \"{agent_name}\".",
+            harness.display_name(),
+            pattern.trim()
+        )),
+        (None, AgentRuleAction::Ask) => Some(format!(
+            "{} can't enforce the ask rule \"{}\" for \"{agent_name}\".",
+            harness.display_name(),
+            pattern.trim()
+        )),
+        (None, AgentRuleAction::Allow) => None,
+    }
+}
+
+fn normalize_rule(
+    rule: &AgentRule,
+    harness: Harness,
+    agent_name: &str,
+) -> Result<Option<NormalizedRule>> {
+    let target = parse_rule_pattern(&rule.pattern).map_err(|reason| {
+        CoreError::ChatAgentRuleUntranslatable {
+            name: agent_name.to_string(),
+            harness,
+            pattern: rule.pattern.clone(),
+            detail: format!(
+                "The agent \"{agent_name}\" has an invalid rule \"{}\": {reason}.",
+                rule.pattern
+            ),
+        }
+    })?;
+    let support = crate::agent::limit_support(
+        harness,
+        AgentLimit::Rule {
+            target: &target,
+            action: rule.action,
+        },
+    );
+    if !support.is_supported() {
+        return match unsupported_rule_detail(
+            support,
+            rule.action,
+            &rule.pattern,
+            harness,
+            agent_name,
+        ) {
+            Some(detail) => Err(CoreError::ChatAgentRuleUntranslatable {
+                name: agent_name.to_string(),
+                harness,
+                pattern: rule.pattern.clone(),
+                detail,
+            }),
+            None => Ok(None),
+        };
+    }
+    let pattern = canonical_target_key(&target);
+    Ok(Some(NormalizedRule {
+        action: rule.action,
+        pattern,
+        target,
+    }))
 }
 
 pub fn validate_and_normalize_rules(
@@ -245,60 +370,21 @@ pub fn validate_and_normalize_rules(
     harness: Harness,
     agent_name: &str,
 ) -> Result<Vec<NormalizedRule>> {
-    let mut by_key: BTreeMap<String, NormalizedRule> = BTreeMap::new();
-    for rule in rules {
-        let target = parse_rule_pattern(&rule.pattern).map_err(|reason| {
-            CoreError::ChatAgentRuleUntranslatable {
-                name: agent_name.to_string(),
-                harness,
-                pattern: rule.pattern.clone(),
-                detail: format!(
-                    "The agent \"{agent_name}\" has an invalid rule \"{}\": {reason}.",
-                    rule.pattern
-                ),
+    let by_key = rules.iter().try_fold(
+        BTreeMap::<String, NormalizedRule>::new(),
+        |mut acc, rule| -> Result<_> {
+            let Some(entry) = normalize_rule(rule, harness, agent_name)? else {
+                return Ok(acc);
+            };
+            let dominated = acc
+                .get(&entry.pattern)
+                .is_some_and(|existing| action_rank(existing.action) >= action_rank(entry.action));
+            if !dominated {
+                acc.insert(entry.pattern.clone(), entry);
             }
-        })?;
-        if harness == Harness::Codex && rule.action == AgentRuleAction::Ask {
-            return Err(CoreError::ChatAgentRuleUntranslatable {
-                name: agent_name.to_string(),
-                harness,
-                pattern: rule.pattern.clone(),
-                detail: "Codex can't ask before the commands this agent's rules name. Use another provider, or change those rules to Deny.".into(),
-            });
-        }
-        if !rule_supported_on(&target, harness) {
-            if matches!(rule.action, AgentRuleAction::Deny | AgentRuleAction::Ask) {
-                let kind = match rule.action {
-                    AgentRuleAction::Deny => "deny",
-                    AgentRuleAction::Ask => "ask",
-                    AgentRuleAction::Allow => unreachable!(),
-                };
-                return Err(CoreError::ChatAgentRuleUntranslatable {
-                    name: agent_name.to_string(),
-                    harness,
-                    pattern: rule.pattern.clone(),
-                    detail: format!(
-                        "{} can't enforce the {kind} rule \"{}\" for \"{agent_name}\".",
-                        harness.display_name(),
-                        rule.pattern.trim()
-                    ),
-                });
-            }
-            continue;
-        }
-        let key = canonical_target_key(&target);
-        let entry = NormalizedRule {
-            action: rule.action,
-            pattern: key.clone(),
-            target,
-        };
-        match by_key.get(&key) {
-            Some(existing) if action_rank(existing.action) >= action_rank(entry.action) => {}
-            _ => {
-                by_key.insert(key, entry);
-            }
-        }
-    }
+            Ok(acc)
+        },
+    )?;
     let mut out: Vec<NormalizedRule> = by_key.into_values().collect();
     out.sort_by(|a, b| {
         action_rank(b.action)
@@ -317,6 +403,27 @@ pub fn check_provider_protections(
     check_provider_protections_for_mode(agent_name, policy, harness, None, server_os)
 }
 
+fn require_protection(
+    active: bool,
+    limit: AgentLimit<'_>,
+    protection: AgentProtectionKind,
+    agent_name: &str,
+    harness: Harness,
+) -> Result<()> {
+    let refusal = active
+        .then(|| crate::agent::limit_support(harness, limit).refusal())
+        .flatten();
+    match refusal {
+        Some(detail) => Err(CoreError::ChatAgentProtectionUnsupported {
+            name: agent_name.to_string(),
+            protection,
+            harness,
+            detail: detail.to_string(),
+        }),
+        None => Ok(()),
+    }
+}
+
 pub fn check_provider_protections_for_mode(
     agent_name: &str,
     policy: &ProtectionPolicy,
@@ -325,77 +432,158 @@ pub fn check_provider_protections_for_mode(
     server_os: &str,
 ) -> Result<Vec<NormalizedRule>> {
     let is_windows = server_os.eq_ignore_ascii_case("windows");
-    if policy.network_off {
-        let detail = match harness {
-            Harness::Opencode | Harness::Antigravity => Some(format!(
-                "{} can't keep this agent offline",
-                harness.display_name()
-            )),
-            Harness::Claude | Harness::Codex if is_windows => Some(format!(
-                "{} on Windows can't keep this agent offline",
-                harness.display_name()
-            )),
-            Harness::Claude | Harness::Codex => None,
-        };
-        if let Some(detail) = detail {
-            return Err(CoreError::ChatAgentProtectionUnsupported {
-                name: agent_name.to_string(),
-                protection: AgentProtectionKind::Network,
-                harness,
-                detail,
-            });
-        }
-    }
-    if policy.confined {
-        let detail = match harness {
-            Harness::Opencode | Harness::Antigravity => Some(format!(
-                "{} can't keep this agent in the worktree",
-                harness.display_name()
-            )),
-            Harness::Claude | Harness::Codex if is_windows => Some(format!(
-                "{} on Windows can't keep this agent in the worktree",
-                harness.display_name()
-            )),
-            Harness::Codex if !policy.network_off => Some(
-                "Codex can't keep this agent in the worktree while network access is on".into(),
-            ),
-            Harness::Claude | Harness::Codex => None,
-        };
-        if let Some(detail) = detail {
-            return Err(CoreError::ChatAgentProtectionUnsupported {
-                name: agent_name.to_string(),
-                protection: AgentProtectionKind::OutsideWorktree,
-                harness,
-                detail,
-            });
-        }
-    }
-    if harness == Harness::Codex
-        && policy.has_sandbox()
-        && permission_mode == Some(PermissionMode::Default)
-    {
-        return Err(CoreError::ChatAgentProtectionUnsupported {
-            name: agent_name.to_string(),
-            protection: AgentProtectionKind::OutsideWorktree,
-            harness,
-            detail: "Codex can't ask first and keep this agent's limits. Choose Accept edits, or use another provider.".into(),
-        });
-    }
+    require_protection(
+        policy.network_off,
+        AgentLimit::NetworkOff { is_windows },
+        AgentProtectionKind::Network,
+        agent_name,
+        harness,
+    )?;
+    require_protection(
+        policy.confined,
+        AgentLimit::OutsideWorktree {
+            is_windows,
+            network_off: policy.network_off,
+        },
+        AgentProtectionKind::OutsideWorktree,
+        agent_name,
+        harness,
+    )?;
+    require_protection(
+        policy.has_sandbox() && permission_mode == Some(PermissionMode::Default),
+        AgentLimit::SandboxDefaultMode,
+        AgentProtectionKind::OutsideWorktree,
+        agent_name,
+        harness,
+    )?;
     validate_and_normalize_rules(&policy.rules, harness, agent_name)
 }
 
-pub fn protection_block_for_overlay(
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorkshopCapabilities {
+    pub restrict_skills: bool,
+    pub has_delegates: bool,
+    pub has_agent_tool: bool,
+}
+
+impl WorkshopCapabilities {
+    pub fn from_overlay(overlay: &AgentOverlay, has_agent_tool: bool) -> Self {
+        Self {
+            restrict_skills: overlay.restrict_skills == Some(true),
+            has_delegates: !overlay.delegates.is_empty(),
+            has_agent_tool,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !self.restrict_skills && !self.has_delegates
+    }
+}
+
+fn require_capability(
+    active: bool,
+    limit: AgentLimit<'_>,
+    pattern: &str,
+    agent_name: &str,
+    harness: Harness,
+) -> Result<()> {
+    let refusal = active
+        .then(|| crate::agent::limit_support(harness, limit).refusal())
+        .flatten();
+    match refusal {
+        Some(detail) => Err(CoreError::ChatAgentRuleUntranslatable {
+            name: agent_name.to_string(),
+            harness,
+            pattern: pattern.to_string(),
+            detail: detail.to_string(),
+        }),
+        None => Ok(()),
+    }
+}
+
+pub fn check_agent_limits_for_mode(
+    agent_name: &str,
+    policy: &ProtectionPolicy,
+    caps: WorkshopCapabilities,
+    harness: Harness,
+    permission_mode: Option<PermissionMode>,
+    server_os: &str,
+) -> Result<Vec<NormalizedRule>> {
+    let normalized = check_provider_protections_for_mode(
+        agent_name,
+        policy,
+        harness,
+        permission_mode,
+        server_os,
+    )?;
+    require_capability(
+        caps.restrict_skills,
+        AgentLimit::RestrictSkills,
+        "restrict_skills",
+        agent_name,
+        harness,
+    )?;
+    require_capability(
+        caps.has_delegates && caps.has_agent_tool,
+        AgentLimit::Delegates,
+        "delegates",
+        agent_name,
+        harness,
+    )?;
+    Ok(normalized)
+}
+
+fn network_block_detail(
     agent_name: &str,
     overlay: &AgentOverlay,
+    caps: WorkshopCapabilities,
+    harness: Harness,
+    permission_mode: Option<PermissionMode>,
+    server_os: &str,
+    network_detail: String,
+) -> (String, bool) {
+    let without_net = ProtectionPolicy::from_overlay(overlay, true);
+    match check_agent_limits_for_mode(
+        agent_name,
+        &without_net,
+        caps,
+        harness,
+        permission_mode,
+        server_os,
+    ) {
+        Ok(_) => (network_detail, true),
+        Err(CoreError::ChatAgentProtectionUnsupported {
+            protection: AgentProtectionKind::OutsideWorktree,
+            ..
+        }) => {
+            let provider = network_detail
+                .strip_suffix(" can't keep this agent offline")
+                .unwrap_or_else(|| harness.display_name());
+            (
+                format!("{provider} can't keep this agent offline or in the worktree"),
+                false,
+            )
+        }
+        Err(CoreError::ChatAgentRuleUntranslatable { detail, .. }) => (detail, false),
+        Err(other) => (other.to_string(), false),
+    }
+}
+
+pub fn agent_limit_block(
+    agent_name: &str,
+    overlay: &AgentOverlay,
+    has_agent_tool: bool,
     harness: Harness,
     permission_mode: Option<PermissionMode>,
     allow_network: bool,
     server_os: &str,
 ) -> Option<(String, bool)> {
+    let caps = WorkshopCapabilities::from_overlay(overlay, has_agent_tool);
     let policy = ProtectionPolicy::from_overlay(overlay, allow_network);
-    let err = check_provider_protections_for_mode(
+    let err = check_agent_limits_for_mode(
         agent_name,
         &policy,
+        caps,
         harness,
         permission_mode,
         server_os,
@@ -406,40 +594,38 @@ pub fn protection_block_for_overlay(
             protection: AgentProtectionKind::Network,
             detail,
             ..
-        } => {
-            let without_net = ProtectionPolicy::from_overlay(overlay, true);
-            match check_provider_protections_for_mode(
-                agent_name,
-                &without_net,
-                harness,
-                permission_mode,
-                server_os,
-            ) {
-                Ok(_) => (detail, true),
-                Err(CoreError::ChatAgentProtectionUnsupported {
-                    protection: AgentProtectionKind::OutsideWorktree,
-                    ..
-                }) => {
-                    let provider = if server_os.eq_ignore_ascii_case("windows")
-                        && matches!(harness, Harness::Claude | Harness::Codex)
-                    {
-                        format!("{} on Windows", harness.display_name())
-                    } else {
-                        harness.display_name().to_string()
-                    };
-                    (
-                        format!("{provider} can't keep this agent offline or in the worktree"),
-                        false,
-                    )
-                }
-                Err(CoreError::ChatAgentRuleUntranslatable { detail, .. }) => (detail, false),
-                Err(other) => (other.to_string(), false),
-            }
-        }
+        } => network_block_detail(
+            agent_name,
+            overlay,
+            caps,
+            harness,
+            permission_mode,
+            server_os,
+            detail,
+        ),
         CoreError::ChatAgentProtectionUnsupported { detail, .. }
         | CoreError::ChatAgentRuleUntranslatable { detail, .. } => (detail, false),
         other => (other.to_string(), false),
     })
+}
+
+pub fn protection_block_for_overlay(
+    agent_name: &str,
+    overlay: &AgentOverlay,
+    harness: Harness,
+    permission_mode: Option<PermissionMode>,
+    allow_network: bool,
+    server_os: &str,
+) -> Option<(String, bool)> {
+    agent_limit_block(
+        agent_name,
+        overlay,
+        true,
+        harness,
+        permission_mode,
+        allow_network,
+        server_os,
+    )
 }
 
 pub fn weaker_protection_reason(
@@ -1602,10 +1788,59 @@ fn is_any_os_absolute(norm: &str) -> bool {
             && bytes[2] == b'/')
 }
 
+fn normalize_domain_pattern(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    let bare = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(&trimmed);
+    bare.parse::<std::net::Ipv6Addr>()
+        .map_or_else(|_| bare.to_string(), |ip| ip.to_string())
+}
+
+pub fn normalize_webfetch_url(raw: &str) -> (String, bool) {
+    let Some((scheme, after_scheme)) = raw.split_once("://") else {
+        let host_part = raw.split(['/', '?', '#']).next().unwrap_or(raw);
+        return (raw.to_string(), host_part.is_ascii());
+    };
+    let auth_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let (authority, tail) = after_scheme.split_at(auth_end);
+    let (userinfo, hostport) = match authority.rsplit_once('@') {
+        Some((user, rest)) => (format!("{user}@"), rest),
+        None => (String::new(), authority),
+    };
+    let (host_norm, port, ascii_host) = if let Some(rest) = hostport.strip_prefix('[') {
+        let Some((addr, after_bracket)) = rest.split_once(']') else {
+            return (raw.to_string(), false);
+        };
+        let norm = addr.parse::<std::net::Ipv6Addr>().map_or_else(
+            |_| format!("[{}]", addr.to_ascii_lowercase()),
+            |ip| format!("[{ip}]"),
+        );
+        (norm, after_bracket, addr.is_ascii())
+    } else if let Some((h, p)) = hostport.rsplit_once(':')
+        && p.chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '*' | '?'))
+    {
+        (h.to_ascii_lowercase(), &hostport[h.len()..], h.is_ascii())
+    } else {
+        (hostport.to_ascii_lowercase(), "", hostport.is_ascii())
+    };
+    (
+        format!(
+            "{}://{userinfo}{host_norm}{port}{tail}",
+            scheme.to_ascii_lowercase()
+        ),
+        ascii_host,
+    )
+}
+
 fn webfetch_matches(pattern: &str, raw_url: &str, is_allow: bool) -> bool {
     let trimmed_url = raw_url.trim();
     if let Some(domain_pat) = pattern.strip_prefix("domain:") {
-        let want = domain_pat.trim().trim_end_matches('.').to_ascii_lowercase();
+        let want = normalize_domain_pattern(domain_pat);
         if want.is_empty() {
             return false;
         }
@@ -1621,7 +1856,9 @@ fn webfetch_matches(pattern: &str, raw_url: &str, is_allow: bool) -> bool {
             }
         };
     }
-    glob_match(pattern, trimmed_url)
+    let (norm_pat, _) = normalize_webfetch_url(pattern.trim());
+    let (norm_url, _) = normalize_webfetch_url(trimmed_url);
+    glob_match(&norm_pat, &norm_url)
 }
 
 fn host_matches_domain(host: &str, want: &str) -> bool {
@@ -1696,6 +1933,10 @@ pub fn parse_url_host(raw: &str) -> Option<String> {
         }
         h
     };
+    normalize_parsed_host(host)
+}
+
+fn normalize_parsed_host(host: &str) -> Option<String> {
     let normalized = host.trim_end_matches('.').to_ascii_lowercase();
     if normalized.is_empty()
         || normalized.contains("..")
@@ -1705,7 +1946,11 @@ pub fn parse_url_host(raw: &str) -> Option<String> {
     {
         return None;
     }
-    Some(normalized)
+    Some(
+        normalized
+            .parse::<std::net::Ipv6Addr>()
+            .map_or(normalized, |ip| ip.to_string()),
+    )
 }
 
 pub fn extract_file_paths(input: &Value) -> Vec<String> {
