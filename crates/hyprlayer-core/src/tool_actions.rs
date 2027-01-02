@@ -17,7 +17,7 @@ pub struct Naming<'a> {
 
 impl Naming<'_> {
     pub fn codex(&self) -> bool {
-        self.harness == Some(Harness::Codex)
+        self.harness.is_some_and(Harness::wraps_shell_calls)
     }
 }
 

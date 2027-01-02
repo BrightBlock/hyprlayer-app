@@ -214,7 +214,8 @@ impl SetupService<'_> {
             .map(|(harness, binary)| AgentStatus {
                 harness,
                 binary,
-                needs_command: harness == Harness::Codex && codex_needs_command,
+                needs_command: agent::lead_support(harness).sign_in == agent::LeadSignIn::InAppFlow
+                    && codex_needs_command,
                 linked: links
                     .as_ref()
                     .is_some_and(|links| agent_bundle::is_linked(links, harness)),

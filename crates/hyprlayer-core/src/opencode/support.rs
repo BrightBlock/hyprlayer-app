@@ -1,6 +1,49 @@
 use std::path::Path;
 
+use hyprlayer_models::agent::{PermissionMode, Stage};
+
+use crate::contract::support::{OrphanCheck, StagePrompts, Support};
 use crate::error::Result;
+
+fn orphan_matches(_cmdline: &str, _session_id: &str) -> bool {
+    false
+}
+
+fn normalize_effort(effort: &str, _model: Option<&str>) -> Option<String> {
+    let effort = effort.trim();
+    matches!(effort, "low" | "medium" | "high" | "xhigh" | "max").then(|| effort.into())
+}
+
+fn mode_in_place(
+    _stage: Stage,
+    _is_lead: bool,
+    _from: PermissionMode,
+    _to: PermissionMode,
+) -> bool {
+    false
+}
+
+fn stage_rules(_stage: Stage) -> &'static str {
+    "Follows your OpenCode permission settings"
+}
+
+pub static SUPPORT: Support = Support {
+    lead: super::lead::lead_support(),
+    limits: super::permissions::limit_support,
+    hooks: super::hooks::HOOKS,
+    orphan: OrphanCheck {
+        matches: orphan_matches,
+        needs_start_time: false,
+    },
+    prompts: StagePrompts {
+        implement_notes_in_prompt: true,
+        ..StagePrompts::PLAIN
+    },
+    slash: super::slash::SLASH,
+    effort: normalize_effort,
+    mode_in_place,
+    stage_rules,
+};
 
 pub(crate) const UNSUPPORTED_OPENCODE_PROVIDER_IDS: &[&str] = &["github-copilot"];
 

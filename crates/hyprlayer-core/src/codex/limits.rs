@@ -1,8 +1,8 @@
 use hyprlayer_models::Harness;
 use serde_json::{Value, json};
 
-use crate::agent_protections::{AgentLimit, LimitSupport, RuleTarget};
-use crate::agents::AgentRuleAction;
+use crate::contract::rules::{AgentRuleAction, RuleTarget};
+use crate::contract::support::{AgentLimit, LimitSupport};
 use crate::error::{CoreError, Result};
 
 pub fn limit_support(limit: AgentLimit<'_>) -> LimitSupport {

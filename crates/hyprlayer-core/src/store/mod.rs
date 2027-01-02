@@ -156,12 +156,7 @@ impl Db {
     }
 }
 
-pub fn now_ms() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as f64)
-        .unwrap_or(0.0)
-}
+pub use crate::contract::files::now_ms;
 
 /// `(year, month, day)` of a UTC epoch day: Howard Hinnant's civil_from_days, era from 0000-03-01.
 pub fn civil_from_days(days: i64) -> (i64, i64, i64) {

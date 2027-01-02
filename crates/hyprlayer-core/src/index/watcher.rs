@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
-use notify::event::{AccessKind, AccessMode, ModifyKind, RemoveKind};
+use notify::event::{ModifyKind, RemoveKind};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode};
 use notify_debouncer_full::{
     DebounceEventResult, DebouncedEvent, Debouncer, RecommendedCache, new_debouncer,
@@ -12,7 +12,7 @@ use notify_debouncer_full::{
 use super::indexer::{ThoughtsIndex, is_ignored_component};
 use super::roots::{RootCanon, ThoughtsRoot, canon_roots, rebase_onto_roots};
 use super::spelling::{self, NAMES_IGNORE_CASE};
-use crate::error::{CoreError, Result};
+use crate::error::Result;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum IndexEvent {
@@ -346,14 +346,7 @@ fn tracked_paths(repo: &git2::Repository) -> HashSet<PathBuf> {
     paths
 }
 
-pub(crate) fn signals_change(kind: &EventKind) -> bool {
-    !matches!(
-        kind,
-        EventKind::Access(
-            AccessKind::Open(_) | AccessKind::Read | AccessKind::Close(AccessMode::Read)
-        )
-    )
-}
+pub(crate) use crate::contract::files::{notify_to_core, signals_change};
 
 fn is_relevant_change(roots: &Roots, tracked: &HashSet<PathBuf>, path: &Path) -> bool {
     if let Ok(rel) = path.strip_prefix(&roots.git_dir) {
@@ -530,8 +523,4 @@ fn may_hold_docs(root: &Path, path: &Path) -> bool {
         rel.components()
             .all(|c| !is_ignored_component(&c.as_os_str().to_string_lossy()))
     })
-}
-
-pub(crate) fn notify_to_core(err: notify::Error) -> CoreError {
-    CoreError::Io(std::io::Error::other(err))
 }

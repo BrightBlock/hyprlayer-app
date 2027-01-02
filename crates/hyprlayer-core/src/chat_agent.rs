@@ -223,8 +223,7 @@ impl ChatAgentSnapshot {
     }
 
     pub fn permission_mode_for(&self, harness: Harness) -> Option<PermissionMode> {
-        self.permission_mode
-            .filter(|m| !(harness == Harness::Opencode && *m == PermissionMode::Auto))
+        self.permission_mode.filter(|m| harness.takes_mode(*m))
     }
 
     pub fn system_prompt_appendix(&self, include_skills: bool) -> Option<String> {
@@ -541,34 +540,7 @@ impl ChatAgentSnapshot {
 }
 
 pub fn normalize_effort(effort: &str, harness: Harness, model: Option<&str>) -> Option<String> {
-    let effort = effort.trim();
-    if effort.is_empty() {
-        return None;
-    }
-    match harness {
-        Harness::Claude => {
-            let lower_model = model.unwrap_or_default().to_ascii_lowercase();
-            if lower_model.contains("haiku") {
-                return None;
-            }
-            if effort == "ultracode" {
-                let is_opus = lower_model.is_empty() || lower_model.contains("opus");
-                return is_opus.then(|| "ultracode".into());
-            }
-            matches!(effort, "low" | "medium" | "high" | "xhigh" | "max")
-                .then(|| effort.to_string())
-        }
-        Harness::Codex => matches!(effort, "minimal" | "low" | "medium" | "high" | "xhigh")
-            .then(|| effort.to_string()),
-        Harness::Opencode => {
-            matches!(effort, "low" | "medium" | "high" | "xhigh" | "max").then(|| effort.into())
-        }
-        Harness::Antigravity => matches!(
-            effort,
-            "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
-        )
-        .then(|| effort.to_string()),
-    }
+    (crate::agent::support(harness).effort)(effort, model)
 }
 
 pub fn needed_git_vars_for_chat_agent(

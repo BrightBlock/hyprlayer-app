@@ -1,10 +1,10 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Weak};
 
+use hyprlayer_models::SessionEvent;
 use tokio::sync::{Mutex, Notify, mpsc};
 use tokio::task::JoinHandle;
 
-use crate::claude::SessionEvent;
 use crate::claude::workflow::{self, SessionWorkflows, WorkflowLaunch};
 use crate::store::Db;
 

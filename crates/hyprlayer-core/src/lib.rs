@@ -41,6 +41,7 @@ pub mod chat_agent;
 pub mod claude;
 pub mod codex;
 pub mod config;
+pub mod contract;
 pub mod docs;
 pub mod env;
 pub mod error;

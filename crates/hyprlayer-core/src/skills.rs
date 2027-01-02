@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use hyprlayer_models::{SkillSourceKind, SkillTarget};
@@ -96,6 +97,13 @@ impl SkillHome {
             home: Some(home.to_path_buf()),
         }
     }
+}
+
+pub fn local_skill_names(cwd: &str, home: &Path) -> HashSet<String> {
+    list_skills(Some(Path::new(cwd)), &SkillHome::under(home))
+        .into_iter()
+        .map(|skill| skill.name)
+        .collect()
 }
 
 /// 1-64 of `[A-Za-z0-9_-]`, first character alphanumeric.

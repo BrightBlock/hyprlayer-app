@@ -210,11 +210,7 @@ impl Default for TabTitleSettings {
 
 impl TabTitleSettings {
     pub fn default_model_for(default_harness: Option<&str>) -> &'static str {
-        match default_harness {
-            Some("codex") => DEFAULT_CODEX_TAB_TITLE_MODEL,
-            Some("antigravity") => DEFAULT_ANTIGRAVITY_TAB_TITLE_MODEL,
-            _ => DEFAULT_TAB_TITLE_MODEL,
-        }
+        Harness::from_default_setting(default_harness).title_model()
     }
 
     pub fn effective_model<'a>(&'a self, providers: &ProviderSettings) -> &'a str {
@@ -336,19 +332,20 @@ impl LeadSettings {
         self.engine_models
             .get(harness.as_str())
             .cloned()
-            .unwrap_or_else(|| match harness {
-                Harness::Claude => LeadModelSettings {
-                    model: self.model.clone(),
-                    effort: self.effort.clone(),
-                },
-                Harness::Codex | Harness::Opencode | Harness::Antigravity => {
+            .unwrap_or_else(|| {
+                if harness == Harness::default() {
+                    LeadModelSettings {
+                        model: self.model.clone(),
+                        effort: self.effort.clone(),
+                    }
+                } else {
                     LeadModelSettings::default()
                 }
             })
     }
 
     pub fn set_model_settings(&mut self, harness: Harness, chosen: LeadModelSettings) {
-        if harness == Harness::Claude {
+        if harness == Harness::default() {
             self.model.clone_from(&chosen.model);
             self.effort.clone_from(&chosen.effort);
         }
@@ -360,7 +357,7 @@ impl LeadSettings {
     fn keep_engine_models(&mut self, stored: &Self) {
         if self.engine_models.is_empty() {
             self.engine_models.clone_from(&stored.engine_models);
-            self.engine_models.remove(Harness::Claude.as_str());
+            self.engine_models.remove(Harness::default().as_str());
         }
     }
 
@@ -596,24 +593,100 @@ pub struct ProviderSettings {
     pub antigravity: AntigravitySettings,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpencodeDefault {
+    Omit,
+    FallbackToOllama,
+    OwnOnly,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SavedPick<'a> {
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    pub selected: &'a [String],
+    pub commit_model: Option<&'a str>,
+    pub commit_effort: Option<&'a str>,
+    model_flag: fn(&str) -> Option<String>,
+}
+
+impl SavedPick<'_> {
+    pub fn preferred_model(&self) -> Option<String> {
+        self.model
+            .into_iter()
+            .chain(self.selected.iter().map(String::as_str))
+            .find(|m| !m.is_empty())
+            .map(str::to_string)
+    }
+}
+
+fn non_empty_model(raw: &str) -> Option<String> {
+    (!raw.is_empty()).then(|| raw.to_string())
+}
+
 impl ProviderSettings {
+    pub fn saved(&self, harness: Harness, opencode: OpencodeDefault) -> SavedPick<'_> {
+        match harness {
+            Harness::Claude => {
+                let s = &self.claude;
+                SavedPick {
+                    model: s.default_model.as_deref(),
+                    effort: s.default_effort.as_deref(),
+                    selected: &[],
+                    commit_model: s.commit_model.as_deref(),
+                    commit_effort: s.commit_effort.as_deref(),
+                    model_flag: claude_model_flag,
+                }
+            }
+            Harness::Codex => {
+                let s = &self.codex;
+                SavedPick {
+                    model: s.default_model.as_deref(),
+                    effort: s.default_effort.as_deref(),
+                    selected: &s.selected_models,
+                    commit_model: s.commit_model.as_deref(),
+                    commit_effort: s.commit_effort.as_deref(),
+                    model_flag: non_empty_model,
+                }
+            }
+            Harness::Antigravity => {
+                let s = &self.antigravity;
+                SavedPick {
+                    model: s.default_model.as_deref(),
+                    effort: s.default_effort.as_deref(),
+                    selected: &s.selected_models,
+                    commit_model: s.commit_model.as_deref(),
+                    commit_effort: s.commit_effort.as_deref(),
+                    model_flag: non_empty_model,
+                }
+            }
+            Harness::Opencode => {
+                let s = &self.opencode;
+                let model = match opencode {
+                    OpencodeDefault::Omit => None,
+                    OpencodeDefault::FallbackToOllama => s
+                        .default_model
+                        .as_deref()
+                        .or(self.ollama.default_model.as_deref()),
+                    OpencodeDefault::OwnOnly => s.default_model.as_deref(),
+                };
+                SavedPick {
+                    model,
+                    effort: None,
+                    selected: &s.selected_models,
+                    commit_model: s.commit_model.as_deref(),
+                    commit_effort: None,
+                    model_flag: non_empty_model,
+                }
+            }
+        }
+    }
+
     /// The model a new chat on `harness` launches with when none is asked for. `None` launches
     /// the harness's own default: opencode reads the one Settings writes into its config.
     pub fn default_model(&self, harness: Harness) -> Option<String> {
-        match harness {
-            Harness::Claude => self
-                .claude
-                .default_model
-                .as_deref()
-                .and_then(claude_model_flag),
-            Harness::Codex => self.codex.default_model.clone().filter(|m| !m.is_empty()),
-            Harness::Antigravity => self
-                .antigravity
-                .default_model
-                .clone()
-                .filter(|m| !m.is_empty()),
-            Harness::Opencode => None,
-        }
+        let pick = self.saved(harness, OpencodeDefault::Omit);
+        pick.model.and_then(pick.model_flag)
     }
 }
 
@@ -761,16 +834,6 @@ pub struct AntigravitySettings {
     pub selected_models: Vec<String>,
 }
 
-impl AntigravitySettings {
-    pub fn preferred_model(&self) -> Option<String> {
-        self.default_model
-            .iter()
-            .chain(&self.selected_models)
-            .find(|model| !model.is_empty())
-            .cloned()
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GitSettings {
@@ -782,17 +845,6 @@ pub struct GitSettings {
     pub archive_on_merge_since: Option<f64>,
     pub automerge: bool,
     pub prune_ignored_on_archive: bool,
-}
-
-impl CodexSettings {
-    /// The default model, else the first of the selected ones.
-    pub fn preferred_model(&self) -> Option<String> {
-        self.default_model
-            .iter()
-            .chain(&self.selected_models)
-            .find(|model| !model.is_empty())
-            .cloned()
-    }
 }
 
 pub const DEFAULT_BRANCH_PREFIX: &str = "hyprlayer/";

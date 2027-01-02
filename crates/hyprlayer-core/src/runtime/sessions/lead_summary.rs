@@ -3,11 +3,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use chrono::{Local, TimeZone};
-use hyprlayer_models::RuntimeEvent;
+use hyprlayer_models::{RuntimeEvent, SessionEvent};
 use tokio::sync::{Notify, broadcast};
 use tokio::time::Instant;
 
-use crate::claude::SessionEvent;
 use crate::runtime::HyprlayerRuntime;
 use crate::runtime::shutdown::TrackedTask;
 use crate::store::SessionLogEntry;

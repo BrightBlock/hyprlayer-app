@@ -290,6 +290,14 @@ impl Features {
         }
     }
 
+    pub fn or_claude<'a>(&self, harness: &'a str) -> &'a str {
+        if self.supports_harness(harness) {
+            harness
+        } else {
+            "claude"
+        }
+    }
+
     pub fn supports_lead_harness(&self, harness: &str) -> bool {
         match harness {
             "claude" | "codex" => true,

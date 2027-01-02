@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::driver::transcript_path;
-use crate::store::Rewinds;
+use crate::contract::turns::Rewinds;
 
 const INTERRUPT_MARKER: &str = "[Request interrupted by user";
 

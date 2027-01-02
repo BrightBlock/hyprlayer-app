@@ -1,8 +1,12 @@
 pub mod driver;
+pub mod hooks;
 pub mod lead;
 pub mod limits;
 pub mod probe;
 pub mod protocol;
+pub(crate) mod rollout;
+pub mod slash;
+pub mod support;
 
 pub(crate) const FILE_SIGN_IN: &str = "cli_auth_credentials_store='file'";
 

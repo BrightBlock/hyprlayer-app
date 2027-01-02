@@ -14,14 +14,12 @@ use hyprlayer_models::{
 use tokio::sync::broadcast;
 
 use super::TokenGuard;
-use super::claude_tasks::ClaudeTaskTail;
 use super::codex_remote::CodexRemote;
 use super::links::AgentLinks;
 use super::permission_holds::{self, Call, HeldAsk, Hold};
 use super::pty_controls::{
     codex_dialog, codex_open_elsewhere, codex_ready, covered, folder_trust, footer_mode, ready,
 };
-use super::rollout::RolloutTail;
 use crate::codex::protocol::{is_auto_reviewer, plan_events};
 use crate::runtime::HyprlayerRuntime;
 use crate::runtime::terminal_registry::TerminalRegistry;
@@ -84,7 +82,7 @@ pub(crate) struct PtyLaunchEntry {
     /// Pre-restart background task ids already dead before this process started.
     pub dead_task_ids: HashSet<String>,
     /// Incremental Claude transcript reader, seeded at EOF on resume.
-    pub claude_tasks: Option<ClaudeTaskTail>,
+    pub claude_tasks: Option<crate::claude::task_log::ClaudeTaskTail>,
 }
 
 /// What a launch's codex supports.
@@ -130,9 +128,9 @@ struct Entry {
     title_busy: bool,
     title_tries: u8,
     /// Shared with the blocking reader, which holds it for the whole read so reads stay in order.
-    rollout: Arc<Mutex<RolloutTail>>,
+    rollout: Arc<Mutex<crate::codex::rollout::RolloutTail>>,
     /// Hooked claude only: incremental background-task reader over the session `.jsonl`.
-    claude_tasks: Arc<Mutex<ClaudeTaskTail>>,
+    claude_tasks: Arc<Mutex<crate::claude::task_log::ClaudeTaskTail>>,
     /// Live background tasks started by this process that have not completed yet.
     pending_tasks: Vec<AgentTask>,
     /// Pre-restart background task ids that died with an earlier process and must never resurface.
@@ -1484,7 +1482,7 @@ impl PtyAgents {
     fn read_rollout(
         self: &Arc<Self>,
         terminal_id: &str,
-        tail: Arc<Mutex<RolloutTail>>,
+        tail: Arc<Mutex<crate::codex::rollout::RolloutTail>>,
         path: PathBuf,
         session: Option<String>,
     ) {
@@ -1579,7 +1577,7 @@ impl PtyAgents {
     fn read_claude_tasks(
         self: &Arc<Self>,
         terminal_id: &str,
-        tail: Arc<Mutex<ClaudeTaskTail>>,
+        tail: Arc<Mutex<crate::claude::task_log::ClaudeTaskTail>>,
         path: PathBuf,
         session: Option<String>,
         turn_end: bool,
@@ -2456,45 +2454,8 @@ fn reply_len(b: &[u8]) -> Option<usize> {
     }
 }
 
-/// Truncates a reply to at most `max_bytes`, cutting at a line boundary (or a word boundary
-/// when no newline lies in the trailing half) and appending `\n…(truncated, N bytes total)`.
-pub fn truncate_last_reply(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_string();
-    }
-    let total = text.len();
-    let marker = format!("\n…(truncated, {total} bytes total)");
-    let Some(budget) = max_bytes.checked_sub(marker.len()).filter(|&b| b > 0) else {
-        let cut = text.floor_char_boundary(max_bytes);
-        return text[..cut].to_string();
-    };
-    let limit = text.floor_char_boundary(budget);
-    let prefix = &text[..limit];
-    let min_boundary = budget / 2;
-    let next_byte = text.as_bytes().get(limit).copied();
-    let next_char = text[limit..].chars().next();
+pub use crate::contract::hooks::truncate_last_reply;
 
-    let cut = if next_byte == Some(b'\n') {
-        prefix.trim_end_matches('\r')
-    } else if let Some(nl) = prefix
-        .rfind('\n')
-        .filter(|&i| i >= min_boundary && !prefix[..i].trim().is_empty())
-    {
-        prefix[..nl].trim_end_matches('\r')
-    } else if next_char.is_some_and(char::is_whitespace) {
-        prefix.trim_end()
-    } else if let Some(ws) = prefix
-        .rfind(char::is_whitespace)
-        .filter(|&i| i >= min_boundary && !prefix[..i].trim().is_empty())
-    {
-        prefix[..ws].trim_end()
-    } else {
-        prefix
-    };
-    format!("{cut}{marker}")
-}
-
-/// Whether `truncate_last_reply` cut this text.
 pub(crate) fn is_cut_reply(text: &str) -> bool {
     text.rsplit_once("\n…(truncated, ")
         .and_then(|(_, tail)| tail.strip_suffix(" bytes total)"))

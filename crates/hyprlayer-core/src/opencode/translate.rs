@@ -6,8 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
-use crate::claude::SessionEvent;
-use crate::models::session::{Question, QuestionAnswers, QuestionOption};
+use hyprlayer_models::session::{Question, QuestionAnswers, QuestionOption, SessionEvent};
 
 #[derive(Clone, Debug)]
 pub(crate) struct OcEvent {

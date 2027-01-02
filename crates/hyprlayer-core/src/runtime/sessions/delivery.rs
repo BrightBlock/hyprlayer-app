@@ -1,8 +1,7 @@
-use hyprlayer_models::{ClientRef, SessionStreamItem};
+use hyprlayer_models::{ClientRef, SessionEvent, SessionStreamItem};
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 
-use crate::claude::SessionEvent;
 use crate::store::SessionLogEntry;
 
 pub(crate) const INGRESS_CAPACITY: usize = 2048;

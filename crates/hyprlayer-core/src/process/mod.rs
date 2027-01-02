@@ -9,6 +9,7 @@ pub mod job;
 pub mod login_shell;
 pub mod orphan;
 mod sessions;
+pub(crate) mod version;
 pub(crate) use sessions::Identity;
 
 use std::borrow::Cow;

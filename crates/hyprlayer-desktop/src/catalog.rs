@@ -767,6 +767,7 @@ impl LeadProbes {
         cx: &App,
     ) -> (Vec<(String, String)>, Vec<Tier>) {
         let value = configured.model.clone().unwrap_or_default();
+        let saved = providers.saved(harness, hyprlayer_core::settings::OpencodeDefault::OwnOnly);
         let (mut choices, tiers, fallback_label) = match harness {
             Harness::Claude => {
                 let probe = self.claude.read(cx).last();
@@ -793,8 +794,8 @@ impl LeadProbes {
                     .map(|m| (m.id.clone(), m.id.clone(), m.supported_efforts.as_slice()))
                     .collect();
                 dynamic_lead_choices(
-                    providers.codex.preferred_model(),
-                    &providers.codex.selected_models,
+                    saved.preferred_model(),
+                    saved.selected,
                     configured,
                     &models,
                     codex_efforts,
@@ -816,8 +817,8 @@ impl LeadProbes {
                     })
                     .collect();
                 dynamic_lead_choices(
-                    providers.antigravity.preferred_model(),
-                    &providers.antigravity.selected_models,
+                    saved.preferred_model(),
+                    saved.selected,
                     configured,
                     &models,
                     antigravity_efforts,

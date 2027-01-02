@@ -39,12 +39,8 @@ impl ProtectionPolicy {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RuleTarget {
-    Bash { prefix: Option<String>, exact: bool },
-    PowerShell { prefix: Option<String>, exact: bool },
-    Tool { name: String, arg: Option<String> },
-}
+pub use crate::contract::rules::RuleTarget;
+pub use crate::contract::support::{AgentLimit, LimitSupport};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormalizedRule {
@@ -203,84 +199,6 @@ pub struct AgentLaunch<'a> {
     pub permission_mode: PermissionMode,
     pub effort: Option<String>,
     pub system_prompt: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AgentLimit<'a> {
-    Tools,
-    Mcp,
-    SkillsPreload,
-    RestrictSkills,
-    Delegates,
-    Memory,
-    AutoMode,
-    NetworkOff {
-        is_windows: bool,
-    },
-    OutsideWorktree {
-        is_windows: bool,
-        network_off: bool,
-    },
-    SandboxDefaultMode,
-    Rule {
-        target: &'a RuleTarget,
-        action: AgentRuleAction,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LimitSupport {
-    Supported,
-    Unsupported {
-        ui_label: Option<&'static str>,
-        refusal: Option<&'static str>,
-    },
-}
-
-impl LimitSupport {
-    pub const UNSUPPORTED: Self = Self::Unsupported {
-        ui_label: None,
-        refusal: None,
-    };
-
-    pub const fn disabled(ui_label: &'static str) -> Self {
-        Self::Unsupported {
-            ui_label: Some(ui_label),
-            refusal: None,
-        }
-    }
-
-    pub const fn refused(refusal: &'static str) -> Self {
-        Self::Unsupported {
-            ui_label: None,
-            refusal: Some(refusal),
-        }
-    }
-
-    pub const fn disabled_and_refused(ui_label: &'static str, refusal: &'static str) -> Self {
-        Self::Unsupported {
-            ui_label: Some(ui_label),
-            refusal: Some(refusal),
-        }
-    }
-
-    pub fn is_supported(self) -> bool {
-        matches!(self, Self::Supported)
-    }
-
-    pub fn ui_label(self) -> Option<&'static str> {
-        match self {
-            Self::Supported => None,
-            Self::Unsupported { ui_label, .. } => ui_label,
-        }
-    }
-
-    pub fn refusal(self) -> Option<&'static str> {
-        match self {
-            Self::Supported => None,
-            Self::Unsupported { refusal, .. } => refusal,
-        }
-    }
 }
 
 pub fn rule_supported_on(target: &RuleTarget, harness: Harness) -> bool {
@@ -1844,7 +1762,6 @@ pub fn normalize_webfetch_url(raw: &str) -> (String, bool) {
         ascii_host,
     )
 }
-
 fn webfetch_matches(pattern: &str, raw_url: &str, is_allow: bool) -> bool {
     let trimmed_url = raw_url.trim();
     if let Some(domain_pat) = pattern.strip_prefix("domain:") {

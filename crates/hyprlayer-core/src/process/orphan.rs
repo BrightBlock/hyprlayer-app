@@ -9,7 +9,6 @@
 use std::path::Path;
 
 use super::Identity;
-use crate::agent::Harness;
 
 struct Record {
     pid: u32,
@@ -177,7 +176,7 @@ pub fn started_at_ms(pid: u32) -> Option<f64> {
         return None;
     }
     let elapsed = parse_etime(String::from_utf8_lossy(&out.stdout).trim())?;
-    Some(crate::store::now_ms() - elapsed as f64 * 1000.0)
+    Some(crate::contract::files::now_ms() - elapsed as f64 * 1000.0)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -243,34 +242,4 @@ pub fn alive(pid: u32) -> bool {
 #[cfg(not(unix))]
 pub fn alive(_pid: u32) -> bool {
     false
-}
-
-/// Whether a live command line is a harness the session left behind.
-pub fn harness_orphan_matches(cmdline: &str, harness: Harness, session_id: &str) -> bool {
-    let mut tokens = cmdline.split_whitespace();
-    match harness {
-        // `--session-id` or `--resume` put it in argv; the program may be a `sh` stub.
-        Harness::Claude => tokens.any(|token| token == session_id),
-        // The native app-server outlives its wrapper and holds the thread. Its argv names no
-        // thread, so only our goals-off flag tells it from another client's app-server.
-        Harness::Codex => {
-            tokens.any(|token| token.ends_with("codex"))
-                && cmdline.contains("app-server")
-                && cmdline
-                    .split_whitespace()
-                    .any(|token| token == crate::codex::driver::GOALS_DISABLED_CONFIG)
-        }
-        // Its per-profile server is reaped through `OPENCODE_PID_FILE`.
-        Harness::Opencode => false,
-        Harness::Antigravity => {
-            tokens.any(|token| {
-                Path::new(token)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| {
-                        name.eq_ignore_ascii_case("agy") || name.eq_ignore_ascii_case("agy.exe")
-                    })
-            }) && cmdline.split_whitespace().any(|token| token == "acp")
-        }
-    }
 }

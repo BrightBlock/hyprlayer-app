@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::agent::{LeadGuardContext, StructuredLeadGuard};
+use crate::contract::support::{LeadGuardContext, StructuredLeadGuard};
 
 use super::guard::{
     LEAD_GUARD_WATCHDOG_SECS, command_line, is_lead_file_edit_tool, lead_guard_timeout_deny_json,

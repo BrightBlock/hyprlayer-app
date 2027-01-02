@@ -276,19 +276,7 @@ async fn gh_json<T: serde::de::DeserializeOwned>(
     })
 }
 
-// `gh` reports "you are not signed in" and "GitHub is unreachable" through the
-// same non-zero exit, so the two have to be told apart by wording. Anything
-// unmatched is treated as reachable-but-broken, because claiming the user is
-// signed out is the answer that silently drops the GitHub half of a create.
-pub fn is_github_auth_failure(stderr: &str) -> bool {
-    let low = stderr.to_lowercase();
-    low.contains("gh auth login")
-        || low.contains("not logged in")
-        || low.contains("no oauth token")
-        || low.contains("authentication required")
-        || low.contains("bad credentials")
-        || low.contains("http 401")
-}
+pub use crate::error::parts::{GithubFailure, is_github_auth_failure};
 
 pub async fn github_owners(gh: &Path, overlay: &[(String, String)]) -> Result<Vec<GithubOwner>> {
     let me: ApiLogin = gh_json(gh, "user", overlay).await?;
@@ -342,13 +330,6 @@ pub fn github_repo_name(name: &str) -> String {
 
 pub fn is_reserved_repo_name(name: &str) -> bool {
     matches!(name, "" | "." | ".." | ".git")
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GithubFailure {
-    pub code: &'static str,
-    pub message: String,
-    pub remedy: Option<String>,
 }
 
 // Wording verified against gh 2.98.0 / the GitHub GraphQL API on 2026-08-29;

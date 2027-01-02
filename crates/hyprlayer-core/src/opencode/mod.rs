@@ -1,9 +1,12 @@
 pub mod catalog;
 pub mod config;
 mod driver;
+pub mod hooks;
 pub mod lead;
 pub mod permissions;
 pub mod runtime;
+pub mod slash;
+pub(crate) mod store;
 pub mod support;
 mod translate;
 

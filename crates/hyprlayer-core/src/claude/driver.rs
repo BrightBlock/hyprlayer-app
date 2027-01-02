@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::{Mutex as StdMutex, MutexGuard, PoisonError};
@@ -11,21 +12,21 @@ use tokio::process::Command;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::context::{self, Places};
-use super::events::{ExitOutcome, SessionEvent};
 use super::history::{self, Start, UserRow};
 use super::protocol::{self, Block, Origin, ParsedLine};
-use crate::agent::{
-    AskReply, AskTaken, ContextReply, KillFlag, LiveRewind, Message, Pace, UsageSoFar,
+use crate::contract::driver::{
+    AgentDriver, AskReply, AskTaken, ContextReply, KillFlag, LiveRewind, Message, Pace, UsageSoFar,
     declined_message, echoed_id, read_message,
 };
+use crate::contract::rules::AgentRule;
+use crate::contract::turns::{Rewinds, questions_from_value};
 use crate::error::{CoreError, Result};
 use crate::pipeline::from_hyprlayer;
 use crate::process::{Identity, orphan::force_kill_group};
-use crate::store::Rewinds;
-use crate::store::session_event_codec::questions_from_value;
-use hyprlayer_models::session::{ClientRef, CommandCause, QuestionAnswers, QuestionSubject};
-
-pub use hyprlayer_models::agent::PermissionMode;
+use hyprlayer_models::agent::PermissionMode;
+use hyprlayer_models::session::{
+    ClientRef, CommandCause, ExitOutcome, QuestionAnswers, QuestionSubject, SessionEvent,
+};
 
 pub(crate) fn permission_mode_flag(mode: PermissionMode) -> &'static str {
     mode.as_str()
@@ -657,7 +658,7 @@ fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
 
 struct HelperPlanGuard {
     plan_only: bool,
-    rules: Vec<crate::agents::AgentRule>,
+    rules: Vec<AgentRule>,
     disallowed_tools: Vec<String>,
 }
 
@@ -823,7 +824,7 @@ struct PlanAutoApprove {
     cwd: PathBuf,
     managed_settings_files: Vec<PathBuf>,
     disallowed_tools: Vec<String>,
-    chat_rules: Vec<crate::agents::AgentRule>,
+    chat_rules: Vec<AgentRule>,
     helpers: HashMap<String, HelperPlanGuard>,
 }
 
@@ -882,7 +883,7 @@ impl PlanAutoApprove {
 
     fn helper_blocks(&self, helper: &HelperPlanGuard, tool_name: &str, input: &Value) -> bool {
         use crate::agent_protections::{RuleVerdict, claude_rule_matches_tool, evaluate_rules};
-        use crate::runtime::agent_control::inject::READ_TOOLS;
+        use crate::mcp_tools::READ_TOOLS;
 
         let is_read_only = tool_name
             .strip_prefix("mcp__hyprlayer__")
@@ -915,7 +916,7 @@ impl PlanAutoApprove {
         use crate::agent_protections::{
             RuleVerdict, claude_rule_matches_tool, claude_settings_ask_or_deny_tool, evaluate_rules,
         };
-        use crate::runtime::agent_control::inject::is_hyprlayer_mcp_tool;
+        use crate::mcp_tools::is_hyprlayer_mcp_tool;
 
         if !self.enabled
             || *lock(&self.permission_mode) != PermissionMode::Plan
@@ -979,7 +980,7 @@ impl PlanAutoApprove {
     ) -> bool {
         use crate::agent_protections::rule_forced_ask;
 
-        let eval = |rules: &[crate::agents::AgentRule]| {
+        let eval = |rules: &[AgentRule]| {
             !rules.is_empty()
                 && rule_forced_ask(
                     rules,
@@ -987,7 +988,7 @@ impl PlanAutoApprove {
                     Some(input),
                     &self.cwd,
                     None,
-                    crate::agent::Harness::Claude,
+                    hyprlayer_models::Harness::Claude,
                 )
         };
         match tracker.caller_for(tool_use_id, agent_id) {
@@ -2730,4 +2731,115 @@ pub(crate) fn messages_read(
         }
     }
     found
+}
+
+impl AgentDriver for ClaudeDriver {
+    fn rewound(&self) -> bool {
+        self.rewound()
+    }
+    fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
+        self.subscribe()
+    }
+    fn send_user_turn(
+        &self,
+        text: &str,
+        stage: Option<&str>,
+        prompt_name: Option<&str>,
+        client_message_id: Option<&str>,
+    ) -> Result<()> {
+        self.send_user_turn(text, stage, prompt_name, client_message_id)
+    }
+    fn cancel_queued_message<'a>(
+        &'a self,
+        client_message_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<bool>> + Send + 'a>> {
+        Box::pin(self.cancel_queued_message(client_message_id))
+    }
+    fn respond_permission(
+        &self,
+        request_id: &str,
+        allow: bool,
+        message: Option<&str>,
+    ) -> Result<()> {
+        self.respond_permission(request_id, allow, message)
+    }
+    fn answer_question(&self, request_id: &str, answers: QuestionAnswers) -> Result<()> {
+        self.answer_question(request_id, answers)
+    }
+    fn reply_as(&self, request_id: &str, reply: AskReply, by: ClientRef) -> Result<AskTaken> {
+        self.reply_as(request_id, reply, by)
+    }
+    fn pending_requests(&self) -> Option<Vec<String>> {
+        Some(self.pending_requests())
+    }
+    fn question_source(&self, request_id: &str) -> Option<String> {
+        self.question_source(request_id)
+    }
+    fn interrupt(&self) -> Result<()> {
+        self.interrupt()
+    }
+    fn stay_stopped(&self) -> Result<()> {
+        self.stay_stopped()
+    }
+    fn tells_reads(&self) -> bool {
+        true
+    }
+    fn waiting(&self) -> Vec<String> {
+        self.waiting()
+    }
+    fn unread_on_show(&self) -> Vec<String> {
+        self.unread_on_show()
+    }
+    fn has_silent_turn(&self, after_init: bool) -> bool {
+        after_init
+    }
+    fn reports_context(&self) -> bool {
+        self.reports_context()
+    }
+    fn context_usage(&self) -> Option<ContextReply> {
+        self.context_usage()
+    }
+    fn usage_so_far(&self) -> UsageSoFar {
+        self.usage_so_far()
+    }
+    fn budget_cap(&self) -> Option<f64> {
+        self.budget_cap()
+    }
+    fn set_permission_mode<'a>(
+        &'a self,
+        mode: PermissionMode,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+        Box::pin(std::future::ready(self.set_permission_mode(mode)))
+    }
+    fn send_next_step(&self, message: Message<'_>) -> Result<()> {
+        self.send_next_step(message)
+    }
+    fn send_now(&self, message: Message<'_>) -> Result<()> {
+        self.send_now(message)
+    }
+    fn send_waiting_now(&self) -> Result<()> {
+        self.send_waiting_now()
+    }
+    fn rewind_to_ordinal<'a>(
+        &'a self,
+        ordinal: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<LiveRewind>> + Send + 'a>> {
+        Box::pin(self.rewind_to_ordinal(ordinal))
+    }
+    fn set_remote_control<'a>(
+        &'a self,
+        enabled: bool,
+        name: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<String>>> + Send + 'a>> {
+        Box::pin(self.set_remote_control(enabled, name))
+    }
+    fn kill(&self) {
+        self.kill()
+    }
+    fn kill_detached(&self) {
+        self.kill_detached()
+    }
+    fn pid(&self) -> Option<u32> {
+        self.pid()
+    }
 }

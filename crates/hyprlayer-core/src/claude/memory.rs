@@ -2,7 +2,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::index::indexer::mtime_ms_from;
+use crate::contract::files::mtime_ms_from;
 
 pub const INDEX_FILE: &str = "MEMORY.md";
 const INDEX_MAX_LINES: usize = 200;

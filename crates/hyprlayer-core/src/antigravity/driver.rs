@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use hyprlayer_models::agent::{PermissionMode, Stage};
+use hyprlayer_models::agent::{Harness, PermissionMode, Stage};
 use hyprlayer_models::session::{ClientRef, ExitOutcome, QuestionAnswers, SessionEvent};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -14,9 +15,11 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use super::guard::{self, AgyGuardPolicy, AgyPosture};
 use super::protocol::{Incoming, RpcError, Translator, TranslatorConfig, decode_line};
 use super::stop_note::Debt;
-use crate::agent::{
-    AskReply, AskTaken, KillFlag, OpenPrompt, OwedCut, ShellCheck, UsageSoFar, echoed_id,
+use crate::contract::driver::{
+    AgentDriver, AskReply, AskTaken, KillFlag, Message, OpenPrompt, OwedCut, UsageSoFar, echoed_id,
+    remote_control_unavailable_detail,
 };
+use crate::contract::support::ShellCheck;
 use crate::error::{CoreError, Result};
 
 const STDERR_RING_LINES: usize = 200;
@@ -1100,5 +1103,106 @@ fn write_lines(stdin_tx: &mpsc::WeakUnboundedSender<String>, lines: Vec<Value>) 
 fn send_events(events: &broadcast::Sender<SessionEvent>, out: Vec<SessionEvent>) {
     for event in out {
         let _ = events.send(event);
+    }
+}
+
+impl AgentDriver for AgyDriver {
+    fn rewound(&self) -> bool {
+        self.rewound()
+    }
+    fn waiting(&self) -> Vec<String> {
+        self.waiting()
+    }
+    fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
+        self.subscribe()
+    }
+    fn send_user_turn(
+        &self,
+        text: &str,
+        stage: Option<&str>,
+        prompt_name: Option<&str>,
+        client_message_id: Option<&str>,
+    ) -> Result<()> {
+        self.send_user_turn(text, stage, prompt_name, client_message_id, false)
+    }
+    fn send_next_step(&self, message: Message<'_>) -> Result<()> {
+        let Message {
+            text,
+            prompt_name,
+            client_message_id,
+        } = message;
+        self.send_user_turn(text, None, prompt_name, client_message_id, true)
+    }
+    // WHY: no send now for agy yet; its mid-turn prompt joins the running turn.
+    fn send_now(&self, message: Message<'_>) -> Result<()> {
+        self.send_next_step(message)
+    }
+    fn send_waiting_now(&self) -> Result<()> {
+        Ok(())
+    }
+    fn set_model(&self, model: Option<String>) {
+        self.set_model(model)
+    }
+    fn set_effort(&self, effort: Option<String>) {
+        self.set_effort(effort)
+    }
+    fn set_permission_mode<'a>(
+        &'a self,
+        mode: PermissionMode,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+        Box::pin(std::future::ready(self.set_permission_mode(mode)))
+    }
+    fn usage_so_far(&self) -> UsageSoFar {
+        self.usage_so_far()
+    }
+    fn respond_permission(
+        &self,
+        request_id: &str,
+        allow: bool,
+        message: Option<&str>,
+    ) -> Result<()> {
+        self.respond_permission(request_id, allow, message)
+    }
+    fn answer_question(&self, request_id: &str, answers: QuestionAnswers) -> Result<()> {
+        self.answer_question(request_id, answers)
+    }
+    fn reply_as(&self, request_id: &str, reply: AskReply, by: ClientRef) -> Result<AskTaken> {
+        self.reply_as(request_id, reply, by)
+    }
+    fn pending_requests(&self) -> Option<Vec<String>> {
+        Some(self.pending_requests())
+    }
+    fn question_source(&self, request_id: &str) -> Option<String> {
+        self.question_source(request_id)
+    }
+    fn interrupt(&self) -> Result<()> {
+        self.interrupt()
+    }
+    fn open_prompts(&self) -> Vec<OpenPrompt> {
+        self.open_prompts()
+    }
+    fn decline_unread(&self) -> Vec<SessionEvent> {
+        self.decline_unread()
+    }
+    fn set_remote_control<'a>(
+        &'a self,
+        _enabled: bool,
+        _name: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<String>>> + Send + 'a>> {
+        Box::pin(async {
+            Err(CoreError::OutputParse {
+                program: Harness::Antigravity.as_str().into(),
+                detail: remote_control_unavailable_detail(Harness::Antigravity),
+            })
+        })
+    }
+    fn kill(&self) {
+        self.kill()
+    }
+    fn kill_detached(&self) {
+        self.kill_detached()
+    }
+    fn pid(&self) -> Option<u32> {
+        self.pid()
     }
 }

@@ -15,10 +15,11 @@ use hyprlayer_models::goal::{
     Goal, GoalCheckOutcome, GoalCheckResult, GoalEndReason, GoalIterationNote, GoalPauseReason,
     GoalSpec, GoalStatus, GoalStep,
 };
-use hyprlayer_models::{CutBy, RuntimeEvent};
+use hyprlayer_models::{
+    CutBy, ExitOutcome, PermissionMode, RuntimeEvent, SessionEvent, TurnStatus,
+};
 
 use crate::agent::{AgentDriver, Harness, UsageSoFar};
-use crate::claude::{ExitOutcome, PermissionMode, SessionEvent, TurnStatus};
 use crate::error::Result;
 use crate::pipeline::{GOAL_PROMPT_NAME, goal_iteration_prompt, implement_notes_suffix};
 use crate::runtime::HyprlayerRuntime;
@@ -151,7 +152,7 @@ struct TokenCap {
 /// Claude opens a follow-up turn when a background subagent reports; codex's result starts none,
 /// so nothing after the turn ends would close a window its events reopened.
 pub(crate) fn children_report_back(harness: Harness) -> bool {
-    harness == Harness::Claude
+    harness.subagents_report_back()
 }
 
 /// Whether `event`, arriving while the checks run, starts a turn that voids their result.
@@ -953,7 +954,7 @@ impl Run {
         let cap = goal
             .limits
             .max_cost_usd
-            .filter(|_| session.harness == Harness::Claude)
+            .filter(|_| session.harness.caps_own_spend())
             .map(|max| max - goal.spent_cost_usd)
             // Spent already: the boundary ends the goal before any send, so no cap is needed.
             .filter(|remaining| *remaining > 0.0);
@@ -1016,7 +1017,7 @@ impl Run {
         let notes = (n == 1)
             .then(|| {
                 implement_notes_suffix(
-                    self.session.harness,
+                    &crate::agent::support(self.session.harness).prompts,
                     self.session.stage,
                     &self.session.workstream_id,
                 )

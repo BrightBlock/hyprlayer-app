@@ -845,11 +845,11 @@ impl SessionService<'_> {
     }
 
     pub(crate) async fn check_new_lead_sign_in(&self, harness: Harness) -> Result<()> {
-        if harness != Harness::Codex
+        if crate::agent::lead_support(harness).sign_in != crate::agent::LeadSignIn::InAppFlow
             || self
                 .runtime
                 .binaries
-                .resolve(BinaryKind::Codex)
+                .resolve(crate::agent::binary_kind(harness))
                 .await
                 .is_none()
         {
@@ -876,7 +876,11 @@ impl SessionService<'_> {
     pub async fn lead_codex_sign_in(&self, session_id: &str) -> Result<LeadCodexSignIn> {
         let homes = LeadCodexHomes::of(self.runtime);
         let own = match self.get(session_id).await? {
-            Some(session) if session.lead && session.harness == Harness::Codex => {
+            Some(session)
+                if session.lead
+                    && crate::agent::lead_support(session.harness).sign_in
+                        == crate::agent::LeadSignIn::InAppFlow =>
+            {
                 blocking(move || {
                     homes
                         .signs_in_itself(&session)

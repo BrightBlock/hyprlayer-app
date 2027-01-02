@@ -315,7 +315,7 @@ fn gpui_action_starts() {
             input,
             &base,
             &bodies,
-            Some(Harness::Claude),
+            Some(&hyprlayer_core::agent::support(Harness::Claude).prompts),
             workstream,
         );
         delivered(&pipeline::append_docs(first, docs))

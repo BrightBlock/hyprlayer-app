@@ -1,15 +1,13 @@
+pub mod parts;
+
 use std::path::{Path, PathBuf};
 
-use hyprlayer_models::MergeRefusal;
-
-use crate::runtime::projects::MAX_PROJECT_ICON_MEGAPIXELS;
-use crate::scripts::ScriptKind;
-use crate::worktree::notes_guard;
+use hyprlayer_models::{MergeRefusal, ScriptKind};
 
 const UNTRUSTED_CERT_REMEDY: &str = "Add your network's root certificate to the system trust store (restart the Hyprlayer server on Linux), or set SSL_CERT_FILE and restart the Hyprlayer server.";
 
 fn untrusted_cert_remedy(detail: &str) -> String {
-    match crate::runtime::ports::unusable_cert_file_note(detail) {
+    match parts::unusable_cert_file_note(detail) {
         Some(note) => format!("{UNTRUSTED_CERT_REMEDY} {note}."),
         None => UNTRUSTED_CERT_REMEDY.into(),
     }
@@ -226,7 +224,7 @@ pub enum CoreError {
     )]
     LeadScriptUnconfined {
         kind: ScriptKind,
-        why: crate::runtime::agent_control::Unconfined,
+        why: parts::Unconfined,
     },
 
     #[error("{path} is a folder project, so it has no Lead Engineer.")]
@@ -385,7 +383,7 @@ pub enum CoreError {
     GithubOriginExists { origin: String },
 
     #[error("{}", .0.message)]
-    GithubOperation(crate::repos::GithubFailure),
+    GithubOperation(parts::GithubFailure),
 
     #[error(fmt = fmt_active_workstreams)]
     ActiveWorkstreams { count: usize },
@@ -452,7 +450,7 @@ pub enum CoreError {
     WorkstreamWorktreeMissing { path: String },
 
     #[error(transparent)]
-    NotesUnprotected(#[from] notes_guard::Unprotected),
+    NotesUnprotected(#[from] parts::Unprotected),
 
     #[error("{} should be a link to your notes, but files of yours are there.", .path.display())]
     NotesInTheWay { path: PathBuf },
@@ -593,7 +591,7 @@ pub enum CoreError {
     ProjectIconTooLarge,
 
     #[error("That image's dimensions are too large to use as an icon.")]
-    ProjectIconTooManyPixels,
+    ProjectIconTooManyPixels { max_megapixels: u64 },
 
     #[error("The project's icon changed while the image uploaded.")]
     ProjectIconStale,
@@ -753,7 +751,7 @@ pub enum CoreError {
     },
 
     #[error("could not patch frontmatter: {0}")]
-    Frontmatter(#[from] crate::docs::frontmatter::FmError),
+    Frontmatter(#[from] parts::FmError),
 
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -777,8 +775,8 @@ fn thoughts_sync_remedy(stderr: &str) -> Option<String> {
         .and_then(|(_, rest)| rest.split_once("': File exists"))
         .map(|(lock, _)| lock);
     match () {
-        _ if lock.is_some_and(|lock| notes_guard::is_guard_lock(Path::new(lock))) => {
-            Some(notes_guard::LEAVE_LOCK.into())
+        _ if lock.is_some_and(|lock| parts::is_guard_lock(Path::new(lock))) => {
+            Some(parts::LEAVE_LOCK.into())
         }
         _ if locked => Some(format!(
             "Git's index lock{} in the thoughts repo is held, by a git still running there or one \
@@ -895,7 +893,7 @@ impl CoreError {
                 program,
                 stderr_tail,
                 ..
-            } if program.contains("gh") && crate::repos::is_github_auth_failure(stderr_tail) => {
+            } if program.contains("gh") && parts::is_github_auth_failure(stderr_tail) => {
                 "GitHub CLI isn't signed in.".into()
             }
             CoreError::Exec {
@@ -905,14 +903,10 @@ impl CoreError {
             } if program == "hyprlayer" => missing_git_identity(stderr_tail)
                 .map(|key| format!("Git's `{key}` isn't set, so the thoughts can't be committed."))
                 .unwrap_or_else(|| self.to_string()),
-            CoreError::AccountUnreachable { detail }
-                if crate::runtime::ports::is_untrusted_certificate(detail) =>
-            {
+            CoreError::AccountUnreachable { detail } if parts::is_untrusted_certificate(detail) => {
                 "Couldn't reach Hyprlayer Cloud: its TLS certificate isn't trusted.".into()
             }
-            CoreError::SkillFetchFailed { detail }
-                if crate::runtime::ports::is_untrusted_certificate(detail) =>
-            {
+            CoreError::SkillFetchFailed { detail } if parts::is_untrusted_certificate(detail) => {
                 "Couldn't reach the skill source: its TLS certificate isn't trusted.".into()
             }
             other => other.to_string(),
@@ -976,7 +970,7 @@ impl CoreError {
                 thoughts_sync_remedy(stderr_tail)
             }
             CoreError::Exec { program, stderr_tail, .. } => {
-                if program.contains("gh") && crate::repos::is_github_auth_failure(stderr_tail) {
+                if program.contains("gh") && parts::is_github_auth_failure(stderr_tail) {
                     Some("Run `gh auth login` in a terminal.".into())
                 } else {
                     None
@@ -1310,8 +1304,8 @@ impl CoreError {
                 Some("Choose the image from the project's Icon settings.".into())
             }
             CoreError::ProjectIconTooLarge => Some("Choose a PNG or JPEG of 4 MB or less.".into()),
-            CoreError::ProjectIconTooManyPixels => Some(format!(
-                "Choose a smaller image (under about {MAX_PROJECT_ICON_MEGAPIXELS} megapixels)."
+            CoreError::ProjectIconTooManyPixels { max_megapixels } => Some(format!(
+                "Choose a smaller image (under about {max_megapixels} megapixels)."
             )),
             CoreError::ProjectIconStale => Some("Choose the image again.".into()),
             CoreError::ProjectIconUnsupported => Some("Choose a PNG or JPEG image.".into()),
@@ -1325,7 +1319,7 @@ impl CoreError {
                 Some("Paste a github.com link or owner/repo.".into())
             }
             CoreError::SkillFetchFailed { detail }
-                if crate::runtime::ports::is_untrusted_certificate(detail) =>
+                if parts::is_untrusted_certificate(detail) =>
             {
                 Some(untrusted_cert_remedy(detail))
             }
@@ -1352,14 +1346,14 @@ impl CoreError {
                 Some("Quit whatever is using it, then sign in again.".into())
             }
             CoreError::AccountUnreachable { detail }
-                if crate::runtime::ports::is_untrusted_certificate(detail) =>
+                if parts::is_untrusted_certificate(detail) =>
             {
                 Some(untrusted_cert_remedy(detail))
             }
             CoreError::AccountUnreachable { .. } => {
                 Some("Check your connection, then sign in again.".into())
             }
-            CoreError::Frontmatter(crate::docs::frontmatter::FmError::InvalidRaw(_)) => {
+            CoreError::Frontmatter(parts::FmError::InvalidRaw(_)) => {
                 Some("Fix the YAML and save again.".into())
             }
             CoreError::Frontmatter(_) => Some(
@@ -1420,7 +1414,7 @@ impl CoreError {
             CoreError::LeadModeHigher => "lead_mode_higher",
             CoreError::LeadCommitBusy { .. } => "lead_commit_busy",
             CoreError::LeadCodexGuard { .. } => "lead_codex_guard",
-            CoreError::LeadTooOld { harness, .. } => crate::agent::lead_too_old_code(*harness),
+            CoreError::LeadTooOld { harness, .. } => harness.lead_too_old_code(),
             CoreError::LeadCodexSignIn { .. } => "lead_codex_sign_in",
             CoreError::LeadCodexSignedOut => "lead_codex_signed_out",
             CoreError::LeadScriptUnconfined { .. } => "lead_script_unconfined",
@@ -1541,7 +1535,7 @@ impl CoreError {
             CoreError::AttachmentTooLarge => "attachment_too_large",
             CoreError::ProjectIconNeedsUpload => "project_icon_needs_upload",
             CoreError::ProjectIconTooLarge => "project_icon_too_large",
-            CoreError::ProjectIconTooManyPixels => "project_icon_too_many_pixels",
+            CoreError::ProjectIconTooManyPixels { .. } => "project_icon_too_many_pixels",
             CoreError::ProjectIconStale => "project_icon_stale",
             CoreError::ProjectIconUnsupported => "project_icon_unsupported",
             CoreError::PromptsFileUnreadable { .. } => "prompts_file_unreadable",

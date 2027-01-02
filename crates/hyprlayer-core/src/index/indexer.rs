@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
@@ -778,12 +778,7 @@ fn read_body_for_search(abs: &Path) -> Option<Vec<u8>> {
     Some(buf)
 }
 
-pub(crate) fn mtime_ms_from(meta: &std::fs::Metadata) -> f64 {
-    meta.modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0.0, |d| d.as_millis() as f64)
-}
+pub(crate) use crate::contract::files::mtime_ms_from;
 
 fn build_record(
     root: &ThoughtsRoot,

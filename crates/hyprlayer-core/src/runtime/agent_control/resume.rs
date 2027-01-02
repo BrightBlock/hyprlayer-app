@@ -21,7 +21,6 @@ use super::pty_agents::{
 };
 use super::spawn::{SPAWN_COLS, SPAWN_ROWS};
 use super::{AgentControlService, blocking, denied};
-use super::{opencode_store, rollout};
 use crate::claude::driver::permission_mode_flag;
 use crate::error::{CoreError, Result};
 use crate::runtime::HyprlayerRuntime;
@@ -666,8 +665,10 @@ fn transcript_last_reply(
             let path = claude_session_path(&dirs.claude_config_dir, worktree, session_id)?;
             claude_last_reply_from_transcript(&path)
         }
-        CODEX_ENGINE => rollout::last_reply(&codex_rollout_path(&dirs.codex_home, session_id)?),
-        OPENCODE_ENGINE => opencode_store::last_reply(&dirs.opencode_data_dir, session_id),
+        CODEX_ENGINE => {
+            crate::codex::rollout::last_reply(&codex_rollout_path(&dirs.codex_home, session_id)?)
+        }
+        OPENCODE_ENGINE => crate::opencode::store::last_reply(&dirs.opencode_data_dir, session_id),
         _ => None,
     }
 }

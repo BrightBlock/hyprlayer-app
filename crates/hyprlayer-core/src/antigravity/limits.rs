@@ -1,4 +1,5 @@
-use crate::agent_protections::{AgentLimit, LimitSupport, RuleTarget};
+use crate::contract::rules::RuleTarget;
+use crate::contract::support::{AgentLimit, LimitSupport};
 
 pub fn limit_support(limit: AgentLimit<'_>) -> LimitSupport {
     match limit {

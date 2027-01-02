@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use hyprlayer_models::SessionEvent;
 use notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_full::{
     DebounceEventResult, DebouncedEvent, Debouncer, RecommendedCache, new_debouncer,
@@ -14,10 +15,9 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 use super::driver::parsed_to_events;
-use super::events::SessionEvent;
 use super::protocol::{self, ParsedLine};
+use crate::contract::files::{notify_to_core, signals_change};
 use crate::error::{CoreError, Result};
-use crate::index::watcher::{notify_to_core, signals_change};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowLaunch {

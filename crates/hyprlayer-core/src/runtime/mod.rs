@@ -1159,15 +1159,14 @@ pub(crate) async fn reap_orphans(db: &Db, orphans: &[(i64, String, f64)]) -> Rea
         let Some(line) = orphan::cmdline(at) else {
             continue;
         };
+        let orphan_check = crate::agent::support(row.harness).orphan;
         // A fork resumes under its own harness session id.
         let ours = std::iter::once(session.as_str())
             .chain(row.provider_session_id.as_deref())
-            .any(|id| orphan::harness_orphan_matches(&line, row.harness, id));
+            .any(|id| (orphan_check.matches)(&line, id));
         // A codex argv names no thread, so a pid that started after its record was reused.
-        let reused = matches!(
-            row.harness,
-            crate::agent::Harness::Codex | crate::agent::Harness::Antigravity
-        ) && !orphan::started_by(orphan::started_at_ms(at), *spawned_at);
+        let reused = orphan_check.needs_start_time
+            && !orphan::started_by(orphan::started_at_ms(at), *spawned_at);
         if !ours || reused {
             continue;
         }

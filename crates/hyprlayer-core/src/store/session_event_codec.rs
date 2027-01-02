@@ -1,7 +1,9 @@
 use serde_json::Value;
 
 use crate::error::{CoreError, Result};
-use hyprlayer_models::session::{Question, QuestionOption, SessionEvent};
+use hyprlayer_models::session::SessionEvent;
+
+pub use crate::contract::turns::questions_from_value;
 
 const QUESTION_ASK: &str = "questionAsk";
 const QUESTIONS: &str = "questions";
@@ -23,50 +25,6 @@ pub fn encode_raw_event(event: &SessionEvent) -> Result<String> {
         value[QUESTIONS] = Value::String(value[QUESTIONS].to_string());
     }
     serde_json::to_string(&value).map_err(|e| encode_error(event, e))
-}
-
-pub fn questions_from_value(value: Option<&Value>) -> Vec<Question> {
-    match value {
-        Some(Value::Array(items)) => typed_questions(items),
-        Some(Value::String(raw)) => match serde_json::from_str::<Value>(raw) {
-            Ok(Value::Array(items)) => typed_questions(&items),
-            _ => Vec::new(),
-        },
-        _ => Vec::new(),
-    }
-}
-
-fn typed_questions(items: &[Value]) -> Vec<Question> {
-    items.iter().filter_map(question_from_value).collect()
-}
-
-fn question_from_value(value: &Value) -> Option<Question> {
-    let question = str_field(value, "question")?;
-    Some(Question {
-        question,
-        header: str_field(value, "header").unwrap_or_default(),
-        multi_select: value.get("multiSelect") == Some(&Value::Bool(true)),
-        options: value
-            .get("options")
-            .and_then(Value::as_array)
-            .map(|options| options.iter().filter_map(option_from_value).collect())
-            .unwrap_or_default(),
-    })
-}
-
-fn option_from_value(value: &Value) -> Option<QuestionOption> {
-    Some(QuestionOption {
-        label: str_field(value, "label")?,
-        description: str_field(value, "description").unwrap_or_default(),
-    })
-}
-
-fn str_field(value: &Value, key: &str) -> Option<String> {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
 }
 
 fn is_question_ask(value: &Value) -> bool {

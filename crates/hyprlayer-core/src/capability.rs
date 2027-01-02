@@ -10,49 +10,52 @@
 //! See ADR-0007 for the divergence surface and the guardrails codex cannot
 //! reproduce (per-command deny, the Ship publishing agent).
 
+use hyprlayer_models::PermissionMode;
+
 use crate::agent::Harness;
 use crate::antigravity::AgyPosture;
-use crate::claude::PermissionMode;
 use crate::codex::CodexPosture;
 use crate::pipeline::{SessionAgent, Stage, agent_for, policy_for};
 
+pub struct ClaudePolicy {
+    pub permission_mode: PermissionMode,
+    pub allowed_tools: Vec<String>,
+    pub disallowed_tools: Vec<String>,
+    pub agent: Option<SessionAgent>,
+    pub review_notes: bool,
+}
+
+pub struct CodexPolicy {
+    pub permission_mode: PermissionMode,
+    pub posture: CodexPosture,
+}
+
+pub struct OpencodePolicy {
+    pub permission_mode: PermissionMode,
+}
+
+pub struct AntigravityPolicy {
+    pub permission_mode: PermissionMode,
+    pub posture: AgyPosture,
+    pub review_notes: bool,
+}
+
 /// A stage's guardrails, lowered onto the primitive the chosen harness enforces.
 pub enum LaunchPolicy {
-    Claude {
-        permission_mode: PermissionMode,
-        allowed_tools: Vec<String>,
-        disallowed_tools: Vec<String>,
-        agent: Option<SessionAgent>,
-        review_notes: bool,
-    },
-    Codex {
-        permission_mode: PermissionMode,
-        posture: CodexPosture,
-    },
-    Opencode {
-        permission_mode: PermissionMode,
-    },
-    Antigravity {
-        permission_mode: PermissionMode,
-        posture: AgyPosture,
-        review_notes: bool,
-    },
+    Claude(ClaudePolicy),
+    Codex(CodexPolicy),
+    Opencode(OpencodePolicy),
+    Antigravity(AntigravityPolicy),
 }
 
 impl LaunchPolicy {
     /// The mode the session launches in, after the stage default fills an unset request.
     pub fn permission_mode(&self) -> PermissionMode {
         match self {
-            LaunchPolicy::Claude {
-                permission_mode, ..
-            }
-            | LaunchPolicy::Codex {
-                permission_mode, ..
-            }
-            | LaunchPolicy::Opencode { permission_mode }
-            | LaunchPolicy::Antigravity {
-                permission_mode, ..
-            } => *permission_mode,
+            LaunchPolicy::Claude(policy) => policy.permission_mode,
+            LaunchPolicy::Codex(policy) => policy.permission_mode,
+            LaunchPolicy::Opencode(policy) => policy.permission_mode,
+            LaunchPolicy::Antigravity(policy) => policy.permission_mode,
         }
     }
 }
@@ -68,23 +71,23 @@ pub fn launch_policy(
     let base = policy_for(stage);
     let permission_mode = requested.unwrap_or(base.permission_mode);
     match harness {
-        Harness::Claude => LaunchPolicy::Claude {
+        Harness::Claude => LaunchPolicy::Claude(ClaudePolicy {
             permission_mode,
             allowed_tools: base.allowed_tools,
             disallowed_tools: base.disallowed_tools,
             agent: agent_for(stage),
             review_notes: stage == Stage::Implement,
-        },
-        Harness::Codex => LaunchPolicy::Codex {
+        }),
+        Harness::Codex => LaunchPolicy::Codex(CodexPolicy {
             permission_mode,
             posture: codex_posture(stage, permission_mode),
-        },
-        Harness::Opencode => LaunchPolicy::Opencode { permission_mode },
-        Harness::Antigravity => LaunchPolicy::Antigravity {
+        }),
+        Harness::Opencode => LaunchPolicy::Opencode(OpencodePolicy { permission_mode }),
+        Harness::Antigravity => LaunchPolicy::Antigravity(AntigravityPolicy {
             permission_mode,
             posture: AgyPosture::for_stage(stage, permission_mode),
             review_notes: stage == Stage::Implement,
-        },
+        }),
     }
 }
 

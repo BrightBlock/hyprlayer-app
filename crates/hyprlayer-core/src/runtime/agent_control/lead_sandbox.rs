@@ -24,65 +24,7 @@ const PROBE: &str = r#"touch "$1" 2>/dev/null && exit 3
 LC_ALL=C "$2" credential-cache --socket="$3" get </dev/null
 printf confined"#;
 
-/// Why no sandbox confines code a Lead wrote on this machine.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Unconfined {
-    NoCodex,
-    Windows,
-    /// The probe failed on Linux with no `bwrap` on the search path, which codex's Linux sandbox
-    /// and a script's private `/tmp` run under.
-    NoBubblewrap {
-        detail: String,
-    },
-    /// `codex sandbox` ran but let the probe write outside its roots or reach a local socket.
-    DoesNotConfine {
-        detail: String,
-    },
-    /// The sandbox couldn't be set up: Git missing, a folder unwritable, not a worktree.
-    Failed {
-        detail: String,
-    },
-}
-
-impl std::fmt::Display for Unconfined {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NoCodex => f.write_str("codex is not installed"),
-            Self::Windows => f.write_str("there is none on Windows"),
-            Self::NoBubblewrap { detail } => write!(
-                f,
-                "`codex sandbox` failed its check and bubblewrap (`bwrap`) is not installed: {detail}"
-            ),
-            Self::DoesNotConfine { detail } => {
-                write!(f, "`codex sandbox` does not confine here: {detail}")
-            }
-            Self::Failed { detail } => f.write_str(detail),
-        }
-    }
-}
-
-impl Unconfined {
-    /// What to do next, for an agent that wanted a script run.
-    pub fn remedy(&self) -> String {
-        let ask = "or ask the user to run the script";
-        match self {
-            Self::NoCodex => {
-                format!("Install codex on this machine so the script runs in its sandbox, {ask}.")
-            }
-            Self::Windows => {
-                "Windows has no sandbox for a Lead's scripts; ask the user to run the script."
-                    .into()
-            }
-            Self::NoBubblewrap { .. } => {
-                format!("Install bubblewrap (`bwrap`) on this machine, {ask}.")
-            }
-            Self::DoesNotConfine { .. } => format!(
-                "codex's sandbox does not work on this machine; update codex or fix what the error names, {ask}."
-            ),
-            Self::Failed { .. } => format!("Fix what the error names, {ask}."),
-        }
-    }
-}
+pub use crate::error::parts::Unconfined;
 
 /// What one sandbox may reach, as the server resolved it outside any sandbox.
 pub(super) struct Reach {

@@ -11,7 +11,6 @@ use super::session_event_codec::{decode_raw_event, encode_raw_event};
 use super::{Db, now_ms};
 use crate::agent::Harness;
 use crate::chat_agent::ChatAgentSnapshot;
-use crate::claude::{ExitOutcome, PermissionMode, SessionEvent, SessionState};
 use crate::codex::PriorTurns;
 use crate::error::{CoreError, Result};
 use crate::pipeline::{self, Stage};
@@ -21,6 +20,7 @@ use hyprlayer_models::session::ClientRef;
 pub use hyprlayer_models::session::{
     LogCursor, PermissionModeOrigin, Session, SessionAgentHelpers, SessionLogEntry, SessionOrigin,
 };
+use hyprlayer_models::{ExitOutcome, PermissionMode, SessionEvent, SessionState};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -64,11 +64,7 @@ pub fn decode_session_log(session_id: &str, rows: Vec<StoredEvent>) -> Vec<Sessi
         .collect()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionStop {
-    pub seq: i64,
-    pub client_message_id: Option<String>,
-}
+pub use crate::contract::turns::SessionStop;
 
 pub struct NewSession {
     pub id: String,
@@ -150,13 +146,7 @@ pub(crate) struct SessionRowMutation {
     pub reads: Option<HeldRelease>,
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct Rewinds {
-    pub any: bool,
-    pub kept: PriorTurns,
-    pub removed: HashSet<String>,
-    pub owed: Vec<PriorTurns>,
-}
+pub(crate) use crate::contract::turns::Rewinds;
 
 pub(crate) struct AskedRewind {
     pub session_id: String,
@@ -438,7 +428,7 @@ fn user_input(row: &Row<'_>) -> rusqlite::Result<Option<String>> {
         let SessionEvent::UserMessage { text, .. } = decode_raw_event(payload).ok()? else {
             return None;
         };
-        pipeline::recover_input(stage, &text)
+        pipeline::recover_input(stage, &text, &crate::agent::all_stage_prompts())
     }))
 }
 

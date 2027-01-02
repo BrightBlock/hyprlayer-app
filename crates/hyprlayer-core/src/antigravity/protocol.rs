@@ -9,7 +9,8 @@ use serde_json::{Map, Value, json};
 
 use super::guard::{self, AgyGuardPolicy, AgyPosture, AskAction};
 use super::stop_note::{Debt, STOP_NOTE, is_own_command};
-use crate::agent::{AskReply, AskTaken, OpenPrompt, ShellCheck, declined_message};
+use crate::contract::driver::{AskReply, AskTaken, OpenPrompt, declined_message};
+use crate::contract::support::ShellCheck;
 
 const EFFORT_SUFFIXES: &[&str] = &["-none", "-low", "-medium", "-high", "-xhigh", "-max"];
 const MAX_ASK_RESENDS: u8 = 2;

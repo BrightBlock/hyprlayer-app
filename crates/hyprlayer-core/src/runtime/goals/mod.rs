@@ -17,10 +17,9 @@ use hyprlayer_models::goal::{
     Goal, GoalCheck, GoalCheckKind, GoalDetail, GoalEndReason, GoalLimits, GoalPauseReason,
     GoalSource, GoalSpec, GoalStatus, GoalStep,
 };
-use hyprlayer_models::{ClientRef, RuntimeEvent};
+use hyprlayer_models::{ClientRef, PermissionMode, RuntimeEvent};
 
 use crate::agent::{AgentDriver, Harness};
-use crate::claude::PermissionMode;
 use crate::docs::frontmatter;
 use crate::docs::plan_outline::{BoxSection, PlanOutline, PlanPhase, plan_outline};
 use crate::error::{CoreError, Result};
@@ -264,12 +263,10 @@ fn validate_spec(spec: &GoalSpec, harness: Harness) -> Result<()> {
     }
     if decide::uses_token_budget(harness) {
         if !limits.max_tokens.is_some_and(|tokens| tokens > 0) {
-            let name = match harness {
-                Harness::Codex => "Codex",
-                Harness::Antigravity => "Antigravity",
-                _ => "this harness",
-            };
-            return Err(invalid(format!("A goal on {name} needs a token cap.")));
+            return Err(invalid(format!(
+                "A goal on {} needs a token cap.",
+                harness.display_name()
+            )));
         }
     } else if !limits.max_cost_usd.is_some_and(|cost| cost > 0.0) {
         return Err(invalid(
@@ -663,7 +660,7 @@ impl GoalService<'_> {
                     let cap = spec
                         .limits
                         .max_cost_usd
-                        .filter(|_| started.session.harness == Harness::Claude);
+                        .filter(|_| started.session.harness.caps_own_spend());
                     let launched = sessions
                         .launch_driver(LaunchSessionParams {
                             session: started.session.clone(),

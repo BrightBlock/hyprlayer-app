@@ -77,7 +77,7 @@ where
 }
 
 pub(crate) fn uses_token_budget(harness: Harness) -> bool {
-    matches!(harness, Harness::Codex | Harness::Antigravity)
+    harness.budget_unit() == hyprlayer_models::BudgetUnit::Tokens
 }
 
 /// Spend has reached its cap, in the unit the harness reports: dollars, or Codex's uncached input plus output tokens.

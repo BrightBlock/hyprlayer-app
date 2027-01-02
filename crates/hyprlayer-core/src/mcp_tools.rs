@@ -1,6 +1,15 @@
 pub const MCP_SERVER: &str = "hyprlayer";
 pub const AGENT_CTL_ENV: &str = "HYPRLAYER_CTL";
 
+pub const AGENT_ENV: [&str; 6] = [
+    "HYPRLAYER_CTL",
+    "HYPRLAYER_SOCKET",
+    "HYPRLAYER_AGENT_TOKEN",
+    "HYPRLAYER_WORKSTREAM_ID",
+    "HYPRLAYER_SESSION_ID",
+    "HYPRLAYER_TERMINAL_ID",
+];
+
 pub const READ_TOOLS: [&str; 14] = [
     "whoami",
     "list_workstreams",

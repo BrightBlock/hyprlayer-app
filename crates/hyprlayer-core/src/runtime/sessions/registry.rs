@@ -2,10 +2,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 
+use hyprlayer_models::PermissionMode;
 use tokio::sync::{Mutex, watch};
 
 use crate::agent::AgentDriver;
-use crate::claude::PermissionMode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RunState {

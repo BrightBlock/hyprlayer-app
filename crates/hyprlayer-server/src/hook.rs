@@ -5,7 +5,9 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
 
-use hyprlayer_core::agent::{self, LeadGuardConfig, LeadGuardContext, StructuredLeadGuard};
+use hyprlayer_core::agent::{
+    self, HookRoute, LeadGuardConfig, LeadGuardContext, StructuredLeadGuard,
+};
 use hyprlayer_core::antigravity::guard::{
     AgyGuardPolicy, AgyStageGuard, GuardVerdict, command_line, denied_command,
     evaluate_non_shell_tool,
@@ -13,15 +15,13 @@ use hyprlayer_core::antigravity::guard::{
 use hyprlayer_core::lead::LEAD_SCRATCH_ENV;
 use hyprlayer_core::powershell::{self, Step, Verb};
 use hyprlayer_core::process::Exec;
-use hyprlayer_core::runtime::agent_control::truncate_last_reply;
 use hyprlayer_core::shell::{
     self, Command, Item, Part, SHELLS, Script, Simple, Word, all_options, base_name, env_options,
     is_name, prefix_name, program_start, reads_script_from_stdin, shell_command, xargs_options,
 };
-use hyprlayer_core::tool_actions::{Call, Naming, classify_terminal};
 use hyprlayer_models::{
-    ActionCount, AgentSignal, AgentTask, ClaudeWorktreeAnswer, ClaudeWorktreeEvent, Harness,
-    LeadWriteScope, PermissionDecision, PlanStep, TOOL_TARGET_CHARS,
+    AgentSignal, ClaudeWorktreeAnswer, ClaudeWorktreeEvent, Harness, LeadWriteScope,
+    PermissionDecision,
 };
 use serde_json::Value;
 
@@ -30,113 +30,82 @@ use crate::client::RpcClient;
 const FOLDERS_NAMED: usize = 5;
 /// A slow or hung server must never stall the agent's turn.
 const REPORT_BUDGET: Duration = Duration::from_millis(500);
-// WHY: the opencode plugin reports beside its TUI and kills a hook after 5 s.
-const PLUGIN_REPORT_BUDGET: Duration = Duration::from_secs(4);
 /// Leaves 30 s of claude's 120 s `WorktreeCreate` timeout for the local fallback.
 const CREATE_BUDGET: Duration = Duration::from_secs(90);
 // WHY: above the server's hold limit and below claude's own hook timeout.
 const HOLD_BUDGET: Duration = Duration::from_secs(595);
-const PROMPT_BYTES: usize = 2 * 1024;
-/// The server keeps a reply whole for `wait_agent` and cuts its own copy for lists and desktops.
-const HOOK_REPLY_BYTES: usize = 1024 * 1024;
-/// A longer plan is no checklist: the hook leaves the agent's last plan as it was.
-const MAX_PLAN_STEPS: usize = 100;
-const PLAN_STEP_CHARS: usize = 200;
-const QUESTION_CHARS: usize = 200;
-/// claude's answer that skips its "Switch model?" dialog.
-const ALLOW_SWITCH: &str =
-    r#"{"hookSpecificOutput":{"hookEventName":"PreModelSwitch","permissionDecision":"allow"}}"#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HookEngine {
-    Claude,
-    Codex,
-    Antigravity,
-    /// hyprlayer's plugin in opencode's server, one event per run; see `opencode_plugin.js`.
-    Opencode,
-}
+pub struct HookEngine(pub Harness);
 
 impl HookEngine {
     pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "claude" => Some(HookEngine::Claude),
-            "codex" => Some(HookEngine::Codex),
-            "antigravity" => Some(HookEngine::Antigravity),
-            "opencode" => Some(HookEngine::Opencode),
-            _ => None,
-        }
-    }
-}
-
-fn action(name: &str, input: Option<&Value>, harness: Option<Harness>) -> Option<ActionCount> {
-    let naming = Naming {
-        harness,
-        ..Default::default()
-    };
-    match classify_terminal(name, input.and_then(Value::as_object), naming) {
-        Call::Action(action) => Some(action),
-        Call::Hidden | Call::Ask => None,
+        Harness::ALL.into_iter().find(|h| h.as_str() == s).map(Self)
     }
 }
 
 /// Never logs, and exits 0 unless `WorktreeCreate` can make no worktree at all: a failing hook
 /// would surface in the agent's TUI.
 pub async fn run_hook(engine: HookEngine, event: Option<String>) -> i32 {
-    // codex and antigravity parse stdout as JSON after exit 0; a closed stdout must not panic.
+    let hooks = agent::hook_support(engine.0);
     let ack = || {
-        if matches!(engine, HookEngine::Codex | HookEngine::Antigravity) {
-            let _ = writeln!(std::io::stdout(), "{{}}");
+        if let Some(line) = hooks.empty_ack {
+            let _ = writeln!(std::io::stdout(), "{line}");
         }
     };
     let env = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
     let (socket, token) = (env("HYPRLAYER_SOCKET"), env("HYPRLAYER_AGENT_TOKEN"));
-    match (engine, event.as_deref()) {
-        // claude takes the last stdout line as the worktree, so even a tokenless hook must answer.
-        (HookEngine::Claude, Some("WorktreeCreate")) => {
-            return create_worktree(socket, token).await;
+    let route = (hooks.route)(event.as_deref());
+    match route {
+        HookRoute::WorktreeCreate => return create_worktree(socket, token).await,
+        HookRoute::WorktreeRemove => return worktree_done("WorktreeRemove", socket, token).await,
+        HookRoute::WorktreeSubagentStop => {
+            return worktree_done("SubagentStop", socket, token).await;
         }
-        (HookEngine::Claude, Some(done @ ("WorktreeRemove" | "SubagentStop"))) => {
-            return worktree_done(done, socket, token).await;
-        }
-        _ => {}
+        HookRoute::Signal | HookRoute::ModelSwitch { .. } => {}
     }
     let (Some(token), Some(socket)) = (token, socket) else {
         ack();
         return 0;
     };
-    if engine == HookEngine::Claude && event.as_deref() == Some("PreModelSwitch") {
+    if let HookRoute::ModelSwitch { allow_stdout } = route {
         let _ = read_stdin();
-        return allow_driven_switch(PathBuf::from(socket), token).await;
+        return allow_driven_switch(PathBuf::from(socket), token, allow_stdout).await;
     }
     let raw = read_stdin();
-    let Some(signal) = raw.as_deref().and_then(|raw| trim(raw, engine, event)) else {
+    let Some(signal) = raw.as_deref().and_then(|raw| (hooks.trim)(raw, event)) else {
         ack();
         return 0;
     };
-    if let Some(format) = decision_format(engine, &signal.event) {
+    if let Some(hold_hooks) = hooks
+        .permission_hold
+        .filter(|hold_hooks| hold_hooks.event == signal.event)
+    {
         let input = raw
             .as_deref()
             .and_then(|raw| serde_json::from_slice::<Value>(raw).ok())
-            .and_then(|payload| held_input(engine, &payload))
+            .and_then(|payload| (hold_hooks.held_input)(&payload))
             .unwrap_or(Value::Null);
         let held = hold(PathBuf::from(socket), token, signal, input);
         if let Ok(Some(decision)) = tokio::time::timeout(HOLD_BUDGET, held).await {
-            let _ = writeln!(std::io::stdout(), "{}", format(&decision));
+            let _ = writeln!(
+                std::io::stdout(),
+                "{}",
+                (hold_hooks.format_decision)(&decision)
+            );
         }
         ack();
         return 0;
     }
-    let budget = match engine {
-        HookEngine::Opencode => PLUGIN_REPORT_BUDGET,
-        _ => REPORT_BUDGET,
-    };
-    let landed = tokio::time::timeout(budget, report(PathBuf::from(socket), token, signal))
-        .await
-        .unwrap_or(false);
+    let landed = tokio::time::timeout(
+        hooks.report_budget,
+        report(PathBuf::from(socket), token, signal),
+    )
+    .await
+    .unwrap_or(false);
     ack();
-    // WHY: the opencode plugin resends an unlanded report: a lost turn end strands the agent working.
-    match (engine, landed) {
-        (HookEngine::Opencode, false) => 1,
+    match (hooks.exit_nonzero_to_retry, landed) {
+        (true, false) => 1,
         _ => 0,
     }
 }
@@ -147,47 +116,6 @@ async fn report(socket: PathBuf, token: String, signal: AgentSignal) -> bool {
     };
     drop(client.take_events());
     client.report_agent_signal(token, signal).await.is_ok()
-}
-
-fn decision_format(engine: HookEngine, event: &str) -> Option<fn(&PermissionDecision) -> String> {
-    match (engine, event) {
-        (HookEngine::Claude, "PermissionRequest") => Some(claude_decision),
-        (HookEngine::Opencode, "PermissionRequest") => Some(opencode_decision),
-        _ => None,
-    }
-}
-
-fn held_input(engine: HookEngine, payload: &Value) -> Option<Value> {
-    match engine {
-        HookEngine::Opencode => {
-            let ask = payload.get("data")?;
-            Some(serde_json::json!({
-                "action": ask.get("action"),
-                "resources": ask.get("resources"),
-            }))
-        }
-        _ => payload.get("tool_input").cloned(),
-    }
-}
-
-fn opencode_decision(decision: &PermissionDecision) -> String {
-    match decision.allow {
-        true => "once".into(),
-        false => "reject".into(),
-    }
-}
-
-fn claude_decision(decision: &PermissionDecision) -> String {
-    let behavior = if decision.allow { "allow" } else { "deny" };
-    let mut verdict = serde_json::json!({ "behavior": behavior });
-    if let Some(message) = &decision.message {
-        verdict["message"] = Value::String(message.clone());
-    }
-    serde_json::json!({ "hookSpecificOutput": {
-        "hookEventName": "PermissionRequest",
-        "decision": verdict,
-    } })
-    .to_string()
 }
 
 async fn hold(
@@ -206,14 +134,14 @@ async fn hold(
 }
 
 /// Allows only a switch the status bar is driving; silence leaves the user's own switches to claude.
-async fn allow_driven_switch(socket: PathBuf, token: String) -> i32 {
+async fn allow_driven_switch(socket: PathBuf, token: String, allow_stdout: &str) -> i32 {
     let ask = async {
         let client = RpcClient::connect_socket(&socket).await.ok()?;
         drop(client.take_events());
         client.model_switch_pending(token).await.ok()
     };
     if let Ok(Some(true)) = tokio::time::timeout(REPORT_BUDGET, ask).await {
-        let _ = writeln!(std::io::stdout(), "{ALLOW_SWITCH}");
+        let _ = writeln!(std::io::stdout(), "{allow_stdout}");
     }
     0
 }
@@ -366,564 +294,6 @@ pub(crate) fn read_stdin() -> Option<Vec<u8>> {
     let mut raw = Vec::new();
     std::io::stdin().read_to_end(&mut raw).ok()?;
     Some(raw)
-}
-
-/// The fields the fold reads, cut to size; `None` for a payload that isn't a JSON object.
-fn trim(raw: &[u8], engine: HookEngine, event: Option<String>) -> Option<AgentSignal> {
-    match engine {
-        HookEngine::Antigravity => return trim_antigravity(raw, event),
-        HookEngine::Opencode => return trim_opencode(raw),
-        HookEngine::Claude | HookEngine::Codex => {}
-    }
-    let payload: Value = serde_json::from_slice(raw).ok()?;
-    let payload = payload.as_object()?;
-    let text = |key: &str| payload.get(key)?.as_str().map(str::to_string);
-    let event = event.or_else(|| text("hook_event_name"))?;
-    // `StopFailure`'s kind (`authentication_failed`), else the first line of its details.
-    let failure = || {
-        text("error")
-            .or_else(|| text("error_details"))
-            .and_then(|e| {
-                e.lines()
-                    .next()
-                    .map(|l| l.trim().chars().take(TOOL_TARGET_CHARS).collect())
-            })
-    };
-    let tool_target = payload.get("tool_input").and_then(|input| {
-        ["command", "file_path", "pattern", "url"]
-            .iter()
-            .find_map(|key| input.get(key)?.as_str())
-            .map(|target| target.chars().take(TOOL_TARGET_CHARS).collect())
-    });
-    let question = (payload.get("tool_input"))
-        .and_then(|input| input.pointer("/questions/0/question")?.as_str())
-        .map(|asked| asked.chars().take(QUESTION_CHARS).collect());
-    let tool_name = text("tool_name");
-    let (task_started, task_stopped) = if engine == HookEngine::Claude && event == "PostToolUse" {
-        claude_post_tool_tasks(tool_name.as_deref(), payload)
-    } else {
-        (None, None)
-    };
-    let plan = (engine == HookEngine::Codex && event == "PostToolUse")
-        .then(|| codex_plan(tool_name.as_deref(), payload))
-        .flatten();
-    // WHY: a subagent's own calls name it, and the agent's summary counts only the agent's.
-    let own_call = event == "PreToolUse" && !payload.contains_key("agent_id");
-    let harness = match engine {
-        HookEngine::Codex => Harness::Codex,
-        _ => Harness::Claude,
-    };
-    let action = tool_name
-        .as_deref()
-        .filter(|_| own_call)
-        .and_then(|name| action(name, payload.get("tool_input"), Some(harness)));
-    let source = text("source").or_else(|| {
-        (engine == HookEngine::Claude
-            && event == "PermissionRequest"
-            && payload.contains_key("agent_id"))
-        .then(|| "subagent".to_string())
-    });
-    Some(AgentSignal {
-        event,
-        session_id: text("session_id"),
-        source,
-        reason: text("reason").or_else(failure),
-        tool_name,
-        tool_target,
-        question,
-        action,
-        notification_type: text("notification_type"),
-        last_assistant_message: text("last_assistant_message")
-            .map(|m| truncate_last_reply(&m, HOOK_REPLY_BYTES)),
-        turn_id: text("turn_id"),
-        prompt: text("prompt").map(|p| truncate(p, PROMPT_BYTES)),
-        permission_mode: text("permission_mode"),
-        effort: payload
-            .get("effort")
-            .and_then(|e| e.get("level")?.as_str())
-            .map(str::to_string),
-        model: text("model"),
-        to_model: text("to_model"),
-        // Codex's rollout carries settings; Claude's transcript carries background-task completions.
-        transcript_path: text("transcript_path")
-            .filter(|_| matches!(engine, HookEngine::Codex | HookEngine::Claude)),
-        written_paths: written_paths(payload),
-        task_started,
-        task_stopped,
-        pending_tasks: None,
-        plan,
-    })
-}
-
-/// An `update_plan` call's steps; `None` for any other tool or a plan that isn't a list of steps.
-fn codex_plan(
-    tool_name: Option<&str>,
-    payload: &serde_json::Map<String, Value>,
-) -> Option<Vec<PlanStep>> {
-    (tool_name == Some("update_plan")).then_some(())?;
-    let steps = payload.get("tool_input")?.get("plan")?.as_array()?;
-    (steps.len() <= MAX_PLAN_STEPS).then_some(())?;
-    let text = |step: &Value, key: &str| -> Option<String> {
-        Some(
-            step.get(key)?
-                .as_str()?
-                .chars()
-                .take(PLAN_STEP_CHARS)
-                .collect(),
-        )
-    };
-    steps
-        .iter()
-        .map(|step| {
-            Some(PlanStep {
-                step: text(step, "step")?,
-                status: text(step, "status")?,
-            })
-        })
-        .collect()
-}
-
-fn trim_antigravity(raw: &[u8], event: Option<String>) -> Option<AgentSignal> {
-    let payload: Value = serde_json::from_slice(raw).ok()?;
-    let payload = payload.as_object()?;
-    let text = |key: &str| {
-        payload
-            .get(key)?
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    };
-    let hook_event = event.or_else(|| text("hookEventName"))?;
-    let session_id = text("conversationId");
-    let model = text("modelName");
-    let cwd = text("cwd");
-
-    match hook_event.as_str() {
-        "SessionStart" => Some(AgentSignal {
-            event: "SessionStart".into(),
-            session_id,
-            model,
-            ..Default::default()
-        }),
-        "PreInvocation" => {
-            // Fires before every model call in a turn; only the first starts the turn.
-            if payload
-                .get("invocationNum")
-                .and_then(Value::as_u64)
-                .is_some_and(|n| n > 0)
-            {
-                return None;
-            }
-            Some(AgentSignal {
-                event: "UserPromptSubmit".into(),
-                session_id,
-                model,
-                prompt: text("lastUserInput").map(|p| truncate(p, PROMPT_BYTES)),
-                ..Default::default()
-            })
-        }
-        "PreToolUse" | "PostToolUse" => {
-            let call = payload.get("toolCall");
-            let raw_name = call.and_then(|c| c.get("name")?.as_str());
-            let tool_name = raw_name.map(|name| match name {
-                "ask_question" => "AskUserQuestion".to_string(),
-                other => other.to_string(),
-            });
-            let args = call.and_then(|c| c.get("args"));
-            let tool_target = args.and_then(|input| {
-                [
-                    "CommandLine",
-                    "command",
-                    "Path",
-                    "TargetFile",
-                    "file_path",
-                    "Query",
-                    "query",
-                    "Url",
-                    "url",
-                    "pattern",
-                ]
-                .iter()
-                .find_map(|key| input.get(key)?.as_str())
-                .map(|target| target.chars().take(TOOL_TARGET_CHARS).collect())
-            });
-            let written_paths = antigravity_written_paths(raw_name, args, cwd.as_deref());
-            let action = raw_name
-                .filter(|_| hook_event == "PreToolUse")
-                .and_then(|name| action(name, args, None));
-            Some(AgentSignal {
-                event: hook_event,
-                session_id,
-                model,
-                tool_name,
-                tool_target,
-                action,
-                written_paths,
-                ..Default::default()
-            })
-        }
-        "Stop" => {
-            let reason_kind = text("terminationReason");
-            let (mapped_event, reason, last_assistant_message, pending_tasks) =
-                match reason_kind.as_deref() {
-                    Some("USER_CANCELED") => ("Interrupt".into(), None, None, None),
-                    Some("ERROR") => {
-                        let err = text("error").and_then(|e| {
-                            e.lines()
-                                .next()
-                                .map(|l| l.trim().chars().take(TOOL_TARGET_CHARS).collect())
-                        });
-                        ("StopFailure".into(), err, None, None)
-                    }
-                    _ => {
-                        let (reply, tasks) = antigravity_stop_state(
-                            text("transcriptPath").as_deref(),
-                            session_id.as_deref(),
-                        )
-                        .map(|(reply, tasks)| {
-                            (
-                                reply.map(|m| truncate_last_reply(&m, HOOK_REPLY_BYTES)),
-                                Some(tasks),
-                            )
-                        })
-                        .unwrap_or((None, None));
-                        ("Stop".into(), None, reply, tasks)
-                    }
-                };
-            Some(AgentSignal {
-                event: mapped_event,
-                session_id,
-                model,
-                reason,
-                last_assistant_message,
-                pending_tasks,
-                ..Default::default()
-            })
-        }
-        _ => None,
-    }
-}
-
-/// One event the opencode plugin forwarded, as the hook signal claude would send for it. A
-/// subagent's run says nothing of the TUI's, and a tool or an ask outside the TUI's run (a
-/// background subagent's, or a reply after an Esc) would leave a resting agent working.
-fn trim_opencode(raw: &[u8]) -> Option<AgentSignal> {
-    let report: Value = serde_json::from_slice(raw).ok()?;
-    let kind = report.get("type")?.as_str()?;
-    let data = report.get("data").unwrap_or(&Value::Null);
-    let flag = |key: &str| report.get(key).and_then(Value::as_bool).unwrap_or(false);
-    let text = |v: &Value, key: &str| {
-        v.get(key)
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    };
-    let subagent = flag("subagent");
-    let outside_run = !flag("busy");
-    let session_id = text(data, "sessionID").filter(|_| !subagent);
-    let signal = |event: &str| AgentSignal {
-        event: event.into(),
-        session_id: session_id.clone(),
-        ..Default::default()
-    };
-    match kind {
-        "hyprlayer.ready" => Some(AgentSignal {
-            event: "SessionStart".into(),
-            ..Default::default()
-        }),
-        _ if subagent && !kind.starts_with("permission.") && !kind.starts_with("form.") => None,
-        "session.created" => Some(signal("SessionStart")),
-        "session.execution.started" => Some(AgentSignal {
-            prompt: text(&report, "prompt").map(|p| truncate(p, PROMPT_BYTES)),
-            ..signal("UserPromptSubmit")
-        }),
-        "session.execution.succeeded" => Some(AgentSignal {
-            last_assistant_message: text(&report, "reply")
-                .map(|m| truncate_last_reply(&m, HOOK_REPLY_BYTES)),
-            ..signal("Stop")
-        }),
-        "session.execution.failed" => Some(AgentSignal {
-            reason: data
-                .pointer("/error/message")
-                .and_then(Value::as_str)
-                .and_then(|e| e.lines().next())
-                .map(|l| l.trim().chars().take(TOOL_TARGET_CHARS).collect()),
-            ..signal("StopFailure")
-        }),
-        "session.execution.interrupted" => Some(signal("Interrupt")),
-        "hyprlayer.idle" => Some(signal("Stop")),
-        _ if outside_run => None,
-        "session.tool.called" | "session.tool.success" | "session.tool.failed" => {
-            let (name, input) = opencode_tool(&report, data)?;
-            let called = kind == "session.tool.called";
-            let cwd = text(&report, "cwd");
-            Some(AgentSignal {
-                tool_target: opencode_tool_target(&input),
-                action: called
-                    .then(|| action(&name, Some(&input), Some(Harness::Opencode)))
-                    .flatten(),
-                plan: called.then(|| opencode_plan(&name, &input)).flatten(),
-                written_paths: match called {
-                    true => Vec::new(),
-                    false => opencode_written_paths(&name, &input, cwd.as_deref()),
-                },
-                tool_name: Some(name),
-                ..signal(if called { "PreToolUse" } else { "PostToolUse" })
-            })
-        }
-        // An ask's reply carries the ask, so it names the ask the way its request did.
-        "permission.asked" | "permission.replied" => {
-            let ask = match kind {
-                "permission.asked" => data,
-                _ => report.get("ask")?,
-            };
-            let (name, target) = opencode_permission(ask);
-            Some(AgentSignal {
-                tool_name: Some(name),
-                tool_target: target,
-                ..signal(match kind {
-                    "permission.asked" => "PermissionRequest",
-                    _ => "PostToolUse",
-                })
-            })
-        }
-        "form.created" | "form.replied" | "form.cancelled" => {
-            if kind != "form.created" {
-                report.get("ask")?;
-            }
-            Some(AgentSignal {
-                tool_name: Some("AskUserQuestion".into()),
-                ..signal(match kind {
-                    "form.created" => "PreToolUse",
-                    _ => "PostToolUse",
-                })
-            })
-        }
-        _ => None,
-    }
-}
-
-/// A tool event's name, in claude's words, and the input its call carried.
-fn opencode_tool(report: &Value, data: &Value) -> Option<(String, Value)> {
-    let name = report.get("name")?.as_str().filter(|n| !n.is_empty())?;
-    let input = data
-        .get("input")
-        .or_else(|| report.get("input"))
-        .cloned()
-        .unwrap_or(Value::Null);
-    Some(hyprlayer_core::opencode::normalize_tool(name, input))
-}
-
-fn opencode_tool_target(input: &Value) -> Option<String> {
-    ["command", "file_path", "pattern", "url"]
-        .iter()
-        .find_map(|key| input.get(key)?.as_str())
-        .map(|target| target.chars().take(TOOL_TARGET_CHARS).collect())
-}
-
-/// A `todowrite`'s list, as the plan a codex `update_plan` sets; it replaces the last one.
-fn opencode_plan(name: &str, input: &Value) -> Option<Vec<PlanStep>> {
-    (name == "TodoWrite").then_some(())?;
-    let todos = input.get("todos")?.as_array()?;
-    (todos.len() <= MAX_PLAN_STEPS).then_some(())?;
-    todos
-        .iter()
-        .map(|todo| {
-            let text = |key: &str| -> Option<String> {
-                Some(
-                    todo.get(key)?
-                        .as_str()?
-                        .chars()
-                        .take(PLAN_STEP_CHARS)
-                        .collect(),
-                )
-            };
-            Some(PlanStep {
-                step: text("content")?,
-                status: text("status")?,
-            })
-        })
-        .collect()
-}
-
-fn opencode_written_paths(name: &str, input: &Value, cwd: Option<&str>) -> Vec<String> {
-    let path = input.get("file_path").and_then(Value::as_str);
-    let (Some(path), "Write" | "Edit") = (path, name) else {
-        return Vec::new();
-    };
-    match cwd {
-        Some(cwd) => under(Path::new(cwd), path)
-            .map(|p| p.to_string_lossy().into_owned())
-            .into_iter()
-            .collect(),
-        // Without its `cwd` a relative path would resolve against the server's.
-        None if Path::new(path).is_absolute() => vec![path.to_string()],
-        None => Vec::new(),
-    }
-}
-
-/// A permission ask keyed as the call it holds: its action in claude's words and first resource.
-fn opencode_permission(ask: &Value) -> (String, Option<String>) {
-    let action = ask
-        .get("action")
-        .and_then(Value::as_str)
-        .filter(|a| !a.is_empty())
-        .unwrap_or("tool");
-    let (name, _) = hyprlayer_core::opencode::normalize_tool(action, Value::Null);
-    let target = ask
-        .get("resources")
-        .and_then(Value::as_array)
-        .and_then(|r| r.first())
-        .and_then(Value::as_str)
-        .map(|r| r.chars().take(TOOL_TARGET_CHARS).collect());
-    (name, target)
-}
-
-fn claude_post_tool_tasks(
-    tool_name: Option<&str>,
-    payload: &serde_json::Map<String, Value>,
-) -> (Option<AgentTask>, Option<String>) {
-    use hyprlayer_core::runtime::agent_control::claude_tasks::task_label;
-
-    let input = payload.get("tool_input");
-    let response = payload.get("tool_response");
-    match tool_name {
-        Some("Bash") => {
-            let id = response
-                .and_then(|r| r.get("backgroundTaskId")?.as_str())
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .or_else(|| {
-                    response
-                        .and_then(Value::as_str)
-                        .and_then(extract_claude_bg_id)
-                });
-            (
-                id.map(|id| AgentTask {
-                    id,
-                    label: task_label("Bash", input),
-                }),
-                None,
-            )
-        }
-        Some("Monitor") => {
-            let id = response
-                .and_then(|r| r.get("taskId")?.as_str())
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            (
-                id.map(|id| AgentTask {
-                    id,
-                    label: task_label("Monitor", input),
-                }),
-                None,
-            )
-        }
-        Some("TaskStop") => {
-            let id = response
-                .and_then(|r| r.get("task_id")?.as_str())
-                .or_else(|| input.and_then(|i| i.get("task_id")?.as_str()))
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            (None, id)
-        }
-        _ => (None, None),
-    }
-}
-
-fn extract_claude_bg_id(text: &str) -> Option<String> {
-    for prefix in [
-        "Command running in background with ID: ",
-        "moved to the background (ID: ",
-    ] {
-        if let Some((_, rest)) = text.split_once(prefix) {
-            let id: String = rest
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-                .collect();
-            if !id.is_empty() {
-                return Some(id);
-            }
-        }
-    }
-    None
-}
-
-fn antigravity_stop_state(
-    transcript_path: Option<&str>,
-    conversation_id: Option<&str>,
-) -> Option<(Option<String>, Vec<AgentTask>)> {
-    use hyprlayer_core::runtime::agent_control::antigravity::{
-        brain_transcript_path, transcript_stop_state,
-    };
-
-    if let Some(path) = transcript_path.map(Path::new)
-        && let Some(state) = transcript_stop_state(path)
-    {
-        return Some(state);
-    }
-    let home = std::env::home_dir()?;
-    let conv_id = conversation_id?;
-    transcript_stop_state(&brain_transcript_path(&home, conv_id))
-}
-
-fn antigravity_written_paths(
-    tool_name: Option<&str>,
-    args: Option<&Value>,
-    cwd: Option<&str>,
-) -> Vec<String> {
-    let Some(
-        "write_file"
-        | "edit_file"
-        | "write_to_file"
-        | "replace_file_content"
-        | "multi_replace_file_content",
-    ) = tool_name
-    else {
-        return Vec::new();
-    };
-    let Some(args) = args else {
-        return Vec::new();
-    };
-    let cwd = cwd.map(Path::new);
-    ["Path", "TargetFile", "file_path"]
-        .iter()
-        .filter_map(|key| args.get(key)?.as_str())
-        .filter_map(|p| match cwd {
-            Some(cwd) => under(cwd, p).map(|p| p.to_string_lossy().into_owned()),
-            None if Path::new(p).is_absolute() => Some(p.to_string()),
-            None => None,
-        })
-        .collect()
-}
-
-fn written_paths(payload: &serde_json::Map<String, Value>) -> Vec<String> {
-    let tool = payload.get("tool_name").and_then(Value::as_str);
-    let (Some("Write" | "Edit" | "MultiEdit"), Some(input)) = (tool, payload.get("tool_input"))
-    else {
-        return Vec::new();
-    };
-    let cwd = payload.get("cwd").and_then(Value::as_str).map(Path::new);
-    let edits = input.get("edits").and_then(Value::as_array);
-    let mut paths: Vec<String> = std::iter::once(input.get("file_path"))
-        .chain(edits.into_iter().flatten().map(|e| e.get("file_path")))
-        .filter_map(|p| p?.as_str())
-        // Without its `cwd` a relative path would resolve against the server's.
-        .filter_map(|p| match cwd {
-            Some(cwd) => under(cwd, p).map(|p| p.to_string_lossy().into_owned()),
-            None => Path::new(p).is_absolute().then(|| p.to_string()),
-        })
-        .collect();
-    paths.sort();
-    paths.dedup();
-    paths
-}
-
-fn truncate(mut s: String, max_bytes: usize) -> String {
-    if s.len() > max_bytes {
-        s.truncate(s.floor_char_boundary(max_bytes));
-    }
-    s
 }
 
 const BRANCH_WRITES: [&str; 12] = [
@@ -3495,14 +2865,7 @@ fn under(dir: &Path, word: &str) -> Option<PathBuf> {
     if word.contains([UNKNOWN, WILD, BELOW]) {
         return None;
     }
-    let path = Path::new(word);
-    match path.components().next() {
-        // WHY: Windows' join drops `dir` for `C:x`, which is relative to C:'s own current folder.
-        Some(Component::Prefix(prefix)) if !path.has_root() => (drive(prefix.kind()).is_some()
-            && drive(prefix.kind()) == dir_drive(dir))
-        .then(|| dir.join(path.components().skip(1).collect::<PathBuf>())),
-        _ => Some(dir.join(path)),
-    }
+    hyprlayer_core::contract::files::join_under(dir, word)
 }
 
 /// WHY: PowerShell reads `/c/x` from the current drive, MSYS as `C:\x`; a cd or git path needs one.
@@ -3510,20 +2873,6 @@ fn under_one(dir: &Path, word: &str) -> Option<PathBuf> {
     (msys_path(word) == word)
         .then(|| under(dir, word))
         .flatten()
-}
-
-fn drive(prefix: Prefix<'_>) -> Option<u8> {
-    match prefix {
-        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => Some(letter.to_ascii_uppercase()),
-        _ => None,
-    }
-}
-
-fn dir_drive(dir: &Path) -> Option<u8> {
-    match dir.components().next() {
-        Some(Component::Prefix(prefix)) => drive(prefix.kind()),
-        _ => None,
-    }
 }
 
 /// WHY: MSYS programs and Git Bash open `/c/x` and `/cygdrive/c/x` as `C:\x`.

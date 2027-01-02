@@ -2,19 +2,19 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hyprlayer_models::{CommandCause, CutBy, GoalStatus, Harness, WorkstreamStatus};
+use hyprlayer_models::{
+    CommandCause, CutBy, ExitOutcome, GoalStatus, Harness, SessionEvent, WorkstreamStatus,
+};
 use serde_json::Value;
 use tokio::task::JoinSet;
 
 use crate::antigravity::stop_note::stop_unanswered;
-use crate::claude::{ExitOutcome, SessionEvent};
 use crate::error::Result;
 use crate::pipeline::RESTART_PROMPT_NAME;
 use crate::runtime::HyprlayerRuntime;
 use crate::runtime::agent_control::resume::resume_after_restart;
 use crate::runtime::goals::{GoalRunners, MAX_RESTART_RESUMES, OVERLAY_WAIT, resume_running};
 use crate::runtime::shutdown::TrackedTask;
-use crate::slash;
 use crate::store::{Session, SessionLogEntry, utc_date};
 
 use super::goal_loop::Watch;
@@ -365,7 +365,9 @@ fn last_words(text: &str) -> String {
 
 pub(crate) fn stop_stands(harness: Harness, log: &[SessionLogEntry]) -> bool {
     let instructed = log.iter().rposition(|entry| match &entry.event {
-        SessionEvent::UserMessage { text, .. } => slash::instructs(harness, text),
+        SessionEvent::UserMessage { text, .. } => {
+            crate::agent::support(harness).slash.instructs(text)
+        }
         event => is_agents_message(event),
     });
     log[instructed.unwrap_or(0)..]

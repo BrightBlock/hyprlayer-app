@@ -108,10 +108,12 @@ pub struct AgentConflict {
 pub fn is_linked(status: &AiStatus, harness: Harness) -> bool {
     let platform = |id: &str| status.platforms.iter().any(|p| p.id == id && p.installed);
     let provider = |id: &str| status.providers.iter().any(|p| p.id == id && p.linked);
-    match harness {
-        _ if !status.providers.is_empty() => provider(harness.as_str()),
-        Harness::Claude | Harness::Codex => platform(harness.as_str()),
-        Harness::Opencode | Harness::Antigravity => REQUIRED_PLATFORMS.into_iter().all(platform),
+    if !status.providers.is_empty() {
+        return provider(harness.as_str());
+    }
+    match harness.linked_by() {
+        hyprlayer_models::LinkedBy::Platform => platform(harness.as_str()),
+        hyprlayer_models::LinkedBy::BothRequired => REQUIRED_PLATFORMS.into_iter().all(platform),
     }
 }
 

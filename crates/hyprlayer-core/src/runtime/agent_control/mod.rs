@@ -1,7 +1,6 @@
 //! Caller identity and the control-level policy for agents that call back into the runtime.
 
 pub mod antigravity;
-pub mod claude_tasks;
 pub(crate) mod codex_remote;
 mod commit_sandbox;
 mod commit_signing;
@@ -15,14 +14,12 @@ mod lead_worktrees;
 pub(crate) mod leads;
 pub(crate) mod links;
 pub(crate) mod notices;
-mod opencode_store;
 pub(crate) mod permission_holds;
 pub mod prompts;
 pub mod pty_agents;
 pub mod pty_controls;
 mod queue;
 pub(crate) mod resume;
-mod rollout;
 pub mod spawn;
 pub mod tokens;
 pub(crate) mod wake;
@@ -54,16 +51,7 @@ pub(crate) use wake::author as notice_author;
 /// How far a descendant check climbs; lineage is far shallower than this.
 const LINEAGE_WALK: usize = 64;
 
-/// Every var a spawn's identity sets; the desktop's server spawn and every spawn of the server scrub them,
-/// so neither re-exports an outer agent's.
-pub const AGENT_ENV: [&str; 6] = [
-    "HYPRLAYER_CTL",
-    "HYPRLAYER_SOCKET",
-    "HYPRLAYER_AGENT_TOKEN",
-    "HYPRLAYER_WORKSTREAM_ID",
-    "HYPRLAYER_SESSION_ID",
-    "HYPRLAYER_TERMINAL_ID",
-];
+pub use crate::mcp_tools::AGENT_ENV;
 
 /// How an agent process reaches this server: the binary to run and the socket to dial.
 #[derive(Debug, Clone)]
@@ -239,7 +227,7 @@ impl AgentControlService<'_> {
         }
         // codex approves every hyprlayer tool unasked, so only bypass, which asks nothing anyway, may
         // mutate; the Lead's launch allows them unasked on either engine.
-        if identity.harness == Some(Harness::Codex)
+        if identity.harness.is_some_and(|h| !h.asks_before_app_tools())
             && !identity.lead
             && mode != Some(PermissionMode::BypassPermissions)
         {

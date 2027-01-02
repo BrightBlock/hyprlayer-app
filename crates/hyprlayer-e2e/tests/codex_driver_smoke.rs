@@ -1,8 +1,8 @@
 //! The codex driver against the real, logged-in `codex app-server`: one no-tool turn to completion, then a kill.
 use std::time::Duration;
 
-use hyprlayer_core::claude::{ExitOutcome, PermissionMode, SessionEvent};
 use hyprlayer_core::codex::{CodexDriver, CodexPosture, SpawnConfig};
+use hyprlayer_core::models::{ExitOutcome, PermissionMode, SessionEvent};
 
 /// `HYPRLAYER_CODEX_MODEL`, else the account's first listed model, else `gpt-5.4`.
 async fn smoke_model(bin: &std::path::Path) -> String {

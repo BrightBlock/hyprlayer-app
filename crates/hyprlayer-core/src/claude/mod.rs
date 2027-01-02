@@ -1,14 +1,16 @@
 mod context;
 pub mod driver;
-pub mod events;
 pub(crate) mod history;
+pub mod hooks;
 pub mod lead;
 pub mod limits;
 pub mod memory;
 pub mod probe;
 pub mod protocol;
+pub mod slash;
+pub mod support;
+pub mod task_log;
 pub mod workflow;
 
-pub use driver::{ClaudeDriver, PermissionMode, SpawnConfig};
-pub use events::{ExitOutcome, SessionEvent, SessionState, TurnStatus};
+pub use driver::{ClaudeDriver, SpawnConfig};
 pub use probe::{ClaudeModel, ClaudeProbe};

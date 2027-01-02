@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use hyprlayer_models::{ExitOutcome, SessionEvent};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
@@ -17,7 +18,6 @@ use tokio::sync::{Mutex, broadcast, watch};
 
 pub use crate::opencode::driver::OpenCodeDriver;
 
-use crate::claude::{ExitOutcome, SessionEvent};
 use crate::opencode::config::{
     OpencodeSignInAttempt, OpencodeSignInMethod, OpencodeSignInStatus, SignInRecords,
 };
@@ -52,7 +52,7 @@ pub struct OpenCodeSessionOpts {
     pub update_permissions: bool,
     pub permissions_for_mode: Option<OpenCodePermissionsForMode>,
     pub system_prompt: Option<String>,
-    pub agent_rules: Vec<crate::agents::AgentRule>,
+    pub agent_rules: Vec<crate::contract::rules::AgentRule>,
     pub permission_mode: Option<crate::models::PermissionMode>,
     pub user_webfetch: crate::opencode::permissions::UserWebFetchPolicy,
 }

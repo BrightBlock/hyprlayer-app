@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,16 +15,15 @@ use super::protocol::{
     CodexPosture, CollabMode, Incoming, Steer, Translator, approval_reply, decode_line,
     keeps_configured_reviewer, question_reply,
 };
-use crate::agent::{
-    AskReply, AskTaken, KillFlag, LiveRewind, Message, OwedCut, Pace, UsageSoFar, declined_message,
-    rewind_unsupported,
-};
-use crate::claude::events::{ExitOutcome, SessionEvent};
 use crate::codex::PriorTurns;
+use crate::contract::driver::{
+    AgentDriver, AskReply, AskTaken, KillFlag, LiveRewind, Message, OwedCut, Pace, UsageSoFar,
+    declined_message, rewind_unsupported,
+};
 use crate::error::{CoreError, Result};
-use crate::slash::{self, Protocol};
+use crate::slash::Protocol;
 use hyprlayer_models::Harness;
-use hyprlayer_models::session::{ClientRef, QuestionAnswers};
+use hyprlayer_models::session::{ClientRef, ExitOutcome, QuestionAnswers, SessionEvent};
 
 const STDERR_RING_LINES: usize = 200;
 const EVENT_CHANNEL_CAP: usize = 1024;
@@ -787,7 +787,7 @@ impl CodexDriver {
         };
         let command = prompt_name
             .is_none()
-            .then(|| slash::protocol(Harness::Codex, text))
+            .then(|| super::slash::SLASH.protocol(text))
             .flatten();
         let mut state = self.link.state();
         let in_turn = state.in_turn();
@@ -803,7 +803,7 @@ impl CodexDriver {
             drop(state);
             let _ = self.link.events.send(echo);
             return match call {
-                Protocol::Init => self.start_turn(slash::CODEX_INIT_PROMPT),
+                Protocol::Init => self.start_turn(super::slash::CODEX_INIT_PROMPT),
                 Protocol::Compact => self.command_turn(
                     "thread/compact/start",
                     json!({ "threadId": self.thread_id }),
@@ -1573,7 +1573,7 @@ impl AgentSandbox {
         pairs.push("features.multi_agent_v2=false".to_string());
         if let Some(guard) = &self.guard {
             pairs.push("features.hooks=true".to_string());
-            let command = crate::runtime::agent_control::inject::toml_literal(guard)
+            let command = crate::shell::toml_literal(guard)
                 .unwrap_or_else(|| toml::Value::String(guard.clone()).to_string());
             pairs.push(format!(
                 "hooks.PreToolUse=[{{matcher='{AGENT_HOOK_MATCHER}',hooks=[{{type='command',command={command},timeout=5,onFailure='block'}}]}}]"
@@ -1913,4 +1913,96 @@ fn auto_decline(link: &Link, id: &Value, method: &str) {
         _ => json!({}),
     };
     link.write(json!({ "id": id, "result": result }));
+}
+
+impl AgentDriver for CodexDriver {
+    fn rewound(&self) -> bool {
+        self.rewound()
+    }
+    fn waiting(&self) -> Vec<String> {
+        self.waiting()
+    }
+    fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
+        self.subscribe()
+    }
+    fn observed_collab_mode(&self) -> Option<String> {
+        self.observed_collab_mode()
+    }
+    fn lead_write_roots(&self) -> Option<&[std::path::PathBuf]> {
+        self.lead_write_roots()
+    }
+    fn send_user_turn(
+        &self,
+        text: &str,
+        stage: Option<&str>,
+        prompt_name: Option<&str>,
+        client_message_id: Option<&str>,
+    ) -> Result<()> {
+        self.send_user_turn(text, stage, prompt_name, client_message_id)
+    }
+    fn cancel_queued_message<'a>(
+        &'a self,
+        client_message_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<bool>> + Send + 'a>> {
+        Box::pin(async move { Ok(self.cancel_queued_message(client_message_id)) })
+    }
+    fn send_next_step(&self, message: Message<'_>) -> Result<()> {
+        self.send_next_step(message)
+    }
+    fn send_now(&self, message: Message<'_>) -> Result<()> {
+        self.send_now(message)
+    }
+    fn send_waiting_now(&self) -> Result<()> {
+        self.send_waiting_now()
+    }
+    fn set_model(&self, model: Option<String>) {
+        self.set_model(model)
+    }
+    fn set_effort(&self, effort: Option<String>) {
+        self.set_effort(effort)
+    }
+    fn set_collab_mode(&self, mode: Option<CollabMode>) {
+        self.set_collab_mode(mode)
+    }
+    fn respond_permission(
+        &self,
+        request_id: &str,
+        allow: bool,
+        message: Option<&str>,
+    ) -> Result<()> {
+        self.respond_permission(request_id, allow, message)
+    }
+    fn answer_question(&self, request_id: &str, answers: QuestionAnswers) -> Result<()> {
+        self.answer_question(request_id, answers)
+    }
+    fn reply_as(&self, request_id: &str, reply: AskReply, by: ClientRef) -> Result<AskTaken> {
+        self.reply_as(request_id, reply, by)
+    }
+    fn pending_requests(&self) -> Option<Vec<String>> {
+        Some(self.pending_requests())
+    }
+    fn interrupt(&self) -> Result<()> {
+        self.interrupt()
+    }
+    fn usage_so_far(&self) -> UsageSoFar {
+        self.usage_so_far()
+    }
+    fn has_silent_turn(&self, _after_init: bool) -> bool {
+        self.has_silent_turn()
+    }
+    fn rewind_to_ordinal<'a>(
+        &'a self,
+        ordinal: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<LiveRewind>> + Send + 'a>> {
+        Box::pin(self.rewind_to_ordinal(ordinal))
+    }
+    fn kill(&self) {
+        self.kill()
+    }
+    fn kill_detached(&self) {
+        self.kill_detached()
+    }
+    fn pid(&self) -> Option<u32> {
+        self.pid()
+    }
 }

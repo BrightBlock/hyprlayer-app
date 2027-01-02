@@ -5,11 +5,10 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use tokio::sync::{Notify, mpsc};
 
-use hyprlayer_models::ClientRef;
 use hyprlayer_models::goal::{GoalCheck, GoalCheckKind, GoalCheckOutcome, GoalCheckResult};
+use hyprlayer_models::{ClientRef, SessionEvent};
 
 use crate::agent::{AgentDriver, Harness};
-use crate::claude::SessionEvent;
 use crate::docs::plan_outline::{BoxSection, plan_outline};
 use crate::pipeline::{
     EVALUATOR_SYSTEM, Stage, goal_check_label, validate_allow_rules, validation_goal_note,

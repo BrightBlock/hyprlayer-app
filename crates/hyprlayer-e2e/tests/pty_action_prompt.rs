@@ -177,7 +177,7 @@ async fn pty_action_prompt() {
         plugin_args,
         &base,
         &bodies,
-        Some(hyprlayer_core::Harness::Codex),
+        Some(&hyprlayer_core::agent::support(hyprlayer_core::Harness::Codex).prompts),
         &ws,
     );
     let claude_args = pipeline::pty_prompt(
@@ -185,7 +185,7 @@ async fn pty_action_prompt() {
         plugin_args,
         &base,
         &bodies,
-        Some(hyprlayer_core::Harness::Claude),
+        Some(&hyprlayer_core::agent::support(hyprlayer_core::Harness::Claude).prompts),
         &ws,
     );
     j.guard(
