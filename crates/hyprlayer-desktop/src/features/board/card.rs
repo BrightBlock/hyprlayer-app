@@ -172,15 +172,6 @@ fn off_base(view: &WorkstreamView) -> bool {
     !view.item.branch.is_empty() && view.item.branch != short_branch(&view.item.base_branch)
 }
 
-fn harness_short(harness: Harness) -> &'static str {
-    match harness {
-        Harness::Claude => "Claude",
-        Harness::Codex => "Codex",
-        Harness::Opencode => "OpenCode",
-        Harness::Antigravity => "Antigravity",
-    }
-}
-
 /// `prNumberOf`: a closed PR's number gives way to the attached one.
 pub fn pr_number(view: &WorkstreamView) -> Option<u32> {
     view.item
@@ -971,7 +962,7 @@ fn card_place(
     let line = [
         placed.parent_title.as_ref().map(|p| format!("↳ {p}")),
         Some(place(w)),
-        session.map(|(h, _)| harness_short(h).to_string()),
+        session.map(|(h, _)| h.display_name().to_string()),
     ]
     .into_iter()
     .flatten()

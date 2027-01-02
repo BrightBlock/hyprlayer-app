@@ -6,9 +6,11 @@ use gpui::{
     App, Context, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
+use hyprlayer_core::Harness;
 use hyprlayer_core::claude::ClaudeProbe;
 use hyprlayer_core::opencode::catalog::OpencodeCatalog;
 use hyprlayer_core::settings::AppSettings;
+use hyprlayer_proto::Features;
 use hyprlayer_ui::brand::mark;
 use hyprlayer_ui::icon::Size;
 use hyprlayer_ui::scale::zpx;
@@ -19,7 +21,7 @@ use serde_json::{Value, json};
 
 use super::models;
 use super::ui::{self, click, pick};
-use super::{Ctx, Tab, default_harnesses};
+use super::{Ctx, Tab, default_harnesses, live_features};
 use crate::error::UiError;
 use crate::navigation::NavEvent;
 use crate::query::Query;
@@ -38,7 +40,10 @@ fn save(settings: &Entity<Settings>, patch: impl Fn(&mut AppSettings) + 'static,
 }
 
 fn default_harness(s: &AppSettings) -> &str {
-    s.providers.default_harness.as_deref().unwrap_or("claude")
+    s.providers
+        .default_harness
+        .as_deref()
+        .unwrap_or_else(|| Harness::default().as_str())
 }
 
 impl General {
@@ -106,12 +111,13 @@ impl General {
     }
 
     fn title_choices(&self, s: &AppSettings, cx: &App) -> Vec<ui::Choice> {
+        let features = live_features(&self.ctx.connection, cx);
         models::title_model_choices(
             self.probe.read(cx).last(),
             self.catalog.read(cx).last(),
             s,
             s.tab_titles.model.as_deref(),
-            self.ctx.connection.read(cx).antigravity_supported(),
+            &features,
         )
     }
 }
@@ -126,12 +132,12 @@ impl Render for General {
         let nav = self.ctx.nav.clone();
 
         let harness = default_harness(&s).to_string();
-        let antigravity_supported = self.ctx.connection.read(cx).antigravity_supported();
+        let features = live_features(&self.ctx.connection, cx);
         let harness_picker = {
             let (settings, current) = (settings.clone(), harness.clone());
             harness_picker(
                 &harness,
-                antigravity_supported,
+                &features,
                 pick(move |v, _, cx| {
                     if loaded && v != current {
                         let v = v.to_string();
@@ -311,58 +317,50 @@ impl Render for General {
     }
 }
 
-/// `HarnessPicker`'s radio row: four bordered tiles, each `settings:general:default-harness:<key>`.
-fn harness_picker(
-    value: &str,
-    antigravity_supported: bool,
-    on: ui::Pick,
-    cx: &App,
-) -> impl IntoElement {
+fn harness_picker(value: &str, features: &Features, on: ui::Pick, cx: &App) -> impl IntoElement {
     let t = tokens(cx);
     div()
         .flex()
         .gap(zpx(8.0))
-        .children(
-            default_harnesses(antigravity_supported).map(|(key, label)| {
-                let selected = key == value;
-                let (on, key) = (on.clone(), key.to_string());
-                let id: SharedString = format!("settings:general:default-harness:{key}").into();
-                tracked(
-                    id.clone(),
-                    div()
-                        .id(ElementId::Name(id))
-                        .relative()
-                        .flex_grow(1.0)
-                        .min_w_0()
-                        .h(zpx(38.0))
-                        .px(zpx(8.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(zpx(6.0))
-                        .rounded(zpx(3.0))
-                        .border_1()
-                        .typed(Type::Body)
-                        .cursor_pointer()
-                        .map(|el| {
-                            if selected {
-                                el.border_color(t.accent)
-                                    .bg(t.panel_2)
-                                    .text_color(t.ink)
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                            } else {
-                                el.border_color(t.edge)
-                                    .bg(t.panel)
-                                    .text_color(t.ink_2)
-                                    .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
-                            }
-                        })
-                        .child(mark(crate::format::harness_brand(&key), Size::Md))
-                        .child(div().truncate().child(label))
-                        .on_click(move |_, window, cx| on(&key, window, cx)),
-                )
-            }),
-        )
+        .children(default_harnesses(features).map(|(key, label)| {
+            let selected = key == value;
+            let (on, key) = (on.clone(), key.to_string());
+            let id: SharedString = format!("settings:general:default-harness:{key}").into();
+            tracked(
+                id.clone(),
+                div()
+                    .id(ElementId::Name(id))
+                    .relative()
+                    .flex_grow(1.0)
+                    .min_w_0()
+                    .h(zpx(38.0))
+                    .px(zpx(8.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(zpx(6.0))
+                    .rounded(zpx(3.0))
+                    .border_1()
+                    .typed(Type::Body)
+                    .cursor_pointer()
+                    .map(|el| {
+                        if selected {
+                            el.border_color(t.accent)
+                                .bg(t.panel_2)
+                                .text_color(t.ink)
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                        } else {
+                            el.border_color(t.edge)
+                                .bg(t.panel)
+                                .text_color(t.ink_2)
+                                .hover(move |s| s.bg(t.panel_2).text_color(t.ink))
+                        }
+                    })
+                    .child(mark(crate::format::harness_brand(&key), Size::Md))
+                    .child(div().truncate().child(label))
+                    .on_click(move |_, window, cx| on(&key, window, cx)),
+            )
+        }))
 }
 
 impl Tab for General {
