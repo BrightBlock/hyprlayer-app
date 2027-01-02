@@ -867,6 +867,7 @@ done
 /// and goes on, or `no` and exits), then its empty input box, with each line read to `stdin.log`
 /// in its launch dir.
 pub const PTY_AGY: &str = r#"#!/bin/sh
+case "$1" in --version) printf '%s\n' "${PTY_AGY_VERSION:-1.6.7}"; exit 0 ;; esac
 # Git's sh on Windows keeps $PWD as /c/...; claude, codex and Antigravity there name C:\...
 here() { w=$(pwd -W 2>/dev/null) && printf '%s\n' "$w" | tr / '\\' || pwd; }
 here_json() { here | sed 's/\\/\\\\/g'; }

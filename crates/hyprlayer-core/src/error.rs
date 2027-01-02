@@ -203,6 +203,13 @@ pub enum CoreError {
     #[error("The codex Lead could not start safely: {detail}")]
     LeadCodexGuard { detail: String },
 
+    #[error(fmt = fmt_lead_too_old)]
+    LeadTooOld {
+        harness: hyprlayer_models::Harness,
+        found: Option<String>,
+        min: String,
+    },
+
     #[error("The codex Lead can't use your codex sign-in. {detail}")]
     LeadCodexSignIn { detail: String },
 
@@ -829,6 +836,29 @@ fn fmt_start_crashes(
     }
 }
 
+fn fmt_lead_too_old(
+    harness: &hyprlayer_models::Harness,
+    found: &Option<String>,
+    min: &str,
+    f: &mut std::fmt::Formatter<'_>,
+) -> std::fmt::Result {
+    let label = harness.display_name();
+    match found
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "unknown")
+    {
+        Some(found) => write!(
+            f,
+            "{label} {found} is too old for the Lead Engineer. It needs {min} or later."
+        ),
+        None => write!(
+            f,
+            "Could not read {label}'s version for the Lead Engineer. It needs {min} or later."
+        ),
+    }
+}
+
 fn fmt_active_workstreams(count: &usize, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     write!(
         f,
@@ -1055,6 +1085,10 @@ impl CoreError {
             CoreError::LeadCodexGuard { .. } => Some(
                 "Use codex 0.174.0 or later with agent access on, or choose claude in Settings → Lead Engineer.".into(),
             ),
+            CoreError::LeadTooOld { harness, min, .. } => Some(format!(
+                "Update {} to version {min} or later, or pick another engine in Settings → Lead Engineer.",
+                harness.display_name()
+            )),
             CoreError::LeadCodexSignIn { .. } => Some(
                 "A claude Lead works without it: choose claude in Settings → Lead Engineer.".into(),
             ),
@@ -1386,6 +1420,7 @@ impl CoreError {
             CoreError::LeadModeHigher => "lead_mode_higher",
             CoreError::LeadCommitBusy { .. } => "lead_commit_busy",
             CoreError::LeadCodexGuard { .. } => "lead_codex_guard",
+            CoreError::LeadTooOld { harness, .. } => crate::agent::lead_too_old_code(*harness),
             CoreError::LeadCodexSignIn { .. } => "lead_codex_sign_in",
             CoreError::LeadCodexSignedOut => "lead_codex_signed_out",
             CoreError::LeadScriptUnconfined { .. } => "lead_script_unconfined",

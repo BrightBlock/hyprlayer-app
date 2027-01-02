@@ -3636,3 +3636,244 @@ fn flip_windows_drive(path: &str) -> String {
         _ => path.to_string(),
     }
 }
+
+fn stage_agy_version(sandbox: &Sandbox, version: &str) -> std::path::PathBuf {
+    let real = sandbox.root.join("bin").join(if cfg!(windows) {
+        "agy-real.exe"
+    } else {
+        "agy-real"
+    });
+    if !real.exists() {
+        let exe = Path::new(env!("CARGO_BIN_EXE_agy_stub"));
+        std::fs::hard_link(exe, &real)
+            .or_else(|_| hyprlayer_core::process::copy_executable(exe, &real))
+            .expect("stage agy-real");
+    }
+    let real_sh = real.to_string_lossy().replace('\\', "/");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"{version}\"; exit 0; fi\nexec \"{real_sh}\" \"$@\"\n"
+    );
+    sandbox.stage_tool("antigravity", &script)
+}
+
+#[test]
+fn gpui_settings_antigravity_lead() {
+    let io = Io::start();
+    let sandbox = Sandbox::new();
+    sandbox.stage_tool("claude", hyprlayer_e2e::claude_stubs::PRESENT);
+    sandbox.stage_tool("codex", "#!/bin/sh\necho 'codex-cli 0.180.0'\n");
+    stage_agy_version(&sandbox, "1.6.7");
+    let mut j = Journey::new("gpui_settings_antigravity_lead", &sandbox);
+    let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
+    let server = io.handle().block_on(Server::start(&sandbox));
+    let client = server.client();
+    let _project = io
+        .handle()
+        .block_on(onboard_and_import(&mut j, &client, &sandbox, &repo));
+
+    let claude_entry = hyprlayer_core::settings::LeadModelSettings {
+        model: Some("sonnet".into()),
+        effort: Some("high".into()),
+    };
+    let codex_entry = hyprlayer_core::settings::LeadModelSettings {
+        model: Some("gpt-6.2-sol".into()),
+        effort: Some("medium".into()),
+    };
+    io.handle().block_on(async {
+        let mut settings = client.get_app_settings().await.expect("get_app_settings");
+        let lead = settings.agent_control.lead.get_or_insert_default();
+        lead.set_model_settings(Harness::Claude, claude_entry.clone());
+        lead.set_model_settings(Harness::Codex, codex_entry.clone());
+        client
+            .set_app_settings(settings)
+            .await
+            .expect("seed engine models");
+    });
+
+    let idle = |d: &Value| {
+        d["shell"]["settings"]["store"]["pending"] == json!(0)
+            && d["shell"]["settings"]["store"]["sending"] == json!(false)
+    };
+    let writes = |d: &Value| {
+        d["shell"]["settings"]["store"]["writes"]
+            .as_u64()
+            .unwrap_or(0)
+    };
+
+    let mut shell = Shell::open(&io, &sandbox);
+    shell.resize(1280.0, 2000.0);
+    shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected") && !d["lists"]["projects"].is_null()
+    });
+
+    j.step("Lead Engineer settings expose Antigravity and save model, effort, and permission mode");
+    open_settings(&mut shell);
+    shell.wait(SETTLE, |d| painted(d, "settings-nav:lead"));
+    shell.click("settings-nav:lead");
+    let (all_three, d_lead) = shell.wait(SETTLE, |d| {
+        d["shell"]["settings"]["store"]["loaded"] == json!(true)
+            && painted(d, "settings:agent-control:lead:harness:claude")
+            && painted(d, "settings:agent-control:lead:harness:codex")
+            && painted(d, "settings:agent-control:lead:harness:antigravity")
+    });
+    let w0 = writes(&d_lead);
+    shell.click("settings:agent-control:lead:harness:antigravity");
+    let (agy_loaded, d_agy) = shell.wait(SETTLE, |d| {
+        idle(d)
+            && writes(d) == w0 + 1
+            && settings_page(d)["lead"]["harness"] == json!("antigravity")
+            && settings_page(d)["antigravityLoaded"] == json!(true)
+    });
+    let w1 = writes(&d_agy);
+    shell.click("settings:agent-control:lead:model");
+    let (models_listed, _) = shell.wait(SETTLE, |d| {
+        painted(d, "settings:agent-control:lead:model:gemini-4-neon")
+            && painted(d, "settings:agent-control:lead:model:gemini-4-carbon")
+    });
+    shell.click("settings:agent-control:lead:model:gemini-4-neon");
+    let (model_saved, d_model) = shell.wait(SETTLE, |d| idle(d) && writes(d) == w1 + 1);
+    let w2 = writes(&d_model);
+    shell.click("settings:agent-control:lead:effort");
+    let (effort_listed, _) = shell.wait(SETTLE, |d| {
+        painted(d, "settings:agent-control:lead:effort:low")
+    });
+    shell.click("settings:agent-control:lead:effort:low");
+    let (effort_saved, d_effort) = shell.wait(SETTLE, |d| idle(d) && writes(d) == w2 + 1);
+    let w3 = writes(&d_effort);
+    shell.click("settings:agent-control:lead:permission-mode");
+    let (perm_listed, _) = shell.wait(SETTLE, |d| {
+        painted(d, "settings:agent-control:lead:permission-mode:acceptEdits")
+    });
+    shell.click("settings:agent-control:lead:permission-mode:acceptEdits");
+    let (perm_saved, _) = shell.wait(SETTLE, |d| idle(d) && writes(d) == w3 + 1);
+    let after = io.handle().block_on(server_settings(&mut j, &client));
+    let lead_after = after.agent_control.lead();
+    let agy_expected = hyprlayer_core::settings::LeadModelSettings {
+        model: Some("gemini-4-neon".into()),
+        effort: Some("low".into()),
+    };
+    j.guard(
+        "Antigravity model, effort, and permission mode save without disturbing Claude or Codex entries",
+        all_three
+            && agy_loaded
+            && models_listed
+            && model_saved
+            && effort_listed
+            && effort_saved
+            && perm_listed
+            && perm_saved
+            && lead_after.harness == Some(Harness::Antigravity)
+            && lead_after.engine_models.get("antigravity") == Some(&agy_expected)
+            && lead_after.engine_models.get("claude") == Some(&claude_entry)
+            && lead_after.engine_models.get("codex") == Some(&codex_entry)
+            && lead_after.permission_mode() == hyprlayer_core::PermissionMode::AcceptEdits,
+        json!({
+            "harness": lead_after.harness.map(|h| h.as_str()),
+            "antigravity": lead_after.engine_models.get("antigravity"),
+            "claudeKept": lead_after.engine_models.get("claude") == Some(&claude_entry),
+            "codexKept": lead_after.engine_models.get("codex") == Some(&codex_entry),
+            "permissionMode": lead_after.permission_mode().as_str(),
+        }),
+    );
+
+    j.step("switching to Claude and back to Antigravity keeps saved model and effort");
+    let w4 = writes(&shell.dump());
+    shell.click("settings:agent-control:lead:harness:claude");
+    let (to_claude, _) = shell.wait(SETTLE, |d| {
+        idle(d) && writes(d) == w4 + 1 && settings_page(d)["lead"]["harness"] == json!("claude")
+    });
+    shell.click("settings:agent-control:lead:harness:antigravity");
+    let (back_agy, d_back) = shell.wait(SETTLE, |d| {
+        idle(d)
+            && writes(d) == w4 + 2
+            && settings_page(d)["lead"]["harness"] == json!("antigravity")
+    });
+    let lead_back = io
+        .handle()
+        .block_on(server_settings(&mut j, &client))
+        .agent_control
+        .lead();
+    j.guard(
+        "Antigravity model and effort stay selected after round-tripping through Claude",
+        to_claude
+            && back_agy
+            && settings_page(&d_back)["lead"]["engineModels"]["antigravity"]
+                == json!({ "model": "gemini-4-neon", "effort": "low" })
+            && lead_back.engine_models.get("antigravity") == Some(&agy_expected),
+        json!({
+            "harness": settings_page(&d_back)["lead"]["harness"],
+            "engineModel": settings_page(&d_back)["lead"]["engineModels"]["antigravity"],
+        }),
+    );
+
+    j.step(
+        "older server without antigravity_lead preserves saved Antigravity until explicit switch",
+    );
+    let old_proxy_dir = sandbox.root.join("p2");
+    let old_proxy =
+        hyprlayer_e2e::proxy::Proxy::start(io.handle(), &old_proxy_dir, sandbox.socket());
+    old_proxy.hide_features(&["antigravity_lead"]);
+    let mut old_shell = Shell::open_as(&io, &sandbox, "old", |c| {
+        hyprlayer_desktop::config::Config {
+            target: hyprlayer_client::hosts::Target::LocalProfile(old_proxy_dir.clone()),
+            ..c
+        }
+    });
+    old_shell.resize(1280.0, 2000.0);
+    old_shell.wait(SETTLE, |d| {
+        d["connection"]["state"] == json!("connected") && !d["lists"]["projects"].is_null()
+    });
+    open_settings(&mut old_shell);
+    old_shell.wait(SETTLE, |d| painted(d, "settings-nav:lead"));
+    old_shell.click("settings-nav:lead");
+    let (old_ready, d_old) = old_shell.wait(SETTLE, |d| {
+        d["shell"]["settings"]["store"]["loaded"] == json!(true)
+            && painted(d, "settings:agent-control:lead:harness:claude")
+            && painted(d, "settings:agent-control:lead:enabled")
+    });
+    let agy_button_hidden = !painted(&d_old, "settings:agent-control:lead:harness:antigravity");
+    let model_picker_hidden = !painted(&d_old, "settings:agent-control:lead:model");
+    let shows_saved_agy = settings_page(&d_old)["lead"]["harness"] == json!("antigravity");
+    let old_w0 = writes(&d_old);
+    old_shell.click("settings:agent-control:lead:enabled");
+    let (toggled, d_toggled) = old_shell.wait(SETTLE, |d| idle(d) && writes(d) == old_w0 + 1);
+    let after_toggle = io
+        .handle()
+        .block_on(server_settings(&mut j, &client))
+        .agent_control
+        .lead();
+    let old_w1 = writes(&d_toggled);
+    old_shell.click("settings:agent-control:lead:harness:claude");
+    let (switched_claude, _) = old_shell.wait(SETTLE, |d| idle(d) && writes(d) == old_w1 + 1);
+    let after_switch = io
+        .handle()
+        .block_on(server_settings(&mut j, &client))
+        .agent_control
+        .lead();
+    j.guard(
+        "hides Antigravity option and model picker, preserves saved Antigravity on unrelated toggle, and switches on explicit Claude click",
+        old_ready
+            && agy_button_hidden
+            && model_picker_hidden
+            && shows_saved_agy
+            && toggled
+            && !after_toggle.enabled
+            && after_toggle.harness == Some(Harness::Antigravity)
+            && switched_claude
+            && after_switch.harness == Some(Harness::Claude),
+        json!({
+            "agyButtonHidden": agy_button_hidden,
+            "modelPickerHidden": model_picker_hidden,
+            "dumpHarness": settings_page(&d_old)["lead"]["harness"],
+            "enabledAfterToggle": after_toggle.enabled,
+            "harnessAfterToggle": after_toggle.harness.map(|h| h.as_str()),
+            "harnessAfterExplicitClick": after_switch.harness.map(|h| h.as_str()),
+        }),
+    );
+
+    old_shell.quit();
+    drop(old_proxy);
+    shell.quit();
+    drop(server);
+    j.finish();
+}

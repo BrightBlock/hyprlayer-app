@@ -11,10 +11,12 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
-use super::guard::{AgyGuardPolicy, AgyPosture, ShellCheck};
+use super::guard::{self, AgyGuardPolicy, AgyPosture};
 use super::protocol::{Incoming, RpcError, Translator, TranslatorConfig, decode_line};
 use super::stop_note::Debt;
-use crate::agent::{AskReply, AskTaken, KillFlag, OpenPrompt, OwedCut, UsageSoFar, echoed_id};
+use crate::agent::{
+    AskReply, AskTaken, KillFlag, OpenPrompt, OwedCut, ShellCheck, UsageSoFar, echoed_id,
+};
 use crate::error::{CoreError, Result};
 
 const STDERR_RING_LINES: usize = 200;
@@ -25,6 +27,11 @@ type TitleCallback = Arc<dyn Fn(String) + Send + Sync>;
 type PendingReplies =
     Arc<StdMutex<HashMap<u64, oneshot::Sender<std::result::Result<Value, RpcError>>>>>;
 
+pub type LeadAskFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>>;
+pub type LeadAskEvaluator =
+    Arc<dyn Fn(String, Option<Value>, PathBuf) -> LeadAskFuture + Send + Sync>;
+
 pub struct SpawnConfig {
     pub agy_bin: PathBuf,
     pub cwd: PathBuf,
@@ -33,6 +40,7 @@ pub struct SpawnConfig {
     pub posture: AgyPosture,
     pub policy: AgyGuardPolicy,
     pub shell_check: Option<ShellCheck>,
+    pub agy_settings_paths: Vec<PathBuf>,
     pub prior_thread_tokens: u64,
     pub owed: Debt,
     pub add_dirs: Vec<PathBuf>,
@@ -42,6 +50,8 @@ pub struct SpawnConfig {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub append_system_prompt: Option<String>,
+    pub lead_system_prompt: Option<String>,
+    pub lead_ask: Option<LeadAskEvaluator>,
     pub env: Vec<(String, String)>,
     pub launch_dir: Option<PathBuf>,
     pub on_title: Option<TitleCallback>,
@@ -66,33 +76,37 @@ struct Opened {
     rewound: bool,
 }
 
+fn build_acp_command(config: &SpawnConfig) -> Command {
+    let mut cmd = Command::new(&config.agy_bin);
+    crate::process::appimage::scrub_tokio(&mut cmd);
+    cmd.arg("acp");
+    if config.posture.skips_permissions() {
+        cmd.arg("--dangerously-skip-permissions");
+    }
+    for dir in &config.add_dirs {
+        cmd.arg("--add-dir").arg(dir);
+    }
+    cmd.current_dir(&config.cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    for (k, v) in &config.env {
+        cmd.env(k, v);
+    }
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 impl AgyDriver {
     pub async fn spawn(config: SpawnConfig) -> Result<(Self, broadcast::Receiver<SessionEvent>)> {
-        let mut cmd = Command::new(&config.agy_bin);
-        crate::process::appimage::scrub_tokio(&mut cmd);
-        cmd.arg("acp");
-        if config.posture.skips_permissions() {
-            cmd.arg("--dangerously-skip-permissions");
-        }
-        for dir in &config.add_dirs {
-            cmd.arg("--add-dir").arg(dir);
-        }
-        cmd.current_dir(&config.cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        for (k, v) in &config.env {
-            cmd.env(k, v);
-        }
-
-        #[cfg(unix)]
-        cmd.process_group(0);
-        #[cfg(windows)]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
+        let mut cmd = build_acp_command(&config);
 
         let mut child = match crate::process::spawn_supervised(&mut cmd) {
             Ok(child) => child,
@@ -122,6 +136,7 @@ impl AgyDriver {
         let state = Arc::new(StdMutex::new(Translator::new(TranslatorConfig {
             policy: config.policy.clone(),
             shell_check: config.shell_check,
+            agy_settings_paths: config.agy_settings_paths.clone(),
             posture: config.posture,
             permission_mode: config.permission_mode,
             stage: config.stage,
@@ -137,14 +152,17 @@ impl AgyDriver {
         tokio::spawn(read_and_wait(
             child,
             stdout,
-            events_tx.clone(),
-            stderr_ring.clone(),
-            kill_flag.clone(),
-            pending.clone(),
-            state.clone(),
-            stdin_tx.downgrade(),
-            config.launch_dir.clone(),
-            config.on_title.clone(),
+            ReaderContext {
+                events: events_tx.clone(),
+                stderr_ring: stderr_ring.clone(),
+                kill_flag: kill_flag.clone(),
+                pending: pending.clone(),
+                state: state.clone(),
+                stdin_tx: stdin_tx.downgrade(),
+                launch_dir: config.launch_dir.clone(),
+                on_title: config.on_title.clone(),
+                lead_ask: config.lead_ask.clone(),
+            },
         ));
 
         let driver = Self {
@@ -205,32 +223,107 @@ impl AgyDriver {
     async fn handshake(&self, config: &SpawnConfig) -> Result<Opened> {
         self.request("initialize", initialize_params()).await?;
 
-        let (method, params, resuming) = match &config.resume {
-            Some(session_id) => (
+        // WHY: `session/new` persists `_meta.antigravity.systemPrompt.append` permanently while
+        // `session/load` applies it per load without duplicating stale instructions across resumes,
+        // compactions, or rewinds.
+        let (result, session_id, rewound) = match (&config.resume, &config.lead_system_prompt) {
+            (None, Some(lead_prompt)) => self.open_fresh_lead_session(config, lead_prompt).await?,
+            _ => self.open_standard_session(config).await?,
+        };
+        lock(&self.state).session_id = session_id.clone();
+
+        let initial_model = current_config_value(&result, "model")
+            .or_else(|| {
+                result
+                    .pointer("/models/currentModelId")
+                    .and_then(Value::as_str)
+                    .map(strip_effort_suffix)
+                    .map(str::to_string)
+            })
+            .or_else(|| config.model.clone());
+        let active_model = self
+            .apply_handshake_options(&session_id, config, initial_model)
+            .await?;
+
+        lock(&self.state).initialized = true;
+        Ok(Opened {
+            session_id,
+            model: active_model,
+            rewound,
+        })
+    }
+
+    async fn open_fresh_lead_session(
+        &self,
+        config: &SpawnConfig,
+        lead_prompt: &str,
+    ) -> Result<(Value, String, bool)> {
+        let created = self
+            .request(
+                "session/new",
+                json!({
+                    "cwd": config.cwd.to_string_lossy(),
+                    "mcpServers": config.mcp_servers,
+                }),
+            )
+            .await?;
+        let session_id = created
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| CoreError::OutputParse {
+                program: "antigravity".into(),
+                detail: "session/new returned no sessionId".into(),
+            })?;
+        if let Some(slot) = &config.created_session_id {
+            *lock(slot) = Some(session_id.clone());
+        }
+        let load_id = {
+            let mut state = lock(&self.state);
+            let id = state.alloc_rpc_id();
+            state.init_rpc_id = Some(id);
+            state.replay(id);
+            id
+        };
+        let loaded = self
+            .request_with_id(
+                load_id,
                 "session/load",
                 json!({
                     "sessionId": session_id,
                     "cwd": config.cwd.to_string_lossy(),
                     "mcpServers": config.mcp_servers,
+                    "_meta": system_prompt_meta(lead_prompt),
                 }),
-                true,
-            ),
+            )
+            .await?;
+        Ok((loaded, session_id, true))
+    }
+
+    async fn open_standard_session(&self, config: &SpawnConfig) -> Result<(Value, String, bool)> {
+        let (method, params, resuming) = match &config.resume {
+            Some(session_id) => {
+                let mut params = json!({
+                    "sessionId": session_id,
+                    "cwd": config.cwd.to_string_lossy(),
+                    "mcpServers": config.mcp_servers,
+                });
+                if let Some(append) = &config.lead_system_prompt {
+                    params["_meta"] = system_prompt_meta(append);
+                }
+                ("session/load", params, true)
+            }
             None => {
                 let mut params = json!({
                     "cwd": config.cwd.to_string_lossy(),
                     "mcpServers": config.mcp_servers,
                 });
                 if let Some(append) = &config.append_system_prompt {
-                    params["_meta"] = json!({
-                        "antigravity": {
-                            "systemPrompt": { "append": append }
-                        }
-                    });
+                    params["_meta"] = system_prompt_meta(append);
                 }
                 ("session/new", params, false)
             }
         };
-
         let init_id = {
             let mut state = lock(&self.state);
             let id = state.alloc_rpc_id();
@@ -257,22 +350,18 @@ impl AgyDriver {
                 program: "antigravity".into(),
                 detail: format!("{method} returned no sessionId"),
             })?;
-
         if !resuming && let Some(slot) = &config.created_session_id {
             *lock(slot) = Some(session_id.clone());
         }
-        lock(&self.state).session_id = session_id.clone();
+        Ok((result, session_id, rewound))
+    }
 
-        let mut active_model = current_config_value(&result, "model")
-            .or_else(|| {
-                result
-                    .pointer("/models/currentModelId")
-                    .and_then(Value::as_str)
-                    .map(strip_effort_suffix)
-                    .map(str::to_string)
-            })
-            .or_else(|| config.model.clone());
-
+    async fn apply_handshake_options(
+        &self,
+        session_id: &str,
+        config: &SpawnConfig,
+        initial_model: Option<String>,
+    ) -> Result<Option<String>> {
         if !config.posture.skips_permissions() {
             self.request(
                 "session/set_mode",
@@ -284,32 +373,38 @@ impl AgyDriver {
             .await?;
         }
 
-        if let Some(model) = config.model.as_deref().filter(|m| !m.is_empty()) {
-            let is_variant = lock(&self.state).is_variant_model(model);
-            let applied = if is_variant {
-                self.request(
-                    "session/set_model",
-                    json!({ "sessionId": session_id, "modelId": model }),
-                )
-                .await
-            } else {
-                self.request(
-                    "session/set_config_option",
-                    json!({
-                        "sessionId": session_id,
-                        "configId": "model",
-                        "value": model,
-                    }),
-                )
-                .await
-            };
-            match applied {
-                Ok(_) => active_model = Some(strip_effort_suffix(model).to_string()),
-                Err(e) => tracing::warn!(
-                    "antigravity session {session_id}: could not apply model {model}: {e}"
-                ),
+        let active_model = match config.model.as_deref().filter(|m| !m.is_empty()) {
+            Some(model) => {
+                let is_variant = lock(&self.state).is_variant_model(model);
+                let applied = if is_variant {
+                    self.request(
+                        "session/set_model",
+                        json!({ "sessionId": session_id, "modelId": model }),
+                    )
+                    .await
+                } else {
+                    self.request(
+                        "session/set_config_option",
+                        json!({
+                            "sessionId": session_id,
+                            "configId": "model",
+                            "value": model,
+                        }),
+                    )
+                    .await
+                };
+                match applied {
+                    Ok(_) => Some(strip_effort_suffix(model).to_string()),
+                    Err(e) => {
+                        tracing::warn!(
+                            "antigravity session {session_id}: could not apply model {model}: {e}"
+                        );
+                        initial_model
+                    }
+                }
             }
-        }
+            None => initial_model,
+        };
 
         if let Some(effort) = config.effort.as_deref().filter(|e| !e.is_empty())
             && let Err(e) = self
@@ -328,12 +423,7 @@ impl AgyDriver {
             );
         }
 
-        lock(&self.state).initialized = true;
-        Ok(Opened {
-            session_id,
-            model: active_model,
-            rewound,
-        })
+        Ok(active_model)
     }
 
     // WHY: agy forks the whole conversation when it doesn't know the message id, so the fork is counted.
@@ -372,10 +462,11 @@ impl AgyDriver {
             state.replay(id);
             id
         };
-        let mut loaded = self
-            .request_with_id(id, "session/load", params(session_id))
-            .await
-            .ok()?;
+        let mut load = params(session_id);
+        if let Some(append) = &config.lead_system_prompt {
+            load["_meta"] = system_prompt_meta(append);
+        }
+        let mut loaded = self.request_with_id(id, "session/load", load).await.ok()?;
         loaded["sessionId"] = json!(session_id);
         (lock(&self.state).replayed.len() == cut.kept).then_some(loaded)
     }
@@ -507,8 +598,12 @@ impl AgyDriver {
                 session_id: self.session_id.clone(),
             });
         }
-        let next = AgyPosture::for_stage(state.stage, mode)
-            .with_tool_guard(state.policy.has_tool_restrictions());
+        let next = if state.posture.is_lead() {
+            AgyPosture::for_lead(mode)
+        } else {
+            AgyPosture::for_stage(state.stage, mode)
+                .with_tool_guard(state.policy.has_tool_restrictions())
+        };
         if state.posture.needs_relaunch(next) {
             return Err(CoreError::OutputParse {
                 program: "antigravity".into(),
@@ -585,6 +680,10 @@ impl AgyDriver {
 
     pub fn pending_requests(&self) -> Vec<String> {
         lock(&self.state).pending_request_ids()
+    }
+
+    pub fn question_source(&self, request_id: &str) -> Option<String> {
+        lock(&self.state).question_source(request_id)
     }
 
     pub fn interrupt(&self) -> Result<()> {
@@ -693,6 +792,14 @@ impl AgyDriver {
     }
 }
 
+fn system_prompt_meta(append: &str) -> Value {
+    json!({
+        "antigravity": {
+            "systemPrompt": { "append": append }
+        }
+    })
+}
+
 fn initialize_params() -> Value {
     json!({
         "protocolVersion": 1,
@@ -769,10 +876,7 @@ async fn stderr_loop(stderr: tokio::process::ChildStderr, ring: Arc<StdMutex<Vec
     }
 }
 
-#[expect(clippy::too_many_arguments)]
-async fn read_and_wait(
-    mut child: crate::process::SupervisedChild,
-    stdout: tokio::process::ChildStdout,
+struct ReaderContext {
     events: broadcast::Sender<SessionEvent>,
     stderr_ring: Arc<StdMutex<Vec<String>>>,
     kill_flag: Arc<KillFlag>,
@@ -781,6 +885,13 @@ async fn read_and_wait(
     stdin_tx: mpsc::WeakUnboundedSender<String>,
     launch_dir: Option<PathBuf>,
     on_title: Option<TitleCallback>,
+    lead_ask: Option<LeadAskEvaluator>,
+}
+
+async fn read_and_wait(
+    mut child: crate::process::SupervisedChild,
+    stdout: tokio::process::ChildStdout,
+    ctx: ReaderContext,
 ) {
     let mut lines = BufReader::new(stdout).lines();
 
@@ -793,22 +904,14 @@ async fn read_and_wait(
                             "antigravity sent a line that is not JSON-RPC ({} bytes)",
                             line.len()
                         );
-                        let _ = events.send(SessionEvent::ProtocolError {
+                        let _ = ctx.events.send(SessionEvent::ProtocolError {
                             detail: "antigravity sent output the app could not read".into(),
                             raw: line.chars().take(2000).collect(),
                         });
                     }
                     continue;
                 };
-                route_incoming(
-                    incoming,
-                    &events,
-                    &kill_flag,
-                    &pending,
-                    &state,
-                    &stdin_tx,
-                    on_title.as_ref(),
-                );
+                route_incoming(incoming, &ctx);
             }
             Ok(None) => break,
             Err(e) => {
@@ -819,13 +922,13 @@ async fn read_and_wait(
     }
 
     {
-        let mut s = lock(&state);
+        let mut s = lock(&ctx.state);
         for declined in s.on_eof() {
-            let _ = events.send(declined);
+            let _ = ctx.events.send(declined);
         }
     }
 
-    if let Ok(mut map) = pending.lock() {
+    if let Ok(mut map) = ctx.pending.lock() {
         for (_, tx) in map.drain() {
             let _ = tx.send(Err(RpcError {
                 code: -1,
@@ -835,56 +938,52 @@ async fn read_and_wait(
     }
 
     let status = child.wait().await;
-    if let Some(dir) = &launch_dir {
+    if let Some(dir) = &ctx.launch_dir {
         remove_launch_dir(dir);
     }
     let code = status.as_ref().ok().and_then(|s| s.code());
-    let stderr_tail = stderr_ring.lock().map(|r| r.join("\n")).unwrap_or_default();
+    let stderr_tail = ctx
+        .stderr_ring
+        .lock()
+        .map(|r| r.join("\n"))
+        .unwrap_or_default();
 
-    let outcome = kill_flag.outcome().unwrap_or_else(|| match &status {
+    let outcome = ctx.kill_flag.outcome().unwrap_or_else(|| match &status {
         Ok(s) if s.success() => ExitOutcome::Completed,
         Ok(s) => crate::process::exit::outcome_from_status(s),
         Err(_) => ExitOutcome::SpawnFailed,
     });
 
-    let _ = events.send(SessionEvent::Exited {
+    let _ = ctx.events.send(SessionEvent::Exited {
         outcome,
         code,
         stderr_tail,
     });
 }
 
-fn route_incoming(
-    incoming: Incoming,
-    events: &broadcast::Sender<SessionEvent>,
-    kill_flag: &KillFlag,
-    pending: &PendingReplies,
-    state: &Arc<StdMutex<Translator>>,
-    stdin_tx: &mpsc::WeakUnboundedSender<String>,
-    on_title: Option<&TitleCallback>,
-) {
+fn route_incoming(incoming: Incoming, ctx: &ReaderContext) {
     match incoming {
         Incoming::Response { id, result } => {
             let handled_as_prompt = {
-                let mut s = lock(state);
+                let mut s = lock(&ctx.state);
                 if s.is_active_prompt(id) {
-                    let out = if kill_flag.outcome().is_some() {
+                    let out = if ctx.kill_flag.outcome().is_some() {
                         s.on_prompt_response_killed(id, result.clone())
                     } else {
-                        s.on_prompt_response(id, result.clone(), stdin_open(stdin_tx))
+                        s.on_prompt_response(id, result.clone(), stdin_open(&ctx.stdin_tx))
                     };
-                    write_lines(stdin_tx, out.replies);
-                    send_events(events, out.events);
+                    write_lines(&ctx.stdin_tx, out.replies);
+                    send_events(&ctx.events, out.events);
                     true
                 } else {
                     let out = s.observe_response(id, &result);
-                    write_lines(stdin_tx, out.replies);
-                    send_events(events, out.events);
+                    write_lines(&ctx.stdin_tx, out.replies);
+                    send_events(&ctx.events, out.events);
                     false
                 }
             };
             if !handled_as_prompt {
-                let waiter = pending.lock().ok().and_then(|mut map| map.remove(&id));
+                let waiter = ctx.pending.lock().ok().and_then(|mut map| map.remove(&id));
                 match waiter {
                     Some(tx) => {
                         let _ = tx.send(result);
@@ -903,23 +1002,86 @@ fn route_incoming(
         }
         Incoming::Notification { method, params } => {
             let title = {
-                let mut s = lock(state);
-                let out = s.on_notification(&method, &params, stdin_open(stdin_tx));
-                write_lines(stdin_tx, out.replies);
-                send_events(events, out.events);
+                let mut s = lock(&ctx.state);
+                let out = s.on_notification(&method, &params, stdin_open(&ctx.stdin_tx));
+                write_lines(&ctx.stdin_tx, out.replies);
+                send_events(&ctx.events, out.events);
                 out.title
             };
-            if let (Some(cb), Some(title)) = (on_title, title) {
+            if let (Some(cb), Some(title)) = (ctx.on_title.as_ref(), title) {
                 cb(title);
             }
         }
         Incoming::ServerRequest { id, method, params } => {
-            let mut s = lock(state);
-            let out = s.on_server_request(&id, &method, &params, stdin_open(stdin_tx));
-            write_lines(stdin_tx, out.replies);
-            send_events(events, out.events);
+            if method == "session/request_permission"
+                && let Some(eval) = &ctx.lead_ask
+            {
+                spawn_lead_permission_eval(id, method, params, eval, ctx);
+                return;
+            }
+            let mut s = lock(&ctx.state);
+            let out = s.on_server_request_with_lead_refusal(
+                &id,
+                &method,
+                &params,
+                None,
+                stdin_open(&ctx.stdin_tx),
+            );
+            write_lines(&ctx.stdin_tx, out.replies);
+            send_events(&ctx.events, out.events);
         }
     }
+}
+
+fn spawn_lead_permission_eval(
+    id: Value,
+    method: String,
+    params: Value,
+    eval: &LeadAskEvaluator,
+    ctx: &ReaderContext,
+) {
+    let (raw_name, raw_input, cwd, turn_rpc_id) = {
+        let mut s = lock(&ctx.state);
+        let (raw_name, raw_input, cwd) = s.extract_permission_call(&params);
+        let turn_rpc_id = s.active_prompts.front().map(|slot| slot.rpc_id);
+        (raw_name, raw_input, cwd, turn_rpc_id)
+    };
+    let state = Arc::clone(&ctx.state);
+    let events = ctx.events.clone();
+    let stdin_tx = ctx.stdin_tx.clone();
+    let eval = Arc::clone(eval);
+    tokio::spawn(async move {
+        let lead_refusal = match tokio::time::timeout(
+            Duration::from_secs(guard::LEAD_GUARD_WATCHDOG_SECS),
+            eval(raw_name, raw_input, cwd),
+        )
+        .await
+        {
+            Ok(refusal) => refusal,
+            Err(_) => Some(guard::LEAD_GUARD_TIMEOUT_REASON.to_string()),
+        };
+        let mut s = lock(&state);
+        if s.ended || !stdin_open(&stdin_tx) {
+            return;
+        }
+        if let Some(pid) = turn_rpc_id
+            && !s
+                .active_prompts
+                .iter()
+                .any(|slot| slot.rpc_id == pid && !slot.stopped)
+        {
+            return;
+        }
+        let out = s.on_server_request_with_lead_refusal(
+            &id,
+            &method,
+            &params,
+            lead_refusal,
+            stdin_open(&stdin_tx),
+        );
+        write_lines(&stdin_tx, out.replies);
+        send_events(&events, out.events);
+    });
 }
 
 fn stdin_open(stdin_tx: &mpsc::WeakUnboundedSender<String>) -> bool {

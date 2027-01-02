@@ -81,6 +81,7 @@ pub const SEND_NOW: &str = "send_now";
 pub const SEND_REPEATS: &str = "send_repeats";
 
 pub const ANTIGRAVITY_HARNESS: &str = "antigravity_harness";
+pub const ANTIGRAVITY_LEAD: &str = "antigravity_lead";
 pub const SESSION_CONTEXT: &str = "session_context";
 pub const LEAD_THREADS: &str = "lead_threads";
 pub const LEAD_THREAD_CLEAR: &str = "lead_thread_clear";
@@ -124,6 +125,7 @@ pub struct Features {
     pub send_now: bool,
     pub send_repeats: bool,
     pub antigravity_harness: bool,
+    pub antigravity_lead: bool,
     pub session_context: bool,
     pub lead_threads: bool,
     pub lead_thread_clear: bool,
@@ -167,6 +169,7 @@ impl Features {
         send_now: true,
         send_repeats: true,
         antigravity_harness: true,
+        antigravity_lead: true,
         session_context: true,
         lead_threads: true,
         lead_thread_clear: true,
@@ -212,6 +215,7 @@ impl Features {
             send_now: has(SEND_NOW),
             send_repeats: has(SEND_REPEATS),
             antigravity_harness: has(ANTIGRAVITY_HARNESS),
+            antigravity_lead: has(ANTIGRAVITY_LEAD),
             session_context: has(SESSION_CONTEXT),
             lead_threads: has(LEAD_THREADS),
             lead_thread_clear: has(LEAD_THREAD_CLEAR),
@@ -256,6 +260,7 @@ impl Features {
             (self.send_now, SEND_NOW),
             (self.send_repeats, SEND_REPEATS),
             (self.antigravity_harness, ANTIGRAVITY_HARNESS),
+            (self.antigravity_lead, ANTIGRAVITY_LEAD),
             (self.session_context, SESSION_CONTEXT),
             (self.lead_threads, LEAD_THREADS),
             (self.lead_thread_clear, LEAD_THREAD_CLEAR),
@@ -276,6 +281,37 @@ impl Features {
         .filter(|&(on, _)| on)
         .map(|(_, name)| name.to_string())
         .collect()
+    }
+
+    pub fn supports_harness(&self, harness: &str) -> bool {
+        match harness {
+            "antigravity" => self.antigravity_harness,
+            _ => true,
+        }
+    }
+
+    pub fn supports_lead_harness(&self, harness: &str) -> bool {
+        match harness {
+            "claude" | "codex" => true,
+            "antigravity" => self.antigravity_lead,
+            _ => false,
+        }
+    }
+
+    pub fn saves_lead_defaults(&self, harness: &str) -> bool {
+        match harness {
+            "claude" => true,
+            "codex" => self.lead_chat_handoff,
+            "antigravity" => self.antigravity_lead,
+            _ => false,
+        }
+    }
+
+    pub fn supports_lead_sign_in(&self, harness: &str) -> bool {
+        match harness {
+            "codex" => self.lead_codex_sign_in,
+            _ => false,
+        }
     }
 }
 

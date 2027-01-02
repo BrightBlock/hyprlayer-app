@@ -5,6 +5,7 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
 
+use hyprlayer_core::agent::{self, LeadGuardConfig, LeadGuardContext, StructuredLeadGuard};
 use hyprlayer_core::antigravity::guard::{
     AgyGuardPolicy, AgyStageGuard, GuardVerdict, command_line, denied_command,
     evaluate_non_shell_tool,
@@ -1002,7 +1003,28 @@ const HOOK_BUDGET: Duration = Duration::from_secs(4);
 /// beyond its own branches. The guard reads the shell forms a model writes: git and file-writing
 /// commands, redirects, substitutions and paths through symlinks. Code run by an interpreter
 /// (`python -c`, `node -e`, `perl -e`) is not read, so the Lead's prompt rules that out.
-pub async fn run_lead_guard(checkout: &str, codex: bool) -> i32 {
+pub async fn run_lead_guard(checkout: &str, harness: Harness) -> i32 {
+    if let Some(structured) = agent::lead_guard(harness) {
+        return run_structured_lead_guard(checkout, structured).await;
+    }
+    let codex = match harness {
+        Harness::Claude => false,
+        Harness::Codex => true,
+        other => {
+            let reason = unconfigured_lead_guard_reason(other);
+            let answer = serde_json::json!({
+                "decision": "deny",
+                "reason": reason,
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": reason,
+                }
+            });
+            let _ = writeln!(std::io::stdout(), "{answer}");
+            return 2;
+        }
+    };
     let started = std::time::Instant::now();
     let env = |name: &str| std::env::var(name).ok();
     let checkout = Path::new(checkout);
@@ -1035,6 +1057,102 @@ pub async fn run_lead_guard(checkout: &str, codex: bool) -> i32 {
     };
     let _ = writeln!(std::io::stdout(), "{answer}");
     0
+}
+
+fn unconfigured_lead_guard_reason(harness: Harness) -> String {
+    format!(
+        "The Lead's guard is not configured for {}, so it refused this tool call.",
+        harness.display_name()
+    )
+}
+
+async fn run_structured_lead_guard(
+    config_path: &str,
+    structured: &'static dyn StructuredLeadGuard,
+) -> i32 {
+    if let Some((wait, timeout_deny)) = structured.watchdog() {
+        std::thread::spawn(move || {
+            std::thread::sleep(wait);
+            let mut out = std::io::stdout();
+            let _ = out.write_all(timeout_deny.as_bytes());
+            let _ = out.flush();
+            std::process::exit(0);
+        });
+    }
+    let started = std::time::Instant::now();
+    let config: LeadGuardConfig = match std::fs::read_to_string(Path::new(config_path))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+    {
+        Some(config) => config,
+        None => {
+            return emit_structured_lead_guard(
+                structured,
+                Some(
+                    "The Lead's guard could not read its configuration, so it refused this tool call.",
+                ),
+            );
+        }
+    };
+    let raw = read_stdin().unwrap_or_default();
+    let Ok(payload) = serde_json::from_slice::<Value>(&raw) else {
+        return emit_structured_lead_guard(structured, Some(UNREADABLE));
+    };
+    let env = |name: &str| std::env::var(name).ok();
+    let strict = Guard::new(&config.checkout, None, started, false, &env)
+        .with_protected(&config.protected_roots);
+    let reason = match structured.evaluate(&strict, &payload) {
+        None => None,
+        Some(_) => {
+            let budget = SCOPE_BUDGET.min(HOOK_BUDGET.saturating_sub(started.elapsed()));
+            let scope = tokio::time::timeout(budget, crate::mcp::lead_write_scope())
+                .await
+                .ok()
+                .flatten();
+            let scoped = Guard::new(&config.checkout, scope.as_ref(), started, true, &env)
+                .with_protected(&config.protected_roots);
+            structured.evaluate(&scoped, &payload)
+        }
+    };
+    emit_structured_lead_guard(structured, reason.as_deref())
+}
+
+fn emit_structured_lead_guard(
+    structured: &'static dyn StructuredLeadGuard,
+    reason: Option<&str>,
+) -> i32 {
+    let _ = writeln!(std::io::stdout(), "{}", structured.answer(reason));
+    0
+}
+
+pub fn check_lead_ask(
+    harness: Harness,
+    config: &LeadGuardConfig,
+    scope: Option<&LeadWriteScope>,
+    tool_name: &str,
+    args: Option<&Value>,
+    cwd: &Path,
+) -> Option<String> {
+    let Some(structured) = agent::lead_guard(harness) else {
+        return Some(unconfigured_lead_guard_reason(harness));
+    };
+    let env = |name: &str| std::env::var(name).ok();
+    let payload = serde_json::json!({
+        "toolCall": {
+            "name": tool_name,
+            "args": args,
+        },
+        "cwd": cwd.to_string_lossy(),
+    });
+    let guard = Guard::new(
+        &config.checkout,
+        scope,
+        std::time::Instant::now(),
+        true,
+        &env,
+    )
+    .with_protected(&config.protected_roots);
+    structured.evaluate(&guard, &payload)
 }
 
 pub fn run_stage_guard(policy_path: &Path) -> i32 {
@@ -1192,7 +1310,9 @@ fn stage_guard_command(policy: &AgyGuardPolicy, command: &str) -> GuardVerdict {
         return GuardVerdict::Deny(reason);
     }
     if policy.stage_guard != AgyStageGuard::None {
-        if let Some(reason) = denied_shell(policy, command) {
+        if let Some(reason) = denied_shell(command, &mut |program, args| {
+            denied_command(policy, program, args)
+        }) {
             return GuardVerdict::Deny(reason);
         }
         if let Some(verdict) = hyprlayer_core::agent_protections::evaluate_shell_rules(
@@ -1239,10 +1359,11 @@ fn stage_guard_command(policy: &AgyGuardPolicy, command: &str) -> GuardVerdict {
     GuardVerdict::Allow
 }
 
-pub fn denied_shell(policy: &AgyGuardPolicy, command: &str) -> Option<String> {
-    shell::walk_commands(command, &mut |program, args| {
-        denied_command(policy, program, args)
-    })
+pub fn denied_shell(
+    command: &str,
+    check: &mut dyn FnMut(&str, &[&str]) -> Option<String>,
+) -> Option<String> {
+    shell::walk_commands(command, &mut |program, args| check(program, args))
 }
 
 /// The hook runs in the agent's environment, which its shell tool shares, so `env` stands in for
@@ -1271,6 +1392,7 @@ struct Roots {
 
 struct Guard<'a> {
     checkout: PathBuf,
+    protected: Vec<PathBuf>,
     /// `None` before the scope is known, when every path counts as shared.
     roots: Option<Roots>,
     started: std::time::Instant,
@@ -1420,6 +1542,7 @@ impl<'a> Guard<'a> {
         });
         let mut guard = Guard {
             checkout,
+            protected: Vec::new(),
             roots,
             temp,
             scratch,
@@ -1450,6 +1573,18 @@ impl<'a> Guard<'a> {
             roots.named = named;
         }
         guard
+    }
+
+    fn with_protected(mut self, protected: &[PathBuf]) -> Self {
+        self.protected = protected
+            .iter()
+            .filter(|path| path.is_absolute())
+            .map(|path| resolve(path))
+            .collect();
+        if let Some(roots) = self.roots.as_mut() {
+            roots.shared.extend(self.protected.iter().cloned());
+        }
+        self
     }
 
     fn remaining(&self) -> Duration {
@@ -1900,6 +2035,9 @@ folder `{}`, which you can write",
             return Place::Shared;
         };
         let path = resolve(path);
+        if self.protected.iter().any(|root| path.starts_with(root)) {
+            return Place::Shared;
+        }
         let Some(named) = &roots.named else {
             return Place::Shared;
         };
@@ -2533,6 +2671,10 @@ config maps a push elsewhere)"
             }
             _ => None,
         };
+        refused.map(|what| self.format_refusal(&what))
+    }
+
+    fn format_refusal(&self, what: &str) -> String {
         let unscoped = match &self.roots {
             None => std::borrow::Cow::Borrowed(
                 " The guard couldn't load the Lead's write scope from the server in time, so \
@@ -2551,20 +2693,59 @@ treated every folder as the main checkout.",
             },
             Some(_) => std::borrow::Cow::Borrowed(""),
         };
-        refused.map(|what| {
-            let slow = match self.links_out_of_time() {
-                true => {
-                    " The file has another hard link, and the guard ran out of time checking that \
+        let slow = match self.links_out_of_time() {
+            true => {
+                " The file has another hard link, and the guard ran out of time checking that \
 it isn't in a folder that isn't yours: remove or replace the whole folder it's in, or work on a copy."
-                }
-                false => "",
-            };
-            let folders = self.folders();
-            format!(
-                "The Lead writes only in the workstream worktrees it owns and its scratch folder \
+            }
+            false => "",
+        };
+        let folders = self.folders();
+        format!(
+            "The Lead writes only in the workstream worktrees it owns and its scratch folder \
 (`$HYPRLAYER_LEAD_SCRATCH`){folders}. Refused {what}.{unscoped}{slow}"
-            )
-        })
+        )
+    }
+
+    fn names_protected_root(&self, command: &str) -> bool {
+        let command = command.to_ascii_lowercase();
+        self.protected
+            .iter()
+            .filter_map(|root| root.file_name()?.to_str())
+            .filter(|name| !name.is_empty())
+            .any(|name| command.contains(&name.to_ascii_lowercase()))
+    }
+
+    fn may_edit_artifact(&self, path: &Path, artifact_dir: Option<&Path>) -> bool {
+        let Some(roots) = &self.roots else {
+            return false;
+        };
+        let Some(named) = &roots.named else {
+            return false;
+        };
+        let Some(dir) = artifact_dir.filter(|dir| dir.is_absolute()) else {
+            return false;
+        };
+        let resolved_dir = resolve(dir);
+        let has_git = |p: &Path| p.components().any(|part| part.as_os_str() == ".git");
+        let overlaps = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
+        if overlaps(&resolved_dir, &self.checkout) || has_git(&resolved_dir) {
+            return false;
+        }
+        if roots
+            .shared
+            .iter()
+            .chain(named)
+            .chain(&self.protected)
+            .any(|root| overlaps(&resolved_dir, root))
+        {
+            return false;
+        }
+        let resolved_path = resolve(path);
+        resolved_path.starts_with(&resolved_dir)
+            && !has_git(&resolved_path)
+            && self.place(&resolved_path) == Place::Outside
+            && !self.hard_linked_into_shared(&resolved_path)
     }
 
     fn folders(&self) -> String {
@@ -3264,6 +3445,49 @@ another agent's worktree or the user's own files): name only your own folder in 
             dir.display(),
             std::path::MAIN_SEPARATOR
         ))
+    }
+}
+
+impl LeadGuardContext for Guard<'_> {
+    fn checkout(&self) -> &Path {
+        &self.checkout
+    }
+
+    fn names_protected_root(&self, command: &str) -> bool {
+        Guard::names_protected_root(self, command)
+    }
+
+    fn may_edit(&self, resolved: &Path, is_symlink_target: bool) -> bool {
+        Guard::may_edit(self, resolved, is_symlink_target)
+    }
+
+    fn may_edit_artifact(&self, resolved: &Path, artifact_dir: Option<&Path>) -> bool {
+        Guard::may_edit_artifact(self, resolved, artifact_dir)
+    }
+
+    fn resolve_path(&self, cwd: &Path, raw: &str) -> Option<PathBuf> {
+        under(cwd, raw)
+    }
+
+    fn shell_refusal(&self, cwd: &Path, command: &str) -> Option<String> {
+        if cfg!(windows) {
+            match powershell::read(command) {
+                Err(why) => Some(why),
+                Ok(steps) => self.steps_refused(cwd, &steps),
+            }
+        } else {
+            self.dotfiles.set(matches_dotfiles(command));
+            let script = shell::parse(command);
+            Walk::new(self, cwd).script(&script)
+        }
+    }
+
+    fn format_refusal(&self, what: &str) -> String {
+        Guard::format_refusal(self, what)
+    }
+
+    fn unreadable_reason(&self) -> &'static str {
+        UNREADABLE
     }
 }
 

@@ -16,8 +16,9 @@ use hyprlayer_e2e::agent_stub::{
     tool_failed, tool_text, update_settings,
 };
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
-use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, eventually, json, text};
+use hyprlayer_e2e::{
+    Journey, Request, Sandbox, Server, Value, agy_stub, eventually, goal_stub, json, text,
+};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::streams::StreamStartOpts;
 
@@ -43,12 +44,25 @@ const STAGES: [Stage; 8] = [
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lead_stage_spawn() {
+    run_lead_stage_spawn(Harness::Claude, "lead_stage_spawn").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lead_stage_spawn_antigravity() {
+    run_lead_stage_spawn(Harness::Antigravity, "lead_stage_spawn_antigravity").await;
+}
+
+async fn run_lead_stage_spawn(lead_harness: Harness, scenario_name: &'static str) {
     let sandbox = Sandbox::new();
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     goal_stub::control(&sandbox, "idle-turn", "");
+    if lead_harness == Harness::Antigravity {
+        agy_stub::stage(&sandbox, env!("CARGO_BIN_EXE_agy_stub"));
+        agy_stub::set_version(&sandbox, "1.6.7");
+    }
     let pty_claude = install(&sandbox, "pty-claude", PTY_CLAUDE);
     let repo = sandbox.fixture_repo("demo", &[("README.md", "# demo\n")]);
-    let mut j = Journey::new("lead_stage_spawn", &sandbox);
+    let mut j = Journey::new(scenario_name, &sandbox);
     let server = Server::start(&sandbox).await;
     let c = server.client();
     let project = onboard_and_import(&mut j, &c, &sandbox, &repo).await;
@@ -59,6 +73,10 @@ async fn lead_stage_spawn() {
     update_settings(&mut j, &c, |s| {
         let mut lead = s.agent_control.lead();
         lead.max_live_children = 32;
+        if lead_harness == Harness::Antigravity {
+            lead.harness = Some(Harness::Antigravity);
+            s.tab_titles.enabled = false;
+        }
         s.agent_control.lead = Some(lead);
         s.agent_control.max_live_children = 32;
     })
@@ -80,20 +98,53 @@ async fn lead_stage_spawn() {
     first_turn_done(&c, &lead).await;
     let lead_env = env_of(&sandbox, &lead).await;
     j.alias(env_var(&lead_env, "HYPRLAYER_AGENT_TOKEN"), "$LEAD_TOKEN");
-    let launch = first_launch(&sandbox, &lead).await;
-    let agents = std::fs::read_to_string(flag(&launch, "--agents")).unwrap_or_default();
-    j.note("leadArgvChars", json!(launch.len()));
-    j.guard(
-        "the Lead's argv stays far under cmd.exe's cap, its prompt in the file --agents names",
-        launch.len() < ARGV_BOUND && agents.contains("You are the Lead Engineer"),
-        json!({ "underBound": launch.len() < ARGV_BOUND, "promptInFile": agents.contains("You are the Lead Engineer") }),
-    );
-    let window = flag(&launch, "--autocompact");
-    j.guard(
-        "the Lead pins claude's auto-compact window",
-        window == "400000",
-        json!({ "autocompact": window }),
-    );
+    let lead_prompt = if lead_harness == Harness::Claude {
+        let launch = first_launch(&sandbox, &lead).await;
+        let agents = std::fs::read_to_string(flag(&launch, "--agents")).unwrap_or_default();
+        j.note("leadArgvChars", json!(launch.len()));
+        j.guard(
+            "the Lead's argv stays far under cmd.exe's cap, its prompt in the file --agents names",
+            launch.len() < ARGV_BOUND && agents.contains("You are the Lead Engineer"),
+            json!({ "underBound": launch.len() < ARGV_BOUND, "promptInFile": agents.contains("You are the Lead Engineer") }),
+        );
+        let window = flag(&launch, "--autocompact");
+        j.guard(
+            "the Lead pins claude's auto-compact window",
+            window == "400000",
+            json!({ "autocompact": window }),
+        );
+        serde_json::from_str::<Value>(&agents)
+            .ok()
+            .and_then(|v| {
+                v["hyprlayer-lead-engineer"]["prompt"]
+                    .as_str()
+                    .map(str::to_string)
+            })
+            .unwrap_or_default()
+    } else {
+        let loaded = agy_stub::loads(&sandbox)
+            .into_iter()
+            .rev()
+            .find_map(|entry| entry["appendPrompt"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        let lead_runs_on_agy = c
+            .list_leads()
+            .await
+            .expect("list_leads")
+            .into_iter()
+            .any(|v| {
+                v.session_id.as_deref() == Some(lead.as_str()) && v.harness == Harness::Antigravity
+            });
+        j.guard(
+            "the Lead runs on antigravity with its prompt delivered via session/load",
+            lead_runs_on_agy && loaded.contains("You are the Lead Engineer"),
+            json!({
+                "runsOnAntigravity": lead_runs_on_agy,
+                "promptLoaded": loaded.contains("You are the Lead Engineer"),
+            }),
+        );
+        loaded
+    };
     let mut mcp = McpDriver::start(&lead_env, false);
     mcp.initialize("2025-06-18").await;
     let who = parsed(&mcp.call("whoami", json!({})).await);
@@ -435,14 +486,6 @@ async fn lead_stage_spawn() {
     let spawn_desc = spawn_tool["description"].as_str().unwrap_or_default();
     let stage_desc = spawn_tool["inputSchema"]["properties"]["stage"]["description"]
         .as_str()
-        .unwrap_or_default();
-    let lead_prompt = serde_json::from_str::<Value>(&agents)
-        .ok()
-        .and_then(|v| {
-            v["hyprlayer-lead-engineer"]["prompt"]
-                .as_str()
-                .map(str::to_string)
-        })
         .unwrap_or_default();
     let prompt_mentions_validate = lead_prompt.contains("stage: \"validate\"")
         && lead_prompt.contains("reviews, validates or checks finished work");

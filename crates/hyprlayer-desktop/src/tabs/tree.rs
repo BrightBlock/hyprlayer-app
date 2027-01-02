@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 
 use hyprlayer_models::{Harness, PermissionMode, SessionOrigin, Stage};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::ser::SerializeMap as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::kinds::TabUpdate;
 
@@ -82,40 +83,150 @@ fn from_saved_file() -> bool {
     true
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Picks {
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "known")]
-    pub harness: Option<Harness>,
-    /// A Claude catalog key.
-    #[serde(skip_serializing_if = "Option::is_none")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelPick {
     pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub codex_model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub codex_effort: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub antigravity_model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub antigravity_effort: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub opencode_model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "known")]
+}
+
+impl ModelPick {
+    pub fn is_empty(&self) -> bool {
+        self.model.is_none() && self.effort.is_none()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Picks {
+    pub harness: Option<Harness>,
+    pub models: BTreeMap<Harness, ModelPick>,
     pub permission: Option<PermissionMode>,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "known")]
     pub chat_permission: Option<PermissionMode>,
 }
 
-/// A value a newer build wrote reads as no pick, so `persist::load` keeps the rest of the file.
-fn known<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
-    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).ok())
+// WHY: a value a newer build wrote reads as no pick, so persist::load keeps the rest of the file.
+fn known_value<T: DeserializeOwned>(value: Option<&serde_json::Value>) -> Option<T> {
+    value.and_then(|v| serde_json::from_value(v.clone()).ok())
+}
+
+fn optional_string<E: serde::de::Error>(
+    map: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<Option<String>, E> {
+    match map.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(value) => serde_json::from_value(value.clone()).map_err(E::custom),
+    }
+}
+
+impl Serialize for Picks {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        if let Some(harness) = &self.harness {
+            map.serialize_entry("harness", harness)?;
+        }
+        for harness in Harness::ALL {
+            let Some(pick) = self.models.get(&harness) else {
+                continue;
+            };
+            let (model_key, effort_key) = harness.pick_keys();
+            if let Some(model) = &pick.model {
+                map.serialize_entry(model_key, model)?;
+            }
+            if let (Some(effort_key), Some(effort)) = (effort_key, &pick.effort) {
+                map.serialize_entry(effort_key, effort)?;
+            }
+        }
+        if let Some(permission) = &self.permission {
+            map.serialize_entry("permission", permission)?;
+        }
+        if let Some(chat_permission) = &self.chat_permission {
+            map.serialize_entry("chat_permission", chat_permission)?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Picks {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = serde_json::Map::<String, serde_json::Value>::deserialize(deserializer)?;
+        let models = Harness::ALL
+            .into_iter()
+            .try_fold(BTreeMap::new(), |mut acc, harness| {
+                let (model_key, effort_key) = harness.pick_keys();
+                let model = optional_string(&raw, model_key)?;
+                let effort = match effort_key {
+                    Some(key) => optional_string(&raw, key)?,
+                    None => None,
+                };
+                let pick = ModelPick { model, effort };
+                if !pick.is_empty() {
+                    acc.insert(harness, pick);
+                }
+                Ok::<_, D::Error>(acc)
+            })?;
+        Ok(Self {
+            harness: known_value(raw.get("harness")),
+            models,
+            permission: known_value(raw.get("permission")),
+            chat_permission: known_value(raw.get("chat_permission")),
+        })
+    }
 }
 
 impl Picks {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    pub fn model(&self, harness: Harness) -> Option<&str> {
+        self.models.get(&harness)?.model.as_deref()
+    }
+
+    pub fn effort(&self, harness: Harness) -> Option<&str> {
+        self.models.get(&harness)?.effort.as_deref()
+    }
+
+    pub fn set_model(&mut self, harness: Harness, model: Option<String>) {
+        let effort = self.effort(harness).map(str::to_string);
+        self.set_model_pick(harness, model, effort);
+    }
+
+    pub fn set_model_pick(
+        &mut self,
+        harness: Harness,
+        model: Option<String>,
+        effort: Option<String>,
+    ) {
+        let pick = ModelPick {
+            model,
+            effort: effort.filter(|_| harness.supports_effort_pick()),
+        };
+        if pick.is_empty() {
+            self.models.remove(&harness);
+        } else {
+            self.models.insert(harness, pick);
+        }
+    }
+
+    pub fn with_model(mut self, harness: Harness, model: Option<String>) -> Self {
+        self.set_model(harness, model);
+        self
+    }
+
+    pub fn with_effort(mut self, harness: Harness, effort: Option<String>) -> Self {
+        let model = self.model(harness).map(str::to_string);
+        self.set_model_pick(harness, model, effort);
+        self
+    }
+
+    pub fn with_model_pick(
+        mut self,
+        harness: Harness,
+        model: Option<String>,
+        effort: Option<String>,
+    ) -> Self {
+        self.set_model_pick(harness, model, effort);
+        self
     }
 }
 

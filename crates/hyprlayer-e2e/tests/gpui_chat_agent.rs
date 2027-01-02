@@ -222,7 +222,7 @@ fn verify_claude_default_model_override() {
         antigravity: &[],
         opencode: &[],
         binaries: &[],
-        antigravity_supported: false,
+        features: hyprlayer_proto::Features::default(),
     };
     let live_sources = Sources {
         claude: &live,
@@ -238,10 +238,7 @@ fn verify_claude_default_model_override() {
     assert_eq!(unpicked.launch.model.as_deref(), Some("sonnet"));
 
     let picked_live_default = controls::resolve(
-        &Picks {
-            model: Some("opus".into()),
-            ..Picks::default()
-        },
+        &Picks::default().with_model(Harness::Claude, Some("opus".into())),
         facts_with_agent,
         live_sources,
     );
@@ -252,10 +249,7 @@ fn verify_claude_default_model_override() {
     );
 
     let picked_fallback_default = controls::resolve(
-        &Picks {
-            model: Some("opus".into()),
-            ..Picks::default()
-        },
+        &Picks::default().with_model(Harness::Claude, Some("opus".into())),
         facts_with_agent,
         fallback_sources,
     );
@@ -266,10 +260,7 @@ fn verify_claude_default_model_override() {
     );
 
     let picked_explicit = controls::resolve(
-        &Picks {
-            model: Some("sonnet".into()),
-            ..Picks::default()
-        },
+        &Picks::default().with_model(Harness::Claude, Some("sonnet".into())),
         facts_with_agent,
         live_sources,
     );
@@ -280,10 +271,7 @@ fn verify_claude_default_model_override() {
     );
 
     let plain_default = controls::resolve(
-        &Picks {
-            model: Some("opus".into()),
-            ..Picks::default()
-        },
+        &Picks::default().with_model(Harness::Claude, Some("opus".into())),
         facts_plain,
         live_sources,
     );

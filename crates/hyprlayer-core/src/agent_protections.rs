@@ -1647,10 +1647,15 @@ fn tool_name_matches(rule_tool: &str, call_tool: &str, tool_input: Option<&Value
     {
         return true;
     }
-    if rule_tool.starts_with("mcp__")
-        && call_tool
-            .strip_prefix(rule_tool)
-            .is_some_and(|rest| rest.starts_with("__"))
+    if let Some(rule_server) = rule_tool.strip_prefix("mcp__")
+        && !rule_server.is_empty()
+        && !rule_server.contains("__")
+        && !rule_server.contains('*')
+        && let Some((call_server, call_mcp_tool)) = call_tool
+            .strip_prefix("mcp__")
+            .and_then(|rest| rest.split_once("__"))
+        && call_server == rule_server
+        && !call_mcp_tool.is_empty()
     {
         return true;
     }
@@ -1664,12 +1669,15 @@ fn tool_name_matches(rule_tool: &str, call_tool: &str, tool_input: Option<&Value
         let tool = ["ToolName", "tool_name", "toolName"]
             .iter()
             .find_map(|k| input.get(k)?.as_str());
-        if let (Some(s), Some(t)) = (server, tool) {
+        if let (Some(s), Some(t)) = (server, tool)
+            && !s.is_empty()
+            && !t.is_empty()
+        {
             let full = format!("mcp__{s}__{t}");
             return glob_match(rule_tool, &full)
-                || full
-                    .strip_prefix(rule_tool)
-                    .is_some_and(|rest| rest.starts_with("__"));
+                || rule_tool
+                    .strip_prefix("mcp__")
+                    .is_some_and(|rule_server| rule_server == s);
         }
     }
     let canonical = canonical_tool_category(call_tool);

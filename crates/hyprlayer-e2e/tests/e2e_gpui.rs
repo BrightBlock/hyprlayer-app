@@ -15,6 +15,7 @@ mod gpui_dialog_motion;
 mod gpui_discover;
 mod gpui_doc_detail;
 mod gpui_doc_preview;
+mod gpui_failed_start;
 mod gpui_git_card;
 mod gpui_goal_card;
 mod gpui_goal_start;

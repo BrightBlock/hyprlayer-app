@@ -620,11 +620,11 @@
             "diskHasBinaryPath": true,
             "diskHasOverrideKey": false,
             "diskLeadClean": true,
-            "leadHarnessCleared": true,
+            "leadHarnessFiltered": true,
             "migratedOk": true,
             "unreadableFiles": 0
           },
-          "guard": "antigravity override stays out of binaryOverrides, Lead fields strip non-Claude/Codex, and legacy/unknown keys migrate cleanly",
+          "guard": "antigravity override stays out of binaryOverrides, Lead fields keep Antigravity off legacy keys and strip unsupported harnesses, and legacy/unknown keys migrate cleanly",
           "ok": true
         }
       ],

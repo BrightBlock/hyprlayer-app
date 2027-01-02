@@ -14,7 +14,10 @@ const APPROVAL: u64 = 9000;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("--version") => println!("codex-cli 0.174.0"),
+        Some("--version") => match fs::read_to_string(control("version")) {
+            Ok(text) => print!("{text}"),
+            Err(_) => println!("codex-cli 0.174.0"),
+        },
         Some("--help") => {}
         Some("app-server") if args.get(1).map(String::as_str) == Some("--help") => {}
         Some("app-server") => app_server(&args),

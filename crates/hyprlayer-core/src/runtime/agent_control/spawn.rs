@@ -994,22 +994,17 @@ impl AgentControlService<'_> {
             agents.owe_prompt(&agent.terminal_id, PROMPT_WAIT);
             let runtime = self.runtime.handle.clone();
             let (caller, project) = (identity.caller.clone(), identity.project_path.clone());
-            let terminal_id = agent.terminal_id.clone();
             // A worktree hyprlayer made is one the user already chose to work in.
             let trust = match check.workstream.app_owns_worktree() {
                 true => trusted_folders(&check.workstream.worktree_path),
                 false => Vec::new(),
             };
             tokio::spawn(async move {
-                if first_prompt(agents, snapshot, text, trust).await {
+                let Some(detail) = first_prompt(agents, snapshot, text, trust).await else {
                     return;
-                }
+                };
                 if let Some(rt) = runtime.upgrade() {
-                    rt.agent_control().report_to(
-                        caller,
-                        project,
-                        format!("terminal {terminal_id} exited before it was ready, so the prompt you spawned it with was never delivered"),
-                    );
+                    rt.agent_control().report_to(caller, project, detail);
                 }
             });
         }
@@ -1707,44 +1702,109 @@ pub(super) async fn paste(
     submit(agents, terminal_id, pty).await
 }
 
-async fn submit(agents: &PtyAgents, terminal_id: &str, pty: &PtySession) -> Result<()> {
-    let deadline = Instant::now() + SCREEN_WAIT;
-    let clear = loop {
-        match submittable(agents, terminal_id, pty) {
-            None if Instant::now() < deadline => tokio::time::sleep(REPAINT_POLL).await,
-            shown => break shown == Some(true),
-        }
-    };
-    if !clear {
-        agents.clear_prompt_owed(terminal_id);
-        return Err(denied(
-            "a prompt opened while the message was pasted, so it was left unsent in the agent's input",
-        ));
-    }
-    pty.write_input(b"\r")?;
-    Ok(())
+enum SubmitCheck {
+    Ready,
+    Repainting,
+    Prompted,
+    Exited(Option<i32>),
 }
 
-// WHY: mid-repaint the screen shows neither the box nor a prompt, so `None` waits for the next read.
-fn submittable(agents: &PtyAgents, terminal_id: &str, pty: &PtySession) -> Option<bool> {
+fn exited_detail(code: Option<i32>, pty: &PtySession) -> String {
+    let tail: Vec<String> = pty
+        .screen()
+        .rows()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect();
+    let tail = if !tail.is_empty() {
+        let start = tail.len().saturating_sub(6);
+        tail[start..].join("\n")
+    } else {
+        let bytes = pty.tail_bytes(2048);
+        let raw = String::from_utf8_lossy(&bytes);
+        let lines: Vec<&str> = raw
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        let start = lines.len().saturating_sub(6);
+        lines[start..].join("\n")
+    };
+    let head = match code {
+        Some(code) => format!("the agent exited (code {code}) before the message could be sent"),
+        None => "the agent exited before the message could be sent".to_string(),
+    };
+    if tail.is_empty() {
+        head
+    } else {
+        format!("{head}:\n{tail}")
+    }
+}
+
+async fn submit(agents: &PtyAgents, terminal_id: &str, pty: &PtySession) -> Result<()> {
+    let deadline = Instant::now() + SCREEN_WAIT;
+    let check = loop {
+        match submittable(agents, terminal_id, pty) {
+            SubmitCheck::Repainting if Instant::now() < deadline => {
+                tokio::time::sleep(REPAINT_POLL).await;
+            }
+            shown => break shown,
+        }
+    };
+    match check {
+        SubmitCheck::Ready => {
+            pty.write_input(b"\r")?;
+            Ok(())
+        }
+        SubmitCheck::Exited(code) => {
+            agents.clear_prompt_owed(terminal_id);
+            Err(denied(&exited_detail(code, pty)))
+        }
+        SubmitCheck::Prompted | SubmitCheck::Repainting => {
+            agents.clear_prompt_owed(terminal_id);
+            if let Some(code) = pty.exited() {
+                return Err(denied(&exited_detail(code, pty)));
+            }
+            Err(denied(
+                "a prompt opened while the message was pasted, so it was left unsent in the agent's input",
+            ))
+        }
+    }
+}
+
+// WHY: mid-repaint the screen shows neither the box nor a prompt, so `Repainting` waits for the next read.
+fn submittable(agents: &PtyAgents, terminal_id: &str, pty: &PtySession) -> SubmitCheck {
+    if let Some(code) = pty.exited() {
+        return SubmitCheck::Exited(code);
+    }
     let Some(now) = agents.snapshot(terminal_id) else {
-        return Some(false);
+        return SubmitCheck::Exited(pty.exited().flatten());
     };
     if asking(now.agent.state) {
-        return Some(false);
+        return SubmitCheck::Prompted;
     }
     if is_antigravity(&now.agent) {
-        let rows = pty.screen().rows()?;
-        return antigravity::classify(&rows).map(|_| antigravity::composing(&rows));
+        let Some(rows) = pty.screen().rows() else {
+            return SubmitCheck::Repainting;
+        };
+        return match antigravity::classify(&rows) {
+            Some(_) if antigravity::composing(&rows) => SubmitCheck::Ready,
+            Some(_) => SubmitCheck::Prompted,
+            None => SubmitCheck::Repainting,
+        };
     }
     let Some(screen) = now.screen else {
-        return Some(true);
+        return SubmitCheck::Ready;
     };
-    let rows = screen.rows()?;
+    let Some(rows) = screen.rows() else {
+        return SubmitCheck::Repainting;
+    };
     match (composing(&rows), covered(&rows)) {
-        (true, _) => Some(true),
-        (false, true) => Some(false),
-        (false, false) => None,
+        (true, _) => SubmitCheck::Ready,
+        (false, true) => SubmitCheck::Prompted,
+        (false, false) => SubmitCheck::Repainting,
     }
 }
 
@@ -1755,7 +1815,9 @@ pub(crate) fn send_first_prompt(agents: Arc<PtyAgents>, terminal_id: &str, text:
         return;
     };
     agents.owe_prompt(terminal_id, PROMPT_WAIT);
-    tokio::spawn(first_prompt(agents, snapshot, text, Vec::new()));
+    tokio::spawn(async move {
+        let _ = first_prompt(agents, snapshot, text, Vec::new()).await;
+    });
 }
 
 /// A worktree's path as given and as resolved: an engine may name either in its trust prompt.
@@ -1769,6 +1831,36 @@ fn trusted_folders(worktree: &str) -> Vec<String> {
         .collect()
 }
 
+fn startup_prompt_blocked(rows: &[String], check_trust: bool) -> bool {
+    (check_trust && pty_controls::folder_trust(rows).is_some()) || pty_controls::codex_dialog(rows)
+}
+
+fn report_first_prompt_outcome(
+    terminal_id: &str,
+    sent: Option<Result<()>>,
+    launch: &PtySnapshot,
+    agents: &PtyAgents,
+) -> Option<String> {
+    match sent {
+        Some(Ok(())) => None,
+        Some(Err(e)) => {
+            tracing::warn!("terminal {terminal_id}: its first prompt was not written: {e}");
+            let gone = launch.session.exited().is_some() || agents.snapshot(terminal_id).is_none();
+            gone.then(|| {
+                let detail = exited_detail(launch.session.exited().flatten(), &launch.session);
+                format!("terminal {terminal_id}: {detail}")
+            })
+        }
+        None => {
+            let detail = exited_detail(launch.session.exited().flatten(), &launch.session);
+            tracing::warn!(
+                "terminal {terminal_id}: exited before its first prompt was sent: {detail}"
+            );
+            Some(format!("terminal {terminal_id}: {detail}"))
+        }
+    }
+}
+
 /// Waits for the TUI to be ready, however long a startup prompt holds it, then pastes under the
 /// input lock: hooked, idle with nothing over its input box; unhooked, a quiet spell. A
 /// folder-trust prompt naming one of `trust`, the launch's own worktree, gets one "Yes"; any other
@@ -1778,7 +1870,7 @@ async fn first_prompt(
     launch: PtySnapshot,
     text: String,
     trust: Vec<String>,
-) -> bool {
+) -> Option<String> {
     let terminal_id = launch.agent.terminal_id.clone();
     let screen = launch.session.screen();
     let send = async || {
@@ -1863,16 +1955,16 @@ async fn first_prompt(
                     break None;
                 }
                 let _input = launch.input.lock().await;
-                let trusting = screen
+                let blocked = screen
                     .rows()
-                    .is_some_and(|rows| pty_controls::folder_trust(&rows).is_some());
-                if starting() && !trusting {
+                    .is_some_and(|rows| startup_prompt_blocked(&rows, true));
+                if starting() && !blocked {
                     break Some(send().await);
                 }
                 continue;
             }
             let prompting = rows.is_some_and(|rows| match codex {
-                true => pty_controls::codex_dialog(&rows),
+                true => startup_prompt_blocked(&rows, false),
                 false => pty_controls::covered(&rows),
             });
             agents.startup_prompt(&terminal_id, prompting);
@@ -1897,17 +1989,7 @@ async fn first_prompt(
             }
         }
     };
-    match sent {
-        Some(Ok(())) => true,
-        Some(Err(e)) => {
-            tracing::warn!("terminal {terminal_id}: its first prompt was not written: {e}");
-            true
-        }
-        None => {
-            tracing::warn!("terminal {terminal_id}: exited before its first prompt was sent");
-            false
-        }
-    }
+    report_first_prompt_outcome(&terminal_id, sent, &launch, &agents)
 }
 
 fn handed_over(

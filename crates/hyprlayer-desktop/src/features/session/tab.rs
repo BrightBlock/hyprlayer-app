@@ -490,8 +490,8 @@ impl SessionTab {
             picks.chat_permission = row.requested_permission_mode;
         }
         let model_moved = (self.session.as_ref()).is_none_or(|held| held.model != row.model);
-        if model_moved && row.harness == Harness::Opencode && picks.opencode_model.is_some() {
-            picks.opencode_model = row.model.clone();
+        if model_moved && row.harness == Harness::Opencode && picks.model(row.harness).is_some() {
+            picks.set_model(row.harness, row.model.clone());
         }
         if picks != self.place.spec.picks {
             self.set_picks(picks, cx);

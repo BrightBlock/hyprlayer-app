@@ -789,7 +789,7 @@ impl ProviderService<'_> {
         let path = self.runtime.binaries.augmented_path().await;
         let posture = AgyPosture::for_stage(Stage::General, claude::PermissionMode::DontAsk);
         let mut policy = AgyGuardPolicy {
-            stage_guard: posture.stage_guard,
+            stage_guard: posture.stage_guard(),
             dont_ask: posture.dont_ask,
             report_only: false,
             thoughts_roots: Vec::new(),
@@ -797,6 +797,8 @@ impl ProviderService<'_> {
             allowed_tools: None,
             disallowed_tools: Vec::new(),
             rules: Vec::new(),
+            allowed_delegates: None,
+            denied_delegates: Vec::new(),
         };
         let mut add_dirs = Vec::new();
         let launch_dir = self
@@ -828,6 +830,7 @@ impl ProviderService<'_> {
             posture,
             policy,
             shell_check: None,
+            agy_settings_paths: Vec::new(),
             prior_thread_tokens: 0,
             owed: Debt::None,
             add_dirs,
@@ -837,6 +840,8 @@ impl ProviderService<'_> {
             model: (!model.is_empty()).then(|| model.to_string()),
             effort: None,
             append_system_prompt: (!system.is_empty()).then(|| system.to_string()),
+            lead_system_prompt: None,
+            lead_ask: None,
             env: vec![("PATH".to_string(), path.to_string_lossy().into_owned())],
             launch_dir,
             on_title: None,

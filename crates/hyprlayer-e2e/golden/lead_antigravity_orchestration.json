@@ -1,0 +1,196 @@
+{
+  "scenario": "lead_antigravity_orchestration",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "chat": {
+              "antigravity": {
+                "spawn": "ok",
+                "turnDone": true
+              },
+              "claude": {
+                "spawn": "ok",
+                "turnDone": true
+              },
+              "codex": {
+                "spawn": "ok",
+                "turnDone": true
+              },
+              "opencode": {
+                "spawn": "ok",
+                "turnDone": true
+              }
+            },
+            "pty": {
+              "antigravity": {
+                "hasTerminalId": true,
+                "launched": true,
+                "spawn": "ok"
+              },
+              "claude-code": {
+                "hasTerminalId": true,
+                "launched": true,
+                "spawn": "ok"
+              },
+              "codex": {
+                "hasTerminalId": true,
+                "launched": true,
+                "spawn": "ok"
+              },
+              "opencode": {
+                "hasTerminalId": true,
+                "launched": true,
+                "spawn": "ok"
+              }
+            },
+            "ptyPlan": {
+              "antigravity": {
+                "ok": false,
+                "refusedStage": true
+              },
+              "claude-code": {
+                "ok": true,
+                "refusedStage": false
+              },
+              "codex": {
+                "ok": false,
+                "refusedStage": true
+              },
+              "opencode": {
+                "ok": false,
+                "refusedStage": true
+              }
+            }
+          },
+          "guard": "all 4 providers start as chat and PTY children, claude-code PTY carries plan stage, and codex/antigravity/opencode PTY refuse plan stage",
+          "ok": true
+        }
+      ],
+      "step": "Antigravity Lead spawns all 4 providers as chat sessions and as PTY agents, and enforces carries_stage"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "answerPrompt": "ok",
+            "answerQuestion": "ok",
+            "archiveOk": "ok",
+            "archivedRow": true,
+            "endedNotLive": true,
+            "interruptLanded": true,
+            "interruptMsg": "ok",
+            "killOk": "ok",
+            "killedStopped": true,
+            "permFound": true,
+            "questionFound": true,
+            "queuedLanded": true,
+            "queuedMsg": "ok",
+            "readOk": true,
+            "resumeMsg": "ok",
+            "resumedOk": true,
+            "slowRunning": true,
+            "stopOk": "ok",
+            "toStopWorking": true,
+            "wakeArrived": true
+          },
+          "guard": "Antigravity Lead reads, messages (queued and interrupt), wakes on timer, reads and answers permission & question prompts, stops, kills, resumes, and archives a child",
+          "ok": true
+        }
+      ],
+      "step": "full child interaction lifecycle: read_agent, queued & interrupt message_agent, wake_when, read_prompt + answer_prompt/answer_question, stop, resume, archive"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "commitMsg": "feat: ship",
+            "committed": "ok",
+            "ghMerges": [
+              "#7 --squash main"
+            ],
+            "joined": "ok",
+            "mainUnchanged": true,
+            "mergedKind": "merged",
+            "prFound": true,
+            "qDone": "ok",
+            "qEmptyAfter": true,
+            "qHasItem": true,
+            "qStarted": "ok",
+            "wsArchGone": true,
+            "wsArchived": "ok"
+          },
+          "guard": "queue, commit_workstream (stripping trailer), pr_status, merge_line_join, and archive_workstream all work end-to-end",
+          "ok": true
+        }
+      ],
+      "step": "queue lifecycle, commit_workstream, pr_status, merge_line_join, and archive_workstream"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "rep1Arrived": true,
+            "rep1Count": 1,
+            "rep2Arrived": true,
+            "rep2Count": 2,
+            "rep3Arrived": true,
+            "rep3CountCleared": 2,
+            "rep3CountNew": 1
+          },
+          "guard": "each child turn report arrives once before restart, across restart, and to the new Lead after Clear without reaching the cleared Lead",
+          "ok": true
+        }
+      ],
+      "step": "child reports arrive once before restart, across server restart, and after Clear"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "mainWrite": "deny",
+            "ownedAfterArchive": "deny",
+            "ownedAfterSpawn": "deny",
+            "ownedBeforeArchive": "allow",
+            "ownedBeforeSpawn": "allow",
+            "spawnOmittedDenied": true,
+            "spawnOwnWsDenied": true
+          },
+          "guard": "main checkout, delegated worktree, archived worktree, omitted workstream_id, and Lead's own workstream_id are all refused",
+          "ok": true
+        }
+      ],
+      "step": "Antigravity Lead write and spawn refusals match Claude"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agentInFlightSent": true,
+            "logCounts": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "otherDeviceStale": "stale_transcript",
+            "personAfterNotices": null,
+            "personDuringAgent": null,
+            "spuriousTurnDones": 0,
+            "takenCounts": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "takenMatchesLogOrder": true
+          },
+          "guard": "all four child reports land once in order with no spurious TurnDones, person sends succeed across agent turns and in-flight agent sends, and another device behind them is refused with stale_transcript",
+          "ok": true
+        }
+      ],
+      "step": "four children finish during one Antigravity Lead turn: all four reports appear once in order, and a person's send is never refused by agent turns while another device's stale send is refused"
+    }
+  ]
+}

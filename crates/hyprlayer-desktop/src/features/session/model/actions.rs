@@ -340,9 +340,12 @@ impl SessionModel {
     }
 
     pub fn sign_in_at(&self, cx: &App) -> SignInAt {
-        let legacy = (self.connection.read(cx).client())
-            .is_some_and(|client| !client.server_features().lead_codex_sign_in);
-        match self.lead && self.auth_card() == Some(Harness::Codex) && !legacy {
+        let features = self.connection.read(cx).server_features();
+        let in_app = self.auth_card().is_some_and(|h| {
+            crate::features::lead::harness::lead_sign_in_step(h, features.as_ref())
+                == crate::features::lead::harness::LeadSignInStep::InAppFlow
+        });
+        match self.lead && in_app {
             true => self.sign_in_at,
             false => SignInAt::Harness,
         }

@@ -77,6 +77,18 @@ pub(super) fn refused(base_rev: Option<u64>) -> Option<WireError> {
         .map(|mut codes| codes.remove(0))
     {
         let rev = base_rev.unwrap_or_default();
+        if code == "stale_transcript_behind" {
+            return Some(WireError {
+                code: "stale_transcript".into(),
+                message: "this session moved on: 1 newer turn(s) from another client".into(),
+                remedy: None,
+                stale_transcript: Some(hyprlayer_proto::StaleTranscript {
+                    rev: rev + 1,
+                    committed_rev: rev + 1,
+                    missing_turns: 1,
+                }),
+            });
+        }
         return Some(WireError {
             code: code.into(),
             message: "The server refused the message.".into(),
@@ -181,6 +193,7 @@ pub(super) enum Msg {
     Read(u64, ReadFor, Result<Fetched, WireError>),
     Attached(u64, u8, Result<Attach, WireError>),
     Restarted(u64, Option<QueuedMessage>, Result<Attach, WireError>),
+    LeadRetried(u64, Result<String, WireError>),
     /// The user turn rewound to, and whether the harness's own memory was cut too.
     Rewound(u32, Result<Answered<RewindReach>, WireError>),
     Frame(u64, SessionFrame),

@@ -10,6 +10,7 @@ use hyprlayer_core::runtime::settings_service::{
 use hyprlayer_core::runtime::setup::{
     LeadNeed, SetupStatus, ThoughtsStatus, ToolStatus, lead_need,
 };
+use hyprlayer_proto::Features;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SetupStep {
@@ -119,16 +120,48 @@ pub const AGENT_ORDER: [Harness; 4] = [
     Harness::Opencode,
 ];
 
-pub const LEAD_HARNESSES: [Harness; 2] = [Harness::Claude, Harness::Codex];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeadChoice {
+    pub saved: Option<Harness>,
+    pub shown: Harness,
+    pub unsupported: Option<Harness>,
+}
 
-pub fn harness_kind(harness: Harness) -> BinaryKind {
-    match harness {
-        Harness::Claude => BinaryKind::Claude,
-        Harness::Codex => BinaryKind::Codex,
-        Harness::Antigravity => BinaryKind::Antigravity,
-        Harness::Opencode => BinaryKind::OpenCode,
+pub fn supported_lead_harnesses(features: &Features) -> Vec<Harness> {
+    Harness::lead_harnesses()
+        .filter(|h| features.supports_lead_harness(h.as_str()))
+        .collect()
+}
+
+pub fn server_supports_lead(harness: Harness, features: &Features) -> bool {
+    harness.supports_lead() && features.supports_lead_harness(harness.as_str())
+}
+
+pub fn resolve_lead_choice(saved: Option<Harness>, features: &Features) -> LeadChoice {
+    match saved.filter(|h| h.supports_lead()) {
+        Some(h) if server_supports_lead(h, features) => LeadChoice {
+            saved: Some(h),
+            shown: h,
+            unsupported: None,
+        },
+        Some(h) => LeadChoice {
+            saved: Some(h),
+            shown: Harness::default(),
+            unsupported: Some(h),
+        },
+        None => LeadChoice {
+            saved: None,
+            shown: Harness::default(),
+            unsupported: None,
+        },
     }
 }
+
+pub fn parse_lead_harness(raw: &str, features: &Features) -> Option<Harness> {
+    Harness::parse_strict(raw).filter(|h| server_supports_lead(*h, features))
+}
+
+pub use hyprlayer_core::agent::binary_kind as harness_kind;
 
 pub fn tool_name(kind: BinaryKind) -> &'static str {
     match kind {
@@ -362,9 +395,12 @@ pub fn lead_need_for(harness: Harness, status: &SetupStatus) -> Option<LeadNeed>
     })
 }
 
-pub fn default_lead_selection(status: &SetupStatus) -> Option<Harness> {
-    if let Some(harness) = status.lead.harness
-        && LEAD_HARNESSES.contains(&harness)
+pub fn default_lead_selection(status: &SetupStatus, features: &Features) -> Option<Harness> {
+    let choice = resolve_lead_choice(status.lead.harness, features);
+    if choice.unsupported.is_some() {
+        return None;
+    }
+    if let Some(harness) = choice.saved
         && status
             .agents
             .iter()
@@ -372,11 +408,13 @@ pub fn default_lead_selection(status: &SetupStatus) -> Option<Harness> {
     {
         return Some(harness);
     }
-    LEAD_HARNESSES
-        .into_iter()
+    let harnesses = supported_lead_harnesses(features);
+    harnesses
+        .iter()
+        .copied()
         .find(|&h| lead_need_for(h, status).is_none())
         .or_else(|| {
-            LEAD_HARNESSES.into_iter().find(|&h| {
+            harnesses.iter().copied().find(|&h| {
                 status
                     .agents
                     .iter()
@@ -385,12 +423,25 @@ pub fn default_lead_selection(status: &SetupStatus) -> Option<Harness> {
         })
 }
 
-pub fn lead_can_next(selected: Option<Harness>, status: &SetupStatus, busy: bool) -> bool {
-    !busy && selected.is_some_and(|h| lead_need_for(h, status).is_none())
+pub fn lead_can_next(
+    selected: Option<Harness>,
+    status: &SetupStatus,
+    busy: bool,
+    features: &Features,
+) -> bool {
+    !busy
+        && selected.is_some_and(|h| {
+            server_supports_lead(h, features) && lead_need_for(h, status).is_none()
+        })
 }
 
-pub fn lead_show_skip(selected: Option<Harness>, status: &SetupStatus) -> bool {
-    selected.is_none_or(|h| lead_need_for(h, status).is_some())
+pub fn lead_show_skip(
+    selected: Option<Harness>,
+    status: &SetupStatus,
+    features: &Features,
+) -> bool {
+    selected
+        .is_none_or(|h| !server_supports_lead(h, features) || lead_need_for(h, status).is_some())
 }
 
 pub fn default_conflict_action(conflict: &AgentConflict) -> ConflictAction {

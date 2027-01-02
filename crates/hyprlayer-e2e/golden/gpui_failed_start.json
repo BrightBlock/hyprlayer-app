@@ -1,0 +1,148 @@
+{
+  "scenario": "gpui_failed_start",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "boxError": null,
+            "boxText": "",
+            "cards": 1,
+            "msgCount": 1,
+            "settingsBtn": true,
+            "stderr": "Codex 0.169.0 is too old for the Lead Engineer. It needs 0.174.0 or later."
+          },
+          "guard": "one card names Codex 0.169.0 and 0.174.0 plainly, message shows once, box is empty with no error",
+          "ok": true
+        }
+      ],
+      "step": "a too-old Codex Lead shows one card, plain wording, no prompt-box error, and the message once"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "boxError": null,
+            "boxText": "",
+            "cards": 1,
+            "msgCount": 1,
+            "stderr": "Codex 0.168.0 is too old for the Lead Engineer. It needs 0.174.0 or later."
+          },
+          "guard": "still one card with the newest 0.168.0 wording, empty box, no error line",
+          "ok": true
+        }
+      ],
+      "step": "a Retry that fails again updates the single card in place with the newest reason and no prompt-box error"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "boxError": null,
+            "cards": 1,
+            "stderr": "Could not read Codex's version for the Lead Engineer. It needs 0.174.0 or later."
+          },
+          "guard": "unreadable version updates the one card with plain wording and no box error",
+          "ok": true
+        }
+      ],
+      "step": "unreadable version also shows plain wording on the single card"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "cards": 1,
+            "msgCount": 1,
+            "stderr": "Could not read Codex's version for the Lead Engineer. It needs 0.174.0 or later."
+          },
+          "guard": "reopen collapses the three stored SpawnFailed events into one card",
+          "ok": true
+        }
+      ],
+      "step": "reopening the app on a chat with three stored failed starts still shows one card"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "boxError": null,
+            "boxText": "SECOND_LEAD_MSG",
+            "cards": 1,
+            "s1First": 1,
+            "s1Second": 0
+          },
+          "guard": "second message returns to the composer box, stays out of S1's log, and keeps one failed-start card",
+          "ok": true
+        }
+      ],
+      "step": "sending a second message on a failed start returns it to the box without duplicating it in the log"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "boxText": "SECOND_LEAD_MSG",
+            "cards": 1,
+            "hasBoxError": true,
+            "sameCard": true
+          },
+          "guard": "when Retry fails without adding a newer failed-start item, the prompt-box error line shows it",
+          "ok": true
+        }
+      ],
+      "step": "a Retry error that saves no new failed-start card shows on the prompt-box line"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "boxErrCleared": null,
+            "boxKeptSecond": "SECOND_LEAD_MSG",
+            "cards": 0,
+            "secondNotAutoSent": 0,
+            "storedOnce": 1,
+            "storedSecondOnce": 1,
+            "switched": true
+          },
+          "guard": "switching engine and clicking Retry launches Claude, sends FIRST_LEAD_MSG once, keeps SECOND_LEAD_MSG in the box, and sends it once on Enter",
+          "ok": true
+        }
+      ],
+      "step": "switching the Lead engine to Claude and clicking Retry delivers the first message once and keeps the second in the box"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "draft": "MY_LEAD_DRAFT",
+            "error": null,
+            "notice": "guard"
+          },
+          "guard": "Lead stale_transcript raises Load notice, keeps draft, and shows no raw error",
+          "ok": true
+        }
+      ],
+      "step": "stale_transcript on the Lead shows the Load notice, keeps the draft, and never shows a raw error"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "ordBox1": "",
+            "ordCardsAfterRetry": 1,
+            "ordErr1": null,
+            "ordErrLine": null,
+            "ordOnce": 1,
+            "staleDraft": "MY_NORMAL_DRAFT",
+            "staleError": null,
+            "staleNotice": "guard"
+          },
+          "guard": "ordinary chat keeps one failed-start card across retries with no box error, delivers once on recovery, and hides raw stale_transcript error",
+          "ok": true
+        }
+      ],
+      "step": "ordinary chat failed start collapses retries to one card with no prompt-box error, and stale_transcript shows no raw error"
+    }
+  ]
+}
