@@ -39,12 +39,8 @@ impl ProtectionPolicy {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RuleTarget {
-    Bash { prefix: Option<String>, exact: bool },
-    PowerShell { prefix: Option<String>, exact: bool },
-    Tool { name: String, arg: Option<String> },
-}
+pub use crate::contract::rules::RuleTarget;
+pub use crate::contract::support::{AgentLimit, LimitSupport};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormalizedRule {
@@ -192,84 +188,6 @@ pub struct AgentLimitConfig {
     pub has_agent_tool: bool,
     pub resolved_delegates: Option<Vec<String>>,
     pub rules: Vec<AgentRule>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AgentLimit<'a> {
-    Tools,
-    Mcp,
-    SkillsPreload,
-    RestrictSkills,
-    Delegates,
-    Memory,
-    AutoMode,
-    NetworkOff {
-        is_windows: bool,
-    },
-    OutsideWorktree {
-        is_windows: bool,
-        network_off: bool,
-    },
-    SandboxDefaultMode,
-    Rule {
-        target: &'a RuleTarget,
-        action: AgentRuleAction,
-    },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LimitSupport {
-    Supported,
-    Unsupported {
-        ui_label: Option<&'static str>,
-        refusal: Option<&'static str>,
-    },
-}
-
-impl LimitSupport {
-    pub const UNSUPPORTED: Self = Self::Unsupported {
-        ui_label: None,
-        refusal: None,
-    };
-
-    pub const fn disabled(ui_label: &'static str) -> Self {
-        Self::Unsupported {
-            ui_label: Some(ui_label),
-            refusal: None,
-        }
-    }
-
-    pub const fn refused(refusal: &'static str) -> Self {
-        Self::Unsupported {
-            ui_label: None,
-            refusal: Some(refusal),
-        }
-    }
-
-    pub const fn disabled_and_refused(ui_label: &'static str, refusal: &'static str) -> Self {
-        Self::Unsupported {
-            ui_label: Some(ui_label),
-            refusal: Some(refusal),
-        }
-    }
-
-    pub fn is_supported(self) -> bool {
-        matches!(self, Self::Supported)
-    }
-
-    pub fn ui_label(self) -> Option<&'static str> {
-        match self {
-            Self::Supported => None,
-            Self::Unsupported { ui_label, .. } => ui_label,
-        }
-    }
-
-    pub fn refusal(self) -> Option<&'static str> {
-        match self {
-            Self::Supported => None,
-            Self::Unsupported { refusal, .. } => refusal,
-        }
-    }
 }
 
 pub fn rule_supported_on(target: &RuleTarget, harness: Harness) -> bool {

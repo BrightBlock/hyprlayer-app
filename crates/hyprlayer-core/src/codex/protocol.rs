@@ -3,8 +3,8 @@ use std::collections::{HashMap, HashSet};
 use hyprlayer_models::{PermissionMode, SessionEvent};
 use serde_json::{Map, Value, json};
 
-use crate::agent::{Pace, declined_message};
 use crate::codex::PriorTurns;
+use crate::contract::driver::{Pace, declined_message};
 use crate::contract::turns::questions_from_value;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -120,20 +120,7 @@ impl CodexPosture {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CollabMode {
-    Plan,
-    Default,
-}
-
-impl CollabMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            CollabMode::Plan => "plan",
-            CollabMode::Default => "default",
-        }
-    }
-}
+pub use crate::contract::driver::CollabMode;
 
 #[derive(Debug, Clone)]
 pub struct PendingQuestion {

@@ -4,8 +4,9 @@ use std::sync::Arc;
 use hyprlayer_models::{PermissionMode, Stage};
 use serde_json::Value;
 
-use crate::agent::{LeadGuardConfig, OwedCut, ShellCheck};
-use crate::agents::AgentRule;
+use crate::contract::driver::OwedCut;
+use crate::contract::rules::AgentRule;
+use crate::contract::support::{LeadGuardConfig, ShellCheck};
 use crate::error::{CoreError, Result};
 
 use super::driver::{LeadAskEvaluator, SpawnConfig};

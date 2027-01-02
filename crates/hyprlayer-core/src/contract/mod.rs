@@ -1,2 +1,18 @@
+pub mod driver;
 pub mod files;
+pub mod launch;
+pub mod rules;
+pub mod support;
 pub mod turns;
+
+pub use driver::{
+    AgentDriver, AskReply, AskTaken, CollabMode, ContextReply, KillFlag, LiveRewind, Message,
+    OpenPrompt, OwedCut, UsageSoFar, remote_control_unavailable_detail,
+};
+pub(crate) use driver::{declined, withdrawn};
+pub use launch::{ControlLink, Conversation, EventWatch, Started};
+pub use rules::{AgentRule, AgentRuleAction, RuleTarget};
+pub use support::{
+    AgentLimit, LeadAskCheck, LeadGuardConfig, LeadGuardContext, LeadRemoteControl, LeadSignIn,
+    LeadSupport, LimitSupport, ShellCheck, StructuredLeadGuard, Support,
+};

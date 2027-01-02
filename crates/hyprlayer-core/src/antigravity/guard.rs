@@ -4,9 +4,9 @@ use hyprlayer_models::agent::{Harness, PermissionMode, Stage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::agent::{LeadGuardConfig, ShellCheck};
 use crate::agent_protections::{RuleVerdict, evaluate_rules, evaluate_rules_for_harness};
-use crate::agents::AgentRule;
+use crate::contract::rules::AgentRule;
+use crate::contract::support::{LeadGuardConfig, ShellCheck};
 use crate::error::Result;
 use crate::mcp_tools;
 use crate::process::sh_quote;

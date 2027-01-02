@@ -1,6 +1,12 @@
 use std::path::Path;
 
+use crate::contract::support::Support;
 use crate::error::Result;
+
+pub static SUPPORT: Support = Support {
+    lead: super::lead::lead_support(),
+    limits: super::permissions::limit_support,
+};
 
 pub(crate) const UNSUPPORTED_OPENCODE_PROVIDER_IDS: &[&str] = &["github-copilot"];
 

@@ -52,7 +52,7 @@ pub struct OpenCodeSessionOpts {
     pub update_permissions: bool,
     pub permissions_for_mode: Option<OpenCodePermissionsForMode>,
     pub system_prompt: Option<String>,
-    pub agent_rules: Vec<crate::agents::AgentRule>,
+    pub agent_rules: Vec<crate::contract::rules::AgentRule>,
     pub permission_mode: Option<crate::models::PermissionMode>,
     pub user_webfetch: crate::opencode::permissions::UserWebFetchPolicy,
 }

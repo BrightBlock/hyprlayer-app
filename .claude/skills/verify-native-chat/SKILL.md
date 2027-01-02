@@ -441,7 +441,7 @@ the main config, `-death` and `-twogaps` leave that rule out.
 ## A message sent mid-turn
 
 What every native chat driver owes the desktop, a new provider's included.
-`AgentDriver` has one method per way to send (agent.rs), each `Ok` only once the
+`AgentDriver` has one method per way to send (contract/driver.rs), each `Ok` only once the
 driver holds the message:
 
 - `send_user_turn` (an agent's message, a stage follow-up, a goal iteration) takes

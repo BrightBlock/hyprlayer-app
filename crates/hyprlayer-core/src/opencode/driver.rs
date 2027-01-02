@@ -14,10 +14,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify, broadcast, mpsc, watch};
 
-use crate::agent::{
+use crate::contract::driver::{
     AgentDriver, AskReply, AskTaken, KillFlag, Message, OwedCut, UsageSoFar, declined_message,
     echoed_id,
 };
+use crate::contract::rules::AgentRule;
 use crate::error::Result as CoreResult;
 use crate::models::Harness;
 use crate::models::session::{ClientRef, ExitOutcome, QuestionAnswers, SessionEvent};
@@ -246,7 +247,7 @@ enum WebFetchDecision {
 }
 
 fn webfetch_url_decision(
-    rules: &[crate::agents::AgentRule],
+    rules: &[AgentRule],
     user_webfetch: &crate::opencode::permissions::UserWebFetchPolicy,
     cwd: &std::path::Path,
     mode: Option<crate::models::PermissionMode>,
@@ -292,7 +293,7 @@ struct Core {
     known_items: HashSet<String>,
     stop: Stop,
     cwd: std::path::PathBuf,
-    agent_rules: Vec<crate::agents::AgentRule>,
+    agent_rules: Vec<AgentRule>,
     permission_mode: Option<crate::models::PermissionMode>,
     user_webfetch: crate::opencode::permissions::UserWebFetchPolicy,
 }

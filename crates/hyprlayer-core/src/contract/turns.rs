@@ -10,7 +10,7 @@ pub struct SessionStop {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Rewinds {
+pub struct Rewinds {
     pub any: bool,
     pub kept: PriorTurns,
     pub removed: HashSet<String>,

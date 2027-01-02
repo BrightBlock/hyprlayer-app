@@ -1414,7 +1414,7 @@ impl CoreError {
             CoreError::LeadModeHigher => "lead_mode_higher",
             CoreError::LeadCommitBusy { .. } => "lead_commit_busy",
             CoreError::LeadCodexGuard { .. } => "lead_codex_guard",
-            CoreError::LeadTooOld { harness, .. } => crate::agent::lead_too_old_code(*harness),
+            CoreError::LeadTooOld { harness, .. } => harness.lead_too_old_code(),
             CoreError::LeadCodexSignIn { .. } => "lead_codex_sign_in",
             CoreError::LeadCodexSignedOut => "lead_codex_signed_out",
             CoreError::LeadScriptUnconfined { .. } => "lead_script_unconfined",

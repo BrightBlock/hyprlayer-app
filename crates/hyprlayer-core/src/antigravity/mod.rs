@@ -8,6 +8,7 @@ pub mod limits;
 pub mod probe;
 pub mod protocol;
 pub mod stop_note;
+pub mod support;
 
 pub use driver::{AgyDriver, LeadAskEvaluator, LeadAskFuture, SpawnConfig};
 pub use guard::{

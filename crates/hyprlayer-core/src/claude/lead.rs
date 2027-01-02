@@ -1,4 +1,4 @@
-use crate::agent::{LeadRemoteControl, LeadSignIn, LeadSupport};
+use crate::contract::support::{LeadRemoteControl, LeadSignIn, LeadSupport};
 
 pub const MIN_LEAD_VERSION: [u64; 3] = [2, 1, 295];
 

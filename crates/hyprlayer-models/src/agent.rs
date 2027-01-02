@@ -59,6 +59,13 @@ impl Harness {
         }
     }
 
+    pub const fn lead_too_old_code(self) -> &'static str {
+        match self {
+            Harness::Codex => "lead_codex_guard",
+            Harness::Claude | Harness::Antigravity | Harness::Opencode => "binary_too_old",
+        }
+    }
+
     pub fn lead_harnesses() -> impl Iterator<Item = Harness> {
         Self::ALL.into_iter().filter(|h| h.supports_lead())
     }

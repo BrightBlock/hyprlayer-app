@@ -6,6 +6,7 @@ pub mod limits;
 pub mod memory;
 pub mod probe;
 pub mod protocol;
+pub mod support;
 pub mod task_log;
 pub mod workflow;
 

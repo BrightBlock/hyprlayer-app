@@ -254,8 +254,14 @@
 # module lists and re-exports: the compile gate covers them
 "crates/hyprlayer-core/src/lib.rs" = []
 "crates/hyprlayer-core/src/contract/mod.rs" = []
+"crates/hyprlayer-core/src/contract/driver.rs" = ["session_lifecycle", "mid_turn_messages", "lead_codex", "lead_antigravity", "antigravity_acp", "opencode_resume", "rewind_reaches_agent", "stop_then_resume"]
+"crates/hyprlayer-core/src/contract/launch.rs" = []
+"crates/hyprlayer-core/src/contract/rules.rs" = ["helper_agent_settings", "chat_agent_settings", "chat_agent_protections", "gpui_chat_agent_protections", "hyprlayer_mcp_auto_approve"]
+"crates/hyprlayer-core/src/contract/support.rs" = ["lead_codex", "lead_antigravity", "chat_agent_settings", "chat_agent_protections", "gpui_chat_agent_protections", "gpui_board_lead", "gpui_settings"]
 "crates/hyprlayer-core/src/contract/turns.rs" = ["rewind_reaches_agent", "antigravity_acp", "gpui_antigravity", "lead_codex", "mid_turn_messages", "session_lifecycle", "stop_then_resume"]
 "crates/hyprlayer-core/src/contract/files.rs" = ["doc_round_trip", "doc_ids_respelled", "doc_status_lifecycle", "library_mail", "thoughts_new_dir", "agent_control_read", "gpui_library", "gpui_doc_detail", "gpui_doc_preview", "crash_respawn", "restart_window"]
+"crates/hyprlayer-core/src/claude/support.rs" = ["lead_codex", "chat_agent_protections", "gpui_chat_agent_protections", "gpui_settings"]
+"crates/hyprlayer-core/src/codex/support.rs" = ["lead_codex", "chat_agent_protections", "gpui_chat_agent_protections", "gpui_settings"]
 "crates/hyprlayer-models/src/lib.rs" = []
 
 # an agent's child, its asks and cuts, its wakes, and a Ship session's owed follow-up

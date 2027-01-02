@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,11 +15,11 @@ use super::protocol::{
     CodexPosture, CollabMode, Incoming, Steer, Translator, approval_reply, decode_line,
     keeps_configured_reviewer, question_reply,
 };
-use crate::agent::{
-    AskReply, AskTaken, KillFlag, LiveRewind, Message, OwedCut, Pace, UsageSoFar, declined_message,
-    rewind_unsupported,
-};
 use crate::codex::PriorTurns;
+use crate::contract::driver::{
+    AgentDriver, AskReply, AskTaken, KillFlag, LiveRewind, Message, OwedCut, Pace, UsageSoFar,
+    declined_message, rewind_unsupported,
+};
 use crate::error::{CoreError, Result};
 use crate::slash::{self, Protocol};
 use hyprlayer_models::Harness;
@@ -1912,4 +1913,96 @@ fn auto_decline(link: &Link, id: &Value, method: &str) {
         _ => json!({}),
     };
     link.write(json!({ "id": id, "result": result }));
+}
+
+impl AgentDriver for CodexDriver {
+    fn rewound(&self) -> bool {
+        self.rewound()
+    }
+    fn waiting(&self) -> Vec<String> {
+        self.waiting()
+    }
+    fn subscribe(&self) -> broadcast::Receiver<SessionEvent> {
+        self.subscribe()
+    }
+    fn observed_collab_mode(&self) -> Option<String> {
+        self.observed_collab_mode()
+    }
+    fn lead_write_roots(&self) -> Option<&[std::path::PathBuf]> {
+        self.lead_write_roots()
+    }
+    fn send_user_turn(
+        &self,
+        text: &str,
+        stage: Option<&str>,
+        prompt_name: Option<&str>,
+        client_message_id: Option<&str>,
+    ) -> Result<()> {
+        self.send_user_turn(text, stage, prompt_name, client_message_id)
+    }
+    fn cancel_queued_message<'a>(
+        &'a self,
+        client_message_id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<bool>> + Send + 'a>> {
+        Box::pin(async move { Ok(self.cancel_queued_message(client_message_id)) })
+    }
+    fn send_next_step(&self, message: Message<'_>) -> Result<()> {
+        self.send_next_step(message)
+    }
+    fn send_now(&self, message: Message<'_>) -> Result<()> {
+        self.send_now(message)
+    }
+    fn send_waiting_now(&self) -> Result<()> {
+        self.send_waiting_now()
+    }
+    fn set_model(&self, model: Option<String>) {
+        self.set_model(model)
+    }
+    fn set_effort(&self, effort: Option<String>) {
+        self.set_effort(effort)
+    }
+    fn set_collab_mode(&self, mode: Option<CollabMode>) {
+        self.set_collab_mode(mode)
+    }
+    fn respond_permission(
+        &self,
+        request_id: &str,
+        allow: bool,
+        message: Option<&str>,
+    ) -> Result<()> {
+        self.respond_permission(request_id, allow, message)
+    }
+    fn answer_question(&self, request_id: &str, answers: QuestionAnswers) -> Result<()> {
+        self.answer_question(request_id, answers)
+    }
+    fn reply_as(&self, request_id: &str, reply: AskReply, by: ClientRef) -> Result<AskTaken> {
+        self.reply_as(request_id, reply, by)
+    }
+    fn pending_requests(&self) -> Option<Vec<String>> {
+        Some(self.pending_requests())
+    }
+    fn interrupt(&self) -> Result<()> {
+        self.interrupt()
+    }
+    fn usage_so_far(&self) -> UsageSoFar {
+        self.usage_so_far()
+    }
+    fn has_silent_turn(&self, _after_init: bool) -> bool {
+        self.has_silent_turn()
+    }
+    fn rewind_to_ordinal<'a>(
+        &'a self,
+        ordinal: usize,
+    ) -> Pin<Box<dyn Future<Output = Result<LiveRewind>> + Send + 'a>> {
+        Box::pin(self.rewind_to_ordinal(ordinal))
+    }
+    fn kill(&self) {
+        self.kill()
+    }
+    fn kill_detached(&self) {
+        self.kill_detached()
+    }
+    fn pid(&self) -> Option<u32> {
+        self.pid()
+    }
 }

@@ -1,4 +1,4 @@
-use crate::agent::{LeadRemoteControl, LeadSignIn, LeadSupport};
+use crate::contract::support::{LeadRemoteControl, LeadSignIn, LeadSupport};
 
 pub const fn lead_support() -> LeadSupport {
     LeadSupport {

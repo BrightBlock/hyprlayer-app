@@ -8,10 +8,9 @@ use serde::Deserialize;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde_json::{Value, json};
 
-use crate::agent_protections::{
-    AgentLimit, AgentLimitConfig, LimitSupport, RuleTarget, validate_and_normalize_rules,
-};
-use crate::agents::AgentRuleAction;
+use crate::agent_protections::{AgentLimitConfig, validate_and_normalize_rules};
+use crate::contract::rules::{AgentRule, AgentRuleAction, RuleTarget};
+use crate::contract::support::{AgentLimit, LimitSupport};
 
 pub fn limit_support(limit: AgentLimit<'_>) -> LimitSupport {
     match limit {
@@ -500,11 +499,7 @@ fn capability_rules(
     skill_rules.into_iter().chain(subagent_rules).collect()
 }
 
-pub fn action_forced_ask(
-    rules: &[crate::agents::AgentRule],
-    action: &str,
-    mode: Option<PermissionMode>,
-) -> bool {
+pub fn action_forced_ask(rules: &[AgentRule], action: &str, mode: Option<PermissionMode>) -> bool {
     if mode == Some(PermissionMode::DontAsk) || rules.is_empty() || action.is_empty() {
         return false;
     }
