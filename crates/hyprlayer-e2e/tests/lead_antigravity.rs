@@ -5016,7 +5016,56 @@ async fn verify_older_client_on_sitting_claude_lead(
         "sitting Claude Lead stays seated"
     );
     assert_eq!(still_claude.session_harness, Some(Harness::Claude));
+
+    verify_older_client_when_leads_disabled(c, &mut rd2, &mut wr2, claude_sid).await;
     drop((rd2, wr2));
+}
+
+async fn verify_older_client_when_leads_disabled(
+    c: &RpcClient,
+    rd: &mut FrameReader<tokio::io::ReadHalf<hyprlayer_e2e::wire::Stream>>,
+    wr: &mut FrameWriter<tokio::io::WriteHalf<hyprlayer_e2e::wire::Stream>>,
+    claude_sid: &str,
+) {
+    let mut settings = c.get_app_settings().await.expect("get_app_settings");
+    let mut lead = settings.agent_control.lead();
+    lead.enabled = false;
+    settings.agent_control.lead = Some(lead);
+    c.set_app_settings(settings)
+        .await
+        .expect("disable Leads in settings");
+
+    let successor = raw_call(
+        rd,
+        wr,
+        5,
+        json!({
+            "send_chat_message": {
+                "session_id": claude_sid,
+                "text": "E2E_LEADS_OFF_TO_CLAUDE",
+                "attached_docs": []
+            }
+        }),
+        "send_chat_message",
+    )
+    .await;
+    assert_eq!(
+        successor,
+        Value::Null,
+        "with Leads off, send goes straight to Claude without handing off"
+    );
+    turns_done(c, claude_sid, 3).await;
+    let log = c
+        .get_session_log(claude_sid.to_string())
+        .await
+        .expect("get_session_log");
+    assert!(
+        log.iter().any(|entry| matches!(
+            &entry.event,
+            SessionEvent::UserMessage { text, .. } if text.contains("E2E_LEADS_OFF_TO_CLAUDE")
+        )),
+        "expected older client's message in Claude session log"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
