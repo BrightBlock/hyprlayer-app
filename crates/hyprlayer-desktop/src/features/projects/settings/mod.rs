@@ -594,7 +594,6 @@ impl ProjectSettings {
         cx.notify();
     }
 
-    /// The project's own harness choice; `None` follows the global one.
     fn set_harness(
         &mut self,
         harness: Option<Harness>,
@@ -608,7 +607,10 @@ impl ProjectSettings {
         self.call(
             move |c, path| async move {
                 let features = c.server_features();
-                if !features.lead_harness || (harness.is_none() && !features.lead_harness_default) {
+                if !features.lead_harness
+                    || (harness.is_none() && !features.lead_harness_default)
+                    || harness.is_some_and(|h| !features.supports_lead_harness(h.as_str()))
+                {
                     return Err(AppError::server_unavailable_with(
                         "This Hyprlayer server can't change the Lead's engine.",
                         "Update it from the Hyprlayer server panel.",
@@ -1137,17 +1139,26 @@ impl ProjectSettings {
             .unwrap_or_default()
     }
 
-    /// The harness set for this project alone; `None` when it follows the global one.
+    pub(super) fn server_features(&self, cx: &App) -> hyprlayer_proto::Features {
+        self.connection
+            .read(cx)
+            .server_features()
+            .unwrap_or_default()
+    }
+
     fn own_harness(&self, cx: &App) -> Option<Harness> {
         self.lead_settings(cx)
             .project_harnesses
             .get(&self.path)
             .copied()
-            .filter(|h| matches!(h, Harness::Claude | Harness::Codex))
+            .filter(|h| h.supports_lead())
     }
 
     fn global_harness(&self, cx: &App) -> Harness {
-        crate::features::lead::harness::effective_harness(self.lead_settings(cx).harness)
+        self.lead_settings(cx)
+            .harness
+            .filter(|h| h.supports_lead())
+            .unwrap_or_default()
     }
 
     pub fn dump(&self, cx: &App) -> Value {
@@ -1185,7 +1196,7 @@ impl ProjectSettings {
             "lead": {
                 "harness": self.own_harness(cx),
                 "globalHarness": self.global_harness(cx),
-                "remoteControl": self.lead_view(cx).map(|l| l.remote_control),
+                "remoteControl": self.lead_view(cx).map(|l| crate::features::lead::harness::remote_control_setting(Some(&l)).on),
                 "followsRulesFile": self.follows_rules_file(cx),
                 "saving": self.lead.save.pending(),
                 "saveError": error(self.lead.save.error()),

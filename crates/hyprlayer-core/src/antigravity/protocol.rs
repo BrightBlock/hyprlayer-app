@@ -3,13 +3,13 @@ use std::path::PathBuf;
 
 use hyprlayer_models::agent::{PermissionMode, Stage};
 use hyprlayer_models::session::{
-    ClientRef, Question, QuestionAnswers, QuestionOption, SessionEvent,
+    ClientRef, Question, QuestionAnswers, QuestionOption, QuestionSubject, SessionEvent,
 };
 use serde_json::{Map, Value, json};
 
-use super::guard::{self, AgyGuardPolicy, AgyPosture, AskAction, ShellCheck};
+use super::guard::{self, AgyGuardPolicy, AgyPosture, AskAction};
 use super::stop_note::{Debt, STOP_NOTE, is_own_command};
-use crate::agent::{AskReply, AskTaken, OpenPrompt, declined_message};
+use crate::agent::{AskReply, AskTaken, OpenPrompt, ShellCheck, declined_message};
 
 const EFFORT_SUFFIXES: &[&str] = &["-none", "-low", "-medium", "-high", "-xhigh", "-max"];
 const MAX_ASK_RESENDS: u8 = 2;
@@ -101,6 +101,7 @@ pub struct PromptSlot {
     stop_covered: bool,
     carries: Debt,
     note_unread: bool,
+    acknowledged: bool,
 }
 
 #[derive(Debug)]
@@ -136,6 +137,7 @@ pub struct PendingQuestionField {
 pub struct PendingQuestion {
     pub rpc_id: Value,
     pub fields: Vec<PendingQuestionField>,
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -156,6 +158,7 @@ pub struct TranslatorOut {
 pub struct TranslatorConfig {
     pub policy: AgyGuardPolicy,
     pub shell_check: Option<ShellCheck>,
+    pub agy_settings_paths: Vec<PathBuf>,
     pub posture: AgyPosture,
     pub permission_mode: PermissionMode,
     pub stage: Stage,
@@ -203,6 +206,7 @@ pub struct Translator {
     pub available_base_models: HashSet<String>,
     pub policy: AgyGuardPolicy,
     pub shell_check: Option<ShellCheck>,
+    agy_settings_paths: Vec<PathBuf>,
     pub posture: AgyPosture,
     pub confirmed_posture: AgyPosture,
     pub requested_mode: PermissionMode,
@@ -248,6 +252,7 @@ impl Translator {
             available_base_models: HashSet::new(),
             policy: config.policy,
             shell_check: config.shell_check,
+            agy_settings_paths: config.agy_settings_paths,
             posture: config.posture,
             confirmed_posture: config.posture,
             requested_mode: config.permission_mode,
@@ -276,6 +281,21 @@ impl Translator {
             .chain(self.pending_questions.keys())
             .cloned()
             .collect()
+    }
+
+    pub fn question_source(&self, request_id: &str) -> Option<String> {
+        self.pending_questions
+            .get(request_id)
+            .and_then(|pending| pending.source.clone())
+    }
+
+    pub fn extract_permission_call(&mut self, params: &Value) -> (String, Option<Value>, PathBuf) {
+        let (_, merged) = self.resolve_permission_tool_call(params);
+        (
+            merged.raw_name.unwrap_or_default(),
+            merged.raw_input,
+            self.cwd.clone(),
+        )
     }
 
     pub fn total_thread_tokens(&self) -> Option<u32> {
@@ -356,7 +376,7 @@ impl Translator {
         if self.ended {
             return Err("ended");
         }
-        if self.has_pending_asks() || self.has_unread_note() || !self.held_back.is_empty() {
+        if !self.can_send_prompt() || !self.held_back.is_empty() {
             self.held_back.push_back(QueuedPrompt {
                 text,
                 echo: Some(echo),
@@ -425,6 +445,7 @@ impl Translator {
             stop_covered: false,
             carries,
             note_unread: note.is_some(),
+            acknowledged: false,
         });
     }
 
@@ -456,10 +477,26 @@ impl Translator {
         self.active_prompts.iter().any(|slot| slot.note_unread)
     }
 
-    // WHY: agy can still refuse the prompt that carries the note, so the next one waits until agy
-    // answers for it, or it would run ahead of the note.
-    fn note_was_read(&mut self, stdin_open: bool, out: &mut TranslatorOut) {
-        if let Some(head) = self.active_prompts.front_mut().filter(|h| h.note_unread) {
+    fn can_send_prompt(&self) -> bool {
+        !self.has_pending_asks()
+            && !self.has_unread_note()
+            && (self.active_prompts.is_empty()
+                || (self.active_prompts.len() == 1
+                    && self
+                        .active_prompts
+                        .front()
+                        .is_some_and(|head| head.acknowledged || head.stopped)))
+    }
+
+    // WHY: agy handles `session/prompt` concurrently, so the next prompt waits until agy starts
+    // working on the head prompt (which also ensures any carried stop note has been accepted).
+    fn mark_head_acknowledged(&mut self, stdin_open: bool, out: &mut TranslatorOut) {
+        if let Some(head) = self
+            .active_prompts
+            .front_mut()
+            .filter(|h| !h.acknowledged || h.note_unread)
+        {
+            head.acknowledged = true;
             head.note_unread = false;
             self.flush_when_clear(stdin_open, out);
         }
@@ -524,32 +561,7 @@ impl Translator {
                     .map(str::to_string);
             }
             "current_mode_update" => {
-                let mode_id = update
-                    .get("currentModeId")
-                    .or_else(|| update.get("modeId"))
-                    .and_then(Value::as_str);
-                if let Some(mode_id) = mode_id
-                    && let Some(mode) = parse_acp_mode(mode_id)
-                    && !self.posture.bypass
-                    && !self.posture.dont_ask
-                {
-                    let next_acp = canonical_acp_mode(mode_id);
-                    let confirmed_changed = next_acp != self.confirmed_posture.acp_mode;
-                    let changed = next_acp != self.posture.acp_mode;
-                    self.confirmed_posture.acp_mode = next_acp;
-                    if confirmed_changed && self.initialized && !self.replaying {
-                        self.confirmed_mode = mode;
-                    }
-                    if self.pending_mode_changes.is_empty() {
-                        self.posture.acp_mode = next_acp;
-                        if changed && self.initialized && !self.replaying {
-                            self.requested_mode = self.confirmed_mode;
-                            out.events.push(SessionEvent::PermissionModeChanged {
-                                mode: self.confirmed_mode,
-                            });
-                        }
-                    }
-                }
+                self.apply_mode_update(update, &mut out.events);
             }
             "config_option_update" => {
                 self.refresh_config_options(update.get("configOptions"));
@@ -561,9 +573,41 @@ impl Translator {
             "agent_thought_chunk" | "agent_message_chunk" | "tool_call"
         );
         if answers && !self.replaying {
-            self.note_was_read(stdin_open, &mut out);
+            self.mark_head_acknowledged(stdin_open, &mut out);
         }
         out
+    }
+
+    fn apply_mode_update(&mut self, update: &Value, events: &mut Vec<SessionEvent>) {
+        let Some(mode_id) = update
+            .get("currentModeId")
+            .or_else(|| update.get("modeId"))
+            .and_then(Value::as_str)
+        else {
+            return;
+        };
+        let Some(mode) = parse_acp_mode(mode_id) else {
+            return;
+        };
+        if !self.initialized || self.replaying {
+            return;
+        }
+        let next_acp = canonical_acp_mode(mode_id);
+        let next_posture = if self.posture.is_lead() {
+            AgyPosture::for_lead(mode)
+        } else {
+            AgyPosture::for_stage(self.stage, mode)
+                .with_tool_guard(self.policy.has_tool_restrictions())
+        };
+        if next_acp != self.confirmed_posture.acp_mode {
+            self.confirmed_posture = next_posture;
+            self.confirmed_mode = mode;
+        }
+        if self.pending_mode_changes.is_empty() && next_acp != self.posture.acp_mode {
+            self.posture = next_posture;
+            self.requested_mode = mode;
+            events.push(SessionEvent::PermissionModeChanged { mode });
+        }
     }
 
     pub fn on_server_request(
@@ -573,10 +617,21 @@ impl Translator {
         params: &Value,
         stdin_open: bool,
     ) -> TranslatorOut {
+        self.on_server_request_with_lead_refusal(id, method, params, None, stdin_open)
+    }
+
+    pub fn on_server_request_with_lead_refusal(
+        &mut self,
+        id: &Value,
+        method: &str,
+        params: &Value,
+        lead_refusal: Option<String>,
+        stdin_open: bool,
+    ) -> TranslatorOut {
         let mut out = TranslatorOut::default();
         match method {
             "session/request_permission" => {
-                self.handle_permission_request(id, params, &mut out);
+                self.handle_permission_request(id, params, lead_refusal, &mut out);
             }
             "elicitation/create" => {
                 self.handle_elicitation_request(id, params, &mut out);
@@ -592,7 +647,7 @@ impl Translator {
                 }));
             }
         }
-        self.note_was_read(stdin_open, &mut out);
+        self.mark_head_acknowledged(stdin_open, &mut out);
         out
     }
 
@@ -606,22 +661,28 @@ impl Translator {
         match result {
             Ok(res) => {
                 let stop_reason = res.get("stopReason").and_then(Value::as_str);
-                let superseded = stop_reason == Some("end_turn")
-                    && self.active_prompts.len() > 1
-                    && self
-                        .active_prompts
-                        .front()
-                        .is_some_and(|slot| slot.rpc_id == rpc_id);
-                if superseded {
-                    if let Some(slot) = self.remove_prompt_slot(rpc_id) {
-                        self.settle_debt(&slot, "completed");
+                let is_front = self
+                    .active_prompts
+                    .front()
+                    .is_some_and(|slot| slot.rpc_id == rpc_id);
+                if stop_reason == Some("end_turn") && self.active_prompts.len() > 1 {
+                    let slot = self.remove_prompt_slot(rpc_id);
+                    if let Some(slot) = &slot {
+                        self.settle_debt(slot, "completed");
                     }
                     let turn_tokens =
                         extract_response_usage(&res).unwrap_or(self.current_turn_tokens);
                     self.completed_thread_tokens =
                         self.completed_thread_tokens.saturating_add(turn_tokens);
                     self.current_turn_tokens = 0;
-                    self.take_in_head(&mut out.events);
+                    if is_front {
+                        self.take_in_head(&mut out.events);
+                    } else if let Some(slot) = slot
+                        && !slot.echoed
+                    {
+                        self.deliver_echo(slot.echo, &mut out.events);
+                    }
+                    self.flush_when_clear(stdin_open, &mut out);
                     return out;
                 }
                 self.flush_buffers(&mut out.events);
@@ -646,40 +707,7 @@ impl Translator {
                     return out;
                 };
                 let is_stopped = slot.stopped || self.has_stopped_prompt();
-                if is_ask_open_error(err.code, &err.message)
-                    && !slot.echoed
-                    && !self.active_prompts.is_empty()
-                {
-                    self.settle_debt(&slot, "failed");
-                    if is_stopped {
-                        if let Some(declined) = slot.echo.as_ref().and_then(declined_message) {
-                            out.events.push(declined);
-                        }
-                    } else if self.has_pending_asks() {
-                        self.held_back.push_back(QueuedPrompt {
-                            text: slot.text,
-                            echo: slot.echo,
-                            from_person: slot.from_person,
-                        });
-                    } else if stdin_open && slot.ask_resends < MAX_ASK_RESENDS {
-                        let prompt = QueuedPrompt {
-                            text: slot.text,
-                            echo: slot.echo,
-                            from_person: slot.from_person,
-                        };
-                        self.send_prompt(prompt, false, slot.ask_resends + 1, &mut out);
-                    } else if let Some(declined) = slot.echo.as_ref().and_then(declined_message) {
-                        out.events.push(declined);
-                    }
-                    self.flush_when_clear(stdin_open, &mut out);
-                    return out;
-                }
-                if !slot.echoed && !self.active_prompts.is_empty() {
-                    self.settle_debt(&slot, "failed");
-                    if let Some(declined) = slot.echo.as_ref().and_then(declined_message) {
-                        out.events.push(declined);
-                    }
-                    self.flush_when_clear(stdin_open, &mut out);
+                if self.handle_queued_prompt_error(&slot, &err, is_stopped, stdin_open, &mut out) {
                     return out;
                 }
                 self.flush_buffers(&mut out.events);
@@ -700,6 +728,46 @@ impl Translator {
             }
         }
         out
+    }
+
+    fn handle_queued_prompt_error(
+        &mut self,
+        slot: &PromptSlot,
+        err: &RpcError,
+        is_stopped: bool,
+        stdin_open: bool,
+        out: &mut TranslatorOut,
+    ) -> bool {
+        if slot.echoed || self.active_prompts.is_empty() {
+            return false;
+        }
+        self.settle_debt(slot, "failed");
+        if is_ask_open_error(err.code, &err.message) {
+            if is_stopped {
+                if let Some(declined) = slot.echo.as_ref().and_then(declined_message) {
+                    out.events.push(declined);
+                }
+            } else if self.has_pending_asks() {
+                self.held_back.push_back(QueuedPrompt {
+                    text: slot.text.clone(),
+                    echo: slot.echo.clone(),
+                    from_person: slot.from_person,
+                });
+            } else if stdin_open && slot.ask_resends < MAX_ASK_RESENDS {
+                let prompt = QueuedPrompt {
+                    text: slot.text.clone(),
+                    echo: slot.echo.clone(),
+                    from_person: slot.from_person,
+                };
+                self.send_prompt(prompt, false, slot.ask_resends + 1, out);
+            } else if let Some(declined) = slot.echo.as_ref().and_then(declined_message) {
+                out.events.push(declined);
+            }
+        } else if let Some(declined) = slot.echo.as_ref().and_then(declined_message) {
+            out.events.push(declined);
+        }
+        self.flush_when_clear(stdin_open, out);
+        true
     }
 
     pub fn on_prompt_response_killed(
@@ -971,15 +1039,19 @@ impl Translator {
     }
 
     fn flush_queued_prompts(&mut self, stdin_open: bool, out: &mut TranslatorOut) {
-        while !self.has_unread_note()
+        if !stdin_open {
+            if !self.has_unread_note() {
+                for queued in self.held_back.drain(..) {
+                    if let Some(declined) = queued.echo.as_ref().and_then(declined_message) {
+                        out.events.push(declined);
+                    }
+                }
+            }
+            return;
+        }
+        while self.can_send_prompt()
             && let Some(queued) = self.held_back.pop_front()
         {
-            if !stdin_open {
-                if let Some(declined) = queued.echo.as_ref().and_then(declined_message) {
-                    out.events.push(declined);
-                }
-                continue;
-            }
             let echoed = self.active_prompts.is_empty();
             if echoed && let Some(echo) = &queued.echo {
                 out.events.push(echo.clone());
@@ -1002,9 +1074,7 @@ impl Translator {
         head.echo.clone()
     }
 
-    // WHY: agy takes a steer in at once but first finishes the message it is writing, under the same id.
-    fn take_in_head(&mut self, events: &mut Vec<SessionEvent>) {
-        let echo = self.promote_head();
+    fn deliver_echo(&mut self, echo: Option<SessionEvent>, events: &mut Vec<SessionEvent>) {
         let writing = !self.message_buf.is_empty() || !self.thought_buf.is_empty();
         match (&mut self.owed_echoes, &self.current_message_id) {
             (Some(owed), _) => owed.echoes.extend(echo),
@@ -1019,6 +1089,12 @@ impl Translator {
                 events.extend(echo);
             }
         }
+    }
+
+    // WHY: agy takes a steer in at once but first finishes the message it is writing, under the same id.
+    fn take_in_head(&mut self, events: &mut Vec<SessionEvent>) {
+        let echo = self.promote_head();
+        self.deliver_echo(echo, events);
     }
 
     // WHY: agy replays each block of one message as its own chunk.
@@ -1197,7 +1273,7 @@ impl Translator {
         }
     }
 
-    fn handle_permission_request(&mut self, id: &Value, params: &Value, out: &mut TranslatorOut) {
+    fn resolve_permission_tool_call(&mut self, params: &Value) -> (Option<String>, CachedToolCall) {
         let tool_call = params.get("toolCall").unwrap_or(&Value::Null);
         let call_id = tool_call
             .get("toolCallId")
@@ -1219,22 +1295,59 @@ impl Translator {
                 content: tool_call.get("content").cloned(),
             },
         };
+        (call_id, merged)
+    }
+
+    fn handle_permission_request(
+        &mut self,
+        id: &Value,
+        params: &Value,
+        lead_refusal: Option<String>,
+        out: &mut TranslatorOut,
+    ) {
+        let (call_id, merged) = self.resolve_permission_tool_call(params);
         let (allow_option_id, deny_option_id) = permission_option_ids(params.get("options"));
         let raw_name = merged.raw_name.as_deref().unwrap_or_default();
 
-        match guard::evaluate_permission_ask(
-            &self.policy,
-            self.shell_check.filter(|_| self.posture.answers_asks()),
-            raw_name,
-            merged.raw_input.as_ref(),
-            &self.cwd,
-        ) {
+        let action = if self.posture.is_lead() {
+            if let Some(reason) = lead_refusal {
+                AskAction::AutoDeny(reason)
+            } else if let Some(action) = guard::user_antigravity_mcp_rule(
+                &self.agy_settings_paths,
+                raw_name,
+                merged.raw_input.as_ref(),
+                self.posture.dont_ask,
+            ) {
+                action
+            } else if guard::is_hyprlayer_mcp_tool(raw_name, merged.raw_input.as_ref()) {
+                AskAction::AutoAllow
+            } else if self.posture.dont_ask {
+                AskAction::AutoDeny("Permission denied in dontAsk mode".into())
+            } else if self.posture.answers_asks()
+                || (self.posture.answers_file_edit_asks() && guard::is_file_write_tool(raw_name))
+            {
+                AskAction::AutoAllow
+            } else {
+                AskAction::AskUser
+            }
+        } else {
+            guard::evaluate_permission_ask(
+                &self.policy,
+                self.shell_check.filter(|_| self.posture.answers_asks()),
+                &self.agy_settings_paths,
+                raw_name,
+                merged.raw_input.as_ref(),
+                &self.cwd,
+            )
+        };
+
+        match action {
             AskAction::AutoAllow => {
                 out.replies
                     .push(permission_selected_reply(id, &allow_option_id));
             }
             AskAction::AutoDeny(reason) => {
-                if self.posture.answers_asks()
+                if (self.posture.answers_asks() || self.posture.answers_file_edit_asks())
                     && self.pending_deny_reasons.is_empty()
                     && self.denials_told < MAX_DENIALS_TOLD
                 {
@@ -1274,7 +1387,7 @@ impl Translator {
     }
 
     fn handle_elicitation_request(&mut self, id: &Value, params: &Value, out: &mut TranslatorOut) {
-        let (questions, fields) = parse_elicitation_schema(params);
+        let (questions, fields, source) = parse_elicitation_schema(params);
         if questions.is_empty() {
             out.replies.push(json!({
                 "jsonrpc": "2.0",
@@ -1285,17 +1398,19 @@ impl Translator {
         }
         self.flush_buffers(&mut out.events);
         let request_id = self.unique_question_request_id(params, id);
+        let subject = question_subject(source.as_deref());
         self.pending_questions.insert(
             request_id.clone(),
             PendingQuestion {
                 rpc_id: id.clone(),
                 fields,
+                source,
             },
         );
         out.events.push(SessionEvent::QuestionAsk {
             request_id,
             questions,
-            subject: None,
+            subject,
         });
     }
 
@@ -1566,51 +1681,7 @@ fn normalize_tool_call(
             )
         }
         "edit_file" | "replace_file_content" | "multi_replace_file_content" => {
-            let path = field(&["Path", "TargetFile", "file_path", "path"])
-                .or_else(|| diff.as_ref().and_then(|(p, _, _)| p.clone()))
-                .unwrap_or_default();
-            let edits = args
-                .and_then(|a| a.get("Edits").or_else(|| a.get("ReplacementChunks")))
-                .and_then(Value::as_array)
-                .filter(|arr| !arr.is_empty());
-            if let Some(edits) = edits {
-                let normalized: Vec<Value> = edits
-                    .iter()
-                    .map(|entry| {
-                        let old = entry
-                            .get("Target")
-                            .or_else(|| entry.get("TargetContent"))
-                            .or_else(|| entry.get("old_string"))
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        let new = entry
-                            .get("Replacement")
-                            .or_else(|| entry.get("ReplacementContent"))
-                            .or_else(|| entry.get("new_string"))
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        json!({ "old_string": old, "new_string": new })
-                    })
-                    .collect();
-                return (
-                    "MultiEdit".into(),
-                    json!({ "file_path": path, "edits": normalized }),
-                );
-            }
-            let old = field(&["Target", "TargetContent", "old_string"])
-                .or_else(|| diff.as_ref().and_then(|(_, old, _)| old.clone()))
-                .unwrap_or_default();
-            let new = field(&["Replacement", "ReplacementContent", "new_string"])
-                .or_else(|| diff.map(|(_, _, new)| new))
-                .unwrap_or_default();
-            (
-                "Edit".into(),
-                json!({
-                    "file_path": path,
-                    "old_string": old,
-                    "new_string": new,
-                }),
-            )
+            normalize_edit_tool(args, diff)
         }
         "call_mcp_tool" => {
             let server = field(&["ServerName", "server_name", "serverName"]).unwrap_or_default();
@@ -1673,6 +1744,10 @@ fn normalize_tool_call(
             }
             ("Task".into(), Value::Object(out))
         }
+        "ask_question" => (
+            "ask_question".into(),
+            normalize_ask_question(raw_input, title),
+        ),
         other => {
             let mut out = match raw_input {
                 Some(Value::Object(map)) => map.clone(),
@@ -1692,6 +1767,90 @@ fn normalize_tool_call(
             (other.to_string(), Value::Object(out))
         }
     }
+}
+
+fn normalize_edit_tool(
+    args: Option<&Map<String, Value>>,
+    diff: Option<(Option<String>, Option<String>, String)>,
+) -> (String, Value) {
+    let field = |keys: &[&str]| -> Option<String> {
+        let args = args?;
+        keys.iter()
+            .find_map(|key| args.get(*key)?.as_str())
+            .map(str::to_string)
+    };
+    let path = field(&["Path", "TargetFile", "file_path", "path"])
+        .or_else(|| diff.as_ref().and_then(|(p, _, _)| p.clone()))
+        .unwrap_or_default();
+    let edits = args
+        .and_then(|a| a.get("Edits").or_else(|| a.get("ReplacementChunks")))
+        .and_then(Value::as_array)
+        .filter(|arr| !arr.is_empty());
+    if let Some(edits) = edits {
+        let normalized: Vec<Value> = edits
+            .iter()
+            .map(|entry| {
+                let old = entry
+                    .get("Target")
+                    .or_else(|| entry.get("TargetContent"))
+                    .or_else(|| entry.get("old_string"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let new = entry
+                    .get("Replacement")
+                    .or_else(|| entry.get("ReplacementContent"))
+                    .or_else(|| entry.get("new_string"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                json!({ "old_string": old, "new_string": new })
+            })
+            .collect();
+        return (
+            "MultiEdit".into(),
+            json!({ "file_path": path, "edits": normalized }),
+        );
+    }
+    let old = field(&["Target", "TargetContent", "old_string"])
+        .or_else(|| diff.as_ref().and_then(|(_, old, _)| old.clone()))
+        .unwrap_or_default();
+    let new = field(&["Replacement", "ReplacementContent", "new_string"])
+        .or_else(|| diff.map(|(_, _, new)| new))
+        .unwrap_or_default();
+    (
+        "Edit".into(),
+        json!({
+            "file_path": path,
+            "old_string": old,
+            "new_string": new,
+        }),
+    )
+}
+
+fn normalize_ask_question(raw_input: Option<&Value>, title: Option<&str>) -> Value {
+    let mut out = match raw_input {
+        Some(Value::Object(map)) => map.clone(),
+        _ => Map::new(),
+    };
+    if let Some(questions) = out.get_mut("questions").and_then(Value::as_array_mut) {
+        for entry in questions {
+            if let Some(obj) = entry.as_object_mut()
+                && let Some(q) = obj.get("question").and_then(Value::as_str)
+            {
+                let stripped = strip_question_source(q).1.to_string();
+                obj.insert("question".into(), Value::String(stripped));
+            }
+        }
+    }
+    if let Some(t) = out.get("title").and_then(Value::as_str) {
+        let stripped = strip_question_source(t).1.to_string();
+        out.insert("title".into(), Value::String(stripped));
+    }
+    if out.is_empty()
+        && let Some(title) = title
+    {
+        out.insert("title".into(), strip_question_source(title).1.into());
+    }
+    Value::Object(out)
 }
 
 fn extract_tool_result(update: &Value, status_failed: bool) -> (String, bool) {
@@ -1845,14 +2004,51 @@ fn permission_cancelled_reply(rpc_id: &Value) -> Value {
     })
 }
 
-fn parse_elicitation_schema(params: &Value) -> (Vec<Question>, Vec<PendingQuestionField>) {
+pub fn strip_question_source(text: &str) -> (Option<String>, &str) {
+    let trimmed = text.trim_start();
+    let Some(rest) = trimmed.strip_prefix('[') else {
+        return (None, text);
+    };
+    let Some((tag, after)) = rest.split_once(']') else {
+        return (None, text);
+    };
+    let Some((kind, id)) = tag.split_once(':') else {
+        return (None, text);
+    };
+    if matches!(kind, "relay" | "workstream")
+        && !id.is_empty()
+        && !id.chars().any(char::is_whitespace)
+    {
+        return (Some(format!("{kind}:{id}")), after.trim_start());
+    }
+    (None, text)
+}
+
+fn question_subject(source: Option<&str>) -> Option<QuestionSubject> {
+    let (kind, id) = source?.split_once(':')?;
+    let workstream_id = id.trim();
+    (kind.trim() == "workstream" && !workstream_id.is_empty()).then(|| QuestionSubject {
+        workstream_id: workstream_id.to_string(),
+        archive: false,
+    })
+}
+
+fn parse_elicitation_schema(
+    params: &Value,
+) -> (Vec<Question>, Vec<PendingQuestionField>, Option<String>) {
     let Some(props) = params
         .pointer("/requestedSchema/properties")
         .and_then(Value::as_object)
     else {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), None);
     };
-    let fallback_message = params.get("message").and_then(Value::as_str);
+    let (fallback_source, fallback_message) = match params.get("message").and_then(Value::as_str) {
+        Some(msg) => {
+            let (src, stripped) = strip_question_source(msg);
+            (src, Some(stripped))
+        }
+        None => (None, None),
+    };
 
     let mut keys: Vec<&String> = props
         .keys()
@@ -1862,21 +2058,36 @@ fn parse_elicitation_schema(params: &Value) -> (Vec<Question>, Vec<PendingQuesti
 
     let mut questions = Vec::with_capacity(keys.len());
     let mut fields = Vec::with_capacity(keys.len());
+    let mut source: Option<String> = None;
 
     for key in keys {
         let Some(prop) = props.get(key) else {
             continue;
         };
-        let title = prop
+        let raw_title = prop
             .get("title")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let description = prop
+        let raw_description = prop
             .get("description")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        let title = raw_title.map(|t| {
+            let (src, stripped) = strip_question_source(t);
+            if source.is_none() {
+                source = src;
+            }
+            stripped
+        });
+        let description = raw_description.map(|d| {
+            let (src, stripped) = strip_question_source(d);
+            if source.is_none() {
+                source = src;
+            }
+            stripped
+        });
         let (question_text, header) = match (title, description) {
             (Some(t), Some(d)) => (d.to_string(), t.to_string()),
             (Some(t), None) => (t.to_string(), String::new()),
@@ -1920,7 +2131,7 @@ fn parse_elicitation_schema(params: &Value) -> (Vec<Question>, Vec<PendingQuesti
         });
     }
 
-    (questions, fields)
+    (questions, fields, source.or(fallback_source))
 }
 
 fn user_denied(reason: &str) -> String {

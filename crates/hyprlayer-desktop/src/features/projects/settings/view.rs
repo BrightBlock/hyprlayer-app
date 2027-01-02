@@ -22,7 +22,10 @@ use hyprlayer_ui::type_scale::{Type, Typed as _};
 
 use super::{ProjectSettings, ScriptSlot, script};
 use crate::error::UiError;
-use crate::features::lead::harness::parse_lead_harness;
+use crate::features::lead::harness::{
+    LeadChoice, SWITCH_NOTE, parse_lead_harness, remote_control_setting, resolve_lead_choice,
+    supported_lead_harnesses,
+};
 use crate::features::settings::branch_types::row_button;
 
 struct Row {
@@ -375,24 +378,28 @@ impl ProjectSettings {
             }))
     }
 
-    fn render_lead(&self, cx: &App) -> Div {
-        let t = tokens(cx);
-        let own = self.own_harness(cx);
-        let options = [
-            (DEFAULT_HARNESS, "Default"),
-            (Harness::Claude.as_str(), harness_label(Harness::Claude)),
-            (Harness::Codex.as_str(), harness_label(Harness::Codex)),
-        ];
-        let value = own.map_or(DEFAULT_HARNESS, Harness::as_str);
-        let saving = self.lead.save.pending();
-        let harness = hyprlayer_ui::segmented::segmented(
+    fn render_lead_harness_picker(
+        &self,
+        choice: LeadChoice,
+        features: hyprlayer_proto::Features,
+        cx: &App,
+    ) -> AnyElement {
+        let options: Vec<(&str, &str)> = std::iter::once((DEFAULT_HARNESS, "Default"))
+            .chain(
+                supported_lead_harnesses(&features)
+                    .into_iter()
+                    .map(|h| (h.as_str(), harness_label(h))),
+            )
+            .collect();
+        let value = choice.saved.map_or(DEFAULT_HARNESS, Harness::as_str);
+        hyprlayer_ui::segmented::segmented(
             "psettings-lead:harness",
             &options,
             value,
             hyprlayer_ui::segmented::pick({
                 let this = self.this.clone();
                 move |v, window, cx| {
-                    let next = parse_lead_harness(v);
+                    let next = parse_lead_harness(v, &features);
                     if next.is_none() && v != DEFAULT_HARNESS {
                         return;
                     }
@@ -401,23 +408,32 @@ impl ProjectSettings {
             }),
             Ground::Panel,
             cx,
+        )
+        .into_any_element()
+    }
+
+    fn render_lead(&self, cx: &App) -> Div {
+        let t = tokens(cx);
+        let features = self.server_features(cx);
+        let choice = resolve_lead_choice(self.own_harness(cx), &features);
+        let harness_copy = choice.unsupported.map_or_else(
+            || SWITCH_NOTE.to_string(),
+            |h| {
+                format!(
+                    "This project is set to {}, which this Hyprlayer server doesn't support.",
+                    h.display_name()
+                )
+            },
         );
+        let harness = self.render_lead_harness_picker(choice, features, cx);
+        let saving = self.lead.save.pending();
         let lead = self.lead_view(cx);
         let remote = lead.map(|l| l.remote_control);
-        // Remote Control is Claude Code's; another harness has none to turn on.
-        let lead_harness = lead.map(|l| l.harness);
-        let remote_copy = match lead_harness {
-            Some(h) if h != Harness::Claude => format!(
-                "Needs the Claude Code harness. This Lead runs on {}.",
-                harness_label(h)
-            ),
-            _ => "Reach this Lead from the Claude app.".into(),
-        };
-        let unsupported = lead_harness.is_some_and(|h| h != Harness::Claude);
+        let remote_setting = remote_control_setting(lead);
         let switch = hyprlayer_ui::switch::switch(
             "psettings-lead:remote",
-            remote.unwrap_or(false),
-            remote.is_none() || saving || (unsupported && remote != Some(true)),
+            remote_setting.on,
+            remote.is_none() || saving || !remote_setting.available,
             self.on(move |this, window, cx| {
                 this.set_remote_control(!remote.unwrap_or(false), window, cx)
             }),
@@ -461,16 +477,11 @@ impl ProjectSettings {
             }))
             .child(hyprlayer_ui::card::rows(
                 [
-                    hyprlayer_ui::card::row(
-                        "Harness",
-                        Some("Switching keeps the conversation."),
-                        harness,
-                        cx,
-                    )
-                    .into_any_element(),
+                    hyprlayer_ui::card::row("Harness", Some(harness_copy.as_str()), harness, cx)
+                        .into_any_element(),
                     hyprlayer_ui::card::row(
                         "Remote Control",
-                        Some(remote_copy.as_str()),
+                        Some(remote_setting.copy.as_str()),
                         switch,
                         cx,
                     )

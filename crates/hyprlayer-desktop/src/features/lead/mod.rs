@@ -18,7 +18,9 @@ use gpui::{
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity,
     Window, div,
 };
-use hyprlayer_models::{LeadQueueItem, LeadQueueState, LeadView};
+use hyprlayer_client::client::RpcClient;
+use hyprlayer_core::SessionEvent;
+use hyprlayer_models::{LeadQueueItem, LeadQueueState, LeadSend, LeadView};
 use hyprlayer_ui::button::{Look, Scale, web_button_state};
 use hyprlayer_ui::fonts;
 use hyprlayer_ui::input::{Input, InputEvent, InputState};
@@ -35,6 +37,31 @@ use crate::features::session::drafts::{self, SavedDrafts};
 use crate::features::session::lead_sign_in;
 use crate::navigation::{Navigation, SignIns};
 use crate::services::Services;
+
+pub(crate) async fn confirm_lead_message_stored(
+    client: &RpcClient,
+    project_path: &str,
+    client_message_id: &str,
+) -> Option<(String, String)> {
+    let lead = client
+        .list_leads()
+        .await
+        .ok()?
+        .into_iter()
+        .find(|l| l.project_path == project_path)?;
+    let (workstream_id, session_id) = (lead.workstream_id?, lead.session_id?);
+    let log = client.get_session_log(session_id.clone()).await.ok()?;
+    let stored = log.iter().any(|entry| {
+        matches!(
+            &entry.event,
+            SessionEvent::UserMessage {
+                client_message_id: Some(id),
+                ..
+            } if id == client_message_id
+        )
+    });
+    stored.then_some((workstream_id, session_id))
+}
 
 /// The dock's ask field, kept across renders.
 pub struct LeadAsk {
@@ -274,8 +301,30 @@ impl LeadDockView {
         cx: &mut Context<Self>,
     ) {
         let path = project.clone();
+        let sent_text = text.clone();
+        let nonce = uuid::Uuid::new_v4().to_string();
         self.services.call_in(
-            move |c| async move { c.message_lead(project, text).await },
+            move |c| async move {
+                if c.server_features().lead_clear {
+                    let send = LeadSend {
+                        text,
+                        docs: Vec::new(),
+                        prompt_name: None,
+                        client_message_id: Some(nonce.clone()),
+                        launch: None,
+                    };
+                    // server-compat: gated on lead_clear
+                    match c.send_to_lead(project.clone(), send).await {
+                        Ok(id) => Ok(id),
+                        Err(err) => match confirm_lead_message_stored(&c, &project, &nonce).await {
+                            Some((_, id)) => Ok(id),
+                            None => Err(err),
+                        },
+                    }
+                } else {
+                    c.message_lead(project, text).await
+                }
+            },
             move |this: &mut Self, result, window, cx| {
                 let sent = result.is_ok();
                 if sent {
@@ -286,7 +335,12 @@ impl LeadDockView {
                 let _ = ask.update(cx, |a, cx| {
                     a.sending = false;
                     match &result {
-                        Ok(_) => a.set_text("", window, cx),
+                        Ok(_) => {
+                            if a.draft(cx) == sent_text {
+                                a.set_text("", window, cx);
+                            }
+                            a.error = None;
+                        }
                         Err(e) => a.error = Some(e.clone()),
                     }
                     cx.notify();
@@ -373,6 +427,14 @@ impl LeadDockView {
                 )
             })
             .collect();
+        let (remote_on, remote_url) = match harness::remote_control_dock(&lead) {
+            harness::RemoteControlDock::Toggle {
+                on,
+                url,
+                supported: true,
+            } => (on, url),
+            _ => (false, None),
+        };
         json!({
             "ask": ask.map(|a| a.input.read(cx).value().to_string()),
             "sending": ask.is_some_and(|a| a.sending),
@@ -399,8 +461,8 @@ impl LeadDockView {
             "running": driving.iter().map(|w| w.item.id.clone()).collect::<Vec<_>>(),
             "runningSteps": running_steps,
             "host": self.host_dump(cx),
-            "remoteControl": lead.remote_control,
-            "remoteUrl": lead.remote_control_url,
+            "remoteControl": remote_on,
+            "remoteUrl": remote_url,
             "harness": lead.harness.as_str(),
             "withOthers": self.threads.read(cx).dump(project, cx),
             "collapsedSections": self.props.lead_state.collapsed_sections,

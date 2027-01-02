@@ -1,0 +1,57 @@
+{
+  "scenario": "gpui_settings_antigravity_lead",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "antigravity": {
+              "effort": "low",
+              "model": "gemini-4-neon"
+            },
+            "claudeKept": true,
+            "codexKept": true,
+            "harness": "antigravity",
+            "permissionMode": "acceptEdits"
+          },
+          "guard": "Antigravity model, effort, and permission mode save without disturbing Claude or Codex entries",
+          "ok": true
+        }
+      ],
+      "step": "Lead Engineer settings expose Antigravity and save model, effort, and permission mode"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "engineModel": {
+              "effort": "low",
+              "model": "gemini-4-neon"
+            },
+            "harness": "antigravity"
+          },
+          "guard": "Antigravity model and effort stay selected after round-tripping through Claude",
+          "ok": true
+        }
+      ],
+      "step": "switching to Claude and back to Antigravity keeps saved model and effort"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agyButtonHidden": true,
+            "dumpHarness": "antigravity",
+            "enabledAfterToggle": false,
+            "harnessAfterExplicitClick": "claude",
+            "harnessAfterToggle": "antigravity",
+            "modelPickerHidden": true
+          },
+          "guard": "hides Antigravity option and model picker, preserves saved Antigravity on unrelated toggle, and switches on explicit Claude click",
+          "ok": true
+        }
+      ],
+      "step": "older server without antigravity_lead preserves saved Antigravity until explicit switch"
+    }
+  ]
+}

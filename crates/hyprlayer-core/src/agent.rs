@@ -1,13 +1,16 @@
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use tokio::sync::broadcast;
 
-use hyprlayer_models::ContextBreakdown;
 pub use hyprlayer_models::agent::Harness;
+use hyprlayer_models::agent::Stage;
 use hyprlayer_models::session::{ClientRef, PriorTurns, QuestionAnswers, WITHDRAWN};
+use hyprlayer_models::{ContextBreakdown, LeadWriteScope};
+use serde::{Deserialize, Serialize};
 
-use crate::antigravity::AgyDriver;
+use crate::antigravity::{AgyDriver, AgyPosture};
 use crate::claude::{ClaudeDriver, ExitOutcome, PermissionMode, SessionEvent};
 use crate::codex::{CodexDriver, CollabMode};
 use crate::error::{CoreError, Result};
@@ -605,6 +608,9 @@ impl AgentDriver for AgyDriver {
     fn pending_requests(&self) -> Option<Vec<String>> {
         Some(self.pending_requests())
     }
+    fn question_source(&self, request_id: &str) -> Option<String> {
+        self.question_source(request_id)
+    }
     fn interrupt(&self) -> Result<()> {
         self.interrupt()
     }
@@ -614,6 +620,18 @@ impl AgentDriver for AgyDriver {
     fn decline_unread(&self) -> Vec<SessionEvent> {
         self.decline_unread()
     }
+    fn set_remote_control<'a>(
+        &'a self,
+        _enabled: bool,
+        _name: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<String>>> + Send + 'a>> {
+        Box::pin(async {
+            Err(CoreError::OutputParse {
+                program: Harness::Antigravity.as_str().into(),
+                detail: remote_control_unavailable_detail(Harness::Antigravity),
+            })
+        })
+    }
     fn kill(&self) {
         self.kill()
     }
@@ -622,5 +640,165 @@ impl AgentDriver for AgyDriver {
     }
     fn pid(&self) -> Option<u32> {
         self.pid()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeadRemoteControl {
+    Supported,
+    ShownUnavailable,
+    Hidden,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeadSignIn {
+    InAppFlow,
+    TerminalCommand(&'static str),
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeadSupport {
+    pub min_version: Option<[u64; 3]>,
+    pub remote_control: LeadRemoteControl,
+    pub sign_in: LeadSignIn,
+    pub prompt_notes: Option<&'static str>,
+    pub has_dynamic_models: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeadGuardConfig {
+    pub checkout: PathBuf,
+    #[serde(default)]
+    pub protected_roots: Vec<PathBuf>,
+}
+
+pub type ShellCheck = fn(&str, &mut dyn FnMut(&str, &[&str]) -> Option<String>) -> Option<String>;
+
+pub type LeadAskCheck = fn(
+    Harness,
+    &LeadGuardConfig,
+    Option<&LeadWriteScope>,
+    &str,
+    Option<&serde_json::Value>,
+    &Path,
+) -> Option<String>;
+
+pub trait LeadGuardContext {
+    fn checkout(&self) -> &std::path::Path;
+    fn names_protected_root(&self, command: &str) -> bool;
+    fn may_edit(&self, resolved: &std::path::Path, is_symlink_target: bool) -> bool;
+    fn may_edit_artifact(
+        &self,
+        resolved: &std::path::Path,
+        artifact_dir: Option<&std::path::Path>,
+    ) -> bool;
+    fn resolve_path(&self, cwd: &std::path::Path, raw: &str) -> Option<std::path::PathBuf>;
+    fn shell_refusal(&self, cwd: &std::path::Path, command: &str) -> Option<String>;
+    fn format_refusal(&self, what: &str) -> String;
+    fn unreadable_reason(&self) -> &'static str;
+}
+
+pub trait StructuredLeadGuard: Sync {
+    fn evaluate(&self, ctx: &dyn LeadGuardContext, payload: &serde_json::Value) -> Option<String>;
+    fn answer(&self, refusal: Option<&str>) -> String;
+    fn watchdog(&self) -> Option<(std::time::Duration, String)>;
+}
+
+pub const fn lead_support(harness: Harness) -> LeadSupport {
+    match harness {
+        Harness::Claude => crate::claude::lead::lead_support(),
+        Harness::Codex => crate::codex::lead::lead_support(),
+        Harness::Antigravity => crate::antigravity::lead::lead_support(),
+        Harness::Opencode => crate::opencode::lead::lead_support(),
+    }
+}
+
+pub fn remote_control_unavailable_detail(harness: Harness) -> String {
+    format!(
+        "{} can't share a chat that runs inside Hyprlayer yet.",
+        harness.display_name()
+    )
+}
+
+pub const fn binary_kind(harness: Harness) -> crate::process::binaries::BinaryKind {
+    use crate::process::binaries::BinaryKind;
+    match harness {
+        Harness::Claude => BinaryKind::Claude,
+        Harness::Codex => BinaryKind::Codex,
+        Harness::Antigravity => BinaryKind::Antigravity,
+        Harness::Opencode => BinaryKind::OpenCode,
+    }
+}
+
+pub fn provider_model_defaults(
+    harness: Harness,
+    own: crate::settings::LeadModelSettings,
+    providers: &crate::settings::ProviderSettings,
+) -> crate::settings::LeadModelSettings {
+    let (model, effort) = match harness {
+        Harness::Codex => (
+            providers.codex.preferred_model(),
+            providers.codex.default_effort.clone(),
+        ),
+        Harness::Antigravity => (
+            providers.antigravity.preferred_model(),
+            providers.antigravity.default_effort.clone(),
+        ),
+        Harness::Claude | Harness::Opencode => (None, None),
+    };
+    crate::settings::LeadModelSettings {
+        model: own.model.or(model),
+        effort: own.effort.or(effort),
+    }
+}
+
+pub fn lead_guard(harness: Harness) -> Option<&'static dyn StructuredLeadGuard> {
+    match harness {
+        Harness::Antigravity => Some(crate::antigravity::lead_guard::GUARD),
+        Harness::Claude | Harness::Codex | Harness::Opencode => None,
+    }
+}
+
+pub const fn lead_too_old_code(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Codex => "lead_codex_guard",
+        Harness::Claude | Harness::Antigravity | Harness::Opencode => "binary_too_old",
+    }
+}
+
+pub fn check_lead_version(harness: Harness, found: Option<[u64; 3]>) -> Result<()> {
+    let Some(min) = lead_support(harness).min_version else {
+        return Ok(());
+    };
+    if found.is_some_and(|v| v >= min) {
+        return Ok(());
+    }
+    let dotted = |[major, minor, patch]: [u64; 3]| format!("{major}.{minor}.{patch}");
+    Err(CoreError::LeadTooOld {
+        harness,
+        found: found.map(dotted),
+        min: dotted(min),
+    })
+}
+
+pub fn permission_change_in_place(
+    harness: Harness,
+    is_lead: bool,
+    stage: Stage,
+    from: PermissionMode,
+    to: PermissionMode,
+) -> bool {
+    match harness {
+        Harness::Claude => true,
+        Harness::Antigravity => {
+            if is_lead {
+                !AgyPosture::for_lead(from).needs_relaunch(AgyPosture::for_lead(to))
+            } else {
+                !AgyPosture::for_stage(stage, from).needs_relaunch(AgyPosture::for_stage(stage, to))
+            }
+        }
+        Harness::Codex | Harness::Opencode => false,
     }
 }

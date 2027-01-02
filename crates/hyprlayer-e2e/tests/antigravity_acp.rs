@@ -1692,6 +1692,7 @@ async fn antigravity_acp() {
         flow_control: false,
         link_credit: false,
         antigravity_harness: false,
+        antigravity_lead: false,
         ..Features::ALL
     }
     .names();
@@ -1811,29 +1812,40 @@ async fn antigravity_acp() {
     let keep_root = sandbox.home.join("kept-worktrees").display().to_string();
     bad_lead.worktree_root = Some(keep_root.clone());
     if let Some(lead) = bad_lead.agent_control.lead.as_mut() {
+        lead.harness = Some(Harness::Opencode);
+    }
+    let stripped = client
+        .set_app_settings(bad_lead.clone())
+        .await
+        .expect("set_app_settings opencode");
+    if let Some(lead) = bad_lead.agent_control.lead.as_mut() {
         lead.harness = Some(Harness::Antigravity);
-        lead.project_harnesses
-            .insert("/tmp/p".into(), Harness::Antigravity);
     }
     let saved = client
         .set_app_settings(bad_lead)
         .await
-        .expect("set_app_settings");
+        .expect("set_app_settings antigravity");
     let on_disk = sandbox.read_json(&settings_path);
     let disk_has_override_key = on_disk["binaryOverrides"]
         .as_object()
         .is_some_and(|obj| obj.contains_key("antigravity"));
     let disk_has_binary_path =
         on_disk["providers"]["antigravity"]["binaryPath"] == json!(agy_bin_path);
-    let lead_harness_cleared = saved
+    let lead_harness_filtered = stripped
         .agent_control
         .lead
         .as_ref()
-        .is_some_and(|l| l.harness.is_none() && l.project_harnesses.is_empty());
+        .is_some_and(|l| l.harness.is_none())
+        && saved
+            .agent_control
+            .lead
+            .as_ref()
+            .is_some_and(|l| l.harness == Some(Harness::Antigravity));
     let disk_lead_clean = on_disk["agentControl"]["lead"]["harness"].is_null()
         && on_disk["agentControl"]["lead"]["projectHarnesses"]
             .as_object()
-            .is_some_and(|m| m.is_empty());
+            .is_some_and(|m| m.is_empty())
+        && on_disk["agentControl"]["lead"]["engine"] == json!("antigravity");
 
     drop(events);
     drop(val_events);
@@ -1880,17 +1892,17 @@ async fn antigravity_acp() {
             .is_some_and(|m| !m.contains_key("antigravity") && !m.contains_key("futureTool"))
         && unreadable_files == 0;
     j.guard(
-        "antigravity override stays out of binaryOverrides, Lead fields strip non-Claude/Codex, and legacy/unknown keys migrate cleanly",
+        "antigravity override stays out of binaryOverrides, Lead fields keep Antigravity off legacy keys and strip unsupported harnesses, and legacy/unknown keys migrate cleanly",
         stopped_first.status.success()
             && !disk_has_override_key
             && disk_has_binary_path
-            && lead_harness_cleared
+            && lead_harness_filtered
             && disk_lead_clean
             && migrated_ok,
         json!({
             "diskHasOverrideKey": disk_has_override_key,
             "diskHasBinaryPath": disk_has_binary_path,
-            "leadHarnessCleared": lead_harness_cleared,
+            "leadHarnessFiltered": lead_harness_filtered,
             "diskLeadClean": disk_lead_clean,
             "migratedOk": migrated_ok,
             "unreadableFiles": unreadable_files,

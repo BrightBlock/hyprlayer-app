@@ -452,8 +452,12 @@ impl Outbound {
         self.0.features.size_owner
     }
 
-    pub fn antigravity_harness(&self) -> bool {
-        self.0.features.antigravity_harness
+    pub fn supports_harness(&self, harness: hyprlayer_models::Harness) -> bool {
+        self.0.features.supports_harness(harness.as_str())
+    }
+
+    pub fn supports_lead_harness(&self, harness: hyprlayer_models::Harness) -> bool {
+        self.0.features.supports_lead_harness(harness.as_str())
     }
 
     /// A request's turn to run, from the bulk pool or the other; hold it until its answer is

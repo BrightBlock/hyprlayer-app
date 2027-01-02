@@ -16,10 +16,7 @@ use crate::agent::{self, AgentDriver, Harness, LiveRewind, Message, OwedCut};
 use crate::agent_protections::{
     check_claude_sandbox_settings, check_provider_protections_for_mode, resolve_confined_paths,
 };
-use crate::antigravity::{
-    AgyDriver, AgyGuardPolicy, Debt, SpawnConfig as AgySpawnConfig, guard as agy_guard,
-    stop_note::debt_after,
-};
+use crate::antigravity::{AgyDriver, AgyPosture, Debt, launch, stop_note::debt_after};
 use crate::capability::{LaunchPolicy, launch_policy};
 use crate::chat_agent::{
     ChatAgentResolveInput, ChatAgentSnapshot, agent_exists_in_list, is_linked_git_worktree,
@@ -349,6 +346,28 @@ pub(crate) struct AppTurn<'a> {
 
 /// Proof that the session's op lock is held.
 pub(crate) type OpGuard<'a> = tokio::sync::MutexGuard<'a, ()>;
+
+fn check_hook_failure_version(
+    harness: Harness,
+    session_lead: bool,
+    found: Option<[u64; 3]>,
+) -> Result<()> {
+    if session_lead {
+        return agent::check_lead_version(harness, found);
+    }
+    let Some(min) = agent::lead_support(harness).min_version else {
+        return Ok(());
+    };
+    if found.is_some_and(|version| version >= min) {
+        return Ok(());
+    }
+    let dotted = |[major, minor, patch]: [u64; 3]| format!("{major}.{minor}.{patch}");
+    Err(CoreError::BinaryTooOld {
+        name: harness.as_str().into(),
+        found: found.map_or_else(|| "unknown".into(), dotted),
+        min: dotted(min),
+    })
+}
 
 impl SessionService<'_> {
     pub(crate) async fn live_driver(&self, session_id: &str) -> Option<Arc<dyn AgentDriver>> {
@@ -2231,29 +2250,43 @@ impl SessionService<'_> {
         format!("{prompt}\n{}{memory}", lead::CODEX_NOTES)
     }
 
+    async fn lead_instructions(
+        &self,
+        harness: Harness,
+        prompt: &str,
+        project_path: &str,
+    ) -> String {
+        let notes = agent::lead_support(harness)
+            .prompt_notes
+            .unwrap_or_default();
+        let memory = self
+            .lead_memory_index(project_path)
+            .await
+            .map_or_else(String::new, |index| {
+                format!("\n## Project memory\n\nThe index of what is saved:\n\n{index}\n")
+            });
+        format!("{prompt}\n{notes}{memory}")
+    }
+
+    async fn require_lead_version(&self, harness: Harness) -> Result<()> {
+        let status = self
+            .runtime
+            .binaries
+            .status(agent::binary_kind(harness))
+            .await;
+        let version = status.version.as_deref().and_then(parse_semver);
+        agent::check_lead_version(harness, version)
+    }
+
     pub(super) async fn require_lead_codex_version(&self) -> Result<()> {
-        let refused = |detail: &str| CoreError::LeadCodexGuard {
-            detail: detail.to_string(),
-        };
         let status = self.runtime.binaries.status(BinaryKind::Codex).await;
-        let [major, minor, patch] = inject::CODEX_LEAD_MIN;
-        let floor = format!("{major}.{minor}.{patch}");
-        match (status.path.as_deref(), status.version.as_deref()) {
-            (None, _) => return Err(refused("codex is not installed")),
-            (Some(path), None) => {
-                return Err(refused(&format!(
-                    "codex at {path} did not report its version, so it can't be checked against {floor}"
-                )));
-            }
-            (Some(_), Some(found)) => {
-                if parse_semver(found).is_none_or(|version| version < inject::CODEX_LEAD_MIN) {
-                    return Err(refused(&format!(
-                        "codex {found} is older than {floor}, the oldest verified for a Lead"
-                    )));
-                }
-            }
+        if status.path.is_none() {
+            return Err(CoreError::LeadCodexGuard {
+                detail: "codex is not installed".to_string(),
+            });
         }
-        Ok(())
+        let parsed = status.version.as_deref().and_then(parse_semver);
+        agent::check_lead_version(Harness::Codex, parsed)
     }
 
     async fn codex_lead(
@@ -3619,50 +3652,12 @@ impl SessionService<'_> {
             tracing::warn!("session {session_id}: could not record its effort: {e}");
         }
 
+        if let Some(expected) = expected_stop
+            && self.runtime.session_registry.stop_seq(&session_id).await != expected
         {
-            let _changing = self.changing_clearance(session.lead).await;
-            let inserted = self
-                .runtime
-                .session_registry
-                .insert_if_unstopped(
-                    session_id.clone(),
-                    driver.clone(),
-                    launched_mode,
-                    expected_stop,
-                )
-                .await;
-            if !inserted {
-                driver.kill_detached();
-                if resume {
-                    let db = self.runtime.db.clone();
-                    let id = session_id.clone();
-                    let previous = session.state;
-                    let _ = blocking(move || {
-                        db.clear_orphans_for(&id)?;
-                        db.set_session_state(&id, previous)
-                    })
-                    .await;
-                }
-                return Err(CoreError::SessionStopped { session_id });
-            }
-        }
-        if let Some(prompt) = lead_prompt {
-            // A live check greps `lead_prompt_hash` and compares it with the transcript's next request.
-            let hash = format!("{:x}", Sha256::digest(prompt.as_bytes()));
-            tracing::info!(
-                "session {session_id}: Lead launched on {:?}, resume {resume}, lead_prompt_hash={}",
-                session.harness,
-                &hash[..12]
-            );
-            let launch = LeadLaunch {
-                project_path: params.project_path.clone(),
-                prompt,
-                restart_asked: false,
-            };
-            self.runtime
-                .session_registry
-                .set_lead_launch(&session_id, launch)
-                .await;
+            return Err(self
+                .abort_stopped_launch(session, driver.as_ref(), resume)
+                .await);
         }
 
         let ingress = self.runtime.session_actors.ingress(&session_id).await;
@@ -3679,20 +3674,21 @@ impl SessionService<'_> {
         };
 
         let workflow = WorkflowChannel::new();
-        let launched = self
+        let launch = match self
             .runtime
             .session_actors
             .launched(&session_id, &driver, workflow.clone())
-            .await;
-        if launched.is_err() {
-            // No relay runs yet, so nothing else would take the harness out of the registry.
-            (self.runtime.session_registry)
-                .remove(&session_id, &Arc::downgrade(&driver))
-                .await;
-            driver.kill();
-        }
-        let launch = launched?;
+            .await
+        {
+            Ok(launch) => launch,
+            Err(e) => {
+                driver.kill();
+                return Err(e);
+            }
+        };
 
+        // WHY: `Relaunched` must settle in the log before `session_registry.insert` exposes the
+        // new driver to lockless `keep_for_relaunch` callers.
         if has_history {
             if params.boundary_on_relaunch {
                 let quiet = !self.runtime.take_cut_off(&session_id);
@@ -3703,6 +3699,38 @@ impl SessionService<'_> {
                 let _ = ingress.send(relaunched).await;
             }
             workflow_bridge::recover_workflow_runs(&self.runtime.db, &session_id, &workflow).await;
+        }
+        if resume {
+            self.stay_stopped(session, driver.as_ref()).await;
+        } else if has_history {
+            let _ = self
+                .runtime
+                .session_actors
+                .settle_arrivals(&session_id)
+                .await;
+        }
+
+        {
+            let _changing = self.changing_clearance(session.lead).await;
+            let inserted = self
+                .runtime
+                .session_registry
+                .insert_if_unstopped(
+                    session_id.clone(),
+                    driver.clone(),
+                    launched_mode,
+                    expected_stop,
+                )
+                .await;
+            if !inserted {
+                return Err(self
+                    .abort_stopped_launch(session, driver.as_ref(), resume)
+                    .await);
+            }
+        }
+        if let Some(prompt) = lead_prompt {
+            self.record_lead_launch_metadata(session, &params.project_path, resume, prompt)
+                .await;
         }
 
         if session.lead {
@@ -3721,13 +3749,167 @@ impl SessionService<'_> {
             token,
         );
         if resume {
-            self.stay_stopped(session, driver.as_ref()).await;
             super::held::resend(self.runtime, &session_id, &driver).await;
             let (db, id) = (self.runtime.db.clone(), session_id.clone());
             let _ = blocking(move || db.set_session_person_stopped(&id, false)).await;
         }
 
         Ok(driver)
+    }
+
+    async fn abort_stopped_launch(
+        &self,
+        session: &Session,
+        driver: &dyn AgentDriver,
+        resume: bool,
+    ) -> CoreError {
+        driver.kill_detached();
+        if resume {
+            let db = self.runtime.db.clone();
+            let id = session.id.clone();
+            let previous = session.state;
+            let _ = blocking(move || {
+                db.clear_orphans_for(&id)?;
+                db.set_session_state(&id, previous)
+            })
+            .await;
+        }
+        CoreError::SessionStopped {
+            session_id: session.id.clone(),
+        }
+    }
+
+    async fn record_lead_launch_metadata(
+        &self,
+        session: &Session,
+        project_path: &str,
+        resume: bool,
+        prompt: String,
+    ) {
+        // WHY: a live check greps `lead_prompt_hash` and compares it with the transcript's next request.
+        let hash = format!("{:x}", Sha256::digest(prompt.as_bytes()));
+        tracing::info!(
+            "session {}: Lead launched on {:?}, resume {resume}, lead_prompt_hash={}",
+            session.id,
+            session.harness,
+            &hash[..12]
+        );
+        let launch = LeadLaunch {
+            project_path: project_path.to_string(),
+            prompt,
+            restart_asked: false,
+        };
+        self.runtime
+            .session_registry
+            .set_lead_launch(&session.id, launch)
+            .await;
+    }
+
+    fn build_lead_ask_factory(
+        &self,
+        harness: Harness,
+        session_id: &str,
+        project_path: &str,
+        check: crate::agent::LeadAskCheck,
+    ) -> launch::LeadAskFactory {
+        let rt = self.runtime.handle.clone();
+        let sid = session_id.to_string();
+        let project = project_path.to_string();
+        Box::new(move |config| {
+            Arc::new(move |tool_name, args, cwd| {
+                let rt = rt.clone();
+                let sid = sid.clone();
+                let project = project.clone();
+                let config = config.clone();
+                Box::pin(async move {
+                    let scope = match rt.upgrade() {
+                        Some(rt) => rt.agent_control().write_scope_of(&sid, &project).await.ok(),
+                        None => None,
+                    };
+                    match tokio::task::spawn_blocking(move || {
+                        (check)(
+                            harness,
+                            &config,
+                            scope.as_ref(),
+                            &tool_name,
+                            args.as_ref(),
+                            &cwd,
+                        )
+                    })
+                    .await
+                    {
+                        Ok(refusal) => refusal,
+                        Err(_) => Some(
+                            "The Lead's guard could not run, so it refused this tool call.".into(),
+                        ),
+                    }
+                })
+            })
+        })
+    }
+
+    fn build_chat_launch(
+        &self,
+        session: &Session,
+        posture: AgyPosture,
+        report_only: bool,
+        review_notes: bool,
+        thoughts_roots: Vec<PathBuf>,
+        chat_agent: Option<&ChatAgentSnapshot>,
+    ) -> launch::ChatLaunch {
+        let (allowed_tools, disallowed_tools) = chat_agent
+            .map(ChatAgentSnapshot::agy_tool_restrictions)
+            .unwrap_or((None, Vec::new()));
+        let base_prompt =
+            review_notes.then(|| pipeline::review_notes_instruction(&session.workstream_id));
+        let agent_prompt = chat_agent.and_then(|snap| snap.system_prompt_appendix(false));
+        let ep = self.runtime.agent_control_endpoint.as_ref();
+        launch::ChatLaunch {
+            base_posture: posture,
+            report_only,
+            thoughts_roots,
+            ctl: ep.map(|e| e.ctl.clone()),
+            shell_check: ep.map(|e| e.stage_shell_check),
+            allowed_tools,
+            disallowed_tools,
+            rules: chat_agent
+                .map(|snap| snap.rules.clone())
+                .unwrap_or_default(),
+            allowed_delegates: chat_agent.and_then(|snap| snap.resolved_delegates.clone()),
+            denied_delegates: chat_agent
+                .map(|snap| snap.denied_delegates.clone())
+                .unwrap_or_default(),
+            append_system_prompt: combine_prompt_sections(base_prompt, agent_prompt),
+        }
+    }
+
+    fn session_title_callback(&self, session: &Session) -> Arc<dyn Fn(String) + Send + Sync> {
+        let db = self.runtime.db.clone();
+        let events = self.runtime.events.clone();
+        let session_id = session.id.clone();
+        let workstream_id = session.workstream_id.clone();
+        Arc::new(move |title: String| {
+            let db = db.clone();
+            let events = events.clone();
+            let session_id = session_id.clone();
+            let workstream_id = workstream_id.clone();
+            tokio::spawn(async move {
+                let written = blocking(move || {
+                    if !db.set_session_title_if_unset(&session_id, &title)? {
+                        return Ok(None);
+                    }
+                    db.get_session(&session_id)
+                })
+                .await;
+                if let Ok(Some(session)) = written {
+                    let _ = events.send(RuntimeEvent::SessionLifecycle {
+                        session_id: session.id,
+                        workstream_id,
+                        state: session.state,
+                    });
+                }
+            });
+        })
     }
 
     // WHY: every client resends its queue on each exit, or a crashing harness relaunches forever.
@@ -4216,19 +4398,8 @@ impl SessionService<'_> {
                 let chat_policy = chat_agent
                     .map(ChatAgentSnapshot::protection_policy)
                     .unwrap_or_default();
-                if (session.lead || !chat_policy.is_empty())
-                    && !claude_version
-                        .is_some_and(|version| version >= inject::CLAUDE_HOOK_FAILURE_MIN)
-                {
-                    return Err(CoreError::BinaryTooOld {
-                        name: "claude".into(),
-                        found: claude_version
-                            .map(|version| version.map(|part| part.to_string()).join("."))
-                            .unwrap_or_else(|| "unknown".into()),
-                        min: inject::CLAUDE_HOOK_FAILURE_MIN
-                            .map(|part| part.to_string())
-                            .join("."),
-                    });
+                if session.lead || !chat_policy.is_empty() {
+                    check_hook_failure_version(session.harness, session.lead, claude_version)?;
                 }
                 if chat_policy.has_sandbox() {
                     check_claude_sandbox_settings(
@@ -4572,7 +4743,7 @@ impl SessionService<'_> {
                     .binaries
                     .require(BinaryKind::Antigravity)
                     .await?;
-                let mut add_dirs = self.thoughts_add_dirs(project_path).await?;
+                let add_dirs = self.thoughts_add_dirs(project_path).await?;
                 let thoughts_roots = add_dirs.clone();
                 let LaunchPolicy::Antigravity {
                     permission_mode,
@@ -4581,78 +4752,6 @@ impl SessionService<'_> {
                 } = policy
                 else {
                     unreachable!("antigravity harness yields an antigravity launch policy")
-                };
-
-                let (agy_allowed_tools, agy_disallowed_tools) = chat_agent
-                    .map(ChatAgentSnapshot::agy_tool_restrictions)
-                    .unwrap_or((None, Vec::new()));
-                let agy_rules = chat_agent
-                    .map(|snap| snap.rules.clone())
-                    .unwrap_or_default();
-                let mut guard_policy = AgyGuardPolicy {
-                    stage_guard: posture.stage_guard,
-                    dont_ask: posture.dont_ask,
-                    report_only: *report_only,
-                    thoughts_roots,
-                    protected_roots: Vec::new(),
-                    allowed_tools: agy_allowed_tools,
-                    disallowed_tools: agy_disallowed_tools,
-                    rules: agy_rules,
-                };
-                let plugin_dir = endpoint.and_then(|e| e.plugin_dir.as_deref());
-                let posture = posture.with_tool_guard(guard_policy.has_tool_restrictions());
-                let launch_dir = if posture.needs_hook() {
-                    let guard_detail = if posture.stage_guard
-                        != crate::antigravity::AgyStageGuard::None
-                        || posture.dont_ask
-                    {
-                        "Antigravity stage guard requires the hyprlayer-server binary"
-                    } else {
-                        "Antigravity agent tool guard requires the hyprlayer-server binary"
-                    };
-                    let ctl_endpoint =
-                        self.runtime
-                            .agent_control_endpoint
-                            .as_ref()
-                            .ok_or_else(|| CoreError::OutputParse {
-                                program: "antigravity".into(),
-                                detail: guard_detail.into(),
-                            })?;
-                    let dir = self.runtime.pty_agents.chat_launch_dir();
-                    guard_policy.protected_roots.push(dir.clone());
-                    match agy_guard::write_stage_guard_dir(
-                        &dir,
-                        &ctl_endpoint.ctl,
-                        &guard_policy,
-                        plugin_dir,
-                    ) {
-                        Ok(agy_dir) => {
-                            add_dirs.push(agy_dir);
-                            Some(dir)
-                        }
-                        Err(e) => {
-                            let _ = std::fs::remove_dir_all(&dir);
-                            return Err(e);
-                        }
-                    }
-                } else if let Some(plugin_dir) = plugin_dir {
-                    let dir = self.runtime.pty_agents.chat_launch_dir();
-                    match agy_guard::write_plugin_dir(&dir, plugin_dir) {
-                        Ok(agy_dir) => {
-                            add_dirs.push(agy_dir);
-                            Some(dir)
-                        }
-                        Err(e) => {
-                            tracing::warn!(
-                                "antigravity session {} launches without plugin dir: {e}",
-                                session.id
-                            );
-                            let _ = std::fs::remove_dir_all(&dir);
-                            None
-                        }
-                    }
-                } else {
-                    None
                 };
 
                 let mcp_servers = endpoint
@@ -4666,6 +4765,50 @@ impl SessionService<'_> {
 
                 let mut env = self.runtime.child_env().await;
                 env.extend(identity_env);
+
+                let plugin_dir = endpoint.and_then(|e| e.plugin_dir.clone());
+                let kind = if session.lead {
+                    self.require_lead_version(session.harness).await?;
+                    let scratch = self
+                        .runtime
+                        .agent_control()
+                        .write_scope_of(&session.id, project_path)
+                        .await?
+                        .scratch;
+                    let ep = self
+                        .runtime
+                        .agent_control_endpoint
+                        .as_ref()
+                        .ok_or_else(launch::missing_lead_guard_ctl)?;
+                    let ask = self.build_lead_ask_factory(
+                        session.harness,
+                        &session.id,
+                        project_path,
+                        ep.lead_ask_check,
+                    );
+                    let system_prompt = match lead_prompt {
+                        Some(prompt) => Some(
+                            self.lead_instructions(session.harness, prompt, project_path)
+                                .await,
+                        ),
+                        None => None,
+                    };
+                    launch::LaunchKind::Lead(launch::LeadLaunch {
+                        ctl: ep.ctl.clone(),
+                        scratch: (lead::LEAD_SCRATCH_ENV.into(), scratch),
+                        ask,
+                        system_prompt,
+                    })
+                } else {
+                    launch::LaunchKind::Chat(self.build_chat_launch(
+                        session,
+                        posture,
+                        *report_only,
+                        review_notes,
+                        thoughts_roots,
+                        chat_agent,
+                    ))
+                };
 
                 let resume_session = resumed_id;
                 if resume && !starts_over && resume_session.is_none() {
@@ -4687,63 +4830,31 @@ impl SessionService<'_> {
                     Some(_) => self.owed_stop_note(&session.id).await,
                     None => Debt::None,
                 };
+                let on_title = self.session_title_callback(session);
 
-                let on_title: Arc<dyn Fn(String) + Send + Sync> = {
-                    let db = self.runtime.db.clone();
-                    let events = self.runtime.events.clone();
-                    let session_id = session.id.clone();
-                    let workstream_id = session.workstream_id.clone();
-                    Arc::new(move |title: String| {
-                        let db = db.clone();
-                        let events = events.clone();
-                        let session_id = session_id.clone();
-                        let workstream_id = workstream_id.clone();
-                        tokio::spawn(async move {
-                            let written = blocking(move || {
-                                if !db.set_session_title_if_unset(&session_id, &title)? {
-                                    return Ok(None);
-                                }
-                                db.get_session(&session_id)
-                            })
-                            .await;
-                            if let Ok(Some(session)) = written {
-                                let _ = events.send(RuntimeEvent::SessionLifecycle {
-                                    session_id: session.id,
-                                    workstream_id,
-                                    state: session.state,
-                                });
-                            }
-                        });
-                    })
-                };
-
-                let base_prompt = review_notes
-                    .then(|| pipeline::review_notes_instruction(&session.workstream_id));
-                let agent_prompt = chat_agent.and_then(|snap| snap.system_prompt_appendix(false));
-                let (driver, rx) = AgyDriver::spawn(AgySpawnConfig {
+                let spawn_config = launch::build_spawn_config(launch::LaunchInputs {
                     agy_bin: bin,
+                    session_id: session.id.clone(),
                     cwd: PathBuf::from(&session.cwd),
+                    project_path: PathBuf::from(project_path),
+                    home_dir: self.runtime.environment.home_dir.clone(),
                     stage: session.stage,
                     permission_mode,
-                    posture,
-                    policy: guard_policy,
-                    shell_check: (self.runtime.agent_control_endpoint.as_ref())
-                        .map(|endpoint| endpoint.stage_shell_check),
-                    prior_thread_tokens,
-                    owed,
                     add_dirs,
+                    env,
+                    plugin_dir,
+                    launch_dir: self.runtime.pty_agents.chat_launch_dir(),
                     mcp_servers,
                     resume: resume_session,
+                    prior_thread_tokens,
+                    owed,
                     owed_cut,
                     model,
                     effort,
-                    append_system_prompt: combine_prompt_sections(base_prompt, agent_prompt),
-                    env,
-                    launch_dir,
                     on_title: Some(on_title),
-                    created_session_id: None,
-                })
-                .await?;
+                    kind,
+                })?;
+                let (driver, rx) = AgyDriver::spawn(spawn_config).await?;
                 let driver: Arc<dyn AgentDriver> = Arc::new(driver);
                 Ok((driver, rx, Some(permission_mode), None))
             }

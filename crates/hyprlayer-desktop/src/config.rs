@@ -307,7 +307,13 @@ pub fn env_overlay(target: &Target, dark: bool) -> BTreeMap<String, String> {
     ["SSH_AUTH_SOCK", "DISPLAY", "TERM", "LANG"]
         .into_iter()
         .filter(|key| local || !matches!(*key, "SSH_AUTH_SOCK" | "DISPLAY"))
-        .filter_map(|key| Some((key.to_string(), std::env::var(key).ok()?)))
+        .filter_map(|key| {
+            let value = std::env::var(key).ok()?;
+            if key == "TERM" && (value.is_empty() || value == "dumb") {
+                return None;
+            }
+            Some((key.to_string(), value))
+        })
         .chain(std::env::vars().filter(|(key, _)| key.starts_with("LC_")))
         .chain([colorfgbg(dark)])
         .collect()

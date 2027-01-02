@@ -284,6 +284,14 @@ fn first_folder(
     }
 }
 
+fn default_thoughts_placeholders(windows_server: bool) -> (&'static str, &'static str) {
+    if windows_server {
+        (r"~\thoughts", r"C:\path\to\your\repo")
+    } else {
+        ("~/thoughts", "/path/to/your/repo")
+    }
+}
+
 impl Onboarding {
     pub fn new(
         start: SetupStart,
@@ -302,16 +310,7 @@ impl Onboarding {
             .client()
             .and_then(|c| c.server_os().and_then(PathStyle::for_os))
             == Some(PathStyle::Windows);
-        let default_placeholder = if windows_server {
-            r"~\thoughts"
-        } else {
-            "~/thoughts"
-        };
-        let repo_placeholder = if windows_server {
-            r"C:\path\to\your\repo"
-        } else {
-            "/path/to/your/repo"
-        };
+        let (default_placeholder, repo_placeholder) = default_thoughts_placeholders(windows_server);
         let thoughts = ThoughtsState {
             probe: None,
             folder: None,
@@ -422,7 +421,8 @@ impl Onboarding {
                         cx.stop_propagation();
                     }
                     ("left" | "right", false) if me.read(cx).step == SetupStep::Lead => {
-                        me.update(cx, |this, cx| this.cycle_lead(cx));
+                        let back = k.key == "left";
+                        me.update(cx, |this, cx| this.cycle_lead(back, cx));
                         cx.stop_propagation();
                     }
                     ("left" | "right", false) if me.read(cx).step == SetupStep::Thoughts => {
@@ -543,6 +543,14 @@ impl Onboarding {
             .read(cx)
             .client()
             .is_some_and(|c| c.server_features().tool_install)
+    }
+
+    pub(super) fn server_features(&self, cx: &App) -> hyprlayer_proto::Features {
+        self.services
+            .connection
+            .read(cx)
+            .server_features()
+            .unwrap_or_default()
     }
 
     pub(super) fn is_windows_server(&self, cx: &App) -> bool {
@@ -767,8 +775,14 @@ impl Onboarding {
             self.clis.edited_paths.clear();
             self.clis.edited_changed = false;
         }
-        if !self.lead.picked_by_user {
-            self.lead.selected = default_lead_selection(&status);
+        let features = self.server_features(cx);
+        if !self.lead.picked_by_user
+            || self
+                .lead
+                .selected
+                .is_some_and(|h| !setup::server_supports_lead(h, &features))
+        {
+            self.lead.selected = default_lead_selection(&status, &features);
         }
         if !self.step_resolved {
             self.step_resolved = true;
@@ -890,7 +904,7 @@ impl Onboarding {
         self.skipped.iter().copied().collect()
     }
 
-    pub(super) fn can_continue(&self, _cx: &App) -> bool {
+    pub(super) fn can_continue(&self, cx: &App) -> bool {
         let Some(status) = &self.status else {
             return false;
         };
@@ -907,6 +921,7 @@ impl Onboarding {
                 self.lead.selected,
                 status,
                 self.lead.saving || self.lead.installing.is_some() || self.lead.signing_in,
+                &self.server_features(cx),
             ),
             SetupStep::Thoughts => false,
         }
@@ -981,10 +996,15 @@ impl Onboarding {
         match step {
             SetupStep::Clis => self.maybe_auto_link(cx),
             SetupStep::Lead => {
-                if !self.lead.picked_by_user
+                let features = self.server_features(cx);
+                if (!self.lead.picked_by_user
+                    || self
+                        .lead
+                        .selected
+                        .is_some_and(|h| !setup::server_supports_lead(h, &features)))
                     && let Some(status) = &self.status
                 {
-                    self.lead.selected = default_lead_selection(status);
+                    self.lead.selected = default_lead_selection(status, &features);
                 }
             }
             SetupStep::Thoughts => self.enter_thoughts(cx),
@@ -2021,11 +2041,11 @@ impl Onboarding {
         cx.notify();
     }
 
-    fn cycle_lead(&mut self, cx: &mut Context<Self>) {
+    fn cycle_lead(&mut self, back: bool, cx: &mut Context<Self>) {
         let Some(status) = &self.status else {
             return;
         };
-        let available: Vec<Harness> = setup::LEAD_HARNESSES
+        let available: Vec<Harness> = setup::supported_lead_harnesses(&self.server_features(cx))
             .into_iter()
             .filter(|h| {
                 status
@@ -2037,31 +2057,52 @@ impl Onboarding {
         if available.len() < 2 {
             return;
         }
+        let step = if back { available.len() - 1 } else { 1 };
         let next = match self.lead.selected {
             Some(current) => available
                 .iter()
                 .position(|h| *h == current)
-                .map(|i| available[(i + 1) % available.len()])
+                .map(|i| available[(i + step) % available.len()])
                 .unwrap_or(available[0]),
             None => available[0],
         };
         self.select_lead(next, cx);
     }
 
-    pub(super) fn start_codex_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_lead_sign_in(
+        &mut self,
+        harness: Harness,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.lead.signing_in = true;
         let entity = cx.entity().downgrade();
         let weak_window = window.window_handle();
         let connection = self.services.connection.clone();
         let target = connection.read(cx).target().name();
+        let step = crate::features::lead::harness::lead_sign_in_step(
+            harness,
+            connection.read(cx).server_features().as_ref(),
+        );
         let io = self.services.io.clone();
-        crate::features::settings::open_lead_codex_login(
+        let opened = crate::features::settings::open_lead_login(
+            harness,
             &connection,
             &io,
             move |cx| {
-                let target = target.clone();
+                let signed = match step {
+                    crate::features::lead::harness::LeadSignInStep::InAppFlow => {
+                        crate::navigation::SignedIn::LeadCodex(target.clone())
+                    }
+                    crate::features::lead::harness::LeadSignInStep::TerminalCommand(_)
+                    | crate::features::lead::harness::LeadSignInStep::HarnessSettings => {
+                        crate::navigation::SignedIn::Harness(crate::navigation::HarnessTab::from(
+                            harness,
+                        ))
+                    }
+                };
                 cx.update_default_global::<crate::navigation::SignIns, _>(|s, _| {
-                    s.latest = Some(crate::navigation::SignedIn::LeadCodex(target));
+                    s.latest = Some(signed);
                 });
                 let _ = weak_window.update(cx, |_, window, cx| {
                     if let Some(entity) = entity.upgrade() {
@@ -2076,10 +2117,11 @@ impl Onboarding {
             window,
             cx,
         );
+        self.lead.signing_in = opened;
         cx.notify();
     }
 
-    pub(super) fn cancel_codex_sign_in(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn cancel_lead_sign_in(&mut self, cx: &mut Context<Self>) {
         self.lead.signing_in = false;
         cx.notify();
     }
@@ -2481,7 +2523,7 @@ impl Onboarding {
                 "signingIn": self.lead.signing_in,
                 "error": self.lead.save_error.as_ref().map(|e| &e.message).or(self.lead.install_error.as_ref().map(|(_, msg)| msg)),
                 "need": self.status.as_ref().and_then(|s| self.lead.selected.and_then(|h| setup::lead_need_for(h, s))),
-                "showSkip": self.status.as_ref().is_some_and(|s| setup::lead_show_skip(self.lead.selected, s)),
+                "showSkip": self.status.as_ref().is_some_and(|s| setup::lead_show_skip(self.lead.selected, s, &self.server_features(cx))),
             }),
             SetupStep::Thoughts => json!({
                 "probed": self.thoughts.probe.is_some(),

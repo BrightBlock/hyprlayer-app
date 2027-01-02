@@ -10,6 +10,9 @@ use hyprlayer_models::{
     PtyLaunchSession, PtyLaunched, TerminalTheme,
 };
 
+use crate::antigravity::inject::{
+    include_pre_tool_use_for_command, pty_launch_args, pty_launch_dir_plan,
+};
 use crate::claude::driver::permission_mode_flag;
 use crate::codex;
 use crate::error::{CoreError, Result};
@@ -1505,6 +1508,101 @@ impl TerminalService<'_> {
     }
 
     #[expect(clippy::too_many_arguments)]
+    async fn antigravity_injection(
+        &self,
+        engine: &Engine,
+        terminal_id: &str,
+        ws: &Workstream,
+        identity_env: &[(String, String)],
+        session: &PtyLaunchSession,
+        ctl: &Path,
+        endpoint: &AgentControlEndpoint,
+    ) -> Option<Injected> {
+        let home = self.home();
+        let settings = inject::antigravity_settings(
+            ctl,
+            &home,
+            session.permission_mode.as_deref(),
+            session.bypass,
+        )
+        .to_string();
+        let settings_path = match self.runtime.pty_agents.write_launch_file(
+            terminal_id,
+            "settings.json",
+            settings.as_bytes(),
+        ) {
+            Ok(path) => path,
+            Err(e) => {
+                tracing::warn!(
+                    "antigravity launches without --settings: cannot write launch settings: {e}"
+                );
+                return None;
+            }
+        };
+        let detected = self.runtime.binaries.status(BinaryKind::Antigravity).await;
+        let include_pre_tool_use = include_pre_tool_use_for_command(
+            &engine.command,
+            detected.path.as_deref(),
+            detected.version.as_deref(),
+        )
+        .await;
+        let plugin_skill = endpoint
+            .plugin_dir
+            .as_ref()
+            .and_then(|dir| std::fs::read(dir.join("skills/orchestrate/SKILL.md")).ok());
+        let plan = pty_launch_dir_plan(
+            ctl,
+            include_pre_tool_use,
+            identity_env,
+            plugin_skill.as_deref(),
+        );
+        let mut required_err = None;
+        for file in &plan.required_files {
+            if let Err(e) = self.runtime.pty_agents.write_launch_subpath(
+                terminal_id,
+                &file.rel_path,
+                &file.bytes,
+            ) && required_err.is_none()
+            {
+                required_err = Some(e);
+            }
+        }
+        for file in &plan.optional_files {
+            let _ = self.runtime.pty_agents.write_launch_subpath(
+                terminal_id,
+                &file.rel_path,
+                &file.bytes,
+            );
+        }
+        let worktree_alias = self.runtime.pty_agents.link_launch_subpath(
+            terminal_id,
+            Path::new(plan.worktree_alias_rel),
+            Path::new(&ws.worktree_path),
+        );
+        let hyprlayer_mcp = required_err.is_none() && worktree_alias.is_ok();
+        let add_dirs = match (required_err, worktree_alias) {
+            (None, Ok(alias)) => alias
+                .parent()
+                .map(|root| (alias.clone(), root.join(plan.config_dir_rel))),
+            (Some(e), _) | (None, Err(e)) => {
+                tracing::warn!(
+                    "antigravity launches without hooks/MCP dir: cannot write launch files: {e}"
+                );
+                None
+            }
+        };
+        let args = pty_launch_args(
+            &settings_path,
+            add_dirs.as_ref().map(|(a, c)| (a.as_path(), c.as_path())),
+        );
+        Some(Injected {
+            args,
+            env: Vec::new(),
+            hyprlayer_mcp,
+        })
+    }
+
+    #[expect(clippy::too_many_arguments)]
     async fn hook_args(
         &self,
         engine: &Engine,
@@ -1529,84 +1627,17 @@ impl TerminalService<'_> {
             return None;
         }
         if engine.id == ANTIGRAVITY_ENGINE {
-            let home = self.home();
-            let settings = inject::antigravity_settings(
-                ctl,
-                &home,
-                session.permission_mode.as_deref(),
-                session.bypass,
-            )
-            .to_string();
-            let settings_path = match self.runtime.pty_agents.write_launch_file(
-                terminal_id,
-                "settings.json",
-                settings.as_bytes(),
-            ) {
-                Ok(path) => path,
-                Err(e) => {
-                    tracing::warn!(
-                        "antigravity launches without --settings: cannot write launch settings: {e}"
-                    );
-                    return None;
-                }
-            };
-            let mut args = vec![
-                "--settings".to_string(),
-                settings_path.to_string_lossy().into_owned(),
-            ];
-            let hooks = inject::antigravity_hooks(ctl).to_string();
-            let mcp = inject::antigravity_mcp_config(ctl, identity_env).to_string();
-            let hooks_ok = self.runtime.pty_agents.write_launch_subpath(
-                terminal_id,
-                Path::new("agy/.agents/hooks.json"),
-                hooks.as_bytes(),
-            );
-            let mcp_ok = self.runtime.pty_agents.write_launch_subpath(
-                terminal_id,
-                Path::new("agy/.agents/mcp_config.json"),
-                mcp.as_bytes(),
-            );
-            if let Some(plugin_dir) = &endpoint.plugin_dir
-                && let Ok(skill) = std::fs::read(plugin_dir.join("skills/orchestrate/SKILL.md"))
-            {
-                let _ = self.runtime.pty_agents.write_launch_subpath(
+            return self
+                .antigravity_injection(
+                    engine,
                     terminal_id,
-                    Path::new("agy/.agents/plugins/hyprlayer/plugin.json"),
-                    br#"{"name":"hyprlayer"}"#,
-                );
-                let _ = self.runtime.pty_agents.write_launch_subpath(
-                    terminal_id,
-                    Path::new("agy/.agents/plugins/hyprlayer/skills/orchestrate/SKILL.md"),
-                    &skill,
-                );
-            }
-            // agy works in the lexically first of its cwd and `--add-dir`s, whatever their order,
-            // so the config dir needs an alias of the worktree that sorts ahead of it.
-            let worktree_alias = self.runtime.pty_agents.link_launch_subpath(
-                terminal_id,
-                Path::new("agent-worktree"),
-                Path::new(&ws.worktree_path),
-            );
-            let hyprlayer_mcp = hooks_ok.is_ok() && mcp_ok.is_ok() && worktree_alias.is_ok();
-            match (hooks_ok, mcp_ok, worktree_alias) {
-                (Ok(hooks_path), Ok(_), Ok(alias)) => {
-                    if let Some(agy_dir) = hooks_path.parent().and_then(Path::parent) {
-                        args.extend([alias.as_path(), agy_dir].into_iter().flat_map(|dir| {
-                            ["--add-dir".to_string(), dir.to_string_lossy().into_owned()]
-                        }));
-                    }
-                }
-                (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
-                    tracing::warn!(
-                        "antigravity launches without hooks/MCP dir: cannot write launch files: {e}"
-                    );
-                }
-            }
-            return Some(Injected {
-                args,
-                env: Vec::new(),
-                hyprlayer_mcp,
-            });
+                    ws,
+                    identity_env,
+                    session,
+                    ctl,
+                    endpoint,
+                )
+                .await;
         }
         if engine.id == "codex" {
             if !self
@@ -1934,9 +1965,7 @@ pub(crate) fn agent_command_line(command: &str, args: &[String]) -> String {
     }
 }
 
-pub(crate) fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
+pub(crate) use crate::process::sh_quote;
 
 enum UserAgentsArg {
     Absent,

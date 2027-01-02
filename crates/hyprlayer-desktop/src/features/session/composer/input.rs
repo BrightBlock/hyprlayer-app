@@ -945,8 +945,25 @@ async fn send_to_lead(
     workstream: &Workstream,
     send: LeadSend,
 ) -> Result<ActiveSession, WireError> {
+    let nonce = send.client_message_id.clone();
     // server-compat: gated on lead_clear
-    let id = (client.send_to_lead(workstream.project_path.clone(), send)).await?;
+    let id = match (client.send_to_lead(workstream.project_path.clone(), send)).await {
+        Ok(id) => id,
+        Err(err) => {
+            if let Some(nonce) = nonce
+                && let Some((_, id)) = crate::features::lead::confirm_lead_message_stored(
+                    client,
+                    &workstream.project_path,
+                    &nonce,
+                )
+                .await
+            {
+                id
+            } else {
+                return Err(err);
+            }
+        }
+    };
     let session = (client.list_sessions(workstream.id.clone()).await?)
         .into_iter()
         .find(|s| s.id == id)

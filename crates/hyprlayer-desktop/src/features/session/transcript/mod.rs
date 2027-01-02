@@ -397,6 +397,9 @@ impl Transcript {
                             "body": self.store.get(&r.id).map(|s| s.read(cx).rendered_text().as_str().trim_end().to_string()),
                         });
                     }
+                    Body::Exit { stderr: Some(stderr), .. } => {
+                        row["stderr"] = json!(stderr);
+                    }
                     _ => {}
                 }
                 row
