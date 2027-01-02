@@ -373,18 +373,15 @@ async fn fresh(
     (Some(target), launched.map_err(Into::into))
 }
 
-/// The ended implement session's harness, else `effectiveHarnessKey` of the settings' default.
 async fn fresh_harness(c: &RpcClient, implement: Option<&Session>) -> Option<Harness> {
     if let Some(s) = implement {
         return Some(s.harness);
     }
     let settings = c.get_bootstrap().await.ok()?.settings;
-    Some(match settings.providers.default_harness.as_deref() {
-        Some("opencode" | "ollama") => Harness::Opencode,
-        Some("codex") => Harness::Codex,
-        Some("antigravity") if c.server_features().antigravity_harness => Harness::Antigravity,
-        _ => Harness::Claude,
-    })
+    let chosen = Harness::from_default_setting(settings.providers.default_harness.as_deref());
+    Some(Harness::parse(
+        c.server_features().or_claude(chosen.as_str()),
+    ))
 }
 
 /// `useReviewDelivery`'s `deliver` for `ws`'s round `number`, from any surface. A round goes out

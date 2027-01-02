@@ -350,11 +350,15 @@ impl Composer {
                 launch(self.stage, cx).map(|l| l.normal.harness)
             })
             .or_else(|| self.active_agent(cx).and_then(|a| a.harness))
-            .unwrap_or_else(|| match default_harness(self.settings.read(cx).last()) {
-                Harness::Antigravity if !self.connection.read(cx).antigravity_supported() => {
-                    Harness::Claude
-                }
-                harness => harness,
+            .unwrap_or_else(|| {
+                let features = self
+                    .connection
+                    .read(cx)
+                    .client()
+                    .map(|client| client.server_features())
+                    .unwrap_or_default();
+                let chosen = default_harness(self.settings.read(cx).last());
+                Harness::parse(features.or_claude(chosen.as_str()))
             })
     }
 

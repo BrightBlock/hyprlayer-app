@@ -13,7 +13,7 @@ use gpui::{
     Task, WeakEntity, Window, div,
 };
 use hyprlayer_core::runtime::sessions::ActiveSession;
-use hyprlayer_models::{Harness, LeadView, PtyAgent, Session, SessionOrigin, SessionState, Stage};
+use hyprlayer_models::{LeadView, PtyAgent, Session, SessionOrigin, SessionState, Stage};
 use hyprlayer_server::client::RpcClient;
 use hyprlayer_server::rpc::WorkstreamView;
 use serde_json::{Value, json};
@@ -490,7 +490,7 @@ impl SessionTab {
             picks.chat_permission = row.requested_permission_mode;
         }
         let model_moved = (self.session.as_ref()).is_none_or(|held| held.model != row.model);
-        if model_moved && row.harness == Harness::Opencode && picks.model(row.harness).is_some() {
+        if model_moved && row.harness.pick_follows_row() && picks.model(row.harness).is_some() {
             picks.set_model(row.harness, row.model.clone());
         }
         if picks != self.place.spec.picks {
