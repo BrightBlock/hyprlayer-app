@@ -486,17 +486,30 @@ pub fn antigravity_settings(
         .and_then(|s| s.get("permissions")?.as_object())
         .cloned()
         .unwrap_or_default();
-    let mut allow: Vec<String> = permissions
-        .get("allow")
-        .and_then(serde_json::Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(serde_json::Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    for rule in antigravity_mcp_allow_rules() {
+    let user_rules = |key: &str| -> Vec<String> {
+        permissions
+            .get(key)
+            .and_then(serde_json::Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let user_deny = user_rules("deny");
+    let user_ask = user_rules("ask");
+    let mut allow = user_rules("allow");
+    for tool in all_mcp_tools() {
+        let blocked = user_deny
+            .iter()
+            .chain(&user_ask)
+            .any(|rule| crate::antigravity::guard::agy_mcp_rule_matches(rule, MCP_SERVER, tool));
+        if blocked {
+            continue;
+        }
+        let rule = format!("mcp({MCP_SERVER}/{tool})");
         if !allow.iter().any(|existing| existing == &rule) {
             allow.push(rule);
         }

@@ -327,6 +327,89 @@ const VALIDATE_READ_ONLY_TOOLS: &[&str] = &[
     "invoke_subagent",
 ];
 
+pub fn antigravity_settings_paths(
+    home: &Path,
+    project_path: Option<&Path>,
+    cwd: &Path,
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut push_unique = |path: PathBuf| {
+        if !out.contains(&path) {
+            out.push(path);
+        }
+    };
+    push_unique(
+        home.join(".gemini")
+            .join("antigravity-cli")
+            .join("settings.json"),
+    );
+    if let Some(project) = project_path
+        && project != cwd
+    {
+        push_unique(project.join(".agents").join("settings.json"));
+        push_unique(project.join(".agents").join("settings.local.json"));
+    }
+    push_unique(cwd.join(".agents").join("settings.json"));
+    push_unique(cwd.join(".agents").join("settings.local.json"));
+    out
+}
+
+pub fn agy_mcp_rule_matches(rule: &str, server: &str, tool: &str) -> bool {
+    let rule = rule.trim();
+    if let Some(inner) = rule.strip_prefix("mcp(").and_then(|r| r.strip_suffix(')')) {
+        let inner = inner.trim();
+        if inner == "*" {
+            return true;
+        }
+        if let Some((s, t)) = inner.split_once('/') {
+            return (s == "*" || s == server)
+                && (t == "*" || crate::agent_protections::glob_match(t, tool));
+        }
+        return inner == server;
+    }
+    if let Some(rest) = rule.strip_prefix("mcp__") {
+        if !rest.contains("__") && !rest.contains('*') && !rest.contains('?') {
+            return rest == server;
+        }
+        return crate::agent_protections::glob_match(rule, &format!("mcp__{server}__{tool}"));
+    }
+    false
+}
+
+pub fn user_antigravity_mcp_rule(
+    settings_paths: &[PathBuf],
+    tool_name: &str,
+    args: Option<&Value>,
+) -> Option<AskAction> {
+    let (server, tool) = mcp_server_and_tool(tool_name, args)?;
+    let docs: Vec<Value> = settings_paths
+        .iter()
+        .filter_map(|path| std::fs::read(path).ok())
+        .filter_map(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .collect();
+    for doc in &docs {
+        if let Some(deny) = doc.pointer("/permissions/deny").and_then(Value::as_array) {
+            for entry in deny.iter().filter_map(Value::as_str) {
+                if agy_mcp_rule_matches(entry, server, tool) {
+                    return Some(AskAction::AutoDeny(format!(
+                        "Denied by Antigravity permissions rule \"{entry}\""
+                    )));
+                }
+            }
+        }
+    }
+    for doc in &docs {
+        if let Some(ask) = doc.pointer("/permissions/ask").and_then(Value::as_array) {
+            for entry in ask.iter().filter_map(Value::as_str) {
+                if agy_mcp_rule_matches(entry, server, tool) {
+                    return Some(AskAction::AskUser);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn mcp_server_and_tool<'a>(
     tool_name: &'a str,
     args: Option<&'a Value>,
@@ -461,6 +544,7 @@ pub fn agent_tool_denied(
     let category = agy_tool_category(tool_name);
     let mcp = mcp_server_and_tool(tool_name, args);
     let mcp_full = mcp.map(|(server, tool)| format!("mcp__{server}__{tool}"));
+    let mcp_server = mcp.map(|(server, _)| format!("mcp__{server}"));
     let mcp_wildcard = mcp.map(|(server, _)| format!("mcp__{server}__*"));
     let matches_entry = |entry: &str| {
         if entry == tool_name {
@@ -473,6 +557,7 @@ pub fn agent_tool_denied(
         }
         if let Some(full) = mcp_full.as_deref()
             && (entry == full
+                || mcp_server.as_deref() == Some(entry)
                 || mcp_wildcard.as_deref() == Some(entry)
                 || entry
                     .strip_suffix('*')
@@ -566,6 +651,7 @@ fn agy_tool_category(tool_name: &str) -> Option<&'static str> {
 pub fn evaluate_permission_ask(
     policy: &AgyGuardPolicy,
     bypass: Option<ShellCheck>,
+    agy_settings_paths: &[PathBuf],
     tool_name: &str,
     args: Option<&Value>,
     cwd: &Path,
@@ -585,6 +671,9 @@ pub fn evaluate_permission_ask(
             RuleVerdict::Ask(_) => AskAction::AskUser,
             RuleVerdict::Allow => AskAction::AutoAllow,
         };
+    }
+    if let Some(action) = user_antigravity_mcp_rule(agy_settings_paths, tool_name, args) {
+        return action;
     }
     if is_hyprlayer_mcp_tool(tool_name, args) {
         return AskAction::AutoAllow;

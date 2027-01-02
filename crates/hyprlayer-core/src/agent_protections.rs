@@ -1447,6 +1447,33 @@ fn tool_name_matches(rule_tool: &str, call_tool: &str, tool_input: Option<&Value
     {
         return true;
     }
+    if let Some(rule_server) = rule_tool.strip_prefix("mcp__")
+        && !rule_server.is_empty()
+        && !rule_server.contains("__")
+        && !rule_server.contains('*')
+    {
+        if let Some((call_server, call_mcp_tool)) = call_tool
+            .strip_prefix("mcp__")
+            .and_then(|rest| rest.split_once("__"))
+            && call_server == rule_server
+            && !call_mcp_tool.is_empty()
+        {
+            return true;
+        }
+        if call_tool == "call_mcp_tool"
+            && let Some(input) = tool_input
+        {
+            let server = ["ServerName", "server_name", "serverName"]
+                .iter()
+                .find_map(|k| input.get(k)?.as_str());
+            let tool = ["ToolName", "tool_name", "toolName"]
+                .iter()
+                .find_map(|k| input.get(k)?.as_str());
+            if server == Some(rule_server) && tool.is_some_and(|t| !t.is_empty()) {
+                return true;
+            }
+        }
+    }
     if rule_tool.starts_with("mcp__")
         && call_tool == "call_mcp_tool"
         && let Some(input) = tool_input

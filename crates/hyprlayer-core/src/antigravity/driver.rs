@@ -38,6 +38,7 @@ pub struct SpawnConfig {
     pub posture: AgyPosture,
     pub policy: AgyGuardPolicy,
     pub shell_check: Option<ShellCheck>,
+    pub agy_settings_paths: Vec<PathBuf>,
     pub prior_thread_tokens: u64,
     pub owed: Debt,
     pub add_dirs: Vec<PathBuf>,
@@ -129,6 +130,7 @@ impl AgyDriver {
         let state = Arc::new(StdMutex::new(Translator::new(TranslatorConfig {
             policy: config.policy.clone(),
             shell_check: config.shell_check,
+            agy_settings_paths: config.agy_settings_paths.clone(),
             posture: config.posture,
             permission_mode: config.permission_mode,
             stage: config.stage,

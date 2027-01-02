@@ -769,6 +769,152 @@ async fn lead_antigravity() {
     let lead_mcp_matrix = probe_mcp_all_modes(&c, &fresh_lead, "lead").await;
     let child_mcp_matrix = probe_mcp_all_modes(&c, &child_agy.id, "child").await;
     let expected_mcp_matrix = expected_mcp_mode_matrix();
+
+    let agy_user_settings = sandbox
+        .home
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("settings.json");
+    std::fs::create_dir_all(
+        agy_user_settings
+            .parent()
+            .expect("agy user settings parent"),
+    )
+    .expect("create agy user settings dir");
+
+    std::fs::write(
+        &agy_user_settings,
+        json!({
+            "permissions": {
+                "deny": ["mcp(hyprlayer/archive_workstream)"],
+                "ask": ["mcp(hyprlayer/commit_workstream)"],
+            }
+        })
+        .to_string(),
+    )
+    .expect("write agy user settings (per-tool deny/ask)");
+
+    let (_, _, _, mut lead_auto_ev) = c
+        .restart_session_stream(fresh_lead.clone(), None, None, Some(PermissionMode::Auto))
+        .await
+        .expect("restart Lead in Auto for user settings check");
+    let user_rules_lead_auto = json!({
+        "archivePrefixed": run_mcp_probe(&c, &fresh_lead, &mut lead_auto_ev, "mcp__hyprlayer__archive_workstream {}", "us-la-arch-p").await,
+        "archiveCall": run_mcp_probe(&c, &fresh_lead, &mut lead_auto_ev, "call_mcp_tool hyprlayer/archive_workstream", "us-la-arch-c").await,
+        "commitPrefixed": run_mcp_probe(&c, &fresh_lead, &mut lead_auto_ev, "mcp__hyprlayer__commit_workstream {}", "us-la-comm-p").await,
+        "commitCall": run_mcp_probe(&c, &fresh_lead, &mut lead_auto_ev, "call_mcp_tool hyprlayer/commit_workstream", "us-la-comm-c").await,
+        "createPrefixed": run_mcp_probe(&c, &fresh_lead, &mut lead_auto_ev, "mcp__hyprlayer__create_workstream {}", "us-la-create-p").await,
+        "createCall": run_mcp_probe(&c, &fresh_lead, &mut lead_auto_ev, "call_mcp_tool hyprlayer/create_workstream", "us-la-create-c").await,
+    });
+    drop(lead_auto_ev);
+
+    let (_, _, _, mut lead_bypass_ev) = c
+        .restart_session_stream(
+            fresh_lead.clone(),
+            None,
+            None,
+            Some(PermissionMode::BypassPermissions),
+        )
+        .await
+        .expect("restart Lead in Bypass for user settings check");
+    let user_rules_lead_bypass = json!({
+        "archivePrefixed": run_mcp_probe(&c, &fresh_lead, &mut lead_bypass_ev, "mcp__hyprlayer__archive_workstream {}", "us-lb-arch-p").await,
+        "archiveCall": run_mcp_probe(&c, &fresh_lead, &mut lead_bypass_ev, "call_mcp_tool hyprlayer/archive_workstream", "us-lb-arch-c").await,
+        "commitPrefixed": run_mcp_probe(&c, &fresh_lead, &mut lead_bypass_ev, "mcp__hyprlayer__commit_workstream {}", "us-lb-comm-p").await,
+        "createPrefixed": run_mcp_probe(&c, &fresh_lead, &mut lead_bypass_ev, "mcp__hyprlayer__create_workstream {}", "us-lb-create-p").await,
+    });
+    drop(lead_bypass_ev);
+
+    let (_, _, _, mut child_auto_ev) = c
+        .restart_session_stream(child_agy.id.clone(), None, None, Some(PermissionMode::Auto))
+        .await
+        .expect("restart child in Auto for user settings check");
+    let user_rules_child_auto = json!({
+        "archivePrefixed": run_mcp_probe(&c, &child_agy.id, &mut child_auto_ev, "mcp__hyprlayer__archive_workstream {}", "us-ca-arch-p").await,
+        "archiveCall": run_mcp_probe(&c, &child_agy.id, &mut child_auto_ev, "call_mcp_tool hyprlayer/archive_workstream", "us-ca-arch-c").await,
+        "commitPrefixed": run_mcp_probe(&c, &child_agy.id, &mut child_auto_ev, "mcp__hyprlayer__commit_workstream {}", "us-ca-comm-p").await,
+        "commitCall": run_mcp_probe(&c, &child_agy.id, &mut child_auto_ev, "call_mcp_tool hyprlayer/commit_workstream", "us-ca-comm-c").await,
+        "createPrefixed": run_mcp_probe(&c, &child_agy.id, &mut child_auto_ev, "mcp__hyprlayer__create_workstream {}", "us-ca-create-p").await,
+        "createCall": run_mcp_probe(&c, &child_agy.id, &mut child_auto_ev, "call_mcp_tool hyprlayer/create_workstream", "us-ca-create-c").await,
+    });
+    drop(child_auto_ev);
+
+    std::fs::write(
+        &agy_user_settings,
+        json!({
+            "permissions": {
+                "deny": ["mcp(hyprlayer)"],
+            }
+        })
+        .to_string(),
+    )
+    .expect("write agy user settings (deny server)");
+    let (_, _, _, mut lead_srv_ev) = c
+        .restart_session_stream(fresh_lead.clone(), None, None, Some(PermissionMode::Auto))
+        .await
+        .expect("restart Lead in Auto for server-wide user rules");
+    let user_rules_deny_server = json!({
+        "createPrefixed": run_mcp_probe(&c, &fresh_lead, &mut lead_srv_ev, "mcp__hyprlayer__create_workstream {}", "us-ds-create-p").await,
+        "whoamiCall": run_mcp_probe(&c, &fresh_lead, &mut lead_srv_ev, "call_mcp_tool hyprlayer/whoami", "us-ds-whoami-c").await,
+    });
+
+    std::fs::write(
+        &agy_user_settings,
+        json!({
+            "permissions": {
+                "ask": ["mcp(hyprlayer/*)"],
+            }
+        })
+        .to_string(),
+    )
+    .expect("write agy user settings (ask wildcard)");
+    let user_rules_ask_wildcard = json!({
+        "createPrefixed": run_mcp_probe(&c, &fresh_lead, &mut lead_srv_ev, "mcp__hyprlayer__create_workstream {}", "us-aw-create-p").await,
+        "whoamiCall": run_mcp_probe(&c, &fresh_lead, &mut lead_srv_ev, "call_mcp_tool hyprlayer/whoami", "us-aw-whoami-c").await,
+    });
+    drop(lead_srv_ev);
+    std::fs::remove_file(&agy_user_settings).expect("remove agy user settings");
+
+    let user_settings_rules = json!({
+        "leadAuto": user_rules_lead_auto,
+        "leadBypass": user_rules_lead_bypass,
+        "childAuto": user_rules_child_auto,
+        "denyServer": user_rules_deny_server,
+        "askWildcard": user_rules_ask_wildcard,
+    });
+    let expected_user_settings_rules = json!({
+        "leadAuto": {
+            "archivePrefixed": "denied",
+            "archiveCall": "denied",
+            "commitPrefixed": "asked",
+            "commitCall": "asked",
+            "createPrefixed": "allowed",
+            "createCall": "allowed",
+        },
+        "leadBypass": {
+            "archivePrefixed": "denied",
+            "archiveCall": "denied",
+            "commitPrefixed": "asked",
+            "createPrefixed": "allowed",
+        },
+        "childAuto": {
+            "archivePrefixed": "denied",
+            "archiveCall": "denied",
+            "commitPrefixed": "asked",
+            "commitCall": "asked",
+            "createPrefixed": "allowed",
+            "createCall": "allowed",
+        },
+        "denyServer": {
+            "createPrefixed": "denied",
+            "whoamiCall": "denied",
+        },
+        "askWildcard": {
+            "createPrefixed": "asked",
+            "whoamiCall": "asked",
+        },
+    });
+
     let _ = c.kill_session(child_agy.id.clone()).await;
     stopped(&c, &child_agy.id).await;
 
@@ -862,6 +1008,7 @@ async fn lead_antigravity() {
     let mcp_auto_evidence = json!({
         "leadMatrix": lead_mcp_matrix,
         "childMatrix": child_mcp_matrix,
+        "userSettingsRules": user_settings_rules,
         "askModeMessageLeadPrefixed": ask_msg_prefixed,
         "askModeMessageLeadCall": ask_msg_call,
         "askModeServerState": ask_sent["state"],
@@ -869,9 +1016,10 @@ async fn lead_antigravity() {
         "askModeInReviews": ask_in_reviews,
     });
     j.guard(
-        "known hyprlayer MCP tools auto-allow in all 6 modes on Lead and child chat, unknown/other MCP tools ask (or deny in DontAsk), and Default-mode message_lead still waits in server review",
+        "known hyprlayer MCP tools auto-allow in all 6 modes on Lead and child chat, user Antigravity settings.json deny/ask rules override auto-allow, unknown/other MCP tools ask (or deny in DontAsk), and Default-mode message_lead still waits in server review",
         lead_mcp_matrix == expected_mcp_matrix
             && child_mcp_matrix == expected_mcp_matrix
+            && user_settings_rules == expected_user_settings_rules
             && ask_msg_prefixed == "allowed"
             && ask_msg_call == "allowed"
             && ask_sent["state"] == json!("waiting")
@@ -3834,12 +3982,34 @@ async fn antigravity_hooks_and_delegates() {
         "---\nname: mcp-rules\ndescription: MCP deny and ask rules\n---\nFollow MCP rules.\n",
     )
     .expect("write mcp-rules.md");
+    let no_hl_server_agent = agents_dir.join("no-hl-server.md");
+    std::fs::write(
+        &no_hl_server_agent,
+        "---\nname: no-hl-server\ndescription: Disallows entire hyprlayer MCP server\ndisallowedTools: mcp__hyprlayer\n---\nNo hyprlayer MCP tools.\n",
+    )
+    .expect("write no-hl-server.md");
+    let allow_hl_server_agent = agents_dir.join("allow-hl-server.md");
+    std::fs::write(
+        &allow_hl_server_agent,
+        "---\nname: allow-hl-server\ndescription: Allows Read and hyprlayer MCP server\ntools: Read, mcp__hyprlayer\n---\nRead and hyprlayer MCP tools only.\n",
+    )
+    .expect("write allow-hl-server.md");
+    let deny_hl_rule_agent = agents_dir.join("deny-hl-server-rule.md");
+    std::fs::write(
+        &deny_hl_rule_agent,
+        "---\nname: deny-hl-server-rule\ndescription: Overlay deny rule on plain mcp__hyprlayer\n---\nFollow server deny rule.\n",
+    )
+    .expect("write deny-hl-server-rule.md");
     let no_spawn_key = no_spawn_agent.to_string_lossy().into_owned();
     let read_only_key = read_only_agent.to_string_lossy().into_owned();
     let mcp_rules_key = mcp_rules_agent.to_string_lossy().into_owned();
+    let no_hl_server_key = no_hl_server_agent.to_string_lossy().into_owned();
+    let allow_hl_server_key = allow_hl_server_agent.to_string_lossy().into_owned();
+    let deny_hl_rule_key = deny_hl_rule_agent.to_string_lossy().into_owned();
 
     update_settings(&mut j, &c, {
         let mcp_rules_key = mcp_rules_key.clone();
+        let deny_hl_rule_key = deny_hl_rule_key.clone();
         move |s| {
             s.agents.overlays.insert(
                 mcp_rules_key.clone(),
@@ -3856,6 +4026,17 @@ async fn antigravity_hooks_and_delegates() {
                             pattern: "mcp__hyprlayer__message_agent".into(),
                         },
                     ],
+                    ..AgentOverlay::default()
+                },
+            );
+            s.agents.overlays.insert(
+                deny_hl_rule_key.clone(),
+                AgentOverlay {
+                    rules: vec![AgentRule {
+                        id: "deny-hl-server".into(),
+                        action: AgentRuleAction::Deny,
+                        pattern: "mcp__hyprlayer".into(),
+                    }],
                     ..AgentOverlay::default()
                 },
             );
@@ -3978,13 +4159,132 @@ async fn antigravity_hooks_and_delegates() {
     let _ = c.kill_session(rules_sess.id.clone()).await;
     stopped(&c, &rules_sess.id).await;
 
+    let (no_hl_srv_sess, _, _, mut no_hl_srv_ev) = c
+        .start_stage_session_stream(
+            ws_id.clone(),
+            Stage::General,
+            "E2E_STATE".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Antigravity),
+                permission_mode: Some(PermissionMode::Auto),
+                agent_key: Some(no_hl_server_key),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start no-hl-server chat");
+    j.alias(&no_hl_srv_sess.id, "$NO_HL_SERVER_CHAT");
+    c.launch_and_converse(no_hl_srv_sess.id.clone())
+        .await
+        .expect("launch no-hl-server chat");
+    let _ = recv_until(&mut no_hl_srv_ev, is_turn_done).await;
+    let no_hl_srv_policy = find_agy_policy_path(
+        &agy_stub::launches(&sandbox)
+            .pop()
+            .expect("no-hl-server launch"),
+    )
+    .expect("no-hl-server policy.json");
+    let disallowed_server_verdicts = json!({
+        "hookSpawnPrefixed": run_agy_stage_guard(&no_hl_srv_policy, "mcp__hyprlayer__spawn_agent", json!({})).await,
+        "hookMessageCall": run_agy_stage_guard(&no_hl_srv_policy, "call_mcp_tool", json!({ "ServerName": "hyprlayer", "ToolName": "message_agent", "Arguments": {} })).await,
+        "hookWhoamiPrefixed": run_agy_stage_guard(&no_hl_srv_policy, "mcp__hyprlayer__whoami", json!({})).await,
+        "hookOtherServerCall": run_agy_stage_guard(&no_hl_srv_policy, "call_mcp_tool", json!({ "ServerName": "hyprlayer_other", "ToolName": "foo", "Arguments": {} })).await,
+        "chatSpawnPrefixed": run_mcp_probe(&c, &no_hl_srv_sess.id, &mut no_hl_srv_ev, "mcp__hyprlayer__spawn_agent {}", "nhls-spawn-p").await,
+        "chatMessageCall": run_mcp_probe(&c, &no_hl_srv_sess.id, &mut no_hl_srv_ev, "call_mcp_tool hyprlayer/message_agent", "nhls-msg-c").await,
+        "chatWhoamiPrefixed": run_mcp_probe(&c, &no_hl_srv_sess.id, &mut no_hl_srv_ev, "mcp__hyprlayer__whoami {}", "nhls-who-p").await,
+        "chatOtherServerCall": run_mcp_probe(&c, &no_hl_srv_sess.id, &mut no_hl_srv_ev, "call_mcp_tool hyprlayer_other/foo", "nhls-other-c").await,
+    });
+    drop(no_hl_srv_ev);
+    let _ = c.kill_session(no_hl_srv_sess.id.clone()).await;
+    stopped(&c, &no_hl_srv_sess.id).await;
+
+    let (allow_hl_srv_sess, _, _, mut allow_hl_srv_ev) = c
+        .start_stage_session_stream(
+            ws_id.clone(),
+            Stage::General,
+            "E2E_STATE".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Antigravity),
+                permission_mode: Some(PermissionMode::Auto),
+                agent_key: Some(allow_hl_server_key),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start allow-hl-server chat");
+    j.alias(&allow_hl_srv_sess.id, "$ALLOW_HL_SERVER_CHAT");
+    c.launch_and_converse(allow_hl_srv_sess.id.clone())
+        .await
+        .expect("launch allow-hl-server chat");
+    let _ = recv_until(&mut allow_hl_srv_ev, is_turn_done).await;
+    let allow_hl_srv_policy = find_agy_policy_path(
+        &agy_stub::launches(&sandbox)
+            .pop()
+            .expect("allow-hl-server launch"),
+    )
+    .expect("allow-hl-server policy.json");
+    let allowed_server_verdicts = json!({
+        "hookCreatePrefixed": run_agy_stage_guard(&allow_hl_srv_policy, "mcp__hyprlayer__create_workstream", json!({})).await,
+        "hookSpawnCall": run_agy_stage_guard(&allow_hl_srv_policy, "call_mcp_tool", json!({ "ServerName": "hyprlayer", "ToolName": "spawn_agent", "Arguments": {} })).await,
+        "hookOtherCall": run_agy_stage_guard(&allow_hl_srv_policy, "call_mcp_tool", json!({ "ServerName": "other", "ToolName": "create_workstream", "Arguments": {} })).await,
+        "chatCreatePrefixed": run_mcp_probe(&c, &allow_hl_srv_sess.id, &mut allow_hl_srv_ev, "mcp__hyprlayer__create_workstream {}", "ahls-create-p").await,
+        "chatSpawnCall": run_mcp_probe(&c, &allow_hl_srv_sess.id, &mut allow_hl_srv_ev, "call_mcp_tool hyprlayer/spawn_agent", "ahls-spawn-c").await,
+        "chatOtherCall": run_mcp_probe(&c, &allow_hl_srv_sess.id, &mut allow_hl_srv_ev, "call_mcp_tool other/create_workstream", "ahls-other-c").await,
+    });
+    drop(allow_hl_srv_ev);
+    let _ = c.kill_session(allow_hl_srv_sess.id.clone()).await;
+    stopped(&c, &allow_hl_srv_sess.id).await;
+
+    let (deny_hl_rule_sess, _, _, mut deny_hl_rule_ev) = c
+        .start_stage_session_stream(
+            ws_id.clone(),
+            Stage::General,
+            "E2E_STATE".into(),
+            vec![],
+            StreamStartOpts {
+                harness: Some(Harness::Antigravity),
+                permission_mode: Some(PermissionMode::Auto),
+                agent_key: Some(deny_hl_rule_key),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("start deny-hl-server-rule chat");
+    j.alias(&deny_hl_rule_sess.id, "$DENY_HL_RULE_CHAT");
+    c.launch_and_converse(deny_hl_rule_sess.id.clone())
+        .await
+        .expect("launch deny-hl-server-rule chat");
+    let _ = recv_until(&mut deny_hl_rule_ev, is_turn_done).await;
+    let deny_hl_rule_policy = find_agy_policy_path(
+        &agy_stub::launches(&sandbox)
+            .pop()
+            .expect("deny-hl-server-rule launch"),
+    )
+    .expect("deny-hl-server-rule policy.json");
+    let deny_server_rule_verdicts = json!({
+        "hookCreatePrefixed": run_agy_stage_guard(&deny_hl_rule_policy, "mcp__hyprlayer__create_workstream", json!({})).await,
+        "hookMessageCall": run_agy_stage_guard(&deny_hl_rule_policy, "call_mcp_tool", json!({ "ServerName": "hyprlayer", "ToolName": "message_agent", "Arguments": {} })).await,
+        "hookOtherCall": run_agy_stage_guard(&deny_hl_rule_policy, "call_mcp_tool", json!({ "ServerName": "other", "ToolName": "create_workstream", "Arguments": {} })).await,
+        "chatCreatePrefixed": run_mcp_probe(&c, &deny_hl_rule_sess.id, &mut deny_hl_rule_ev, "mcp__hyprlayer__create_workstream {}", "dhls-create-p").await,
+        "chatMessageCall": run_mcp_probe(&c, &deny_hl_rule_sess.id, &mut deny_hl_rule_ev, "call_mcp_tool hyprlayer/message_agent", "dhls-msg-c").await,
+        "chatOtherCall": run_mcp_probe(&c, &deny_hl_rule_sess.id, &mut deny_hl_rule_ev, "call_mcp_tool other/create_workstream", "dhls-other-c").await,
+    });
+    drop(deny_hl_rule_ev);
+    let _ = c.kill_session(deny_hl_rule_sess.id.clone()).await;
+    stopped(&c, &deny_hl_rule_sess.id).await;
+
     let workshop_mcp_evidence = json!({
         "disallowed": no_spawn_verdicts,
         "allowed": read_only_verdicts,
         "rules": rules_verdicts,
+        "disallowedServer": disallowed_server_verdicts,
+        "allowedServer": allowed_server_verdicts,
+        "denyServerRule": deny_server_rule_verdicts,
     });
     j.guard(
-        "disallowed_tools matches exact hyprlayer tools without blocking the server, allowed_tools keeps read exemption while denying other hyprlayer tools, and deny/ask rules override MCP auto-approval",
+        "disallowed_tools matches exact tools and plain server names without prefix bleed, allowed_tools keeps read exemption and honors plain server names, and deny/ask rules (including plain server names) override MCP auto-approval",
         no_spawn_verdicts
             == json!({
                 "hookSpawnPrefixed": "deny",
@@ -4015,6 +4315,35 @@ async fn antigravity_hooks_and_delegates() {
                     "chatAskCall": "asked",
                     "chatAllowPrefixed": "allowed",
                     "chatAllowCall": "allowed",
+                })
+            && disallowed_server_verdicts
+                == json!({
+                    "hookSpawnPrefixed": "deny",
+                    "hookMessageCall": "deny",
+                    "hookWhoamiPrefixed": "deny",
+                    "hookOtherServerCall": "allow",
+                    "chatSpawnPrefixed": "denied",
+                    "chatMessageCall": "denied",
+                    "chatWhoamiPrefixed": "denied",
+                    "chatOtherServerCall": "asked",
+                })
+            && allowed_server_verdicts
+                == json!({
+                    "hookCreatePrefixed": "allow",
+                    "hookSpawnCall": "allow",
+                    "hookOtherCall": "deny",
+                    "chatCreatePrefixed": "allowed",
+                    "chatSpawnCall": "allowed",
+                    "chatOtherCall": "denied",
+                })
+            && deny_server_rule_verdicts
+                == json!({
+                    "hookCreatePrefixed": "deny",
+                    "hookMessageCall": "deny",
+                    "hookOtherCall": "allow",
+                    "chatCreatePrefixed": "denied",
+                    "chatMessageCall": "denied",
+                    "chatOtherCall": "asked",
                 }),
         workshop_mcp_evidence,
     );

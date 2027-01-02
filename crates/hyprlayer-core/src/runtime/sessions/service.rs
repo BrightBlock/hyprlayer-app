@@ -4594,6 +4594,11 @@ impl SessionService<'_> {
                     posture: parts.posture,
                     policy: parts.guard_policy,
                     shell_check: parts.shell_check,
+                    agy_settings_paths: agy_guard::antigravity_settings_paths(
+                        &self.runtime.environment.home_dir,
+                        Some(Path::new(project_path)),
+                        Path::new(&session.cwd),
+                    ),
                     prior_thread_tokens,
                     owed,
                     add_dirs,

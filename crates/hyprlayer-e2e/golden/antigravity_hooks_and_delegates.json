@@ -79,6 +79,22 @@
               "hookListWsCall": "allow",
               "hookSpawnCall": "deny"
             },
+            "allowedServer": {
+              "chatCreatePrefixed": "allowed",
+              "chatOtherCall": "denied",
+              "chatSpawnCall": "allowed",
+              "hookCreatePrefixed": "allow",
+              "hookOtherCall": "deny",
+              "hookSpawnCall": "allow"
+            },
+            "denyServerRule": {
+              "chatCreatePrefixed": "denied",
+              "chatMessageCall": "denied",
+              "chatOtherCall": "asked",
+              "hookCreatePrefixed": "deny",
+              "hookMessageCall": "deny",
+              "hookOtherCall": "allow"
+            },
             "disallowed": {
               "chatMessageCall": "allowed",
               "chatSpawnCall": "denied",
@@ -86,6 +102,16 @@
               "hookMessageCall": "allow",
               "hookSpawnCall": "deny",
               "hookSpawnPrefixed": "deny"
+            },
+            "disallowedServer": {
+              "chatMessageCall": "denied",
+              "chatOtherServerCall": "asked",
+              "chatSpawnPrefixed": "denied",
+              "chatWhoamiPrefixed": "denied",
+              "hookMessageCall": "deny",
+              "hookOtherServerCall": "allow",
+              "hookSpawnPrefixed": "deny",
+              "hookWhoamiPrefixed": "deny"
             },
             "rules": {
               "chatAllowCall": "allowed",
@@ -102,7 +128,7 @@
               "hookDenyPrefixed": "deny"
             }
           },
-          "guard": "disallowed_tools matches exact hyprlayer tools without blocking the server, allowed_tools keeps read exemption while denying other hyprlayer tools, and deny/ask rules override MCP auto-approval",
+          "guard": "disallowed_tools matches exact tools and plain server names without prefix bleed, allowed_tools keeps read exemption and honors plain server names, and deny/ask rules (including plain server names) override MCP auto-approval",
           "ok": true
         }
       ],

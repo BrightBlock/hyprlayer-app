@@ -380,9 +380,41 @@
                 "otherCall": "asked",
                 "otherPrefixed": "asked"
               }
+            },
+            "userSettingsRules": {
+              "askWildcard": {
+                "createPrefixed": "asked",
+                "whoamiCall": "asked"
+              },
+              "childAuto": {
+                "archiveCall": "denied",
+                "archivePrefixed": "denied",
+                "commitCall": "asked",
+                "commitPrefixed": "asked",
+                "createCall": "allowed",
+                "createPrefixed": "allowed"
+              },
+              "denyServer": {
+                "createPrefixed": "denied",
+                "whoamiCall": "denied"
+              },
+              "leadAuto": {
+                "archiveCall": "denied",
+                "archivePrefixed": "denied",
+                "commitCall": "asked",
+                "commitPrefixed": "asked",
+                "createCall": "allowed",
+                "createPrefixed": "allowed"
+              },
+              "leadBypass": {
+                "archiveCall": "denied",
+                "archivePrefixed": "denied",
+                "commitPrefixed": "asked",
+                "createPrefixed": "allowed"
+              }
             }
           },
-          "guard": "known hyprlayer MCP tools auto-allow in all 6 modes on Lead and child chat, unknown/other MCP tools ask (or deny in DontAsk), and Default-mode message_lead still waits in server review",
+          "guard": "known hyprlayer MCP tools auto-allow in all 6 modes on Lead and child chat, user Antigravity settings.json deny/ask rules override auto-allow, unknown/other MCP tools ask (or deny in DontAsk), and Default-mode message_lead still waits in server review",
           "ok": true
         }
       ],

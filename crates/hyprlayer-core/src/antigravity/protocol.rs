@@ -158,6 +158,7 @@ pub struct TranslatorOut {
 pub struct TranslatorConfig {
     pub policy: AgyGuardPolicy,
     pub shell_check: Option<ShellCheck>,
+    pub agy_settings_paths: Vec<PathBuf>,
     pub posture: AgyPosture,
     pub permission_mode: PermissionMode,
     pub stage: Stage,
@@ -205,6 +206,7 @@ pub struct Translator {
     pub available_base_models: HashSet<String>,
     pub policy: AgyGuardPolicy,
     pub shell_check: Option<ShellCheck>,
+    agy_settings_paths: Vec<PathBuf>,
     pub posture: AgyPosture,
     pub confirmed_posture: AgyPosture,
     pub requested_mode: PermissionMode,
@@ -250,6 +252,7 @@ impl Translator {
             available_base_models: HashSet::new(),
             policy: config.policy,
             shell_check: config.shell_check,
+            agy_settings_paths: config.agy_settings_paths,
             posture: config.posture,
             confirmed_posture: config.posture,
             requested_mode: config.permission_mode,
@@ -1296,6 +1299,12 @@ impl Translator {
         let action = if self.posture.is_lead() {
             if let Some(reason) = lead_refusal {
                 AskAction::AutoDeny(reason)
+            } else if let Some(action) = guard::user_antigravity_mcp_rule(
+                &self.agy_settings_paths,
+                raw_name,
+                merged.raw_input.as_ref(),
+            ) {
+                action
             } else if guard::is_hyprlayer_mcp_tool(raw_name, merged.raw_input.as_ref()) {
                 AskAction::AutoAllow
             } else if self.posture.dont_ask {
@@ -1311,6 +1320,7 @@ impl Translator {
             guard::evaluate_permission_ask(
                 &self.policy,
                 self.shell_check.filter(|_| self.posture.answers_asks()),
+                &self.agy_settings_paths,
                 raw_name,
                 merged.raw_input.as_ref(),
                 &self.cwd,
