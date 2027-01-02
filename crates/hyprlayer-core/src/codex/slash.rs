@@ -108,4 +108,6 @@ pub static SLASH: SlashCommands = SlashCommands {
     own_turn,
 };
 
+// SPDX-License-Identifier: Apache-2.0
+// Codex's `/init` prompt (`codex-rs/tui/assets/prompt_for_init_command.md` at 0.174.0).
 pub const CODEX_INIT_PROMPT: &str = include_str!("codex_init.md");
