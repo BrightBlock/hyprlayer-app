@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::agent_protections::{AgentLimitConfig, validate_and_normalize_rules_with};
 use crate::contract::rules::{AgentRule, AgentRuleAction, RuleTarget};
-use crate::contract::support::{AgentLimit, LimitSupport};
+use crate::contract::support::{AgentLimit, LimitSupport, ToolEnforcement};
 
 pub fn limit_support(limit: AgentLimit<'_>) -> LimitSupport {
     match limit {
@@ -28,8 +28,8 @@ pub fn limit_support(limit: AgentLimit<'_>) -> LimitSupport {
         AgentLimit::Rule { target, action } if translate_rule(target, action).is_none() => {
             LimitSupport::UNSUPPORTED
         }
-        AgentLimit::Tools
-        | AgentLimit::Mcp
+        AgentLimit::Tools => LimitSupport::SupportedWith(ToolEnforcement::ByPermission),
+        AgentLimit::Mcp
         | AgentLimit::RestrictSkills
         | AgentLimit::Delegates
         | AgentLimit::DelegatesToggle

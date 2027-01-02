@@ -22,7 +22,7 @@ pub use rules::{AgentRule, AgentRuleAction, HelperGuardPolicy, RuleTarget};
 pub use support::{
     AgentLimit, LeadAskCheck, LeadGuardConfig, LeadGuardContext, LeadRemoteControl, LeadSignIn,
     LeadSupport, Leftover, LimitSupport, OrphanCheck, ShellCheck, ShellReading, SlashCommands,
-    StagePrompts, StructuredLeadGuard, Support, Transcripts,
+    StagePrompts, StructuredLeadGuard, Support, ToolEnforcement, Transcripts,
 };
 pub use terminal::{
     MidTurnWait, SessionMode, TerminalHookInputs, TerminalHooks, TerminalLaunchFs, TerminalPaths,

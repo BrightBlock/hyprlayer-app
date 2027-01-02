@@ -98,8 +98,16 @@ pub enum AgentLimit<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolEnforcement {
+    Hidden,
+    ByPermission,
+    AtCallTime,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LimitSupport {
     Supported,
+    SupportedWith(ToolEnforcement),
     Unsupported {
         ui_label: Option<&'static str>,
         refusal: Option<&'static str>,
@@ -134,19 +142,26 @@ impl LimitSupport {
     }
 
     pub fn is_supported(self) -> bool {
-        matches!(self, Self::Supported)
+        matches!(self, Self::Supported | Self::SupportedWith(_))
+    }
+
+    pub fn tool_enforcement(self) -> ToolEnforcement {
+        match self {
+            Self::SupportedWith(enforcement) => enforcement,
+            Self::Supported | Self::Unsupported { .. } => ToolEnforcement::Hidden,
+        }
     }
 
     pub fn ui_label(self) -> Option<&'static str> {
         match self {
-            Self::Supported => None,
+            Self::Supported | Self::SupportedWith(_) => None,
             Self::Unsupported { ui_label, .. } => ui_label,
         }
     }
 
     pub fn refusal(self) -> Option<&'static str> {
         match self {
-            Self::Supported => None,
+            Self::Supported | Self::SupportedWith(_) => None,
             Self::Unsupported { refusal, .. } => refusal,
         }
     }

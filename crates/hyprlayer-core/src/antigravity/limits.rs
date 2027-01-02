@@ -1,6 +1,6 @@
 use crate::agent_protections::AgentLimitConfig;
 use crate::contract::rules::RuleTarget;
-use crate::contract::support::{AgentLimit, LimitSupport};
+use crate::contract::support::{AgentLimit, LimitSupport, ToolEnforcement};
 
 pub fn limit_support(limit: AgentLimit<'_>) -> LimitSupport {
     match limit {
@@ -19,10 +19,10 @@ pub fn limit_support(limit: AgentLimit<'_>) -> LimitSupport {
             "Antigravity can't keep this agent in the worktree",
         ),
         AgentLimit::Rule { target, .. } if !rule_supported(target) => LimitSupport::UNSUPPORTED,
-        AgentLimit::Tools
-        | AgentLimit::AutoMode
-        | AgentLimit::SandboxDefaultMode
-        | AgentLimit::Rule { .. } => LimitSupport::Supported,
+        AgentLimit::Tools => LimitSupport::SupportedWith(ToolEnforcement::AtCallTime),
+        AgentLimit::AutoMode | AgentLimit::SandboxDefaultMode | AgentLimit::Rule { .. } => {
+            LimitSupport::Supported
+        }
     }
 }
 

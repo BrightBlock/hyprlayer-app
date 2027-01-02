@@ -364,41 +364,45 @@ pub fn tool_summary(agent: &AgentFile) -> String {
 }
 
 pub fn tool_summary_for(agent: &AgentFile, harness: Harness) -> String {
+    use hyprlayer_core::agent::{ToolEnforcement, limit_support};
+
+    let enforcement = limit_support(harness, AgentLimit::Tools).tool_enforcement();
+    let name = harness.display_name();
     if inherits_all_tools(agent) {
-        return match harness {
-            Harness::Opencode => {
-                "Inherits every tool from the session. Turn one off to restrict by permission on OpenCode".into()
-            }
-            Harness::Antigravity => {
-                "Inherits every tool from the session. Turn one off to refuse at call time on Antigravity".into()
-            }
-            Harness::Claude | Harness::Codex => tool_summary(agent),
+        return match enforcement {
+            ToolEnforcement::ByPermission => format!(
+                "Inherits every tool from the session. Turn one off to restrict by permission on {name}"
+            ),
+            ToolEnforcement::AtCallTime => format!(
+                "Inherits every tool from the session. Turn one off to refuse at call time on {name}"
+            ),
+            ToolEnforcement::Hidden => tool_summary(agent),
         };
     }
     if agent.tools.is_empty() {
-        return match harness {
-            Harness::Opencode => format!(
-                "0 of {} enabled · enforced by permission on OpenCode",
+        return match enforcement {
+            ToolEnforcement::ByPermission => format!(
+                "0 of {} enabled · enforced by permission on {name}",
                 AGENT_TOOLS.len()
             ),
-            Harness::Antigravity => format!(
-                "0 of {} enabled · refused at call time on Antigravity",
+            ToolEnforcement::AtCallTime => format!(
+                "0 of {} enabled · refused at call time on {name}",
                 AGENT_TOOLS.len()
             ),
-            Harness::Claude | Harness::Codex => tool_summary(agent),
+            ToolEnforcement::Hidden => tool_summary(agent),
         };
     }
     let known = agent.tools.iter().filter(|t| known_tool(t)).count();
-    match harness {
-        Harness::Opencode => format!(
-            "{known} of {} enabled · disabled tools are enforced by permission on OpenCode",
+    match enforcement {
+        ToolEnforcement::ByPermission => format!(
+            "{known} of {} enabled · disabled tools are enforced by permission on {name}",
             AGENT_TOOLS.len()
         ),
-        Harness::Antigravity => format!(
-            "{known} of {} enabled · disabled tools are refused at call time on Antigravity",
+        ToolEnforcement::AtCallTime => format!(
+            "{known} of {} enabled · disabled tools are refused at call time on {name}",
             AGENT_TOOLS.len()
         ),
-        Harness::Claude | Harness::Codex => tool_summary(agent),
+        ToolEnforcement::Hidden => tool_summary(agent),
     }
 }
 
