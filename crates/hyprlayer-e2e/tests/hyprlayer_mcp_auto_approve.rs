@@ -5,11 +5,10 @@ use std::time::Duration;
 use hyprlayer_core::agent_helpers::{
     HelperGuardPolicy, HelperGuardVerdict, evaluate_helper_guard_with_context,
 };
-use hyprlayer_core::agent_protections::{
-    RuleVerdict, claude_settings_ask_or_deny_tool, evaluate_rules,
-};
+use hyprlayer_core::agent_protections::{RuleVerdict, evaluate_rules};
 use hyprlayer_core::agents::{AgentOverlay, AgentRule, AgentRuleAction};
 use hyprlayer_core::chat_agent::{ChatAgentResolveInput, resolve_chat_agent};
+use hyprlayer_core::claude::settings_check::claude_settings_ask_or_deny_tool;
 use hyprlayer_core::models::{AgentControlLevel, PermissionMode, PtyLaunchSession};
 use hyprlayer_core::runtime::agent_control::inject::all_mcp_tools;
 use hyprlayer_core::settings::LeadPermissionMode;
