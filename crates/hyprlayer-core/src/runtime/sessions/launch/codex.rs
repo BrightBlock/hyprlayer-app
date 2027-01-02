@@ -213,7 +213,7 @@ async fn mcp_args(launch: &Launcher<'_>, permission_mode: PermissionMode) -> Res
         return Ok(Vec::new());
     }
     let read_only = !session.lead && permission_mode != PermissionMode::BypassPermissions;
-    match inject::codex_mcp_args(&link.ctl, &link.identity_env, read_only) {
+    match crate::codex::terminal::codex_mcp_args(&link.ctl, &link.identity_env, read_only) {
         Some(args) => Ok(args),
         None if session.lead => Err(CoreError::LeadCodexGuard {
             detail: "the agent-control tools could not be configured".into(),

@@ -386,7 +386,7 @@ fn prepare_tools_and_limits(
     disallowed_tools.extend(launch.params.extra_disallowed_tools.iter().cloned());
     let mut mcp_config = launch.link.as_ref().map(|link| {
         allowed_tools.extend(inject::mcp_allow_rules());
-        inject::claude_mcp_config(&link.ctl, &link.identity_env).to_string()
+        crate::claude::terminal::claude_mcp_config(&link.ctl, &link.identity_env).to_string()
     });
     let confined_paths =
         launch.confined_paths(launch.chat_agent, thoughts_dirs, Harness::Claude)?;

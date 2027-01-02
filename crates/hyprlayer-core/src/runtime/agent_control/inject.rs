@@ -10,57 +10,10 @@ pub const CODEX_LEAD_MIN: [u64; 3] = [0, 174, 0];
 
 const HOOK_TIMEOUT_SECS: u32 = 5;
 
-/// Above the 600 s cap on a wait, so codex never cuts one short.
-const MCP_TOOL_TIMEOUT_SECS: u32 = 610;
-
 pub use crate::mcp_tools::{
     ACTION_TOOLS, MCP_SERVER, READ_TOOLS, all_mcp_tools, is_hyprlayer_mcp_tool, is_mcp_tool,
-    mcp_allow_rules, mcp_env,
+    mcp_allow_rules,
 };
-
-/// claude's `--mcp-config` JSON for the `hyprlayer` server.
-pub fn claude_mcp_config(ctl: &Path, identity_env: &[(String, String)]) -> serde_json::Value {
-    let env: serde_json::Map<String, serde_json::Value> = mcp_env(identity_env)
-        .map(|(k, v)| (k.clone(), v.clone().into()))
-        .collect();
-    serde_json::json!({ "mcpServers": { MCP_SERVER: {
-        "type": "stdio",
-        "command": ctl.to_string_lossy(),
-        "args": ["mcp"],
-        "env": env,
-    } } })
-}
-
-/// codex's `-c mcp_servers.hyprlayer.*` pairs; `None` when a value can't be a TOML literal.
-pub fn codex_mcp_args(
-    ctl: &Path,
-    identity_env: &[(String, String)],
-    read_only: bool,
-) -> Option<Vec<String>> {
-    let args = if read_only {
-        "['mcp','--read-only']"
-    } else {
-        "['mcp']"
-    };
-    let env = mcp_env(identity_env)
-        .map(|(k, v)| Some(format!("{k}={}", toml_literal(v)?)))
-        .collect::<Option<Vec<_>>>()?
-        .join(",");
-    let key = format!("mcp_servers.{MCP_SERVER}");
-    let pairs = [
-        format!("{key}.command={}", toml_literal(ctl.to_str()?)?),
-        format!("{key}.args={args}"),
-        format!("{key}.env={{{env}}}"),
-        format!("{key}.default_tools_approval_mode='approve'"),
-        format!("{key}.tool_timeout_sec={MCP_TOOL_TIMEOUT_SECS}"),
-    ];
-    Some(
-        pairs
-            .into_iter()
-            .flat_map(|pair| ["-c".to_string(), pair])
-            .collect(),
-    )
-}
 
 pub fn lead_guard_hooks(ctl: &Path, checkout: &str) -> serde_json::Value {
     let command = format!("{} lead-guard {}", quoted_ctl(ctl), sh_quote(checkout));
