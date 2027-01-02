@@ -208,13 +208,13 @@ impl ChatAgentSnapshot {
     }
 
     pub fn model_for(&self, harness: Harness) -> Option<String> {
-        match harness {
-            Harness::Claude => self.claude_model.clone().filter(|m| !m.is_empty()),
-            other => self
-                .harness_models
-                .get(other.as_str())
+        if harness == Harness::default() {
+            self.claude_model.clone().filter(|m| !m.is_empty())
+        } else {
+            self.harness_models
+                .get(harness.as_str())
                 .cloned()
-                .filter(|m| !m.is_empty()),
+                .filter(|m| !m.is_empty())
         }
     }
 

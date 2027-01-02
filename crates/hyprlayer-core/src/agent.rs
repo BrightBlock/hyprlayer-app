@@ -37,16 +37,11 @@ pub fn provider_model_defaults(
     own: crate::settings::LeadModelSettings,
     providers: &crate::settings::ProviderSettings,
 ) -> crate::settings::LeadModelSettings {
-    let (model, effort) = match harness {
-        Harness::Codex => (
-            providers.codex.preferred_model(),
-            providers.codex.default_effort.clone(),
-        ),
-        Harness::Antigravity => (
-            providers.antigravity.preferred_model(),
-            providers.antigravity.default_effort.clone(),
-        ),
-        Harness::Claude | Harness::Opencode => (None, None),
+    let (model, effort) = if harness.supports_lead() && lead_support(harness).has_dynamic_models {
+        let saved = providers.saved(harness, crate::settings::OpencodeDefault::OwnOnly);
+        (saved.preferred_model(), saved.effort.map(str::to_string))
+    } else {
+        (None, None)
     };
     crate::settings::LeadModelSettings {
         model: own.model.or(model),

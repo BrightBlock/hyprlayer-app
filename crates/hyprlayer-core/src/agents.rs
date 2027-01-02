@@ -1557,14 +1557,15 @@ pub fn export_agent(agent: &AgentFile, overlay: &AgentOverlay, dir: &Path) -> Re
     std::fs::create_dir_all(dir)?;
     let target = dir.join(format!("{}.agent.json", file_stem_for(&agent.name)));
     let harness = overlay.harness.unwrap_or(Harness::Claude);
-    let model = match harness {
-        Harness::Claude => agent
+    let model = if harness == Harness::default() {
+        agent
             .model
             .as_deref()
             .map(str::trim)
             .filter(|m| !m.is_empty())
-            .map(canonical_claude_model),
-        other => overlay.harness_model(other).map(str::to_string),
+            .map(canonical_claude_model)
+    } else {
+        overlay.harness_model(harness).map(str::to_string)
     };
     let effort = effective_effort(agent, overlay);
     let permission_mode =

@@ -5495,17 +5495,9 @@ fn provider_default_model(
     providers: &crate::settings::ProviderSettings,
     harness: Harness,
 ) -> Option<String> {
-    let model = match harness {
-        Harness::Claude => providers.claude.default_model.as_deref(),
-        Harness::Codex => providers.codex.default_model.as_deref(),
-        Harness::Opencode => providers
-            .opencode
-            .default_model
-            .as_deref()
-            .or(providers.ollama.default_model.as_deref()),
-        Harness::Antigravity => providers.antigravity.default_model.as_deref(),
-    };
-    model
+    providers
+        .saved(harness, crate::settings::OpencodeDefault::FallbackToOllama)
+        .model
         .map(str::trim)
         .filter(|m| !m.is_empty())
         .map(str::to_string)
@@ -5516,12 +5508,9 @@ fn provider_default_effort(
     harness: Harness,
     model: Option<&str>,
 ) -> Option<String> {
-    let effort = match harness {
-        Harness::Claude => providers.claude.default_effort.as_deref(),
-        Harness::Codex => providers.codex.default_effort.as_deref(),
-        Harness::Opencode => None,
-        Harness::Antigravity => providers.antigravity.default_effort.as_deref(),
-    }?;
+    let effort = providers
+        .saved(harness, crate::settings::OpencodeDefault::Omit)
+        .effort?;
     normalize_effort(effort, harness, model)
 }
 
