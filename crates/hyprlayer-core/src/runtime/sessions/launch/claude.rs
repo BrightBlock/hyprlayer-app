@@ -4,11 +4,12 @@ use std::time::Duration;
 use hyprlayer_models::PermissionMode;
 
 use crate::agent::Started;
-use crate::agent_helpers::{HelperResolveInput, ResolvedHelper, ResolvedHelpers};
+use crate::agent_helpers::{HelperResolveInput, ResolvedHelpers};
 use crate::agent_protections::ProtectionPolicy;
 use crate::capability::ClaudePolicy;
 use crate::chat_agent::ChatAgentSnapshot;
 use crate::claude::driver as claude_driver;
+use crate::claude::helpers::ResolvedHelper;
 use crate::claude::launch::{
     self as claude_launch, ChatAgentInputs, CheckedLimits, LaunchInputs, LimitInputs,
     PreflightInputs, Retry, TranscriptAt,

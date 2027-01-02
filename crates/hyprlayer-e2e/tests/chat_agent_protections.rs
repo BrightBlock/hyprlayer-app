@@ -1050,7 +1050,7 @@ async fn chat_agent_protections() {
     );
 
     let wt_tree = PathBuf::from(text(&wt_view, "/item/worktreePath"));
-    let helper_confined_policy = hyprlayer_core::agent_helpers::HelperGuardPolicy {
+    let helper_confined_policy = hyprlayer_core::contract::HelperGuardPolicy {
         helper_name: "confined-helper".into(),
         permission_mode: None,
         parent_mode: PermissionMode::BypassPermissions,
@@ -1075,7 +1075,7 @@ async fn chat_agent_protections() {
             None,
             &wt_tree,
         ),
-        hyprlayer_core::agent_helpers::HelperGuardVerdict::Deny(_)
+        hyprlayer_core::claude::helpers::HelperGuardVerdict::Deny(_)
     );
     let glob_dotdot_denied = matches!(
         hyprlayer_core::agent_helpers::evaluate_helper_guard_with_context(
@@ -1085,7 +1085,7 @@ async fn chat_agent_protections() {
             None,
             &wt_tree,
         ),
-        hyprlayer_core::agent_helpers::HelperGuardVerdict::Deny(_)
+        hyprlayer_core::claude::helpers::HelperGuardVerdict::Deny(_)
     );
     let glob_local_allowed = matches!(
         hyprlayer_core::agent_helpers::evaluate_helper_guard_with_context(
@@ -1095,7 +1095,7 @@ async fn chat_agent_protections() {
             None,
             &wt_tree,
         ),
-        hyprlayer_core::agent_helpers::HelperGuardVerdict::Allow
+        hyprlayer_core::claude::helpers::HelperGuardVerdict::Allow
     );
 
     let win_rules = vec![
@@ -5523,7 +5523,7 @@ async fn windows_command_rules_table() {
         )
         .has_writes;
 
-    let codex_policy = hyprlayer_core::agent_helpers::HelperGuardPolicy {
+    let codex_policy = hyprlayer_core::contract::HelperGuardPolicy {
         helper_name: "codex-agent".into(),
         permission_mode: None,
         parent_mode: PermissionMode::BypassPermissions,
@@ -5540,7 +5540,7 @@ async fn windows_command_rules_table() {
         strict_mcp: true,
         harness: Some(Harness::Codex),
     };
-    let claude_policy = hyprlayer_core::agent_helpers::HelperGuardPolicy {
+    let claude_policy = hyprlayer_core::contract::HelperGuardPolicy {
         harness: Some(Harness::Claude),
         ..codex_policy.clone()
     };
@@ -5572,7 +5572,7 @@ async fn windows_command_rules_table() {
         None,
         Path::new("."),
     );
-    let codex_ask_policy = hyprlayer_core::agent_helpers::HelperGuardPolicy {
+    let codex_ask_policy = hyprlayer_core::contract::HelperGuardPolicy {
         rules: vec![AgentRule {
             id: "ask-pub".into(),
             action: AgentRuleAction::Ask,
@@ -5618,11 +5618,11 @@ async fn windows_command_rules_table() {
     );
     let policies_agree = matches!(
         codex_unknown,
-        hyprlayer_core::agent_helpers::HelperGuardVerdict::Deny(ref why)
+        hyprlayer_core::claude::helpers::HelperGuardVerdict::Deny(ref why)
             if why.contains("Codex can't ask") && why.contains("iex") && !why.contains("Approval required")
     ) && matches!(
         codex_ask_verdict,
-        hyprlayer_core::agent_helpers::HelperGuardVerdict::Deny(ref why)
+        hyprlayer_core::claude::helpers::HelperGuardVerdict::Deny(ref why)
             if why.contains("Codex can't ask")
                 && why.contains("Bash(cargo publish:*)")
                 && !why.contains("Approval required")
@@ -5634,10 +5634,10 @@ async fn windows_command_rules_table() {
                 && !why.contains("Approval required")
     ) && matches!(
         claude_ps_unknown,
-        hyprlayer_core::agent_helpers::HelperGuardVerdict::Ask(ref why) if why.contains("iex")
+        hyprlayer_core::claude::helpers::HelperGuardVerdict::Ask(ref why) if why.contains("iex")
     ) && claude_npm_ok
-        == hyprlayer_core::agent_helpers::HelperGuardVerdict::Allow
-        && codex_npm_ok == hyprlayer_core::agent_helpers::HelperGuardVerdict::Allow
+        == hyprlayer_core::claude::helpers::HelperGuardVerdict::Allow
+        && codex_npm_ok == hyprlayer_core::claude::helpers::HelperGuardVerdict::Allow
         && codex_win_npm_ok
         && claude_win_bash_ok;
 

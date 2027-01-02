@@ -4,15 +4,13 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::LazyLock;
 
-use hyprlayer_core::agent_protections::{
-    AgentLimit, ProtectionPolicy, WorkshopCapabilities, agent_limit_block,
-};
+use hyprlayer_core::agent_protections::{AgentLimit, ProtectionPolicy, WorkshopCapabilities};
 use hyprlayer_core::agents::{
     AgentFile, AgentOverlay, AgentRule, AgentRuleAction, AgentStatus, canonical_claude_model,
     effective_effort, effective_permission_mode, overlay_key, overlay_lookup_keys,
     remove_overlay_keys, resolve_overlay,
 };
-use hyprlayer_core::chat_agent::agent_has_agent_tool;
+use hyprlayer_core::chat_agent::{agent_has_agent_tool, agent_limit_block};
 use hyprlayer_core::claude::ClaudeModel;
 use hyprlayer_core::contract::rules::RuleTarget;
 use hyprlayer_core::settings::AgentLibrarySettings;

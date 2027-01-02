@@ -2635,8 +2635,6 @@ pub(crate) fn start(
     history::start(&branch, rewinds)
 }
 
-pub(crate) use crate::contract::Leftover;
-
 pub(super) fn keyed_transcript(projects: &Path, cwd: &Path, filename: &str) -> PathBuf {
     projects
         .join(super::memory::project_key(&super::memory::canonical(cwd)))

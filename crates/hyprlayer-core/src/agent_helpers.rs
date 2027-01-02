@@ -5,12 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use hyprlayer_models::{Harness, PermissionMode};
 use serde_json::{Map, Value, json};
 
-use crate::agent::push_unique;
-pub use crate::agent::{
-    HelperGuardPolicy, HelperGuardVerdict, INLINE_AGENTS_MAX_UNIX, INLINE_AGENTS_MAX_WIN,
-    ResolvedHelper, attach_guard_hook, helper_guard_hook_entry, inline_agents_limit,
-    is_windows_batch_command, pack_inline_agents,
-};
+use crate::agent::{HelperGuardVerdict, ResolvedHelper, push_unique};
 use crate::agent_protections::{
     ProtectionPolicy, RuleVerdict, check_provider_protections, evaluate_rules_for_harness,
     extract_file_paths, path_within_roots, weaker_protection_reason,
@@ -20,6 +15,7 @@ use crate::agents::{
     effective_effort, effective_permission_mode, list_claude_agents, overlay_lookup_keys,
     parse_frontmatter_json, peek_frontmatter_name, permission_mode_rank, resolve_overlay,
 };
+use crate::contract::rules::HelperGuardPolicy;
 use crate::pipeline::PromptVars;
 use crate::runtime::agent_control::inject::{
     CLAUDE_HOOK_FAILURE_MIN, READ_TOOLS, is_hyprlayer_mcp_tool,

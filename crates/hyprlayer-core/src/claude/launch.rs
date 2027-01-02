@@ -6,6 +6,7 @@ use hyprlayer_models::{Harness, PermissionMode, SessionEvent, Stage};
 use serde_json::{Map, Value, json};
 
 use crate::agent_protections::{AgentLimitConfig, ProtectionPolicy, resolve_confined_paths};
+use crate::contract::Leftover;
 use crate::contract::driver::AgentDriver;
 use crate::contract::launch::{ControlLink, Conversation, Started, combine_prompt_sections};
 use crate::contract::rules::HelperGuardPolicy;
@@ -14,7 +15,7 @@ use crate::mcp_tools::mcp_allow_rules;
 use crate::pipeline::{self, SessionAgent};
 use crate::process::{sh_quote, sh_quoted_ctl};
 
-use super::driver::{self as claude_driver, ClaudeDriver, Leftover, SpawnConfig};
+use super::driver::{self as claude_driver, ClaudeDriver, SpawnConfig};
 use super::helpers::ResolvedHelper;
 use super::history::{self, Aside, Start};
 use super::lead::{AUTO_COMPACT_WINDOW, MIN_LEAD_VERSION};

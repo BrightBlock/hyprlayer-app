@@ -5,7 +5,6 @@ use hyprlayer_models::{AgentProtectionKind, Harness, PermissionMode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use crate::chat_agent::agent_limit_block;
 use crate::contract::rules::{AgentRule, AgentRuleAction};
 use crate::error::{CoreError, Result};
 use crate::shell::{self, command_base_name, git_subcommand};
