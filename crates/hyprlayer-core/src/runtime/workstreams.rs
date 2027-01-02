@@ -2040,7 +2040,7 @@ impl WorkstreamService<'_> {
                     if let Ok(_hold) = self
                         .runtime
                         .binaries
-                        .enter_cli_config_write_default(Some("linking a workstream's notes"))
+                        .wait_cli_config_write_unbounded(Some("linking a workstream's notes"))
                         .await
                     {
                         let _ = thoughts_links::add_worktree_mapping(
@@ -2063,7 +2063,7 @@ impl WorkstreamService<'_> {
                     if let Ok(_hold) = self
                         .runtime
                         .binaries
-                        .enter_cli_config_write_default(Some("linking a workstream's notes"))
+                        .wait_cli_config_write_unbounded(Some("linking a workstream's notes"))
                         .await
                     {
                         let _ = thoughts_links::add_worktree_mapping(
@@ -2082,34 +2082,89 @@ impl WorkstreamService<'_> {
                     )
                 }
                 Ok(thoughts_links::ThoughtsLayout::Normal) | Err(_) => {
-                    let cli_init = self
+                    let cli_init = match self
                         .runtime
-                        .init_notes(&worktree_path, &effective, &mapped)
-                        .await;
+                        .binaries
+                        .wait_cli_config_write_unbounded(Some("linking a workstream's notes"))
+                        .await
+                    {
+                        Ok(hold) => {
+                            self.runtime
+                                .init_notes_with_hold(&worktree_path, &effective, &mapped, hold)
+                                .await
+                        }
+                        Err(e) => Err(e),
+                    };
                     let provision = match cli_init {
                         Ok(ran) => {
-                            if ran && !self.worktree_is_mapped_in_config(&worktree_path).await {
+                            let mapped_ok = if ran
+                                && !self.worktree_is_mapped_in_config(&worktree_path).await
+                            {
                                 tracing::warn!(
                                     "worktree mapping for {} was missing after thoughts init; retrying once",
                                     worktree_path.display()
                                 );
-                                let _ = self
+                                if let Ok(retry_hold) = self
                                     .runtime
-                                    .init_notes(&worktree_path, &effective, &mapped)
-                                    .await;
+                                    .binaries
+                                    .wait_cli_config_write_unbounded(Some(
+                                        "linking a workstream's notes",
+                                    ))
+                                    .await
+                                {
+                                    let _ = self
+                                        .runtime
+                                        .init_notes_with_hold(
+                                            &worktree_path,
+                                            &effective,
+                                            &mapped,
+                                            retry_hold,
+                                        )
+                                        .await;
+                                }
+                                if self.worktree_is_mapped_in_config(&worktree_path).await {
+                                    Ok(())
+                                } else {
+                                    tracing::warn!(
+                                        "worktree mapping for {} stayed missing after retry; writing mapping directly",
+                                        worktree_path.display()
+                                    );
+                                    match self
+                                        .runtime
+                                        .binaries
+                                        .wait_cli_config_write_unbounded(Some(
+                                            "linking a workstream's notes",
+                                        ))
+                                        .await
+                                    {
+                                        Ok(_hold) => thoughts_links::add_worktree_mapping(
+                                            self.runtime.config.path(),
+                                            &worktree_path,
+                                            &mapped,
+                                            effective.profile_name.as_deref(),
+                                        ),
+                                        Err(e) => Err(e),
+                                    }
+                                }
+                            } else {
+                                Ok(())
+                            };
+                            match mapped_ok {
+                                Ok(()) => self
+                                    .runtime
+                                    .look_after_notes(&worktree_path, &effective)
+                                    .await
+                                    .map(|()| {
+                                        thoughts_links::check_thoughts(
+                                            &worktree_path,
+                                            &effective,
+                                            &self.runtime.environment.home_dir,
+                                        )
+                                    }),
+                                Err(e) => Err(e),
                             }
-                            self.runtime
-                                .look_after_notes(&worktree_path, &effective)
-                                .await
-                                .map(|()| {
-                                    thoughts_links::check_thoughts(
-                                        &worktree_path,
-                                        &effective,
-                                        &self.runtime.environment.home_dir,
-                                    )
-                                })
                         }
-                        Err(e @ CoreError::CliBusy { .. }) => Err(e),
+                        Err(e @ (CoreError::CliBusy { .. } | CoreError::RuntimeStopped)) => Err(e),
                         Err(init_err) => {
                             tracing::warn!(
                                 "thoughts init in worktree failed ({init_err}); provisioning manually"
@@ -2132,7 +2187,7 @@ impl WorkstreamService<'_> {
                                     match self
                                         .runtime
                                         .binaries
-                                        .enter_cli_config_write_default(Some(
+                                        .wait_cli_config_write_unbounded(Some(
                                             "linking a workstream's notes",
                                         ))
                                         .await
@@ -2913,7 +2968,7 @@ impl WorkstreamService<'_> {
                     match self
                         .runtime
                         .binaries
-                        .enter_cli_config_write_default(Some("linking a workstream's notes"))
+                        .wait_cli_config_write_unbounded(Some("linking a workstream's notes"))
                         .await
                     {
                         Ok(_hold) => {

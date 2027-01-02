@@ -516,9 +516,19 @@ impl Drop for WaitingNotice<'_> {
 
 fn waiting_label(activity: Option<&str>) -> String {
     match activity {
-        Some(what) if what.contains("agent files") => "Waiting for agent files…".into(),
-        Some(what) => format!("Waiting: {what}…"),
-        None => "Waiting for hyprlayer CLI…".into(),
+        Some("installing the agent files") => "Waiting for agent files…".into(),
+        Some("updating the agent files") => "Waiting for agent files to update…".into(),
+        Some("syncing notes") => "Waiting for notes to sync…".into(),
+        Some("linking a project's notes") | Some("unlinking a project's notes") => {
+            "Waiting for another project's notes…".into()
+        }
+        Some("linking a workstream's notes") | Some("unlinking a workstream's notes") => {
+            "Waiting for a workstream's notes…".into()
+        }
+        Some("creating a notes profile") => "Waiting for a notes profile…".into(),
+        Some("setting up notes") => "Waiting for notes setup…".into(),
+        Some("updating the hyprlayer CLI") => "Waiting for the CLI update…".into(),
+        _ => "Waiting for another task to finish…".into(),
     }
 }
 

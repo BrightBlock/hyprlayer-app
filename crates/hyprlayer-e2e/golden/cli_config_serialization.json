@@ -41,14 +41,48 @@
           "evidence": {
             "projectStillMapped": true,
             "reinstallOk": true,
+            "restoreMapped": true,
+            "restoreOk": true,
             "worktreeMapped": true,
             "wsOk": true
           },
-          "guard": "isolated workstream and its project stay mapped after overlapping reinstall",
+          "guard": "isolated workstream start and restore wait out slow reinstall past the background cap and stay mapped",
           "ok": true
         }
       ],
-      "step": "workstream thoughts init during agent reinstall keeps both project and worktree mappings"
+      "step": "workstream start and restore wait out a slow agent reinstall past the background cap and keep every mapping"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "importOk": true,
+            "projectMapped": true,
+            "syncDoneOk": true,
+            "syncStillRunning": true,
+            "syncWaitLabel": "Waiting for notes to sync…",
+            "worktreeMapped": true,
+            "wsOk": true
+          },
+          "guard": "project add shows plain sync wait wording, and workstream starts and maps while slow notes sync is still running",
+          "ok": true
+        }
+      ],
+      "step": "slow notes sync releases the config lock after its startup bound so a workstream and project add finish while sync keeps running"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "initRuns": 2,
+            "worktreeMapped": true,
+            "wsOk": true
+          },
+          "guard": "workstream creation retries thoughts init once then writes the mapping directly",
+          "ok": true
+        }
+      ],
+      "step": "workstream mapping still missing after retry falls back to a direct write under the lock"
     },
     {
       "guards": [
@@ -103,6 +137,21 @@
         }
       ],
       "step": "server restart while a finishing CLI command writes config still serializes the new server"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "archiveFast": true,
+            "archiveOk": true,
+            "syncDoneOk": true,
+            "syncStillRunning": true
+          },
+          "guard": "archive finishes quickly while child git sync keeps running, well before the 15 s bound",
+          "ok": true
+        }
+      ],
+      "step": "archive right behind a syncing CLI releases early once child git starts, well before the 15 s cap"
     }
   ]
 }

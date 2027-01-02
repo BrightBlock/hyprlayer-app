@@ -917,11 +917,8 @@ impl CoreError {
             CoreError::CliUpdating => {
                 Some("Wait a few seconds for the CLI update to finish, then try again.".into())
             }
-            CoreError::CliBusy { activity: Some(_) } => {
+            CoreError::CliBusy { .. } => {
                 Some("Wait for that to finish, then try again.".into())
-            }
-            CoreError::CliBusy { activity: None } => {
-                Some("Wait for the running hyprlayer CLI command to finish, then try again.".into())
             }
             CoreError::ProjectAddCancelled => None,
             CoreError::ProjectMappingLost { .. } => Some(
@@ -1562,7 +1559,7 @@ impl CoreError {
 fn fmt_cli_busy(activity: Option<&str>) -> String {
     match activity {
         Some(what) => format!("Hyprlayer is still {what}."),
-        None => "Another hyprlayer CLI command is running right now.".into(),
+        None => "Another task is using Hyprlayer's config right now.".into(),
     }
 }
 

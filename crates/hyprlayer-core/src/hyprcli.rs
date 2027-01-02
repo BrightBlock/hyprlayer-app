@@ -192,6 +192,52 @@ struct CliUpdateHold {
 
 impl RunHold for CliUpdateHold {}
 
+// WHY: `thoughts sync` saves config.json only during startup checks; releasing the lock once its
+// child git command starts (or after the startup bound) keeps slow pushes from blocking other work.
+struct BoundedSyncConfigHold {
+    inner: Arc<std::sync::Mutex<Option<Arc<dyn RunHold>>>>,
+    bound: Duration,
+}
+
+impl RunHold for BoundedSyncConfigHold {
+    fn spawned(&self, pid: u32) {
+        let inner = Arc::downgrade(&self.inner);
+        let bound = self.bound;
+        tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + bound;
+            let poll = Duration::from_millis(100);
+            loop {
+                let Some(slot) = inner.upgrade() else {
+                    return;
+                };
+                let entered_git = tokio::task::spawn_blocking(move || {
+                    crate::thoughts_sync::has_sync_git_child(pid)
+                })
+                .await
+                .unwrap_or(false);
+                if entered_git || tokio::time::Instant::now() >= deadline {
+                    let released = slot
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
+                    drop(released);
+                    return;
+                }
+                let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if left.is_zero() {
+                    let released = slot
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
+                    drop(released);
+                    return;
+                }
+                tokio::time::sleep(poll.min(left)).await;
+            }
+        });
+    }
+}
+
 impl<'a> HyprCli<'a> {
     pub fn new(resolver: &'a BinaryResolver) -> Self {
         Self { resolver }
@@ -369,14 +415,23 @@ impl<'a> HyprCli<'a> {
             args.push("-m");
             args.push(m);
         }
-        let exec = self
-            .command_writing(
-                repo_path,
-                &args,
-                crate::thoughts_sync::SYNC_TIMEOUT,
-                Some("syncing notes"),
-            )
+        let hold = self
+            .resolver
+            .enter_cli_command(crate::thoughts_sync::SYNC_TIMEOUT)
             .await?;
+        let config_hold = self
+            .resolver
+            .enter_cli_config_write_default(Some("syncing notes"))
+            .await?;
+        let bounded_config: Arc<dyn RunHold> = Arc::new(BoundedSyncConfigHold {
+            inner: Arc::new(std::sync::Mutex::new(Some(config_hold))),
+            bound: self.resolver.cli_sync_lock(),
+        });
+        let exec = self
+            .raw_command(repo_path, &args, crate::thoughts_sync::SYNC_TIMEOUT)
+            .await?
+            .holding(hold)
+            .holding(bounded_config);
         let exec = match thoughts {
             Some((root, guard)) => {
                 let git_dir = guard.git_dir().to_path_buf();
@@ -642,14 +697,18 @@ impl<'a> HyprCli<'a> {
         let held = lock_exclusive(install_lock, timeout, "hyprlayer").await?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         let mut stop = crate::process::stop_watch();
-        // WHY: poll try_lock instead of write_owned().await so tokio's write-preferring
-        // RwLock never queues user CLI commands behind a waiting update.
-        let write = loop {
+        // WHY: poll both locks together instead of holding `cli_gate.write()` while waiting on
+        // `cli_config_lock`, so callers that acquired `cli_config_lock` first cannot deadlock.
+        let (write, config_write) = loop {
             if stop.borrow().is_some() {
                 return Err(CoreError::RuntimeStopped);
             }
-            if let Some(guard) = self.resolver.try_lock_cli_update() {
-                break guard;
+            if let Some(guard) = self.resolver.try_lock_cli_update()
+                && let Some(config) = self
+                    .resolver
+                    .try_enter_cli_config_write(Some("updating the hyprlayer CLI"))?
+            {
+                break (guard, config);
             }
             let now = tokio::time::Instant::now();
             if now >= deadline {
@@ -663,10 +722,6 @@ impl<'a> HyprCli<'a> {
                 _ = stop.changed() => {}
             }
         };
-        let config_write = self
-            .resolver
-            .enter_cli_config_write(Some("updating the hyprlayer CLI"), Duration::from_secs(30))
-            .await?;
         let hold: Arc<dyn RunHold> = Arc::new(CliUpdateHold {
             _install_lock: held,
             _cli_write: write,

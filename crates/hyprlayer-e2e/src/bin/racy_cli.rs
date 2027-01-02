@@ -207,6 +207,41 @@ fn main() -> ExitCode {
             append_line(&events, "thoughts_init:end");
             ExitCode::SUCCESS
         }
+        ["thoughts", "sync", ..] => {
+            append_line(&events, "thoughts_sync:start");
+            let delay = read_delay_ms(&state_dir, "sync_delay_ms.txt");
+            if delay > 0 {
+                thread::sleep(Duration::from_millis(delay));
+            }
+            if state_dir.join("sync_git_child.flag").exists() {
+                if let Ok(mut child) = std::process::Command::new("git")
+                    .args(["hash-object", "--stdin"])
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                {
+                    let stdin = child.stdin.take();
+                    append_line(&events, "thoughts_sync:git_child");
+                    let release = state_dir.join("sync_release.flag");
+                    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+                    while !release.exists() && std::time::Instant::now() < deadline {
+                        thread::sleep(Duration::from_millis(25));
+                    }
+                    drop(stdin);
+                    let _ = child.wait();
+                }
+            } else if state_dir.join("sync_hold.flag").exists() {
+                let release = state_dir.join("sync_release.flag");
+                let deadline = std::time::Instant::now() + Duration::from_secs(20);
+                while !release.exists() && std::time::Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(25));
+                }
+            }
+            println!("Synced thoughts");
+            append_line(&events, "thoughts_sync:end");
+            ExitCode::SUCCESS
+        }
         ["thoughts", "uninit"] => {
             let mut cfg = load_config(&cfg_path);
             let Ok(cwd) = std::env::current_dir() else {

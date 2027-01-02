@@ -30,6 +30,7 @@ impl RacyCli {
         sandbox.set_env("RACY_CLI_DIR", state_dir.as_os_str());
         sandbox.set_env("RACY_CLI_CONFIG", sandbox.cli_config().as_os_str());
         sandbox.set_env("HYPRLAYER_CLI_CONFIG_WAIT_SECS", "2");
+        sandbox.set_env("HYPRLAYER_CLI_SYNC_LOCK_SECS", "1");
 
         Self { state_dir }
     }
@@ -151,6 +152,7 @@ async fn cli_config_serialization() {
     write_fresh_thoughts_config(&sandbox);
 
     let repo_during = sandbox.fixture_repo("during", &[("README.md", "# during\n")]);
+    let repo_during_sync = sandbox.fixture_repo("during-sync", &[("README.md", "# sync\n")]);
     let repo_a = sandbox.fixture_repo("proj-a", &[("README.md", "# a\n")]);
     let repo_b = sandbox.fixture_repo("proj-b", &[("README.md", "# b\n")]);
     let repo_after_fail = sandbox.fixture_repo("after-fail", &[("README.md", "# fail\n")]);
@@ -300,10 +302,10 @@ async fn cli_config_serialization() {
     );
 
     j.step(
-        "workstream thoughts init during agent reinstall keeps both project and worktree mappings",
+        "workstream start and restore wait out a slow agent reinstall past the background cap and keep every mapping",
     );
     cli.clear_logs();
-    cli.set_file("reinstall_delay_ms.txt", Some("900"));
+    cli.set_file("reinstall_delay_ms.txt", Some("3200"));
     let (c_r, c_ws) = (server.client(), server.client());
     let reinstall_task = tokio::spawn(async move { c_r.update_agent_bundle().await });
     assert!(
@@ -329,14 +331,163 @@ async fn cli_config_serialization() {
         .as_ref()
         .is_ok_and(|view| is_mapped(&sandbox, Path::new(&view.item.worktree_path)));
     let proj_still_mapped = is_mapped(&sandbox, &repo_during);
+
+    let (restore_ok, restore_mapped) = if let Ok(created) = &ws_during {
+        let archived = client
+            .archive_workstream(created.item.id.clone(), true)
+            .await
+            .is_ok();
+        if archived {
+            cli.clear_logs();
+            cli.set_file("reinstall_delay_ms.txt", Some("3200"));
+            let (c_r2, c_rest) = (server.client(), server.client());
+            let reinstall2 = tokio::spawn(async move { c_r2.update_agent_bundle().await });
+            assert!(
+                wait_until(SETTLE, || {
+                    cli.events().iter().any(|e| e == "reinstall:start")
+                })
+                .await,
+                "reinstall started for restore check"
+            );
+            let restored = c_rest
+                .restore_workstream(created.item.id.clone(), None)
+                .await;
+            let _ = reinstall2.await.expect("join reinstall for restore");
+            cli.set_file("reinstall_delay_ms.txt", None);
+            let mapped = restored
+                .as_ref()
+                .is_ok_and(|view| is_mapped(&sandbox, Path::new(&view.item.worktree_path)));
+            (restored.is_ok(), mapped)
+        } else {
+            (false, false)
+        }
+    } else {
+        (false, false)
+    };
     j.guard(
-        "isolated workstream and its project stay mapped after overlapping reinstall",
-        ws_during.is_ok() && reinstall_ws.is_ok() && wt_mapped && proj_still_mapped,
+        "isolated workstream start and restore wait out slow reinstall past the background cap and stay mapped",
+        ws_during.is_ok()
+            && reinstall_ws.is_ok()
+            && wt_mapped
+            && proj_still_mapped
+            && restore_ok
+            && restore_mapped,
         json!({
             "wsOk": ws_during.is_ok(),
             "reinstallOk": reinstall_ws.is_ok(),
             "worktreeMapped": wt_mapped,
             "projectStillMapped": proj_still_mapped,
+            "restoreOk": restore_ok,
+            "restoreMapped": restore_mapped,
+        }),
+    );
+
+    j.step(
+        "slow notes sync releases the config lock after its startup bound so a workstream and project add finish while sync keeps running",
+    );
+    cli.clear_logs();
+    cli.set_flag("sync_hold.flag", true);
+    cli.set_flag("sync_release.flag", false);
+    while events_rx.try_recv().is_ok() {}
+    let (c_sync, c_ws_sync, c_imp_sync) = (server.client(), server.client(), server.client());
+    let sync_path = project_during.clone();
+    let sync_task = tokio::spawn(async move { c_sync.sync_thoughts(sync_path, None).await });
+    assert!(
+        wait_until(SETTLE, || {
+            cli.events().iter().any(|e| e == "thoughts_sync:start")
+        })
+        .await,
+        "thoughts sync started"
+    );
+    let imp_during_sync = c_imp_sync
+        .import_project(
+            sandbox.as_given(&repo_during_sync).display().to_string(),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    let mut sync_wait_label = None;
+    while let Ok(ev) = events_rx.try_recv() {
+        if let RuntimeEvent::ProjectAddWaiting {
+            activity: Some(label),
+        } = ev
+        {
+            sync_wait_label = Some(label);
+        }
+    }
+    let ws_during_sync = c_ws_sync
+        .create_workstream(
+            project_during.clone(),
+            "During slow sync".into(),
+            None,
+            WorktreeMode::Isolated,
+            None,
+            None,
+        )
+        .await;
+    let sync_still_running = !cli.events().iter().any(|e| e == "thoughts_sync:end");
+    cli.set_flag("sync_release.flag", true);
+    let sync_done = sync_task.await.expect("join slow sync");
+    cli.set_flag("sync_hold.flag", false);
+    cli.set_flag("sync_release.flag", false);
+    let ws_sync_mapped = ws_during_sync
+        .as_ref()
+        .is_ok_and(|view| is_mapped(&sandbox, Path::new(&view.item.worktree_path)));
+    let proj_sync_mapped = is_mapped(&sandbox, &repo_during_sync);
+    j.guard(
+        "project add shows plain sync wait wording, and workstream starts and maps while slow notes sync is still running",
+        imp_during_sync.is_ok()
+            && sync_wait_label.as_deref() == Some("Waiting for notes to sync\u{2026}")
+            && ws_during_sync.is_ok()
+            && sync_still_running
+            && sync_done.is_ok()
+            && ws_sync_mapped
+            && proj_sync_mapped,
+        json!({
+            "importOk": imp_during_sync.is_ok(),
+            "syncWaitLabel": sync_wait_label,
+            "wsOk": ws_during_sync.is_ok(),
+            "syncStillRunning": sync_still_running,
+            "syncDoneOk": sync_done.is_ok(),
+            "worktreeMapped": ws_sync_mapped,
+            "projectMapped": proj_sync_mapped,
+        }),
+    );
+
+    j.step(
+        "workstream mapping still missing after retry falls back to a direct write under the lock",
+    );
+    cli.clear_logs();
+    cli.set_flag("clobber_always.flag", true);
+    let ws_fallback = client
+        .create_workstream(
+            project_during.clone(),
+            "Direct mapping fallback".into(),
+            None,
+            WorktreeMode::Isolated,
+            None,
+            None,
+        )
+        .await;
+    cli.set_flag("clobber_always.flag", false);
+    let ws_fallback_runs = cli
+        .log_lines()
+        .iter()
+        .filter(|line| line.starts_with("thoughts init "))
+        .count();
+    let ws_fallback_mapped = ws_fallback
+        .as_ref()
+        .is_ok_and(|view| is_mapped(&sandbox, Path::new(&view.item.worktree_path)));
+    j.guard(
+        "workstream creation retries thoughts init once then writes the mapping directly",
+        ws_fallback.is_ok() && ws_fallback_runs == 2 && ws_fallback_mapped,
+        json!({
+            "wsOk": ws_fallback.is_ok(),
+            "initRuns": ws_fallback_runs,
+            "worktreeMapped": ws_fallback_mapped,
         }),
     );
 
@@ -429,16 +580,7 @@ async fn cli_config_serialization() {
     let rolled_back = !projects_dir.join("cancelled-proj").exists()
         && !is_mapped(&sandbox, &projects_dir.join("cancelled-proj"));
 
-    let bg_err = c_bg
-        .create_workstream(
-            project_during.clone(),
-            "Background during stall".into(),
-            None,
-            WorktreeMode::Isolated,
-            None,
-            None,
-        )
-        .await;
+    let bg_err = c_bg.sync_thoughts(project_during.clone(), None).await;
     let bg_code = bg_err.as_ref().err().map(|e| e.code.clone());
     let bg_msg = bg_err
         .as_ref()
@@ -557,6 +699,7 @@ async fn cli_config_serialization() {
         "resolve started before shutdown"
     );
     client.request_shutdown().await.expect("request shutdown");
+    sandbox.set_env("HYPRLAYER_CLI_SYNC_LOCK_SECS", "15");
     let server2 = Server::start(&sandbox).await;
     let overlapped_restart = !cli.events().iter().any(|e| e == "resolve:end");
     let client2 = server2.client();
@@ -608,28 +751,119 @@ async fn cli_config_serialization() {
         }),
     );
 
+    j.step("archive right behind a syncing CLI releases early once child git starts, well before the 15 s cap");
+    let ws_for_archive = client2
+        .create_workstream(
+            project_during.clone(),
+            "Archive behind sync".into(),
+            None,
+            WorktreeMode::Isolated,
+            None,
+            None,
+        )
+        .await
+        .expect("create workstream for archive check");
+    cli.clear_logs();
+    cli.set_flag("sync_git_child.flag", true);
+    cli.set_flag("sync_release.flag", false);
+    let c_sync2 = server2.client();
+    let sync_path2 = project_during.clone();
+    let sync_task2 = tokio::spawn(async move { c_sync2.sync_thoughts(sync_path2, None).await });
+    assert!(
+        wait_until(SETTLE, || {
+            cli.events().iter().any(|e| e == "thoughts_sync:git_child")
+        })
+        .await,
+        "thoughts sync spawned child git"
+    );
+    let archive_t0 = Instant::now();
+    let archive_res = client2
+        .archive_workstream(ws_for_archive.item.id.clone(), true)
+        .await;
+    let archive_fast = archive_t0.elapsed() < Duration::from_secs(5);
+    let sync_still_running_after_archive = !cli.events().iter().any(|e| e == "thoughts_sync:end");
+    cli.set_flag("sync_release.flag", true);
+    let sync_done2 = sync_task2.await.expect("join git-child sync");
+    cli.set_flag("sync_git_child.flag", false);
+    cli.set_flag("sync_release.flag", false);
+    j.guard(
+        "archive finishes quickly while child git sync keeps running, well before the 15 s bound",
+        archive_res.is_ok()
+            && archive_fast
+            && sync_still_running_after_archive
+            && sync_done2.is_ok(),
+        json!({
+            "archiveOk": archive_res.is_ok(),
+            "archiveFast": archive_fast,
+            "syncStillRunning": sync_still_running_after_archive,
+            "syncDoneOk": sync_done2.is_ok(),
+        }),
+    );
+
     let stopped = server2.shutdown(&client2).await;
     assert!(stopped.status.success(), "server2 stops cleanly");
     let _ = server;
     j.finish();
 }
 
+fn write_empty_git_thoughts_config(sandbox: &Sandbox) {
+    let thoughts = sandbox.root.join("notes-repo-empty");
+    std::fs::create_dir_all(&thoughts).expect("create empty notes repo dir");
+    sandbox.git(&thoughts, &["init", "--quiet"]);
+    sandbox.git(&thoughts, &["config", "user.name", "e2e"]);
+    sandbox.git(&thoughts, &["config", "user.email", "e2e@example.test"]);
+
+    let cfg_path = sandbox.cli_config();
+    std::fs::create_dir_all(cfg_path.parent().expect("config parent")).expect("create config dir");
+    let cfg = json!({
+        "version": 4,
+        "disableUpdateCheck": true,
+        "autoUpdate": false,
+        "thoughts": {
+            "user": "e2e",
+            "backend": {
+                "kind": "git",
+                "thoughtsRepo": thoughts.display().to_string(),
+                "reposDir": "repos",
+                "globalDir": "global"
+            },
+            "repoMappings": {},
+            "profiles": {}
+        }
+    });
+    std::fs::write(
+        &cfg_path,
+        serde_json::to_vec_pretty(&cfg).expect("encode cli config"),
+    )
+    .expect("write cli config");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn real_cli_166_config_serialization() {
     let sandbox = Sandbox::new();
-    write_fresh_thoughts_config(&sandbox);
+    write_empty_git_thoughts_config(&sandbox);
 
-    let repo = sandbox.fixture_repo("real-during", &[("README.md", "# real\n")]);
+    let repo_a = sandbox.fixture_repo("real-during-a", &[("README.md", "# real-a\n")]);
+    let repo_b = sandbox.fixture_repo("real-during-b", &[("README.md", "# real-b\n")]);
     let mut j = Journey::new("real_cli_166_config_serialization", &sandbox);
     let server = Server::start(&sandbox).await;
     let client = server.client();
 
-    j.step("real CLI 1.6.6 keeps a project mapping when added alongside agent reinstall");
-    let (c_reinstall, c_import) = (server.client(), server.client());
-    let (reinstall_res, import_res) = tokio::join!(
+    j.step("real CLI 1.6.6 adds two projects concurrently on an empty notes folder alongside agent reinstall");
+    let (c_reinstall, c_import_a, c_import_b) =
+        (server.client(), server.client(), server.client());
+    let (reinstall_res, import_a, import_b) = tokio::join!(
         c_reinstall.update_agent_bundle(),
-        c_import.import_project(
-            sandbox.as_given(&repo).display().to_string(),
+        c_import_a.import_project(
+            sandbox.as_given(&repo_a).display().to_string(),
+            None,
+            None,
+            None,
+            None,
+            None,
+        ),
+        c_import_b.import_project(
+            sandbox.as_given(&repo_b).display().to_string(),
             None,
             None,
             None,
@@ -637,16 +871,36 @@ async fn real_cli_166_config_serialization() {
             None,
         ),
     );
-    let project_path = import_res
+    let path_a = import_a
         .as_ref()
         .map(|p| p.path.clone())
         .unwrap_or_default();
-    let mapped = is_mapped(&sandbox, &repo);
-    let ws_ok = if import_res.is_ok() {
+    let path_b = import_b
+        .as_ref()
+        .map(|p| p.path.clone())
+        .unwrap_or_default();
+    let mapped_a = is_mapped(&sandbox, &repo_a);
+    let mapped_b = is_mapped(&sandbox, &repo_b);
+    let ws_a_ok = if import_a.is_ok() {
         client
             .create_workstream(
-                project_path,
-                "Real CLI workstream".into(),
+                path_a,
+                "Real CLI workstream A".into(),
+                None,
+                WorktreeMode::Inplace,
+                Some("main".into()),
+                None,
+            )
+            .await
+            .is_ok()
+    } else {
+        false
+    };
+    let ws_b_ok = if import_b.is_ok() {
+        client
+            .create_workstream(
+                path_b,
+                "Real CLI workstream B".into(),
                 None,
                 WorktreeMode::Inplace,
                 Some("main".into()),
@@ -658,13 +912,22 @@ async fn real_cli_166_config_serialization() {
         false
     };
     j.guard(
-        "project added concurrently with real CLI 1.6.6 ai reinstall keeps its mapping and starts a workstream",
-        reinstall_res.is_ok() && import_res.is_ok() && mapped && ws_ok,
+        "two concurrent first project adds on an empty notes folder alongside real CLI 1.6.6 ai reinstall both succeed, stay mapped, and start workstreams",
+        reinstall_res.is_ok()
+            && import_a.is_ok()
+            && import_b.is_ok()
+            && mapped_a
+            && mapped_b
+            && ws_a_ok
+            && ws_b_ok,
         json!({
             "reinstallOk": reinstall_res.is_ok(),
-            "importOk": import_res.is_ok(),
-            "mapped": mapped,
-            "workstreamOk": ws_ok,
+            "importAOk": import_a.is_ok(),
+            "importBOk": import_b.is_ok(),
+            "mappedA": mapped_a,
+            "mappedB": mapped_b,
+            "workstreamAOk": ws_a_ok,
+            "workstreamBOk": ws_b_ok,
         }),
     );
 

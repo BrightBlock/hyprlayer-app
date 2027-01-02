@@ -19,6 +19,8 @@ use crate::process::{Exec, RunHold, stop_watch, try_lock_exclusive};
 const CLI_UPDATE_WAIT: Duration = Duration::from_secs(2);
 const DEFAULT_CLI_CONFIG_WAIT: Duration = Duration::from_secs(30);
 const CLI_CONFIG_WAIT_ENV: &str = "HYPRLAYER_CLI_CONFIG_WAIT_SECS";
+const DEFAULT_CLI_SYNC_LOCK: Duration = Duration::from_secs(15);
+const CLI_SYNC_LOCK_ENV: &str = "HYPRLAYER_CLI_SYNC_LOCK_SECS";
 const CLI_CONFIG_LOCK_POLL: Duration = Duration::from_millis(100);
 pub const RECOMMENDED_CLI: (&str, [u64; 3]) = ("1.6.6", [1, 6, 6]);
 
@@ -253,6 +255,7 @@ pub struct BinaryResolver {
     cli_config_activity: Arc<std::sync::Mutex<Option<String>>>,
     cli_config_lock_path: Option<PathBuf>,
     cli_config_wait: Duration,
+    cli_sync_lock: Duration,
     pub(crate) first_agent_install: RwLock<()>,
     changed: OnceLock<broadcast::Sender<RuntimeEvent>>,
 }
@@ -292,6 +295,12 @@ impl BinaryResolver {
                 .filter(|&secs| secs > 0)
                 .map(Duration::from_secs)
                 .unwrap_or(DEFAULT_CLI_CONFIG_WAIT),
+            cli_sync_lock: environment
+                .var(CLI_SYNC_LOCK_ENV)
+                .and_then(|v| v.to_string_lossy().trim().parse::<u64>().ok())
+                .filter(|&secs| secs > 0)
+                .map(Duration::from_secs)
+                .unwrap_or(DEFAULT_CLI_SYNC_LOCK),
             first_agent_install: RwLock::new(()),
             changed: OnceLock::new(),
         }
@@ -304,6 +313,29 @@ impl BinaryResolver {
 
     pub fn cli_config_wait(&self) -> Duration {
         self.cli_config_wait
+    }
+
+    pub fn cli_sync_lock(&self) -> Duration {
+        self.cli_sync_lock
+    }
+
+    pub fn try_enter_cli_config_write(
+        &self,
+        activity: Option<&str>,
+    ) -> Result<Option<Arc<dyn RunHold>>> {
+        let Ok(in_process) = self.cli_config_lock.clone().try_lock_owned() else {
+            return Ok(None);
+        };
+        let file_lock = match &self.cli_config_lock_path {
+            Some(path) => match try_lock_exclusive(path)? {
+                Some(file) => Some(file),
+                None => return Ok(None),
+            },
+            None => None,
+        };
+        Ok(Some(self.finish_cli_config_hold(
+            in_process, file_lock, activity,
+        )))
     }
 
     pub fn current_cli_config_activity(&self) -> Option<String> {
@@ -415,6 +447,15 @@ impl BinaryResolver {
         activity: Option<&str>,
     ) -> Result<Arc<dyn RunHold>> {
         self.enter_cli_config_write(activity, self.cli_config_wait)
+            .await
+    }
+
+    pub async fn wait_cli_config_write_unbounded(
+        &self,
+        activity: Option<&str>,
+    ) -> Result<Arc<dyn RunHold>> {
+        let (_tx, mut cancel) = watch::channel(false);
+        self.wait_cli_config_write(activity, &mut cancel, |_| {})
             .await
     }
 
