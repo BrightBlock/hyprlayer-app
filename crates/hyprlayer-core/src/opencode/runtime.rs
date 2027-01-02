@@ -57,29 +57,32 @@ pub struct OpenCodeSessionOpts {
     pub user_webfetch: crate::opencode::permissions::UserWebFetchPolicy,
 }
 
+pub struct OpenCodeAgentLaunch<'a> {
+    pub limits: &'a crate::agent_protections::AgentLimitConfig,
+    pub home_dir: &'a Path,
+    pub cwd: &'a Path,
+    pub stage: crate::pipeline::Stage,
+    pub permission_mode: crate::models::PermissionMode,
+    pub effort: Option<String>,
+    pub system_prompt: Option<String>,
+}
+
 impl OpenCodeSessionOpts {
-    // WHY: plain-data launch boundary so opencode/ does not depend on runtime or chat_agent.
-    #[allow(clippy::too_many_arguments)]
     pub fn from_agent_limits(
-        limits: &crate::agent_protections::AgentLimitConfig,
-        home_dir: &Path,
+        launch: OpenCodeAgentLaunch<'_>,
         env_var: impl Fn(&str) -> Option<OsString>,
-        cwd: &Path,
-        stage: crate::pipeline::Stage,
-        permission_mode: crate::models::PermissionMode,
-        effort: Option<String>,
-        system_prompt: Option<String>,
     ) -> Self {
         let config_home = env_var("XDG_CONFIG_HOME")
             .map(PathBuf::from)
-            .unwrap_or_else(|| home_dir.join(".config"));
+            .unwrap_or_else(|| launch.home_dir.join(".config"));
         let custom = env_var("OPENCODE_CONFIG").map(PathBuf::from);
-        let files = crate::opencode::permissions::config_files(&config_home, custom, cwd);
+        let files = crate::opencode::permissions::config_files(&config_home, custom, launch.cwd);
         let inline =
             env_var("OPENCODE_CONFIG_CONTENT").and_then(|v| v.to_str().map(str::to_string));
         let user_webfetch =
             crate::opencode::permissions::user_webfetch_policy(&files, inline.as_deref());
-        let limits_for_mode = limits.clone();
+        let limits_for_mode = launch.limits.clone();
+        let stage = launch.stage;
         let build_permissions: OpenCodePermissionsForMode = Arc::new(move |mode| {
             let base = crate::opencode::permissions::agent_permissions(
                 &limits_for_mode,
@@ -91,13 +94,13 @@ impl OpenCodeSessionOpts {
             base.into_iter().chain(validate_deny).collect()
         });
         Self {
-            effort,
-            permissions: build_permissions(permission_mode),
+            effort: launch.effort,
+            permissions: build_permissions(launch.permission_mode),
             update_permissions: true,
             permissions_for_mode: Some(build_permissions),
-            system_prompt,
-            agent_rules: limits.rules.clone(),
-            permission_mode: Some(permission_mode),
+            system_prompt: launch.system_prompt,
+            agent_rules: launch.limits.rules.clone(),
+            permission_mode: Some(launch.permission_mode),
             user_webfetch,
         }
     }

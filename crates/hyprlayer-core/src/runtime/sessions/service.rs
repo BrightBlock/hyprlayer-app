@@ -36,7 +36,7 @@ use crate::codex::{
 };
 use crate::error::{CoreError, Result};
 use crate::lead;
-use crate::opencode::runtime::{OpenCodeDriver, OpenCodeSessionOpts};
+use crate::opencode::runtime::{OpenCodeAgentLaunch, OpenCodeDriver, OpenCodeSessionOpts};
 use crate::opencode::support::opencode_model_is_supported;
 use crate::pipeline::{self, Stage};
 use crate::process::binaries::{BinaryKind, parse_semver};
@@ -3856,19 +3856,21 @@ impl SessionService<'_> {
                             .as_deref()
                             .and_then(|e| normalize_effort(e, session.harness, model.as_deref()));
                         OpenCodeSessionOpts::from_agent_limits(
-                            &limits,
-                            &self.runtime.environment.home_dir,
+                            OpenCodeAgentLaunch {
+                                limits: &limits,
+                                home_dir: &self.runtime.environment.home_dir,
+                                cwd: Path::new(&session.cwd),
+                                stage: session.stage,
+                                permission_mode,
+                                effort: normalized_effort,
+                                system_prompt: snap.system_prompt_appendix(false),
+                            },
                             |key| {
                                 self.runtime
                                     .environment
                                     .var(key)
                                     .map(std::ffi::OsStr::to_os_string)
                             },
-                            Path::new(&session.cwd),
-                            session.stage,
-                            permission_mode,
-                            normalized_effort,
-                            snap.system_prompt_appendix(false),
                         )
                     })
                     .unwrap_or_default();
