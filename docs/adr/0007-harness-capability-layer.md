@@ -22,10 +22,10 @@ primitives, so the mapping lives in one place: `crates/hyprlayer-core/src/capabi
 
 `capability::launch_policy(harness, stage, requested_mode) -> LaunchPolicy` is the
 single point that lowers `(harness, stage)` onto the primitive a driver
-understands. `SessionService::spawn_driver`
-(`crates/hyprlayer-core/src/runtime/sessions/service.rs`) is a thin consumer: it
-destructures the variant for the harness it is spawning and passes those fields
-straight to the driver.
+understands. `runtime::sessions::launch::start`
+(`crates/hyprlayer-core/src/runtime/sessions/launch/mod.rs`) matches the policy
+variant once and hands its typed policy struct to the matching provider launcher
+(`launch/{claude,codex,opencode,antigravity}.rs`).
 
 | Harness | Primitive it enforces | Lowering |
 |---|---|---|

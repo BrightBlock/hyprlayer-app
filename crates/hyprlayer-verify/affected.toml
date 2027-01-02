@@ -91,6 +91,7 @@ code = [
     "crates/hyprlayer-core/src/runtime/sessions/delivery.rs",
     "crates/hyprlayer-core/src/runtime/sessions/forwarder.rs",
     "crates/hyprlayer-core/src/runtime/sessions/held.rs",
+    "crates/hyprlayer-core/src/runtime/sessions/launch",
     "crates/hyprlayer-core/src/runtime/sessions/mod.rs",
     "crates/hyprlayer-core/src/runtime/sessions/registry.rs",
     "crates/hyprlayer-core/src/runtime/sessions/sent_docs.rs",
