@@ -237,6 +237,47 @@ enum AskOutcome {
     Card { always_ask: bool },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum WebFetchDecision {
+    Allow,
+    AskUser,
+    AskRule,
+    Reject,
+}
+
+fn webfetch_url_decision(
+    rules: &[crate::agents::AgentRule],
+    user_webfetch: &crate::opencode::permissions::UserWebFetchPolicy,
+    cwd: &std::path::Path,
+    mode: Option<crate::models::PermissionMode>,
+    url: &str,
+) -> WebFetchDecision {
+    use crate::agent_protections::RuleVerdict;
+    use crate::opencode::permissions::WebFetchEffect;
+
+    let dont_ask = mode == Some(crate::models::PermissionMode::DontAsk);
+    let input = json!({ "url": url });
+    let verdict = crate::agent_protections::evaluate_rules_for_harness(
+        rules,
+        "WebFetch",
+        Some(&input),
+        cwd,
+        mode,
+        Some(Harness::Opencode),
+    );
+    match (verdict, user_webfetch.effect_for(url)) {
+        (Some(RuleVerdict::Deny(_)), _) | (_, WebFetchEffect::Deny) => WebFetchDecision::Reject,
+        (Some(RuleVerdict::Ask(_)), _) | (None, WebFetchEffect::Ask) if dont_ask => {
+            WebFetchDecision::Reject
+        }
+        (Some(RuleVerdict::Ask(_)), _) => WebFetchDecision::AskRule,
+        (None, WebFetchEffect::Ask) => WebFetchDecision::AskUser,
+        (Some(RuleVerdict::Allow) | None, WebFetchEffect::Allow | WebFetchEffect::Ask) => {
+            WebFetchDecision::Allow
+        }
+    }
+}
+
 struct Core {
     root: String,
     // WHY: a session's events are numbered in order; up to this one, a read-back already holds their effect.
@@ -253,6 +294,7 @@ struct Core {
     cwd: std::path::PathBuf,
     agent_rules: Vec<crate::agents::AgentRule>,
     permission_mode: Option<crate::models::PermissionMode>,
+    user_webfetch: crate::opencode::permissions::UserWebFetchPolicy,
 }
 
 type Shared = Arc<StdMutex<Core>>;
@@ -794,13 +836,32 @@ impl Core {
             return AskOutcome::Card { always_ask: false };
         }
         let calls = permission_calls(data);
-        if !id.is_empty() && data.get("action").and_then(Value::as_str) == Some("shell") {
-            return calls
-                .first()
-                .map(|(_, input)| self.judge_shell_permission(input))
-                .unwrap_or(AskOutcome::Card { always_ask: false });
+        let action = data.get("action").and_then(Value::as_str);
+        if !id.is_empty() {
+            match action {
+                Some("shell") => {
+                    return calls
+                        .first()
+                        .map(|(_, input)| self.judge_shell_permission(input))
+                        .unwrap_or(AskOutcome::Card { always_ask: false });
+                }
+                Some("webfetch") => return self.judge_webfetch_permission(&calls),
+                _ => {}
+            }
         }
-        let always_ask = calls.iter().any(|(tool, input)| {
+        AskOutcome::Card {
+            always_ask: self.is_forced_ask(action, &calls),
+        }
+    }
+
+    fn is_forced_ask(&self, action: Option<&str>, calls: &[(String, Value)]) -> bool {
+        action.is_some_and(|a| {
+            crate::opencode::permissions::action_forced_ask(
+                &self.agent_rules,
+                a,
+                self.permission_mode,
+            )
+        }) || calls.iter().any(|(tool, input)| {
             crate::agent_protections::rule_forced_ask(
                 &self.agent_rules,
                 tool,
@@ -809,8 +870,30 @@ impl Core {
                 self.permission_mode,
                 Harness::Opencode,
             )
-        });
-        AskOutcome::Card { always_ask }
+        })
+    }
+
+    fn judge_webfetch_permission(&self, calls: &[(String, Value)]) -> AskOutcome {
+        let decision = calls
+            .iter()
+            .filter_map(|(_, input)| input.get("url").and_then(Value::as_str))
+            .filter(|url| !url.is_empty())
+            .map(|url| {
+                webfetch_url_decision(
+                    &self.agent_rules,
+                    &self.user_webfetch,
+                    &self.cwd,
+                    self.permission_mode,
+                    url,
+                )
+            })
+            .max();
+        match decision {
+            Some(WebFetchDecision::Reject) => AskOutcome::Reply("reject"),
+            Some(WebFetchDecision::AskRule) => AskOutcome::Card { always_ask: true },
+            Some(WebFetchDecision::AskUser) | None => AskOutcome::Card { always_ask: false },
+            Some(WebFetchDecision::Allow) => AskOutcome::Reply("once"),
+        }
     }
 
     fn judge_shell_permission(&self, input: &Value) -> AskOutcome {
@@ -1199,6 +1282,27 @@ pub struct OpenCodeDriver {
     permissions_for_mode: Option<crate::opencode::runtime::OpenCodePermissionsForMode>,
 }
 
+async fn prepare_session_opts(
+    server: &OpenCodeServer,
+    session_id: &str,
+    resumed: bool,
+    opts: &OpenCodeSessionOpts,
+) -> Result<Option<String>, String> {
+    if resumed && opts.update_permissions {
+        server
+            .patch_permissions(session_id, &opts.permissions)
+            .await?;
+    }
+    if !resumed && let Some(prompt) = opts.system_prompt.as_deref().filter(|p| !p.is_empty()) {
+        let id = message_id();
+        server
+            .post_synthetic(session_id, &id, prompt, "agent")
+            .await?;
+        return Ok(Some(id));
+    }
+    Ok(None)
+}
+
 impl OpenCodeDriver {
     pub async fn spawn(
         server: Arc<OpenCodeServer>,
@@ -1223,19 +1327,7 @@ impl OpenCodeDriver {
             ),
         };
         let resumed = lost.is_none() && resume.is_some();
-        let mut agent_prompt_id = None;
-        if resumed && opts.update_permissions {
-            server
-                .patch_permissions(&session_id, &opts.permissions)
-                .await?;
-        }
-        if !resumed && let Some(prompt) = opts.system_prompt.as_deref().filter(|p| !p.is_empty()) {
-            let id = message_id();
-            server
-                .post_synthetic(&session_id, &id, prompt, "agent")
-                .await?;
-            agent_prompt_id = Some(id);
-        }
+        let agent_prompt_id = prepare_session_opts(&server, &session_id, resumed, &opts).await?;
         let rewound = match owed_cut.filter(|_| resumed) {
             Some(cut) => {
                 stopped_there(&server, &session_id).await;
@@ -1334,6 +1426,7 @@ impl OpenCodeDriver {
             cwd: std::path::PathBuf::from(cwd),
             agent_rules: opts.agent_rules,
             permission_mode: opts.permission_mode,
+            user_webfetch: opts.user_webfetch,
         }));
         if let (true, Some(model)) = (resumed, &model) {
             let mut m = model_ref(model);

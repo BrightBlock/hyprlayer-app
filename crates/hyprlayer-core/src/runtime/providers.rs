@@ -752,6 +752,7 @@ impl ProviderService<'_> {
             lead: None,
             agent_sandbox: None,
             mcp_servers: None,
+            disabled_mcp_servers: Vec::new(),
             extra_args: Vec::new(),
         })
         .await?;

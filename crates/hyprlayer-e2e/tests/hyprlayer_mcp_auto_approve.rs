@@ -1256,7 +1256,13 @@ async fn hyprlayer_mcp_auto_approve() {
         prompt_vars: &hyprlayer_core::pipeline::PromptVars::default(),
         allow_network: false,
     })
-    .map(|snap| snap.opencode_permissions(Some(PermissionMode::Default), &[]))
+    .map(|snap| {
+        hyprlayer_core::opencode::permissions::agent_permissions(
+            &snap.limit_config(),
+            Some(PermissionMode::Default),
+            &[],
+        )
+    })
     .unwrap_or_default();
     let _ = std::fs::remove_dir_all(&oc_dot_agent_dir);
     let oc_dot_sanitized = oc_dot_perms

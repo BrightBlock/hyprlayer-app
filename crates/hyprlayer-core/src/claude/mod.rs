@@ -3,6 +3,7 @@ pub mod driver;
 pub mod events;
 pub(crate) mod history;
 pub mod lead;
+pub mod limits;
 pub mod memory;
 pub mod probe;
 pub mod protocol;
