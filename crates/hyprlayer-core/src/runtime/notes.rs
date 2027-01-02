@@ -121,21 +121,22 @@ impl HyprlayerRuntime {
             if !matches!(layout, thoughts_links::ThoughtsLayout::Normal) {
                 return Ok(layout);
             }
-            let check = thoughts_links::refuse_missing_notes(&at, &home).and_then(|()| {
-                if let BackendConfig::Git(git) = &at.backend
-                    && let Some(notes) = at.backend.thoughts_root(&home)
+            if at.backend.kind().uses_filesystem() {
+                if thoughts_links::same_thoughts_root(&dir, &at, &home)
+                    || thoughts_links::has_foreign_thoughts_entries(&dir)
                 {
-                    thoughts_repo::refuse_foreign(&notes, &git.repos_dir, &git.global_dir, false)?;
+                    return Ok(thoughts_links::ThoughtsLayout::OwnLink);
                 }
-                Ok(())
-            });
-            match check {
-                Ok(()) => Ok(thoughts_links::ThoughtsLayout::Normal),
-                Err(_) if thoughts_links::has_foreign_thoughts_entries(&dir) => {
-                    Ok(thoughts_links::ThoughtsLayout::OwnLink)
-                }
-                Err(e) => Err(e),
+            } else if dir.join(crate::worktree::THOUGHTS_DIR).exists() {
+                return Ok(thoughts_links::ThoughtsLayout::OwnLink);
             }
+            thoughts_links::refuse_missing_notes(&at, &home)?;
+            if let BackendConfig::Git(git) = &at.backend
+                && let Some(notes) = at.backend.thoughts_root(&home)
+            {
+                thoughts_repo::refuse_foreign(&notes, &git.repos_dir, &git.global_dir, false)?;
+            }
+            Ok(thoughts_links::ThoughtsLayout::Normal)
         })
         .await?;
         match layout {

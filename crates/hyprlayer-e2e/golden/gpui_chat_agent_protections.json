@@ -106,6 +106,34 @@
         }
       ],
       "step": "Workshop drops Blocked where protections work and warns plainly where they do not"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "agyOrdinaryAutoAllowed": true,
+            "agyRuleAsked": true,
+            "claudeBgHelperRuleAsked": true,
+            "claudeHelperOrdinaryAutoAllowed": true,
+            "claudeHelperRuleAsked": true,
+            "claudeKnownHelperNoRulesAutoAllowed": true,
+            "claudeLaterRuleAsked": true,
+            "claudeOrdinaryAutoAllowed": true,
+            "claudeParallelRuleKept": true,
+            "claudeParentRuleOnHelperAsked": true,
+            "claudeRuleParallelHidesSessionBtn": true,
+            "claudeUnknownHelperAsked": true,
+            "claudeUnreadableAsked": true,
+            "claudeUserRuleAsked": true,
+            "opencodeOrdinaryAutoAllowed": true,
+            "opencodeRuleAsked": true,
+            "opencodeUnreadableAsked": true
+          },
+          "guard": "Allow for this agent auto-approves ordinary commands and keeps rule asks open on Claude, OpenCode, and Antigravity",
+          "ok": true
+        }
+      ],
+      "step": "Allow for this agent approves ordinary commands but still asks for rules on Claude, OpenCode, and Antigravity"
     }
   ]
 }

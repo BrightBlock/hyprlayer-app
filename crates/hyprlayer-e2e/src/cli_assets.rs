@@ -1,16 +1,17 @@
 //! The CLI's agent bundle, fetched once per CLI version and copied into each
 //! sandbox, so the CLI's first call there has nothing to download.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-pub(crate) const CLI_VERSION: &str = "1.6.6";
+pub(crate) const CLI_VERSION: &str = "1.6.7";
 
 const RELEASES: &str = "https://api.github.com/repos/BrightBlock/hyprlayer-cli/releases/tags";
 const TEST_RELEASES_ENV: &str = "HYPRLAYER_E2E_TEST_CLI_RELEASES_URL";
@@ -50,16 +51,20 @@ impl Drop for TempDirGuard {
     }
 }
 
-pub(crate) fn cli() -> &'static Path {
-    static CLI: OnceLock<(PathBuf, File)> = OnceLock::new();
-    let (path, _) = CLI.get_or_init(|| {
-        let file = format!("hyprlayer{}", std::env::consts::EXE_SUFFIX);
-        let entry = cached(
+pub(crate) fn cli_for(version: &str) -> PathBuf {
+    static CLIS: OnceLock<Mutex<HashMap<String, CachedEntry>>> = OnceLock::new();
+    let file = format!("hyprlayer{}", std::env::consts::EXE_SUFFIX);
+    let mut map = CLIS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let entry = map.entry(version.to_string()).or_insert_with(|| {
+        cached(
             "cli",
-            CLI_VERSION,
+            version,
             |dir| dir.join(&file).is_file(),
             |root, tmp| {
-                let release = release(CLI_VERSION, root, tmp);
+                let release = release(version, root, tmp);
                 let name = release_binary();
                 let downloaded = tmp.join(&name);
                 let bytes = download(&release, &name, &downloaded, root);
@@ -67,10 +72,9 @@ pub(crate) fn cli() -> &'static Path {
                     .expect("stage the CLI");
                 std::fs::remove_file(&downloaded).expect("remove the downloaded CLI");
             },
-        );
-        (entry.dir.join(file), entry._in_use)
+        )
     });
-    path
+    entry.dir.join(file)
 }
 
 fn release_binary() -> String {
@@ -99,14 +103,14 @@ pub(crate) fn seed(version: &str, dest: &Path) {
         };
         let status = Command::new("cp")
             .arg(flags)
-            .arg(cache)
+            .arg(&cache)
             .arg(dest)
             .status()
             .expect("run cp");
         assert!(status.success(), "copying {} failed", cache.display());
     }
     #[cfg(windows)]
-    copy_tree(cache, dest);
+    copy_tree(&cache, dest);
 }
 
 /// The bundle is plain files and dirs; a symlink in it fails the copy rather than being followed.
@@ -130,37 +134,40 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-fn cache(version: &str) -> &'static Path {
-    static CACHE: OnceLock<CachedEntry> = OnceLock::new();
-    &CACHE
-        .get_or_init(|| {
-            cached(
-                "cli-assets",
-                version,
-                |dir| KINDS.iter().all(|kind| dir.join(kind).is_dir()),
-                |root, tmp| {
-                    let release = release(version, root, tmp);
-                    for kind in KINDS {
-                        let name = format!("hyprlayer-assets-{kind}-{version}.tar.gz");
-                        let tarball = tmp.join(&name);
-                        download(&release, &name, &tarball, root);
-                        let unpacked = tmp.join(kind);
-                        std::fs::create_dir_all(&unpacked).expect("create a bundle dir");
-                        run(
-                            Command::new("tar")
-                                .arg("-xzf")
-                                .arg(&tarball)
-                                .arg("-C")
-                                .arg(&unpacked),
-                            root,
-                            &format!("extracting {name}"),
-                        );
-                        std::fs::remove_file(&tarball).expect("remove a downloaded bundle");
-                    }
-                },
-            )
-        })
-        .dir
+fn cache(version: &str) -> PathBuf {
+    static CACHE: OnceLock<Mutex<HashMap<String, CachedEntry>>> = OnceLock::new();
+    let mut map = CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let entry = map.entry(version.to_string()).or_insert_with(|| {
+        cached(
+            "cli-assets",
+            version,
+            |dir| KINDS.iter().all(|kind| dir.join(kind).is_dir()),
+            |root, tmp| {
+                let release = release(version, root, tmp);
+                for kind in KINDS {
+                    let name = format!("hyprlayer-assets-{kind}-{version}.tar.gz");
+                    let tarball = tmp.join(&name);
+                    download(&release, &name, &tarball, root);
+                    let unpacked = tmp.join(kind);
+                    std::fs::create_dir_all(&unpacked).expect("create a bundle dir");
+                    run(
+                        Command::new("tar")
+                            .arg("-xzf")
+                            .arg(&tarball)
+                            .arg("-C")
+                            .arg(&unpacked),
+                        root,
+                        &format!("extracting {name}"),
+                    );
+                    std::fs::remove_file(&tarball).expect("remove a downloaded bundle");
+                }
+            },
+        )
+    });
+    entry.dir.clone()
 }
 
 fn non_empty_var(name: &str) -> Option<String> {

@@ -2949,7 +2949,7 @@ async fn chat_agent_protections_unix() {
             std::fs::set_permissions(&codex_iso_home, std::fs::Permissions::from_mode(0o555))
                 .expect("chmod 555 codex home");
         }
-        let (_, _, _, mut rebuilt_ev) = c
+        let _ = c
             .resume_session_stream(
                 codex_sess.id.clone(),
                 None,
@@ -2968,11 +2968,22 @@ async fn chat_agent_protections_unix() {
             && !std::fs::read_to_string(codex_iso_home.join("config.toml"))
                 .unwrap_or_default()
                 .contains("enabled = true");
+        async fn archive_after_kill(c: &RpcClient, sid: &str, label: &str) {
+            let deadline = tokio::time::Instant::now() + IO;
+            loop {
+                match c.set_session_archived(sid.to_string(), true).await {
+                    Ok(()) => return,
+                    Err(e)
+                        if e.code == "session_busy" && tokio::time::Instant::now() < deadline =>
+                    {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    Err(e) => panic!("{label}: {e:?}"),
+                }
+            }
+        }
         let _ = c.kill_session(codex_sess.id.clone()).await;
-        wait_exited(&mut rebuilt_ev).await;
-        c.set_session_archived(codex_sess.id.clone(), true)
-            .await
-            .expect("archive codex session");
+        archive_after_kill(&c, &codex_sess.id, "archive codex session").await;
         let codex_dir_kept_on_archive = codex_iso_home.is_dir();
         let stopped_for_archive = server.shutdown(&c).await;
         assert!(
@@ -3024,10 +3035,7 @@ async fn chat_agent_protections_unix() {
             && restored_codex.provider_session_id.as_deref() == Some("codex-lead-thread")
             && resumes_after_chat_restore > resumes_before_chat_restore;
         let _ = c.kill_session(codex_sess.id.clone()).await;
-        wait_exited(&mut restored_codex_ev).await;
-        c.set_session_archived(codex_sess.id.clone(), true)
-            .await
-            .expect("archive codex session before delete");
+        archive_after_kill(&c, &codex_sess.id, "archive codex session before delete").await;
         c.delete_session(codex_sess.id.clone())
             .await
             .expect("delete codex session");
@@ -3553,17 +3561,6 @@ async fn wait_turn_done(ev: &mut EventStream<SessionEvent>) {
     .await
     .unwrap_or(false);
     assert!(ok, "timed out waiting for TurnDone");
-}
-
-async fn wait_exited(ev: &mut EventStream<SessionEvent>) {
-    let _ = tokio::time::timeout(IO, async {
-        while let Some(event) = ev.recv().await {
-            if matches!(event, SessionEvent::Exited { .. }) {
-                break;
-            }
-        }
-    })
-    .await;
 }
 
 async fn wait_turn_outcome(ev: &mut EventStream<SessionEvent>) -> (bool, Option<String>) {

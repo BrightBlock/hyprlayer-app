@@ -683,6 +683,20 @@ pub fn shell_dialect_for_tool(
     }
 }
 
+pub fn rule_forced_ask(
+    rules: &[AgentRule],
+    tool_name: &str,
+    tool_input: Option<&Value>,
+    cwd: &Path,
+    live_mode: Option<PermissionMode>,
+    harness: Harness,
+) -> bool {
+    matches!(
+        evaluate_rules_for_harness(rules, tool_name, tool_input, cwd, live_mode, Some(harness)),
+        Some(RuleVerdict::Ask(_))
+    )
+}
+
 pub fn evaluate_rules(
     rules: &[AgentRule],
     tool_name: &str,

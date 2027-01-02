@@ -86,10 +86,13 @@ pub fn allow_for_session(
     tool_name: &str,
     ctx: &Ctx,
 ) -> Vec<Effect> {
+    if is_always_ask(entry, request_id) {
+        return respond_permission(entry, request_id, true, None, ctx);
+    }
     if !entry.auto_allow.iter().any(|t| t == tool_name) {
         entry.auto_allow.push(tool_name.to_string());
     }
-    let siblings: Vec<String> = open_permission_request_ids(entry, Some(tool_name))
+    let siblings: Vec<String> = open_permission_request_ids(entry, Some(tool_name), true)
         .into_iter()
         .filter(|id| id != request_id)
         .collect();
@@ -103,12 +106,33 @@ pub fn allow_for_session(
     effects
 }
 
+fn is_always_ask(entry: &SessionEntry, request_id: &str) -> bool {
+    entry.view.items.iter().any(|it| {
+        matches!(
+            &it.kind,
+            ItemKind::Permission {
+                request_id: id,
+                always_ask: true,
+                ..
+            } if id == request_id
+        )
+    }) || entry
+        .view
+        .pending_permission
+        .as_ref()
+        .is_some_and(|p| p.request_id == request_id && p.always_ask)
+}
+
 pub fn is_auto_allowed(entry: &SessionEntry, tool_name: &str) -> bool {
     entry.auto_allow.iter().any(|t| t == tool_name)
 }
 
-fn open_permission_request_ids(entry: &SessionEntry, tool: Option<&str>) -> Vec<String> {
-    let mut ids: Vec<String> = entry
+fn open_permission_request_ids(
+    entry: &SessionEntry,
+    tool: Option<&str>,
+    skip_always_ask: bool,
+) -> Vec<String> {
+    let ids: Vec<String> = entry
         .view
         .items
         .iter()
@@ -117,18 +141,25 @@ fn open_permission_request_ids(entry: &SessionEntry, tool: Option<&str>) -> Vec<
                 request_id,
                 tool_name,
                 decision: None,
+                always_ask,
                 ..
-            } if tool.is_none_or(|t| t == tool_name) => Some(request_id.clone()),
+            } if (!skip_always_ask || !*always_ask) && tool.is_none_or(|t| t == tool_name) => {
+                Some(request_id.clone())
+            }
             _ => None,
         })
         .collect();
-    if let Some(p) = &entry.view.pending_permission
-        && !ids.contains(&p.request_id)
-        && tool.is_none_or(|t| t == p.tool_name)
-    {
-        ids.push(p.request_id.clone());
-    }
-    ids
+    let pending = entry
+        .view
+        .pending_permission
+        .as_ref()
+        .filter(|p| {
+            (!skip_always_ask || !p.always_ask)
+                && !ids.contains(&p.request_id)
+                && tool.is_none_or(|t| t == p.tool_name)
+        })
+        .map(|p| p.request_id.clone());
+    ids.into_iter().chain(pending).collect()
 }
 
 pub fn interrupt_session(_entry: &mut SessionEntry) -> Vec<Effect> {
@@ -199,7 +230,7 @@ fn stop_interrupt(entry: &mut SessionEntry, ctx: &Ctx) -> Vec<Effect> {
             .pending_question
             .as_ref()
             .map(|q| q.request_id.clone());
-        let permissions = open_permission_request_ids(entry, None);
+        let permissions = open_permission_request_ids(entry, None, false);
         cancel_pending_prompts(&mut entry.view);
         entry.view.streaming = false;
         entry.view.state = parked_state(&entry.view);

@@ -424,3 +424,4 @@
 "crates/hyprlayer-e2e/tests/cli_config_serialization.rs" = ["cli_config_serialization"]
 "crates/hyprlayer-e2e/golden/cli_config_serialization.json" = ["cli_config_serialization"]
 "crates/hyprlayer-e2e/golden/real_cli_166_config_serialization.json" = ["cli_config_serialization"]
+"crates/hyprlayer-e2e/golden/real_cli_167_config_serialization.json" = ["cli_config_serialization"]

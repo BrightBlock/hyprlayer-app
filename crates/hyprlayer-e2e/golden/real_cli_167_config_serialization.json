@@ -1,0 +1,23 @@
+{
+  "scenario": "real_cli_167_config_serialization",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "importAOk": true,
+            "importBOk": true,
+            "mappedA": true,
+            "mappedB": true,
+            "reinstallOk": true,
+            "workstreamAOk": true,
+            "workstreamBOk": true
+          },
+          "guard": "two concurrent first project adds on an empty notes folder alongside real CLI 1.6.7 ai reinstall both succeed, stay mapped, and start workstreams",
+          "ok": true
+        }
+      ],
+      "step": "real CLI 1.6.7 adds two projects concurrently on an empty notes folder alongside agent reinstall"
+    }
+  ]
+}

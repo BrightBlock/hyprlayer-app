@@ -24,6 +24,7 @@ use crate::models::session::{ClientRef, QuestionAnswers};
 use crate::opencode::runtime::{OpenCodeServer, OpenCodeSessionOpts};
 use crate::opencode::translate::{
     OcEvent, Outcome, Translator, failure_text, form_answer, form_ask, form_fields, permission_ask,
+    permission_calls,
 };
 use crate::slash::{self, Protocol};
 
@@ -231,16 +232,23 @@ impl Post {
     }
 }
 
+enum AskOutcome {
+    Reply(&'static str),
+    Card { always_ask: bool },
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum WebFetchDecision {
     Allow,
-    Ask,
+    AskUser,
+    AskRule,
     Reject,
 }
 
 fn webfetch_url_decision(
     rules: &[crate::agents::AgentRule],
     user_webfetch: &crate::opencode::permissions::UserWebFetchPolicy,
+    cwd: &Path,
     mode: Option<crate::models::PermissionMode>,
     url: &str,
 ) -> WebFetchDecision {
@@ -253,7 +261,7 @@ fn webfetch_url_decision(
         rules,
         "WebFetch",
         Some(&input),
-        std::path::Path::new("."),
+        cwd,
         mode,
         Some(Harness::Opencode),
     );
@@ -262,7 +270,8 @@ fn webfetch_url_decision(
         (Some(RuleVerdict::Ask(_)), _) | (None, WebFetchEffect::Ask) if dont_ask => {
             WebFetchDecision::Reject
         }
-        (Some(RuleVerdict::Ask(_)), _) | (None, WebFetchEffect::Ask) => WebFetchDecision::Ask,
+        (Some(RuleVerdict::Ask(_)), _) => WebFetchDecision::AskRule,
+        (None, WebFetchEffect::Ask) => WebFetchDecision::AskUser,
         (Some(RuleVerdict::Allow) | None, WebFetchEffect::Allow | WebFetchEffect::Ask) => {
             WebFetchDecision::Allow
         }
@@ -282,6 +291,7 @@ struct Core {
     settled: HashSet<String>,
     known_items: HashSet<String>,
     stop: Stop,
+    cwd: std::path::PathBuf,
     agent_rules: Vec<crate::agents::AgentRule>,
     permission_mode: Option<crate::models::PermissionMode>,
     user_webfetch: crate::opencode::permissions::UserWebFetchPolicy,
@@ -803,97 +813,103 @@ impl Core {
         }
     }
 
-    fn handle_webfetch_ask(&mut self, id: &str, owner: &str, data: &Value) -> bool {
-        if self.agent_rules.is_empty()
-            || id.is_empty()
-            || data.get("action").and_then(Value::as_str) != Some("webfetch")
-        {
-            return false;
+    fn handle_permission_ask(&mut self, id: &str, owner: &str, data: &Value) {
+        match self.decide_permission(id, data) {
+            AskOutcome::Reply(decision) => self.post(Post::PermissionReply {
+                owner: owner.to_string(),
+                id: id.to_string(),
+                decision,
+            }),
+            AskOutcome::Card { always_ask } => {
+                self.asked(
+                    id,
+                    owner,
+                    AskKind::Permission,
+                    permission_ask(data, always_ask),
+                );
+            }
         }
-        let decision = data
-            .get("resources")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
+    }
+
+    fn decide_permission(&self, id: &str, data: &Value) -> AskOutcome {
+        if self.agent_rules.is_empty() {
+            return AskOutcome::Card { always_ask: false };
+        }
+        let calls = permission_calls(data);
+        if !id.is_empty() {
+            match data.get("action").and_then(Value::as_str) {
+                Some("shell") => {
+                    return calls
+                        .first()
+                        .map(|(_, input)| self.judge_shell_permission(input))
+                        .unwrap_or(AskOutcome::Card { always_ask: false });
+                }
+                Some("webfetch") => return self.judge_webfetch_permission(&calls),
+                _ => {}
+            }
+        }
+        let always_ask = calls.iter().any(|(tool, input)| {
+            crate::agent_protections::rule_forced_ask(
+                &self.agent_rules,
+                tool,
+                Some(input),
+                &self.cwd,
+                self.permission_mode,
+                Harness::Opencode,
+            )
+        });
+        AskOutcome::Card { always_ask }
+    }
+
+    fn judge_webfetch_permission(&self, calls: &[(String, Value)]) -> AskOutcome {
+        let decision = calls
+            .iter()
+            .filter_map(|(_, input)| input.get("url").and_then(Value::as_str))
+            .filter(|url| !url.is_empty())
             .map(|url| {
                 webfetch_url_decision(
                     &self.agent_rules,
                     &self.user_webfetch,
+                    &self.cwd,
                     self.permission_mode,
                     url,
                 )
             })
             .max();
-        let reply = match decision {
-            Some(WebFetchDecision::Reject) => "reject",
-            Some(WebFetchDecision::Allow) => "once",
-            Some(WebFetchDecision::Ask) | None => return false,
-        };
-        self.post(Post::PermissionReply {
-            owner: owner.to_string(),
-            id: id.to_string(),
-            decision: reply,
-        });
-        true
+        match decision {
+            Some(WebFetchDecision::Reject) => AskOutcome::Reply("reject"),
+            Some(WebFetchDecision::AskRule) => AskOutcome::Card { always_ask: true },
+            Some(WebFetchDecision::AskUser) | None => AskOutcome::Card { always_ask: false },
+            Some(WebFetchDecision::Allow) => AskOutcome::Reply("once"),
+        }
     }
 
-    fn handle_permission_ask(&mut self, id: &str, owner: &str, data: &Value) {
-        if self.handle_webfetch_ask(id, owner, data) {
-            return;
-        }
-        if !self.agent_rules.is_empty()
-            && !id.is_empty()
-            && data.get("action").and_then(Value::as_str) == Some("shell")
-        {
-            let cmd: String = data
-                .get("resources")
-                .and_then(Value::as_array)
-                .map(|r| {
-                    r.iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
-                .unwrap_or_default();
-            let verdict = crate::agent_protections::evaluate_shell_rules(
-                &self.agent_rules,
-                &cmd,
-                self.permission_mode,
-            );
-            let auto_decision =
-                if self.permission_mode == Some(crate::models::PermissionMode::DontAsk) {
-                    Some("reject")
-                } else {
-                    match verdict {
-                        Some(crate::agent_protections::RuleVerdict::Deny(_)) => Some("reject"),
-                        Some(crate::agent_protections::RuleVerdict::Allow) => {
-                            match self.permission_mode {
-                                Some(crate::models::PermissionMode::Plan) => None,
-                                _ => Some("once"),
-                            }
-                        }
-                        Some(crate::agent_protections::RuleVerdict::Ask(_)) => None,
-                        None => match self.permission_mode {
-                            Some(
-                                crate::models::PermissionMode::BypassPermissions
-                                | crate::models::PermissionMode::Auto,
-                            ) => Some("once"),
-                            _ => None,
-                        },
-                    }
-                };
-            if let Some(decision) = auto_decision {
-                self.post(Post::PermissionReply {
-                    owner: owner.to_string(),
-                    id: id.to_string(),
-                    decision,
-                });
-                return;
+    fn judge_shell_permission(&self, input: &Value) -> AskOutcome {
+        use crate::agent_protections::{RuleVerdict, evaluate_rules_for_harness};
+        use crate::models::PermissionMode;
+
+        let verdict = evaluate_rules_for_harness(
+            &self.agent_rules,
+            "Bash",
+            Some(input),
+            &self.cwd,
+            self.permission_mode,
+            Some(Harness::Opencode),
+        );
+        match (self.permission_mode, verdict) {
+            (Some(PermissionMode::DontAsk), _) | (_, Some(RuleVerdict::Deny(_))) => {
+                AskOutcome::Reply("reject")
             }
+            (Some(PermissionMode::Plan), Some(RuleVerdict::Allow)) => {
+                AskOutcome::Card { always_ask: false }
+            }
+            (_, Some(RuleVerdict::Allow)) => AskOutcome::Reply("once"),
+            (_, Some(RuleVerdict::Ask(_))) => AskOutcome::Card { always_ask: true },
+            (Some(PermissionMode::BypassPermissions | PermissionMode::Auto), None) => {
+                AskOutcome::Reply("once")
+            }
+            (_, None) => AskOutcome::Card { always_ask: false },
         }
-        let ask = permission_ask(data);
-        self.asked(id, owner, AskKind::Permission, ask);
     }
 
     fn asked(&mut self, id: &str, owner: &str, kind: AskKind, ask: SessionEvent) {
@@ -1386,6 +1402,7 @@ impl OpenCodeDriver {
             settled,
             known_items: HashSet::new(),
             stop: Stop::default(),
+            cwd: std::path::PathBuf::from(cwd),
             agent_rules: opts.agent_rules,
             permission_mode: opts.permission_mode,
             user_webfetch: opts.user_webfetch,
