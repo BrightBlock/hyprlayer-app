@@ -9,6 +9,7 @@ pub mod runtime;
 pub mod slash;
 pub(crate) mod store;
 pub mod support;
+pub mod terminal;
 pub(crate) mod tool_images;
 mod translate;
 

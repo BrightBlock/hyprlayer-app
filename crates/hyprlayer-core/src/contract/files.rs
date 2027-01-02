@@ -70,19 +70,12 @@ pub fn is_image_path(path: &str) -> bool {
     })
 }
 
-fn mtime_ms(path: &Path) -> Option<f64> {
-    Some(
-        std::fs::metadata(path)
-            .ok()?
-            .modified()
-            .ok()?
-            .duration_since(UNIX_EPOCH)
-            .ok()?
-            .as_millis() as f64,
-    )
+pub(crate) fn mtime_ms(path: &Path) -> Option<f64> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(modified.duration_since(UNIX_EPOCH).ok()?.as_millis() as f64)
 }
 
-pub fn recent_jsonl(dir: &Path, max_depth: usize, cutoff_ms: f64) -> Vec<(PathBuf, f64)> {
+pub(crate) fn recent_jsonl(dir: &Path, max_depth: usize, cutoff_ms: f64) -> Vec<(PathBuf, f64)> {
     fn walk(dir: &Path, depth: usize, cutoff: f64, out: &mut Vec<(PathBuf, f64)>) {
         if depth == 0 {
             return;

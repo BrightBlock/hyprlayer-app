@@ -114,9 +114,12 @@ impl ContextUse {
 
     // WHY: claude and agy measure their percent against a compaction limit they don't report, so their token pair contradicts it.
     pub fn of_terminal(engine_id: &str, context: &PtyAgentContext) -> Option<Self> {
-        match engine_id {
-            "claude-code" | "antigravity" => context.percent.map(|p| Self::Percent(p.min(100))),
-            _ => Self::share(context.tokens, context.window),
+        if hyprlayer_core::agent::terminal_by_engine(engine_id)
+            .is_some_and(|(h, _)| h.compacts_below_window())
+        {
+            context.percent.map(|p| Self::Percent(p.min(100)))
+        } else {
+            Self::share(context.tokens, context.window)
         }
     }
 

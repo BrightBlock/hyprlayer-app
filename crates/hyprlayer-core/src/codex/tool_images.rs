@@ -5,7 +5,7 @@ use memchr::memmem;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::contract::files::recent_jsonl;
+use super::terminal::rollout_path;
 use crate::contract::tool_images::{
     Line, LogState, Place, Span, Wanted, data_uri, in_logs, is_id, note_read, only, parts, quoted,
     read_line,
@@ -123,18 +123,6 @@ fn extract(path: &Path, span: &Span) -> Option<Vec<u8>> {
 fn codex_item(call: &str) -> (Option<&str>, &str) {
     call.split_once(':')
         .map_or((None, call), |(thread, item)| (Some(thread), item))
-}
-
-fn rollout_path(codex_home: &Path, session_id: &str) -> Option<PathBuf> {
-    recent_jsonl(&codex_home.join("sessions"), 4, 0.0)
-        .into_iter()
-        .filter(|(p, _)| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.contains(session_id))
-        })
-        .max_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(p, _)| p)
 }
 
 fn logs(wanted: &Wanted) -> Vec<PathBuf> {

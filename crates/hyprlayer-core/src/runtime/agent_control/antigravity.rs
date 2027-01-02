@@ -8,8 +8,8 @@ use regex::Regex;
 
 use super::pty_agents::ANTIGRAVITY_ENGINE;
 use super::pty_controls::{NumberedPrompt, Paste};
+use crate::agent::{TerminalPaths, terminal_by_engine};
 use crate::runtime::HyprlayerRuntime;
-use crate::runtime::terminals::capture_antigravity;
 use crate::store::now_ms;
 use crate::terminal::PtySession;
 
@@ -453,7 +453,14 @@ fn spawn_capture(
                             .filter_map(|r| r.provider_session_id),
                     );
                 }
-                capture_antigravity(&home, Some(&wt), after_ms, &exclude)
+                let paths = TerminalPaths {
+                    home: Some(&home),
+                    claude_config_dir: None,
+                    codex_home: None,
+                    worktree: Some(&wt),
+                };
+                terminal_by_engine(ANTIGRAVITY_ENGINE)
+                    .and_then(|(_, terminal)| (terminal.capture)(&paths, after_ms, &exclude))
             })
             .await
             .ok()

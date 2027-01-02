@@ -12,6 +12,7 @@ pub mod protocol;
 pub mod slash;
 pub mod support;
 pub mod task_log;
+pub mod terminal;
 pub(crate) mod tool_images;
 pub mod workflow;
 

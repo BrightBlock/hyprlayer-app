@@ -81,3 +81,14 @@ pub fn is_hyprlayer_mcp_tool(tool_name: &str) -> bool {
         .strip_prefix("mcp__hyprlayer__")
         .is_some_and(is_mcp_tool)
 }
+
+pub fn mcp_allow_rules() -> Vec<String> {
+    all_mcp_tools()
+        .map(|tool| format!("mcp__{MCP_SERVER}__{tool}"))
+        .collect()
+}
+
+// WHY: leaves the ctl path out because it is the command.
+pub fn mcp_env(identity_env: &[(String, String)]) -> impl Iterator<Item = &(String, String)> {
+    identity_env.iter().filter(|(k, _)| k != AGENT_CTL_ENV)
+}

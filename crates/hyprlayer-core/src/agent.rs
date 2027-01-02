@@ -1,13 +1,11 @@
 pub use hyprlayer_models::agent::Harness;
 use hyprlayer_models::agent::{PermissionMode, Stage};
 
+pub(crate) use crate::claude::helpers::push_unique;
 pub use crate::claude::helpers::{
     HelperGuardPolicy, HelperGuardVerdict, INLINE_AGENTS_MAX_UNIX, INLINE_AGENTS_MAX_WIN,
     ResolvedHelper, attach_guard_hook, helper_guard_hook_entry, inline_agents_limit,
     is_windows_batch_command, pack_inline_agents,
-};
-pub(crate) use crate::claude::helpers::{
-    deny_rules_for_dropped, pack_inline_agents_with_context, push_unique,
 };
 pub use crate::contract::*;
 
@@ -115,5 +113,26 @@ pub fn tool_image_roots(
         ],
         Harness::Opencode => vec![paths.app_data_dir.join("opencode/opencode/opencode.db")],
         Harness::Antigravity => Vec::new(),
+    }
+}
+
+pub fn terminal_by_engine(engine_id: &str) -> Option<(Harness, &'static TerminalSupport)> {
+    Harness::ALL.into_iter().find_map(|harness| {
+        let terminal = &support(harness).terminal;
+        (terminal.engine_id == engine_id).then_some((harness, terminal))
+    })
+}
+
+pub(crate) use crate::claude::terminal::TerminalHelperInputs;
+
+pub(crate) fn assemble_terminal_helper_args(
+    harness: Harness,
+    input: TerminalHelperInputs<'_>,
+    argv: &mut Vec<String>,
+    write_policy: &mut dyn FnMut(&str, &[u8]) -> std::io::Result<std::path::PathBuf>,
+) -> Vec<String> {
+    match harness {
+        Harness::Claude => crate::claude::terminal::assemble_helper_args(input, argv, write_policy),
+        Harness::Codex | Harness::Opencode | Harness::Antigravity => Vec::new(),
     }
 }

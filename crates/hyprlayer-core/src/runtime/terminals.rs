@@ -1,15 +1,18 @@
 use std::collections::HashSet;
-use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
 use hyprlayer_models::{
-    AgentCaller, AgentTask, PermissionMode, PtyAgent, PtyAgentState, PtyAgentStatus,
+    AgentCaller, AgentTask, Harness, PermissionMode, PtyAgent, PtyAgentState, PtyAgentStatus,
     PtyLaunchSession, PtyLaunched, TerminalTheme,
 };
 
+use crate::agent::{
+    TerminalHelperInputs, TerminalHookInputs, TerminalHooks, TerminalLaunchFs, TerminalPaths,
+    assemble_terminal_helper_args, binary_kind, terminal_by_engine,
+};
 use crate::claude::driver::permission_mode_flag;
 use crate::codex;
 use crate::error::{CoreError, Result};
@@ -27,12 +30,9 @@ use super::HyprlayerRuntime;
 use super::agent_control::codex_remote;
 use super::agent_control::codex_remote::CodexRemote;
 use super::agent_control::pty_agents::{
-    ANTIGRAVITY_ENGINE, CLAUDE_ENGINE, CodexGate, Ended, OPENCODE_ENGINE, PtyLaunchEntry, hookable,
-    is_terminal_reply,
+    CodexGate, Ended, PtyAgents, PtyLaunchEntry, is_terminal_reply,
 };
-use super::agent_control::{
-    AgentControlEndpoint, AgentIdentity, antigravity, inject, resume, spawn,
-};
+use super::agent_control::{AgentIdentity, antigravity, inject, resume, spawn};
 use super::operation_locks::{HeldWorkstream, TerminalLock};
 use super::sessions::lead_codex_home::{ActiveSignIn, LeadCodexHomes};
 
@@ -40,9 +40,29 @@ type CodexGateCell = tokio::sync::OnceCell<CodexGate>;
 
 const B64: base64::engine::general_purpose::GeneralPurpose =
     base64::engine::general_purpose::STANDARD;
-const CAPTURE_SKEW_MS: f64 = 2000.0;
 const MINT_TIMEOUT: Duration = Duration::from_secs(90);
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+struct PtyLaunchFs<'a> {
+    agents: &'a PtyAgents,
+    terminal_id: &'a str,
+}
+
+impl TerminalLaunchFs for PtyLaunchFs<'_> {
+    fn write_file(&self, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+        self.agents.write_launch_file(self.terminal_id, name, bytes)
+    }
+
+    fn write_subpath(&self, rel: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+        self.agents
+            .write_launch_subpath(self.terminal_id, rel, bytes)
+    }
+
+    fn link_subpath(&self, rel: &Path, target: &Path) -> std::io::Result<PathBuf> {
+        self.agents
+            .link_launch_subpath(self.terminal_id, rel, target)
+    }
+}
 
 fn ensure_running(runtime: &HyprlayerRuntime) -> Result<()> {
     if runtime.coordinator.is_stopped() {
@@ -706,10 +726,12 @@ impl TerminalService<'_> {
             }
             None => None,
         };
+        let terminal_entry = terminal_by_engine(&engine.id);
+        let terminal = terminal_entry.map(|(_, t)| t);
         let hooked = injected.is_some();
         let has_hyprlayer_mcp = injected.as_ref().is_some_and(|i| i.hyprlayer_mcp);
-        let hooked_codex = hooked && engine.id == "codex";
-        let screen_read = engine.id == ANTIGRAVITY_ENGINE;
+        let hooked_remote = hooked && terminal.is_some_and(|t| t.supports_remote_app_server);
+        let screen_read = terminal.is_some_and(|t| t.screen_read);
 
         let mut session = req.session;
         let first_prompt = session.first_prompt.take();
@@ -719,12 +741,11 @@ impl TerminalService<'_> {
             .or(session.stage)
             .or_else(|| resume_of.as_ref().and_then(|row| row.launch.stage));
         session.stage = stage;
-        let claude_stage = first_prompt
+        let launch_stage = first_prompt
             .as_ref()
-            .filter(|_| engine.id == "claude-code")
+            .filter(|_| terminal.is_some_and(|t| t.carries_stage))
             .map(|fp| fp.stage);
-        // A claude stage turn opens in its stage's mode, as a native start does (Implement accepts edits).
-        if let Some(stage) = claude_stage.filter(|_| session.permission_mode.is_none()) {
+        if let Some(stage) = launch_stage.filter(|_| session.permission_mode.is_none()) {
             let mode = pipeline::policy_for(stage).permission_mode;
             if mode != PermissionMode::Default {
                 session.permission_mode = Some(permission_mode_flag(mode).into());
@@ -752,7 +773,7 @@ impl TerminalService<'_> {
             injected.map_or((None, Vec::new()), |i| (Some(i.args), i.env));
         set_env(&mut env, injected_env);
         #[cfg(unix)]
-        let remote = match injected.as_ref().filter(|_| hooked_codex) {
+        let remote = match injected.as_ref().filter(|_| hooked_remote) {
             Some(config) => {
                 self.start_codex_remote(&engine, &terminal_id, &ws, &env, config, &gate)
                     .await
@@ -767,7 +788,7 @@ impl TerminalService<'_> {
             session.bypass = false;
         }
         let (engine_argv, provider_session_id) =
-            engines::session_argv(&engine, &session, hooked_codex);
+            engines::session_argv(&engine, &session, hooked_remote);
         let mut argv = match &remote {
             Some(remote) => [
                 "--remote".to_string(),
@@ -781,14 +802,16 @@ impl TerminalService<'_> {
             .collect(),
             None => {
                 let mut args = injected.unwrap_or_default();
-                if hooked_codex {
+                if hooked_remote {
                     args.push(inject::CODEX_HOOK_TRUST.to_string());
                 }
                 args
             }
         };
         argv.extend(engine_argv);
-        let direct_exe = if engine.id == CLAUDE_ENGINE {
+        let direct_exe = if let Some((harness, spec)) =
+            terminal_entry.filter(|(_, t)| t.supports_terminal_helpers)
+        {
             let direct_exe = resolve_windows_direct_exe(&engine.command, &env);
             let helper_parent_mode = if launched_bypass {
                 PermissionMode::BypassPermissions
@@ -799,27 +822,24 @@ impl TerminalService<'_> {
                     .unwrap_or(mode)
             };
             let helper_args = self
-                .claude_terminal_helper_args(
+                .terminal_helper_args(
+                    harness,
+                    spec.default_command,
                     &terminal_id,
                     &ws,
                     &engine.command,
                     &mut argv,
-                    claude_stage,
+                    launch_stage,
                     helper_parent_mode,
                     !cfg!(windows) || direct_exe.is_some(),
                 )
                 .await;
             argv.extend(helper_args);
             direct_exe
+        } else if needs_windows_direct_exe(&argv) {
+            resolve_windows_direct_exe(&engine.command, &env)
         } else {
-            if let Some(stage) = claude_stage {
-                argv.extend(Self::pty_tool_args(stage));
-            }
-            if needs_windows_direct_exe(&argv) {
-                resolve_windows_direct_exe(&engine.command, &env)
-            } else {
-                None
-            }
+            None
         };
 
         let (program, args) = match direct_exe.filter(|_| needs_windows_direct_exe(&argv)) {
@@ -870,31 +890,9 @@ impl TerminalService<'_> {
         if session.resume
             && let Some(sid) = provider_session_id.clone()
         {
-            let engine_id = engine.id.clone();
-            let home = self.home();
-            let claude_dir = self.runtime.paths.claude_config_dir.clone();
-            let dirs = resume::TranscriptDirs::of(self.runtime);
-            let wt = ws.worktree_path.clone();
-            let (prior_agy_ids, prior_claude_tail, reply) = blocking(move || {
-                let agy_ids = if engine_id == ANTIGRAVITY_ENGINE {
-                    let path = antigravity::brain_transcript_path(&home, &sid);
-                    antigravity::open_task_ids_from_transcript(&path)
-                } else {
-                    Vec::new()
-                };
-                let claude_tail = (engine_id == CLAUDE_ENGINE)
-                    .then(|| {
-                        claude_session_path(&claude_dir, Some(&wt), &sid)
-                            .map(|p| crate::claude::task_log::ClaudeTaskTail::from_existing(&p))
-                    })
-                    .flatten();
-                let reply = rowless
-                    .then(|| resume::rebuild_last_reply(&dirs, Some(&wt), &engine_id, &sid))
-                    .flatten();
-                Ok((agy_ids, claude_tail, reply))
-            })
-            .await
-            .unwrap_or_default();
+            let (prior_agy_ids, prior_claude_tail, reply) = self
+                .load_resume_context(&engine.id, &ws.worktree_path, &sid, rowless)
+                .await;
             dead_task_ids.extend(prior_agy_ids);
             claude_tasks = prior_claude_tail;
             transcript_reply = reply;
@@ -1023,14 +1021,14 @@ impl TerminalService<'_> {
                 .await;
             spawn::send_first_prompt(self.runtime.pty_agents.clone(), &terminal_id, text);
         }
-        // A resume with its app-server learns its thread loaded instead (CodexRemote::resume).
-        if hooked_codex {
+        if hooked_remote {
+            // WHY: a resumed remote codex learns its thread loaded from CodexRemote::resume, so the composer does not idle it.
             let composer_idles = !(remote.is_some() && session.resume);
             self.runtime
                 .pty_agents
                 .watch_codex_tui(&terminal_id, composer_idles);
         }
-        if hooked && engine.id == "claude-code" {
+        if hooked && terminal.is_some_and(|t| t.watches_startup_screen) {
             self.runtime.pty_agents.watch_claude_startup(&terminal_id);
         }
         #[cfg(unix)]
@@ -1064,39 +1062,84 @@ impl TerminalService<'_> {
         ))
     }
 
-    /// A stage's claude tool lists as flags; the deny list drops `Skill`: a PTY ship runs `/describe_pr` itself.
-    fn pty_tool_args(stage: Stage) -> Vec<String> {
-        let policy = pipeline::policy_for(stage);
-        let deny: Vec<String> = policy
-            .disallowed_tools
-            .into_iter()
-            .filter(|t| t != "Skill")
-            .collect();
-        [
-            ("--allowedTools", policy.allowed_tools),
-            ("--disallowedTools", deny),
-        ]
-        .into_iter()
-        .filter(|(_, tools)| !tools.is_empty())
-        .flat_map(|(flag, tools)| [flag.to_string(), tools.join(",")])
-        .collect()
+    async fn load_resume_context(
+        &self,
+        engine_id: &str,
+        worktree: &str,
+        sid: &str,
+        rowless: bool,
+    ) -> (
+        Vec<String>,
+        Option<crate::claude::task_log::ClaudeTaskTail>,
+        Option<String>,
+    ) {
+        let engine_id = engine_id.to_string();
+        let home = self.home();
+        let claude_dir = self.runtime.paths.claude_config_dir.clone();
+        let codex_home = self.runtime.paths.codex_home.clone();
+        let dirs = resume::TranscriptDirs::of(self.runtime);
+        let wt = worktree.to_string();
+        let sid = sid.to_string();
+        blocking(move || {
+            let spec = terminal_by_engine(&engine_id).map(|(_, t)| t);
+            let agy_ids = if spec.is_some_and(|t| t.screen_read) {
+                let path = antigravity::brain_transcript_path(&home, &sid);
+                antigravity::open_task_ids_from_transcript(&path)
+            } else {
+                Vec::new()
+            };
+            let claude_tail = spec.filter(|t| t.reads_task_log).and_then(|t| {
+                let paths = TerminalPaths {
+                    home: Some(&home),
+                    claude_config_dir: Some(&claude_dir),
+                    codex_home: Some(&codex_home),
+                    worktree: Some(&wt),
+                };
+                (t.session_path)(&paths, &sid)
+                    .map(|p| crate::claude::task_log::ClaudeTaskTail::from_existing(&p))
+            });
+            let reply = rowless
+                .then(|| resume::rebuild_last_reply(&dirs, Some(&wt), &engine_id, &sid))
+                .flatten();
+            Ok((agy_ids, claude_tail, reply))
+        })
+        .await
+        .unwrap_or_default()
+    }
+
+    async fn probe_command_version(
+        &self,
+        harness: Harness,
+        default_command: &str,
+        command: &str,
+    ) -> Option<[u64; 3]> {
+        let detected = self.runtime.binaries.status(binary_kind(harness)).await;
+        let is_custom = !command.is_empty()
+            && command != default_command
+            && detected.path.as_deref() != Some(command);
+        if is_custom {
+            crate::process::binaries::probe_version(Path::new(command))
+                .await
+                .as_deref()
+                .and_then(parse_semver)
+        } else {
+            detected.version.as_deref().and_then(parse_semver)
+        }
     }
 
     #[expect(clippy::too_many_arguments)]
-    async fn claude_terminal_helper_args(
+    async fn terminal_helper_args(
         &self,
+        harness: Harness,
+        default_command: &str,
         terminal_id: &str,
         ws: &Workstream,
         engine_command: &str,
         argv: &mut Vec<String>,
-        claude_stage: Option<Stage>,
+        launch_stage: Option<Stage>,
         parent_mode: PermissionMode,
         can_carry_inline_json: bool,
     ) -> Vec<String> {
-        use crate::agent::{
-            attach_guard_hook, deny_rules_for_dropped, helper_guard_hook_entry,
-            inline_agents_limit, pack_inline_agents_with_context,
-        };
         use crate::agent_helpers::{HelperResolveInput, needed_git_vars, resolve_claude_helpers};
 
         let settings = self.runtime.settings.get().await;
@@ -1157,21 +1200,11 @@ impl TerminalService<'_> {
             .agent_control_endpoint
             .as_ref()
             .map(|ep| ep.ctl.clone());
-        let claude_version = if !has_agents {
+        let version = if !has_agents {
             None
         } else {
-            let detected_claude = self.runtime.binaries.status(BinaryKind::Claude).await;
-            let is_custom_cmd = !engine_command.is_empty()
-                && engine_command != "claude"
-                && detected_claude.path.as_deref() != Some(engine_command);
-            if is_custom_cmd {
-                crate::process::binaries::probe_version(Path::new(engine_command))
-                    .await
-                    .as_deref()
-                    .and_then(parse_semver)
-            } else {
-                detected_claude.version.as_deref().and_then(parse_semver)
-            }
+            self.probe_command_version(harness, default_command, engine_command)
+                .await
         };
 
         let thoughts_dirs = self
@@ -1200,7 +1233,7 @@ impl TerminalService<'_> {
                     prompt_vars: &prompt_vars,
                     reserved_agent_name: None,
                     ctl: ctl_copy.as_deref(),
-                    claude_version,
+                    claude_version: version,
                 }))
             })
             .await
@@ -1210,170 +1243,28 @@ impl TerminalService<'_> {
             tracing::warn!("terminal {terminal_id}: {warning}");
         }
 
-        let (allowed, mut disallowed) = match claude_stage {
-            Some(stage) => {
-                let policy = pipeline::policy_for(stage);
-                let deny: Vec<String> = policy
-                    .disallowed_tools
-                    .into_iter()
-                    .filter(|t| t != "Skill")
-                    .collect();
-                (policy.allowed_tools, deny)
-            }
-            None => (Vec::new(), Vec::new()),
-        };
-        let mut blocked_helper_names: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
-        for rule in &resolved.disallowed_tools {
-            if let Some(inner) = rule
-                .strip_prefix("Agent(")
-                .and_then(|s| s.strip_suffix(')'))
-            {
-                blocked_helper_names.insert(inner.to_string());
-            }
-        }
-        for entry in &resolved.entries {
-            if entry.guard_policy.as_ref().is_some_and(|p| p.deny_all) {
-                blocked_helper_names.insert(entry.name.clone());
-            }
-        }
-        disallowed.extend(resolved.disallowed_tools);
-
         let log_ctx = format!("terminal {terminal_id}");
-        let mut args = Vec::new();
-        let need_merge = !resolved.entries.is_empty() || !blocked_helper_names.is_empty();
-        let user_agents_arg = if need_merge && has_agents_arg(argv) {
-            take_user_agents_arg(argv, Path::new(&ws.worktree_path))
-        } else {
-            UserAgentsArg::Absent
+        let mut write_policy = |name: &str, bytes: &[u8]| {
+            self.runtime
+                .pty_agents
+                .write_launch_file(terminal_id, name, bytes)
         };
-        let mut user_agents = match user_agents_arg {
-            UserAgentsArg::Absent => serde_json::Map::new(),
-            UserAgentsArg::Parsed(map) => map,
-            UserAgentsArg::Unreadable => {
-                let dropped: Vec<String> = resolved.entries.into_iter().map(|h| h.name).collect();
-                if !dropped.is_empty() {
-                    tracing::warn!(
-                        "{log_ctx}: denied {} helper(s) because the user's --agents argument could not be read: {}",
-                        dropped.len(),
-                        dropped.join(", ")
-                    );
-                    disallowed.extend(deny_rules_for_dropped(&dropped, &log_ctx));
-                }
-                if !allowed.is_empty() {
-                    args.push("--allowedTools".to_string());
-                    args.push(allowed.join(","));
-                }
-                if !disallowed.is_empty() {
-                    args.push("--disallowedTools".to_string());
-                    args.push(disallowed.join(","));
-                }
-                return args;
-            }
-        };
-        user_agents.retain(|name, _| !blocked_helper_names.contains(name));
-
-        if !resolved.entries.is_empty() || !user_agents.is_empty() {
-            if !can_carry_inline_json {
-                let dropped: Vec<String> = resolved.entries.into_iter().map(|h| h.name).collect();
-                if !dropped.is_empty() {
-                    tracing::warn!(
-                        "{log_ctx}: denied {} helper(s) because the Windows command launcher cannot carry inline --agents JSON safely: {}",
-                        dropped.len(),
-                        dropped.join(", ")
-                    );
-                    disallowed.extend(deny_rules_for_dropped(&dropped, &log_ctx));
-                }
-                if !user_agents.is_empty() {
-                    args.push("--agents".to_string());
-                    args.push(serde_json::Value::Object(user_agents).to_string());
-                }
-            } else {
-                let mut prepared = Vec::new();
-                for (idx, helper) in resolved.entries.into_iter().enumerate() {
-                    let is_deny_stub = helper.guard_policy.as_ref().is_some_and(|p| p.deny_all);
-                    if !is_deny_stub && user_agents.contains_key(&helper.name) {
-                        continue;
-                    }
-                    let ctx_start = helper.context_start();
-                    let mut def = helper.definition;
-                    if let Some(mut policy) = helper.guard_policy {
-                        if let Some(safe) = policy.safe_delegates.as_mut() {
-                            safe.retain(|name| !user_agents.contains_key(name));
-                        }
-                        let Some(ctl_path) = ctl.as_deref() else {
-                            disallowed.extend(deny_rules_for_dropped(
-                                std::slice::from_ref(&helper.name),
-                                &log_ctx,
-                            ));
-                            continue;
-                        };
-                        let policy_json = serde_json::to_string(&policy).unwrap_or_default();
-                        match self.runtime.pty_agents.write_launch_file(
-                            terminal_id,
-                            &format!("helper-guard-{idx}.json"),
-                            policy_json.as_bytes(),
-                        ) {
-                            Ok(policy_path) => {
-                                let entry =
-                                    helper_guard_hook_entry(ctl_path, &policy_path, &policy);
-                                attach_guard_hook(&mut def, entry);
-                            }
-                            Err(e) => {
-                                tracing::warn!(
-                                    "{log_ctx}: denied helper '{}' because its guard policy could not be written: {e}",
-                                    helper.name
-                                );
-                                disallowed.extend(deny_rules_for_dropped(
-                                    std::slice::from_ref(&helper.name),
-                                    &log_ctx,
-                                ));
-                                continue;
-                            }
-                        }
-                    }
-                    prepared.push((helper.name, serde_json::Value::Object(def), ctx_start));
-                }
-
-                let (packed, overflowed) = pack_inline_agents_with_context(
-                    &user_agents,
-                    &prepared,
-                    inline_agents_limit(),
-                    |json| {
-                        if cfg!(windows) {
-                            json.len()
-                        } else {
-                            sh_quote(json).len()
-                        }
-                    },
-                );
-                if !overflowed.is_empty() {
-                    tracing::warn!(
-                        "{log_ctx}: denied {} helper(s) that exceeded inline --agents limit: {}",
-                        overflowed.len(),
-                        overflowed.join(", ")
-                    );
-                    disallowed.extend(deny_rules_for_dropped(&overflowed, &log_ctx));
-                }
-                if !packed.is_empty() {
-                    args.push("--agents".to_string());
-                    args.push(serde_json::Value::Object(packed).to_string());
-                }
-            }
-        }
-
-        if !allowed.is_empty() {
-            args.push("--allowedTools".to_string());
-            args.push(allowed.join(","));
-        }
-        if !disallowed.is_empty() {
-            args.push("--disallowedTools".to_string());
-            args.push(disallowed.join(","));
-        }
-        args
+        assemble_terminal_helper_args(
+            harness,
+            TerminalHelperInputs {
+                entries: resolved.entries,
+                disallowed_tools: resolved.disallowed_tools,
+                worktree: Path::new(&ws.worktree_path),
+                stage: launch_stage,
+                can_carry_inline_json,
+                ctl: ctl.as_deref(),
+                log_ctx: &log_ctx,
+            },
+            argv,
+            &mut write_policy,
+        )
     }
 
-    /// Hooks plus the MCP server, ahead of the engine's own args; `None` leaves it on the regex detector.
     #[expect(clippy::too_many_arguments)]
     async fn injected_args(
         &self,
@@ -1386,336 +1277,54 @@ impl TerminalService<'_> {
         spawned: bool,
         session: &PtyLaunchSession,
         gate: &CodexGateCell,
-    ) -> Option<Injected> {
-        if !hookable(&engine.id) {
-            return None;
-        }
+    ) -> Option<TerminalHooks> {
+        let (harness, terminal) = terminal_by_engine(&engine.id)?;
         let endpoint = self.runtime.agent_control_endpoint.as_ref()?;
-        let ctl = &endpoint.ctl;
-        if engine.id == OPENCODE_ENGINE {
-            return self.opencode_injection(
-                engine,
-                terminal_id,
-                ctl,
-                identity_env,
-                env,
-                mode,
-                spawned,
-                Path::new(&ws.worktree_path),
-            );
-        }
-        self.hook_args(
-            engine,
-            terminal_id,
-            ws,
-            identity_env,
-            mode,
-            session,
-            gate,
-            ctl,
-            endpoint,
-        )
-        .await
-    }
-
-    /// The plugin that pipes opencode's events to its hook, and the config that loads it with
-    /// the MCP server. `None` when the engine's args pick a server of their own.
-    #[expect(clippy::too_many_arguments)]
-    fn opencode_injection(
-        &self,
-        engine: &Engine,
-        terminal_id: &str,
-        ctl: &Path,
-        identity_env: &[(String, String)],
-        env: &[(String, String)],
-        mode: PermissionMode,
-        spawned: bool,
-        cwd: &Path,
-    ) -> Option<Injected> {
-        if engine
-            .args
-            .iter()
-            .any(|a| a == "--server" || a.starts_with("--server="))
-        {
-            tracing::info!("opencode launches unhooked: its args name a server of their own");
-            return None;
-        }
-        let agents = &self.runtime.pty_agents;
-        let written = agents
-            .write_launch_subpath(
-                terminal_id,
-                Path::new("opencode/plugin/package.json"),
-                inject::OPENCODE_PLUGIN_PACKAGE.as_bytes(),
-            )
-            .and_then(|_| {
-                agents.write_launch_subpath(
-                    terminal_id,
-                    Path::new("opencode/plugin/index.js"),
-                    inject::opencode_plugin(ctl).as_bytes(),
-                )
-            });
-        let plugin_dir = match written {
-            Ok(path) => path.parent()?.to_path_buf(),
-            Err(e) => {
-                tracing::warn!("opencode launches unhooked: cannot write its plugin: {e}");
-                return None;
-            }
+        let worktree = Path::new(&ws.worktree_path);
+        let no_settings_override = !crate::contract::terminal::has_settings_arg(&engine.args);
+        let codex_hooks_supported = if terminal.supports_remote_app_server && no_settings_override {
+            self.codex_gate(gate, &engine.command, worktree).await.hooks
+        } else {
+            false
         };
-        let existing = |key: &str| {
+        let detected_version = if terminal.probes_version_for_hooks && no_settings_override {
+            self.probe_command_version(harness, terminal.default_command, &engine.command)
+                .await
+        } else {
+            None
+        };
+        let env_var = |key: &str| {
             env.iter()
                 .rev()
                 .find(|(k, _)| k == key)
-                .map(|(_, v)| v.as_str())
-        };
-        let var = |key: &str| {
-            existing(key)
-                .map(PathBuf::from)
+                .map(|(_, v)| PathBuf::from(v))
                 .or_else(|| self.runtime.environment.var(key).map(PathBuf::from))
         };
-        let config_home = var("XDG_CONFIG_HOME").unwrap_or_else(|| self.home().join(".config"));
-        let files =
-            crate::opencode::permissions::config_files(&config_home, var("OPENCODE_CONFIG"), cwd);
-        let inline = existing("OPENCODE_CONFIG_CONTENT");
-        let mut permissions = if spawned {
-            crate::opencode::permissions::spawn_rules(mode, &files, inline)
-        } else {
-            Vec::new()
-        };
-        permissions.extend(crate::opencode::permissions::hyprlayer_mcp_rules(
-            &files, inline,
-        ));
-        let config = inject::opencode_config_content(
-            inline,
-            &plugin_dir,
-            ctl,
-            identity_env,
-            mode != PermissionMode::BypassPermissions,
-            permissions,
-        );
-        // The todo tool is what fills an opencode agent's Tasks; opencode leaves it off by default.
-        let flags = crate::opencode::runtime::flags_with_todo(existing("OPENCODE_FLAGS"));
-        Some(Injected {
-            args: vec![inject::OPENCODE_STANDALONE.to_string()],
-            env: vec![
-                ("OPENCODE_CONFIG_CONTENT".into(), config),
-                ("OPENCODE_FLAGS".into(), flags),
-            ],
-            hyprlayer_mcp: true,
-        })
-    }
-
-    #[expect(clippy::too_many_arguments)]
-    async fn antigravity_injection(
-        &self,
-        engine: &Engine,
-        terminal_id: &str,
-        ws: &Workstream,
-        identity_env: &[(String, String)],
-        session: &PtyLaunchSession,
-        ctl: &Path,
-        endpoint: &AgentControlEndpoint,
-    ) -> Option<Injected> {
         let home = self.home();
-        let settings = crate::antigravity::inject::antigravity_settings(
-            ctl,
-            &home,
-            session.permission_mode.as_deref(),
-            session.bypass,
-        )
-        .to_string();
-        let settings_path = match self.runtime.pty_agents.write_launch_file(
+        let config_home = env_var("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
+        let opencode_config = env_var("OPENCODE_CONFIG");
+        let fs = PtyLaunchFs {
+            agents: &self.runtime.pty_agents,
             terminal_id,
-            "settings.json",
-            settings.as_bytes(),
-        ) {
-            Ok(path) => path,
-            Err(e) => {
-                tracing::warn!(
-                    "antigravity launches without --settings: cannot write launch settings: {e}"
-                );
-                return None;
-            }
         };
-        let detected = self.runtime.binaries.status(BinaryKind::Antigravity).await;
-        let include_pre_tool_use = crate::antigravity::inject::include_pre_tool_use_for_command(
-            &engine.command,
-            detected.path.as_deref(),
-            detected.version.as_deref(),
-        )
-        .await;
-        let plugin_skill = endpoint
-            .plugin_dir
-            .as_ref()
-            .and_then(|dir| std::fs::read(dir.join("skills/orchestrate/SKILL.md")).ok());
-        let plan = crate::antigravity::inject::pty_launch_dir_plan(
-            ctl,
-            include_pre_tool_use,
+        (terminal.hook_args)(&TerminalHookInputs {
+            engine_id: &engine.id,
+            engine_args: &engine.args,
+            ctl: &endpoint.ctl,
+            plugin_dir: endpoint.plugin_dir.as_deref(),
+            home: &home,
+            worktree,
             identity_env,
-            plugin_skill.as_deref(),
-        );
-        let mut required_err = None;
-        for file in &plan.required_files {
-            if let Err(e) = self.runtime.pty_agents.write_launch_subpath(
-                terminal_id,
-                &file.rel_path,
-                &file.bytes,
-            ) && required_err.is_none()
-            {
-                required_err = Some(e);
-            }
-        }
-        for file in &plan.optional_files {
-            let _ = self.runtime.pty_agents.write_launch_subpath(
-                terminal_id,
-                &file.rel_path,
-                &file.bytes,
-            );
-        }
-        let worktree_alias = self.runtime.pty_agents.link_launch_subpath(
-            terminal_id,
-            Path::new(plan.worktree_alias_rel),
-            Path::new(&ws.worktree_path),
-        );
-        let hyprlayer_mcp = required_err.is_none() && worktree_alias.is_ok();
-        let add_dirs = match (required_err, worktree_alias) {
-            (None, Ok(alias)) => alias
-                .parent()
-                .map(|root| (alias.clone(), root.join(plan.config_dir_rel))),
-            (Some(e), _) | (None, Err(e)) => {
-                tracing::warn!(
-                    "antigravity launches without hooks/MCP dir: cannot write launch files: {e}"
-                );
-                None
-            }
-        };
-        let args = crate::antigravity::inject::pty_launch_args(
-            &settings_path,
-            add_dirs.as_ref().map(|(a, c)| (a.as_path(), c.as_path())),
-        );
-        Some(Injected {
-            args,
-            env: Vec::new(),
-            hyprlayer_mcp,
-        })
-    }
-
-    #[expect(clippy::too_many_arguments)]
-    async fn hook_args(
-        &self,
-        engine: &Engine,
-        terminal_id: &str,
-        ws: &Workstream,
-        identity_env: &[(String, String)],
-        mode: PermissionMode,
-        session: &PtyLaunchSession,
-        gate: &CodexGateCell,
-        ctl: &Path,
-        endpoint: &AgentControlEndpoint,
-    ) -> Option<Injected> {
-        if engine
-            .args
-            .iter()
-            .any(|a| a == "--settings" || a.starts_with("--settings="))
-        {
-            tracing::info!(
-                "{} launches unhooked: its args carry their own --settings",
-                engine.id
-            );
-            return None;
-        }
-        if engine.id == ANTIGRAVITY_ENGINE {
-            return self
-                .antigravity_injection(
-                    engine,
-                    terminal_id,
-                    ws,
-                    identity_env,
-                    session,
-                    ctl,
-                    endpoint,
-                )
-                .await;
-        }
-        if engine.id == "codex" {
-            if !self
-                .codex_gate(gate, &engine.command, Path::new(&ws.worktree_path))
-                .await
-                .hooks
-            {
-                return None;
-            }
-            let Some(hooks) = inject::codex_hook_args(ctl) else {
-                tracing::info!(
-                    "codex launches unhooked: {} cannot be encoded in a hook command",
-                    ctl.display()
-                );
-                return None;
-            };
-            let read_only = mode != PermissionMode::BypassPermissions;
-            let mut args =
-                inject::codex_mcp_args(ctl, identity_env, read_only).unwrap_or_else(|| {
-                    tracing::info!("codex launches without MCP: a value cannot be a TOML literal");
-                    Vec::new()
-                });
-            let hyprlayer_mcp = !args.is_empty();
-            args.extend(hooks);
-            // The plan tool is what fills a codex agent's Tasks; codex leaves it off by default.
-            args.extend(["-c", crate::codex::driver::UPDATE_PLAN_CONFIG].map(String::from));
-            return Some(Injected {
-                args,
-                env: Vec::new(),
-                hyprlayer_mcp,
-            });
-        }
-        let mcp = inject::claude_mcp_config(ctl, identity_env).to_string();
-        let mcp_path =
-            match self
-                .runtime
-                .pty_agents
-                .write_launch_file(terminal_id, "mcp.json", mcp.as_bytes())
-            {
-                Ok(path) => Some(path),
-                Err(e) => {
-                    tracing::warn!("claude launches without MCP: cannot write its config: {e}");
-                    None
-                }
-            };
-        let hyprlayer_mcp = mcp_path.is_some();
-        let settings = inject::claude_settings(ctl, hyprlayer_mcp).to_string();
-        let settings = match self.runtime.pty_agents.write_launch_file(
-            terminal_id,
-            "settings.json",
-            settings.as_bytes(),
-        ) {
-            Ok(path) => path,
-            Err(e) => {
-                tracing::warn!("claude launches unhooked: cannot write its hook settings: {e}");
-                return None;
-            }
-        };
-        // `--mcp-config` is variadic: our single-value `--settings` must follow it.
-        let mut args = mcp_path
-            .map(|path| {
-                vec![
-                    "--mcp-config".to_string(),
-                    path.to_string_lossy().into_owned(),
-                ]
-            })
-            .unwrap_or_default();
-        args.extend([
-            "--settings".to_string(),
-            settings.to_string_lossy().into_owned(),
-        ]);
-        if let Some(plugin) = &endpoint.plugin_dir {
-            args.extend([
-                "--plugin-dir".to_string(),
-                plugin.to_string_lossy().into_owned(),
-            ]);
-        }
-        Some(Injected {
-            args,
-            env: Vec::new(),
-            hyprlayer_mcp,
+            env,
+            config_home: &config_home,
+            opencode_config: opencode_config.as_deref(),
+            mode,
+            spawned,
+            session_permission_mode: session.permission_mode.as_deref(),
+            session_bypass: session.bypass,
+            codex_hooks_supported,
+            detected_version,
+            fs: &fs,
         })
     }
 
@@ -1887,6 +1496,7 @@ impl TerminalService<'_> {
             .await?
             .map(|ws| ws.worktree_path);
         let home = self.home();
+        let claude_config_dir = self.runtime.paths.claude_config_dir.clone();
         let codex_home = self.runtime.paths.codex_home.clone();
         let CaptureSessionRequest {
             engine_id,
@@ -1895,13 +1505,14 @@ impl TerminalService<'_> {
             ..
         } = req;
         blocking(move || {
-            Ok(match engine_id.as_str() {
-                "codex" => capture_codex(&codex_home, worktree.as_deref(), after_ms, &exclude),
-                "antigravity" => {
-                    capture_antigravity(&home, worktree.as_deref(), after_ms, &exclude)
-                }
-                _ => None,
-            })
+            let paths = TerminalPaths {
+                home: Some(&home),
+                claude_config_dir: Some(&claude_config_dir),
+                codex_home: Some(&codex_home),
+                worktree: worktree.as_deref(),
+            };
+            Ok(terminal_by_engine(&engine_id)
+                .and_then(|(_, terminal)| (terminal.capture)(&paths, after_ms, &exclude)))
         })
         .await
     }
@@ -1931,14 +1542,14 @@ impl TerminalService<'_> {
         let engine_id = req.engine_id;
         let session_id = req.session_id;
         blocking(move || {
-            Ok(match engine_id.as_str() {
-                "claude-code" => {
-                    claude_session_exists(&claude_config_dir, worktree.as_deref(), &session_id)
-                }
-                "codex" => codex_rollout_exists(&codex_home, &session_id),
-                "antigravity" => antigravity_brain_exists(&home, &session_id),
-                _ => false,
-            })
+            let paths = TerminalPaths {
+                home: Some(&home),
+                claude_config_dir: Some(&claude_config_dir),
+                codex_home: Some(&codex_home),
+                worktree: worktree.as_deref(),
+            };
+            Ok(terminal_by_engine(&engine_id)
+                .is_some_and(|(_, terminal)| (terminal.saved)(&paths, &session_id)))
         })
         .await
     }
@@ -1964,75 +1575,9 @@ pub(crate) fn agent_command_line(command: &str, args: &[String]) -> String {
 
 pub(crate) use crate::process::sh_quote;
 
-enum UserAgentsArg {
-    Absent,
-    Parsed(serde_json::Map<String, serde_json::Value>),
-    Unreadable,
-}
-
-fn has_agents_arg(argv: &[String]) -> bool {
-    argv.iter()
-        .any(|a| a == "--agents" || a.starts_with("--agents="))
-}
-
 fn needs_windows_direct_exe(argv: &[String]) -> bool {
-    has_agents_arg(argv) || argv.iter().any(|a| a.contains('"'))
-}
-
-fn take_user_agents_arg(argv: &mut Vec<String>, cwd: &Path) -> UserAgentsArg {
-    let mut last_raw: Option<String> = None;
-    let mut dangling = false;
-    let mut kept = Vec::with_capacity(argv.len());
-    let mut i = 0;
-    while i < argv.len() {
-        if argv[i] == "--agents" {
-            if i + 1 < argv.len() {
-                last_raw = Some(argv[i + 1].clone());
-                dangling = false;
-                i += 2;
-            } else {
-                dangling = true;
-                i += 1;
-            }
-        } else if let Some(val) = argv[i].strip_prefix("--agents=") {
-            last_raw = Some(val.to_string());
-            dangling = false;
-            i += 1;
-        } else {
-            kept.push(argv[i].clone());
-            i += 1;
-        }
-    }
-    if dangling {
-        return UserAgentsArg::Unreadable;
-    }
-    let Some(raw) = last_raw else {
-        return UserAgentsArg::Absent;
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return UserAgentsArg::Unreadable;
-    }
-    let parsed = if trimmed.starts_with('{') {
-        serde_json::from_str::<serde_json::Value>(trimmed).ok()
-    } else {
-        let p = Path::new(trimmed);
-        let resolved = if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            cwd.join(p)
-        };
-        std::fs::metadata(&resolved)
-            .ok()
-            .filter(|m| m.is_file())
-            .and_then(|_| std::fs::read_to_string(&resolved).ok())
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-    };
-    let Some(obj) = parsed.and_then(|v| v.as_object().cloned()) else {
-        return UserAgentsArg::Unreadable;
-    };
-    *argv = kept;
-    UserAgentsArg::Parsed(obj)
+    argv.iter()
+        .any(|a| a == "--agents" || a.starts_with("--agents=") || a.contains('"'))
 }
 
 // WHY: Windows PowerShell 5.1 strips double quotes on native commands and cmd.exe mangles `%`/`^`/`&`,
@@ -2092,76 +1637,6 @@ fn ps_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
-fn mtime_ms(path: &Path) -> Option<f64> {
-    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
-    Some(
-        modified
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?
-            .as_millis() as f64,
-    )
-}
-
-pub(crate) fn recent_jsonl(dir: &Path, max_depth: usize, cutoff_ms: f64) -> Vec<(PathBuf, f64)> {
-    fn walk(dir: &Path, depth: usize, cutoff: f64, out: &mut Vec<(PathBuf, f64)>) {
-        if depth == 0 {
-            return;
-        }
-        let Ok(rd) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in rd.flatten() {
-            let path = entry.path();
-            let Ok(ft) = entry.file_type() else { continue };
-            if ft.is_dir() {
-                walk(&path, depth - 1, cutoff, out);
-            } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl")
-                && let Some(m) = mtime_ms(&path)
-                && m >= cutoff
-            {
-                out.push((path, m));
-            }
-        }
-    }
-    let mut out = Vec::new();
-    walk(dir, max_depth, cutoff_ms, &mut out);
-    out
-}
-
-fn codex_session_meta(file: &Path) -> Option<(String, String)> {
-    let f = std::fs::File::open(file).ok()?;
-    let mut first = String::new();
-    std::io::BufReader::new(f).read_line(&mut first).ok()?;
-    let v: serde_json::Value = serde_json::from_str(first.trim()).ok()?;
-    let payload = v.get("payload")?;
-    let id = payload.get("session_id")?.as_str()?.to_string();
-    let cwd = payload.get("cwd")?.as_str()?.to_string();
-    Some((id, cwd))
-}
-
-fn capture_codex(
-    codex_home: &Path,
-    worktree: Option<&str>,
-    after_ms: f64,
-    exclude: &[String],
-) -> Option<String> {
-    let root = codex_home.join("sessions");
-    let cutoff = after_ms - CAPTURE_SKEW_MS;
-    let mut best: Option<(f64, String)> = None;
-    for (file, mtime) in recent_jsonl(&root, 4, cutoff) {
-        let Some((id, cwd)) = codex_session_meta(&file) else {
-            continue;
-        };
-        if worktree.is_some_and(|w| w != cwd) || exclude.iter().any(|e| e == &id) {
-            continue;
-        }
-        if best.as_ref().is_none_or(|(m, _)| mtime > *m) {
-            best = Some((mtime, id));
-        }
-    }
-    best.map(|(_, id)| id)
-}
-
 async fn mint_codex(command: &str, worktree: &Path, path: &str) -> Option<String> {
     let out = crate::process::Exec::new(command)
         .args([
@@ -2187,170 +1662,6 @@ async fn mint_codex(command: &str, worktree: &Path, path: &str) -> Option<String
                 .map(String::from)
         })?
     })
-}
-
-/// Only the worktree's own project key counts: `claude --resume` looks nowhere else.
-pub(crate) fn claude_session_path(
-    config_dir: &Path,
-    worktree: Option<&str>,
-    session_id: &str,
-) -> Option<PathBuf> {
-    use crate::claude::memory::{canonical, project_key};
-    let worktree = worktree?;
-    let path = config_dir
-        .join("projects")
-        .join(project_key(&canonical(Path::new(worktree))))
-        .join(format!("{session_id}.jsonl"));
-    path.exists().then_some(path)
-}
-
-fn claude_session_exists(config_dir: &Path, worktree: Option<&str>, session_id: &str) -> bool {
-    claude_session_path(config_dir, worktree, session_id).is_some()
-}
-
-fn codex_rollout_exists(codex_home: &Path, session_id: &str) -> bool {
-    codex_rollout_path(codex_home, session_id).is_some()
-}
-
-/// The newest `sessions/<yyyy>/<mm>/<dd>/rollout-*-<id>.jsonl` codex wrote for this thread.
-pub(crate) fn codex_rollout_path(codex_home: &Path, session_id: &str) -> Option<PathBuf> {
-    recent_jsonl(&codex_home.join("sessions"), 4, 0.0)
-        .into_iter()
-        .filter(|(p, _)| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.contains(session_id))
-        })
-        .max_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(p, _)| p)
-}
-
-fn antigravity_brain_exists(home: &Path, session_id: &str) -> bool {
-    let root = home.join(".gemini").join("antigravity-cli");
-    root.join("brain").join(session_id).is_dir()
-        || root
-            .join("conversations")
-            .join(format!("{session_id}.db"))
-            .is_file()
-}
-
-pub(crate) fn capture_antigravity(
-    home: &Path,
-    worktree: Option<&str>,
-    after_ms: f64,
-    exclude: &[String],
-) -> Option<String> {
-    let base = home.join(".gemini").join("antigravity-cli");
-    let root = base.join("brain");
-    let cutoff = after_ms - CAPTURE_SKEW_MS;
-    let Ok(rd) = std::fs::read_dir(&root) else {
-        return None;
-    };
-    let mut candidates: Vec<(f64, String)> = rd
-        .flatten()
-        .filter(|entry| entry.file_type().map(|t| t.is_dir()).unwrap_or(false))
-        .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || exclude.iter().any(|e| e == &name) {
-                return None;
-            }
-            let path = entry.path();
-            let dir_mtime = mtime_ms(&path)?;
-            let transcript_mtime = mtime_ms(
-                &path
-                    .join(".system_generated")
-                    .join("logs")
-                    .join("transcript.jsonl"),
-            );
-            let mtime = transcript_mtime.map_or(dir_mtime, |t| t.max(dir_mtime));
-            (mtime >= cutoff).then_some((mtime, name))
-        })
-        .collect();
-    if candidates.is_empty() {
-        return None;
-    }
-    candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
-    if let Some(worktree) = worktree {
-        // When a worktree is known, require positive attribution in `conversation_summaries.db`:
-        // never fall back to a conversation from another workspace or an unattributed dir.
-        let matched = antigravity_workspace_ids(&base, worktree)?;
-        return candidates
-            .into_iter()
-            .find(|(_, id)| matched.contains(id))
-            .map(|(_, id)| id);
-    }
-    candidates.into_iter().next().map(|(_, id)| id)
-}
-
-/// Conversation ids `conversation_summaries.db` attributes to `worktree`; `None` if the DB is absent or unreadable.
-fn antigravity_workspace_ids(
-    base: &Path,
-    worktree: &str,
-) -> Option<std::collections::HashSet<String>> {
-    use rusqlite::{Connection, OpenFlags};
-
-    let db_path = base.join("conversation_summaries.db");
-    let conn = Connection::open_with_flags(
-        &db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .ok()?;
-    let _ = conn.busy_timeout(Duration::from_millis(200));
-    let mut stmt = conn
-        .prepare("SELECT conversation_id, workspace_uris FROM conversation_summaries ORDER BY last_modified_time DESC LIMIT 200")
-        .ok()?;
-    let want = canonical_workspace(worktree);
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
-        .ok()?;
-    Some(
-        rows.flatten()
-            .filter(|(_, uris)| workspace_uris_match(uris, &want))
-            .map(|(id, _)| id)
-            .collect(),
-    )
-}
-
-fn canonical_workspace(path: &str) -> String {
-    std::fs::canonicalize(path)
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| path.to_string())
-        .trim_end_matches('/')
-        .to_string()
-}
-
-fn workspace_uris_match(uris_json: &str, want: &str) -> bool {
-    let Ok(uris) = serde_json::from_str::<Vec<String>>(uris_json) else {
-        return false;
-    };
-    uris.iter().any(|uri| {
-        let raw = uri.trim_prefix("file://");
-        let decoded = percent_decode(raw);
-        let stripped = decoded.trim_end_matches('/');
-        stripped == want || canonical_workspace(stripped) == want
-    })
-}
-
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
-            && let Ok(b) = u8::from_str_radix(hex, 16)
-        {
-            out.push(b);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(not(windows))]
@@ -2435,13 +1746,6 @@ fn system_powershell() -> Option<PathBuf> {
 /// pwsh `$SHELL` can't parse itself.
 pub(crate) fn login_command(line: &str) -> LoginCommand {
     login_shell::login_command(&default_shell(), line, false)
-}
-
-/// What a launch adds so its engine reports back: args ahead of the engine's own, and env.
-struct Injected {
-    args: Vec<String>,
-    env: Vec<(String, String)>,
-    hyprlayer_mcp: bool,
 }
 
 /// Each pair replaces any the env already holds for its key.

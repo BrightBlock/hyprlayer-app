@@ -71,4 +71,5 @@ pub static SUPPORT: Support = Support {
         bash_is_posix_on_windows: true,
         ..ShellReading::DEFAULT
     },
+    terminal: super::terminal::TERMINAL,
 };

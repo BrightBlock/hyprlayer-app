@@ -21,14 +21,14 @@ use super::pty_agents::{
 };
 use super::spawn::{SPAWN_COLS, SPAWN_ROWS};
 use super::{AgentControlService, blocking, denied};
+use crate::agent::{TerminalPaths, terminal_by_engine};
 use crate::claude::driver::permission_mode_flag;
 use crate::error::{CoreError, Result};
 use crate::runtime::HyprlayerRuntime;
 use crate::runtime::goals::OVERLAY_WAIT;
 use crate::runtime::operation_locks::TerminalLock;
 use crate::runtime::terminals::{
-    LaunchAgentRequest, PtyLineage, ResumeInPlace, SessionExistsRequest, claude_session_path,
-    codex_rollout_path,
+    LaunchAgentRequest, PtyLineage, ResumeInPlace, SessionExistsRequest,
 };
 use crate::store::{Db, PtyAgentRow, PtyAgentSync};
 use crate::terminal::{PtySession, engines, text};
@@ -330,11 +330,10 @@ impl AgentControlService<'_> {
                 row.provider_session_id.as_deref().unwrap_or_default()
             )));
         }
-        // Only claude starts a new conversation under an id we name.
         let session_id = row
             .provider_session_id
             .clone()
-            .filter(|_| resume || row.engine_id == "claude-code");
+            .filter(|_| resume || engines::assigns_session_id(&row.engine_id));
         let last_reply = row.last_reply.clone().filter(|_| resume).or(found_reply);
         let mut status = row.status.clone();
         if !resume {
@@ -656,18 +655,24 @@ fn transcript_last_reply(
     engine_id: &str,
     session_id: &str,
 ) -> Option<String> {
+    let paths = TerminalPaths {
+        home: Some(&dirs.home),
+        claude_config_dir: Some(&dirs.claude_config_dir),
+        codex_home: Some(&dirs.codex_home),
+        worktree,
+    };
+    let session_path =
+        || terminal_by_engine(engine_id).and_then(|(_, t)| (t.session_path)(&paths, session_id));
     match engine_id {
         ANTIGRAVITY_ENGINE => {
             let path = antigravity::brain_transcript_path(&dirs.home, session_id);
             antigravity::latest_reply_from_transcript(&path)
         }
         CLAUDE_ENGINE => {
-            let path = claude_session_path(&dirs.claude_config_dir, worktree, session_id)?;
+            let path = session_path()?;
             claude_last_reply_from_transcript(&path)
         }
-        CODEX_ENGINE => {
-            crate::codex::rollout::last_reply(&codex_rollout_path(&dirs.codex_home, session_id)?)
-        }
+        CODEX_ENGINE => crate::codex::rollout::last_reply(&session_path()?),
         OPENCODE_ENGINE => crate::opencode::store::last_reply(&dirs.opencode_data_dir, session_id),
         _ => None,
     }

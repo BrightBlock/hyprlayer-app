@@ -69,7 +69,7 @@ impl RuleDraft {
 pub struct Lead {
     ctx: Ctx,
     this: WeakEntity<Self>,
-    probes: catalog::LeadProbes,
+    probes: catalog::CatalogProbes,
     live: Entity<Field>,
     draft: Option<RuleDraft>,
     /// The new rule's id while its save is in flight; the draft clears once it lands.
@@ -108,7 +108,7 @@ impl Lead {
         Self {
             ctx: ctx.clone(),
             this: cx.weak_entity(),
-            probes: catalog::LeadProbes::new(&ctx.connection, &ctx.io, cx),
+            probes: catalog::CatalogProbes::for_lead(&ctx.connection, &ctx.io, cx),
             live,
             draft: None,
             adding: None,

@@ -3,9 +3,9 @@
 
 use std::collections::HashMap;
 
+use hyprlayer_core::agent::terminal_by_engine;
 use hyprlayer_core::runtime::sessions::ActiveSession;
 use hyprlayer_core::settings::AppSettings;
-use hyprlayer_core::terminal::engines::harness_of;
 use hyprlayer_core::tool_actions::{Call, Naming, Titles, classify_terminal};
 use hyprlayer_models::{ActionCount, ActionKind, PtyAgent, PtyAgentState, TaskProgress};
 
@@ -281,10 +281,7 @@ fn tool_target(
 }
 
 fn engine_brand(engine_id: &str) -> Option<Brand> {
-    harness_of(engine_id)
-        .map(|h| h.as_str())
-        .or_else(|| (engine_id == "antigravity").then_some(engine_id))
-        .map(harness_brand)
+    terminal_by_engine(engine_id).map(|(h, _)| harness_brand(h.as_str()))
 }
 
 impl RowAgent {

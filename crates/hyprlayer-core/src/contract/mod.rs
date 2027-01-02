@@ -4,6 +4,7 @@ pub mod hooks;
 pub mod launch;
 pub mod rules;
 pub mod support;
+pub mod terminal;
 pub mod tool_images;
 pub mod turns;
 
@@ -19,5 +20,9 @@ pub use support::{
     AgentLimit, LeadAskCheck, LeadGuardConfig, LeadGuardContext, LeadRemoteControl, LeadSignIn,
     LeadSupport, Leftover, LimitSupport, OrphanCheck, ShellCheck, ShellReading, SlashCommands,
     StagePrompts, StructuredLeadGuard, Support, Transcripts,
+};
+pub use terminal::{
+    MidTurnWait, SessionMode, TerminalHookInputs, TerminalHooks, TerminalLaunchFs, TerminalPaths,
+    TerminalSessionSpec, TerminalSupport,
 };
 pub use tool_images::{Place, ReadCall, Wanted};
