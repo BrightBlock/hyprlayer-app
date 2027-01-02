@@ -708,6 +708,7 @@ impl TerminalService<'_> {
             None => None,
         };
         let hooked = injected.is_some();
+        let has_hyprlayer_mcp = injected.as_ref().is_some_and(|i| i.hyprlayer_mcp);
         let hooked_codex = hooked && engine.id == "codex";
         let screen_read = engine.id == ANTIGRAVITY_ENGINE;
 
@@ -994,6 +995,7 @@ impl TerminalService<'_> {
             record,
             nudge_owed,
             mode_held: hooked,
+            has_hyprlayer_mcp,
             dead_task_ids,
             claude_tasks,
         });
@@ -1415,10 +1417,6 @@ impl TerminalService<'_> {
             endpoint,
         )
         .await
-        .map(|args| Injected {
-            args,
-            env: Vec::new(),
-        })
     }
 
     /// The plugin that pipes opencode's events to its hook, and the config that loads it with
@@ -1503,6 +1501,7 @@ impl TerminalService<'_> {
                 ("OPENCODE_CONFIG_CONTENT".into(), config),
                 ("OPENCODE_FLAGS".into(), flags),
             ],
+            hyprlayer_mcp: true,
         })
     }
 
@@ -1518,7 +1517,7 @@ impl TerminalService<'_> {
         gate: &CodexGateCell,
         ctl: &Path,
         endpoint: &AgentControlEndpoint,
-    ) -> Option<Vec<String>> {
+    ) -> Option<Injected> {
         if engine
             .args
             .iter()
@@ -1589,6 +1588,7 @@ impl TerminalService<'_> {
                 Path::new("agent-worktree"),
                 Path::new(&ws.worktree_path),
             );
+            let hyprlayer_mcp = hooks_ok.is_ok() && mcp_ok.is_ok() && worktree_alias.is_ok();
             match (hooks_ok, mcp_ok, worktree_alias) {
                 (Ok(hooks_path), Ok(_), Ok(alias)) => {
                     if let Some(agy_dir) = hooks_path.parent().and_then(Path::parent) {
@@ -1603,7 +1603,11 @@ impl TerminalService<'_> {
                     );
                 }
             }
-            return Some(args);
+            return Some(Injected {
+                args,
+                env: Vec::new(),
+                hyprlayer_mcp,
+            });
         }
         if engine.id == "codex" {
             if !self
@@ -1626,10 +1630,15 @@ impl TerminalService<'_> {
                     tracing::info!("codex launches without MCP: a value cannot be a TOML literal");
                     Vec::new()
                 });
+            let hyprlayer_mcp = !args.is_empty();
             args.extend(hooks);
             // The plan tool is what fills a codex agent's Tasks; codex leaves it off by default.
             args.extend(["-c", crate::codex::driver::UPDATE_PLAN_CONFIG].map(String::from));
-            return Some(args);
+            return Some(Injected {
+                args,
+                env: Vec::new(),
+                hyprlayer_mcp,
+            });
         }
         let mcp = inject::claude_mcp_config(ctl, identity_env).to_string();
         let mcp_path =
@@ -1644,7 +1653,8 @@ impl TerminalService<'_> {
                     None
                 }
             };
-        let settings = inject::claude_settings(ctl, mcp_path.is_some()).to_string();
+        let hyprlayer_mcp = mcp_path.is_some();
+        let settings = inject::claude_settings(ctl, hyprlayer_mcp).to_string();
         let settings = match self.runtime.pty_agents.write_launch_file(
             terminal_id,
             "settings.json",
@@ -1675,7 +1685,11 @@ impl TerminalService<'_> {
                 plugin.to_string_lossy().into_owned(),
             ]);
         }
-        Some(args)
+        Some(Injected {
+            args,
+            env: Vec::new(),
+            hyprlayer_mcp,
+        })
     }
 
     async fn runnable(&self, command: String) -> String {
@@ -2402,6 +2416,7 @@ pub(crate) fn login_command(line: &str) -> LoginCommand {
 struct Injected {
     args: Vec<String>,
     env: Vec<(String, String)>,
+    hyprlayer_mcp: bool,
 }
 
 /// Each pair replaces any the env already holds for its key.

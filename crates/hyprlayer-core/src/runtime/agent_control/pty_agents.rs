@@ -80,6 +80,7 @@ pub(crate) struct PtyLaunchEntry {
     /// True when the launch enforced its requested permission mode (hooked claude/codex, or
     /// Antigravity with injected `--settings`).
     pub mode_held: bool,
+    pub has_hyprlayer_mcp: bool,
     /// Pre-restart background task ids already dead before this process started.
     pub dead_task_ids: HashSet<String>,
     /// Incremental Claude transcript reader, seeded at EOF on resume.
@@ -164,6 +165,7 @@ struct Entry {
     saved: Option<PtyAgentSync>,
     nudge_owed: bool,
     mode_held: bool,
+    has_hyprlayer_mcp: bool,
     /// True when `provider_session_id` came from fallback brain capture rather than the agent's
     /// own launch flags, hooks, or statusLine, so an authoritative report can override it.
     session_id_captured: bool,
@@ -358,6 +360,12 @@ impl PtyAgents {
         ended.drain(..over);
     }
 
+    pub(crate) fn has_hyprlayer_mcp(&self, terminal_id: &str) -> bool {
+        lock(&self.entries)
+            .get(terminal_id)
+            .is_some_and(|entry| entry.has_hyprlayer_mcp)
+    }
+
     pub(crate) fn ended(&self, terminal_id: &str) -> Option<Ended> {
         lock(&self.ended)
             .iter()
@@ -505,6 +513,7 @@ impl PtyAgents {
             record,
             nudge_owed,
             mode_held,
+            has_hyprlayer_mcp,
             dead_task_ids,
             claude_tasks,
         } = launch;
@@ -574,6 +583,7 @@ impl PtyAgents {
                 saved,
                 nudge_owed,
                 mode_held,
+                has_hyprlayer_mcp,
                 session_id_captured: false,
                 _token: token,
             });

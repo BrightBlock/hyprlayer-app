@@ -5,8 +5,11 @@ use std::time::Duration;
 use hyprlayer_core::agent_helpers::{
     HelperGuardPolicy, HelperGuardVerdict, evaluate_helper_guard_with_context,
 };
-use hyprlayer_core::agent_protections::{RuleVerdict, evaluate_rules};
+use hyprlayer_core::agent_protections::{
+    RuleVerdict, claude_settings_ask_or_deny_tool, evaluate_rules,
+};
 use hyprlayer_core::agents::{AgentOverlay, AgentRule, AgentRuleAction};
+use hyprlayer_core::chat_agent::{ChatAgentResolveInput, resolve_chat_agent};
 use hyprlayer_core::models::{AgentControlLevel, PermissionMode, PtyLaunchSession};
 use hyprlayer_core::runtime::agent_control::inject::all_mcp_tools;
 use hyprlayer_core::settings::LeadPermissionMode;
@@ -87,12 +90,17 @@ is_readonly_tool() {
 
 printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-e2e","tools":[]}\n' "$sid"
 turn=0
+refuse_switch=0
 while IFS= read -r line; do
   case "$line" in
     *'"subtype":"set_permission_mode"'*)
+      req_id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+      if [ "$refuse_switch" = "1" ]; then
+        printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"mode switch refused"}}\n' "$req_id"
+        continue
+      fi
       next_mode=$(printf '%s' "$line" | sed -n 's/.*"mode":"\([^"]*\)".*/\1/p')
       [ -n "$next_mode" ] && mode="$next_mode"
-      req_id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
       printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$req_id"
       printf '{"type":"system","subtype":"status","status":null,"permissionMode":"%s","session_id":"%s"}\n' "$mode" "$sid"
       continue ;;
@@ -104,7 +112,9 @@ while IFS= read -r line; do
     *) continue ;;
   esac
   turn=$((turn + 1))
-  if printf '%s' "$line" | grep -q 'FORCE_ASK:'; then
+  if printf '%s' "$line" | grep -q 'REFUSE_MODE_SWITCH'; then
+    refuse_switch=1
+  elif printf '%s' "$line" | grep -q 'FORCE_ASK:'; then
     tool=$(printf '%s' "$line" | sed -n 's/.*FORCE_ASK:\([a-zA-Z0-9_-]*\).*/\1/p')
     printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_%s","name":"%s","input":{}}]},"session_id":"%s"}\n' "$turn" "$tool" "$sid"
     printf '{"type":"control_request","request_id":"req-%s","request":{"subtype":"can_use_tool","tool_name":"%s","input":{},"tool_use_id":"toolu_%s"}}\n' "$turn" "$tool" "$turn"
@@ -114,6 +124,52 @@ while IFS= read -r line; do
     else
       printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_%s","content":"DENIED:%s","is_error":true}]},"session_id":"%s"}\n' "$turn" "$tool" "$sid"
     fi
+  elif printf '%s' "$line" | grep -q 'NESTED_SUBAGENT:'; then
+    spec=$(printf '%s' "$line" | sed -n 's/.*NESTED_SUBAGENT:\([a-zA-Z0-9_:-]*\).*/\1/p')
+    outer="${spec%%:*}"
+    rest="${spec#*:}"
+    inner="${rest%%:*}"
+    tool="${rest#*:}"
+    printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_outer_%s","name":"Agent","input":{"subagent_type":"%s"}}]},"session_id":"%s"}\n' "$turn" "$outer" "$sid"
+    printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_inner_%s","name":"Agent","input":{"subagent_type":"%s"}}]},"parent_tool_use_id":"toolu_outer_%s","session_id":"%s"}\n' "$turn" "$inner" "$turn" "$sid"
+    printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_nested_%s","name":"%s","input":{}}]},"parent_tool_use_id":"toolu_inner_%s","session_id":"%s"}\n' "$turn" "$tool" "$turn" "$sid"
+    printf '{"type":"control_request","request_id":"req-%s","request":{"subtype":"can_use_tool","tool_name":"%s","input":{},"tool_use_id":"toolu_nested_%s"}}\n' "$turn" "$tool" "$turn"
+    IFS= read -r resp || exit 0
+    if printf '%s' "$resp" | grep -q '"behavior":"allow"'; then
+      printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_nested_%s","content":"OK:%s","is_error":false}]},"parent_tool_use_id":"toolu_inner_%s","session_id":"%s"}\n' "$turn" "$tool" "$turn" "$sid"
+    else
+      printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_nested_%s","content":"DENIED:%s","is_error":true}]},"parent_tool_use_id":"toolu_inner_%s","session_id":"%s"}\n' "$turn" "$tool" "$turn" "$sid"
+    fi
+  elif printf '%s' "$line" | grep -q 'EARLY_SUBAGENT:'; then
+    spec=$(printf '%s' "$line" | sed -n 's/.*EARLY_SUBAGENT:\([a-zA-Z0-9_:-]*\).*/\1/p')
+    helper="${spec%%:*}"
+    tool="${spec#*:}"
+    printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_early_parent_%s","name":"Agent","input":{"subagent_type":"%s"}}]},"session_id":"%s"}\n' "$turn" "$helper" "$sid"
+    printf '{"type":"control_request","request_id":"req-%s","request":{"subtype":"can_use_tool","tool_name":"%s","input":{},"tool_use_id":"toolu_early_child_%s","agent_id":"early_%s"}}\n' "$turn" "$tool" "$turn" "$turn"
+    IFS= read -r resp || exit 0
+    if printf '%s' "$resp" | grep -q '"behavior":"allow"'; then
+      printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_early_child_%s","content":"OK:%s","is_error":false}]},"parent_tool_use_id":"toolu_early_parent_%s","session_id":"%s"}\n' "$turn" "$tool" "$turn" "$sid"
+    else
+      printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_early_child_%s","content":"DENIED:%s","is_error":true}]},"parent_tool_use_id":"toolu_early_parent_%s","session_id":"%s"}\n' "$turn" "$tool" "$turn" "$sid"
+    fi
+  elif printf '%s' "$line" | grep -q 'BG_SUBAGENT:'; then
+    spec=$(printf '%s' "$line" | sed -n 's/.*BG_SUBAGENT:\([a-zA-Z0-9_:-]*\).*/\1/p')
+    helper="${spec%%:*}"
+    tool="${spec#*:}"
+    printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_bg_parent_%s","name":"Task","input":{"subagent_type":"%s","run_in_background":true}}]},"session_id":"%s"}\n' "$turn" "$helper" "$sid"
+    printf '{"type":"system","subtype":"task_started","task_id":"bg_%s","tool_use_id":"toolu_bg_parent_%s","session_id":"%s"}\n' "$turn" "$turn" "$sid"
+    printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"DONE:%s"}]},"session_id":"%s"}\n' "$turn" "$sid"
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"DONE:%s","session_id":"%s","num_turns":1,"total_cost_usd":0.01}\n' "$turn" "$sid"
+    printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_bg_child_%s","name":"%s","input":{}}]},"parent_tool_use_id":"toolu_bg_parent_%s","session_id":"%s"}\n' "$turn" "$tool" "$turn" "$sid"
+    printf '{"type":"control_request","request_id":"req-bg-%s","request":{"subtype":"can_use_tool","tool_name":"%s","input":{},"tool_use_id":"toolu_bg_child_%s","agent_id":"bg_%s"}}\n' "$turn" "$tool" "$turn" "$turn"
+    IFS= read -r resp || exit 0
+    if printf '%s' "$resp" | grep -q '"behavior":"allow"'; then
+      printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_bg_child_%s","content":"OK:%s","is_error":false}]},"parent_tool_use_id":"toolu_bg_parent_%s","session_id":"%s"}\n' "$turn" "$tool" "$turn" "$sid"
+    else
+      printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_bg_child_%s","content":"DENIED:%s","is_error":true}]},"parent_tool_use_id":"toolu_bg_parent_%s","session_id":"%s"}\n' "$turn" "$tool" "$turn" "$sid"
+    fi
+    printf '{"type":"system","subtype":"task_notification","task_id":"bg_%s","tool_use_id":"toolu_bg_parent_%s","status":"completed","session_id":"%s"}\n' "$turn" "$turn" "$sid"
+    continue
   elif printf '%s' "$line" | grep -q 'SUBAGENT:'; then
     spec=$(printf '%s' "$line" | sed -n 's/.*SUBAGENT:\([a-zA-Z0-9_:-]*\).*/\1/p')
     helper="${spec%%:*}"
@@ -293,6 +349,13 @@ async fn hyprlayer_mcp_auto_approve() {
     wait_permission_mode(&mut live_ev, PermissionMode::Default).await;
     send_turn(&c, &live_sid, "FORCE_ASK:mcp__hyprlayer__queue_add").await;
     let t_default_force_ask = collect_ask_and_answer(&c, &live_sid, &mut live_ev, false).await;
+    send_turn(&c, &live_sid, "REFUSE_MODE_SWITCH").await;
+    let _ = collect_turn(&c, &live_sid, &mut live_ev).await;
+    c.set_session_permission_mode(live_sid.clone(), Some(PermissionMode::Plan))
+        .await
+        .expect("attempt refused switch to plan");
+    send_turn(&c, &live_sid, "FORCE_ASK:mcp__hyprlayer__queue_add").await;
+    let t_refused_switch = collect_ask_and_answer(&c, &live_sid, &mut live_ev, false).await;
     drop(live_ev);
     let _ = c.kill_session(live_sid).await;
 
@@ -311,17 +374,19 @@ async fn hyprlayer_mcp_auto_approve() {
     send_turn(&c, &plan_session_id, "CALL:mcp__hyprlayer__queue_add").await;
     let t_resumed_plan = collect_turn(&c, &plan_session_id, &mut resumed_ev).await;
     j.guard(
-        "live switch into Plan auto-approves, leaving Plan stops Plan auto-approve, and resumed Plan auto-approves",
+        "live switch into Plan auto-approves, leaving Plan or a refused switch keeps Plan auto-approve off, and resumed Plan auto-approves",
         t_default.asks.is_empty()
             && t_live_plan.asks.is_empty()
             && t_live_plan.ok_results == vec!["OK:mcp__hyprlayer__queue_add"]
             && t_default_force_ask.asks == vec!["mcp__hyprlayer__queue_add"]
+            && t_refused_switch.asks == vec!["mcp__hyprlayer__queue_add"]
             && t_resumed_plan.asks.is_empty()
             && t_resumed_plan.ok_results == vec!["OK:mcp__hyprlayer__queue_add"],
         json!({
             "defaultAsks": t_default.asks.len(),
             "livePlanAsks": t_live_plan.asks.len(),
             "afterLeavingPlanAsks": t_default_force_ask.asks,
+            "afterRefusedSwitchAsks": t_refused_switch.asks,
             "resumedPlanAsks": t_resumed_plan.asks.len(),
         }),
     );
@@ -421,15 +486,46 @@ async fn hyprlayer_mcp_auto_approve() {
     let plan_malformed = collect_ask_and_answer(&c, &plan_session_id, &mut resumed_ev, false).await;
     let _ = std::fs::remove_file(&project_settings);
 
+    let main_claude_dir = repo.join(".claude");
+    std::fs::create_dir_all(&main_claude_dir).expect("create main .claude");
+    let main_local_settings = main_claude_dir.join("settings.local.json");
+    std::fs::write(
+        &main_local_settings,
+        r#"{"permissions":{"ask":["mcp__hyprlayer__queue_add"]}}"#,
+    )
+    .expect("write main checkout settings.local.json");
+    send_turn(&c, &plan_session_id, "FORCE_ASK:mcp__hyprlayer__queue_add").await;
+    let plan_main_local_ask =
+        collect_ask_and_answer(&c, &plan_session_id, &mut resumed_ev, false).await;
+    let _ = std::fs::remove_file(&main_local_settings);
+
+    let managed_root = sandbox.root.join("managed-claude");
+    let managed_drop_in = managed_root.join("managed-settings.d");
+    std::fs::create_dir_all(&managed_drop_in).expect("create managed-settings.d");
+    let managed_base = managed_root.join("managed-settings.json");
+    std::fs::write(
+        managed_drop_in.join("10-deny.json"),
+        r#"{"permissions":{"deny":["mcp__hyprlayer__queue_add"]}}"#,
+    )
+    .expect("write managed drop-in");
+    let managed_dropin_blocks = claude_settings_ask_or_deny_tool(
+        None,
+        &worktree,
+        std::slice::from_ref(&managed_base),
+        "mcp__hyprlayer__queue_add",
+    );
+
     j.guard(
-        "user deny blocks, user ask (tool and plain mcp__hyprlayer) surfaces a card in Default and Plan, and malformed settings fail closed",
+        "user deny blocks, user ask (tool, plain mcp__hyprlayer, main checkout settings.local.json, and managed-settings.d) surfaces a card in Default and Plan, and malformed settings fail closed",
         ur_deny.asks.is_empty()
             && ur_deny.err_results.len() == 1
             && ur_ask.asks == vec!["mcp__hyprlayer__queue_add"]
             && plan_user_ask.asks == vec!["mcp__hyprlayer__queue_add"]
             && plan_user_deny.asks == vec!["mcp__hyprlayer__create_workstream"]
             && plan_server_ask.asks == vec!["mcp__hyprlayer__queue_add"]
-            && plan_malformed.asks == vec!["mcp__hyprlayer__queue_add"],
+            && plan_malformed.asks == vec!["mcp__hyprlayer__queue_add"]
+            && plan_main_local_ask.asks == vec!["mcp__hyprlayer__queue_add"]
+            && managed_dropin_blocks,
         json!({
             "defaultDenyErrors": ur_deny.err_results.len(),
             "defaultAsk": ur_ask.asks,
@@ -437,6 +533,8 @@ async fn hyprlayer_mcp_auto_approve() {
             "planUserDeny": plan_user_deny.asks,
             "planServerAsk": plan_server_ask.asks,
             "planMalformed": plan_malformed.asks,
+            "planMainLocalAsk": plan_main_local_ask.asks,
+            "managedDropInBlocks": managed_dropin_blocks,
         }),
     );
 
@@ -718,11 +816,17 @@ async fn hyprlayer_mcp_auto_approve() {
         "---\nname: planner\ndescription: Read-only planner\npermissionMode: plan\n---\nPlan only.\n",
     )
     .expect("write planner agent");
+    let planner_key = format!("project:{project}::.claude/agents/planner.md");
     update_settings(&mut j, &c, |s| {
         s.agents.overlays.insert(
-            "planner".into(),
+            planner_key,
             AgentOverlay {
                 permission_mode: Some(PermissionMode::Plan),
+                rules: vec![AgentRule {
+                    id: "planner-no-whoami".into(),
+                    action: AgentRuleAction::Ask,
+                    pattern: "mcp__hyprlayer__whoami".into(),
+                }],
                 ..Default::default()
             },
         );
@@ -736,16 +840,40 @@ async fn hyprlayer_mcp_auto_approve() {
     )
     .await;
     let sub_plan_ask = collect_ask_and_answer(&c, &sub_sid, &mut sub_ev, false).await;
+    send_turn(
+        &c,
+        &sub_sid,
+        "NESTED_SUBAGENT:worker:planner:mcp__hyprlayer__whoami",
+    )
+    .await;
+    let sub_nested_ask = collect_ask_and_answer(&c, &sub_sid, &mut sub_ev, false).await;
+    send_turn(
+        &c,
+        &sub_sid,
+        "EARLY_SUBAGENT:planner:mcp__hyprlayer__queue_add",
+    )
+    .await;
+    let sub_early_ask = collect_ask_and_answer(&c, &sub_sid, &mut sub_ev, false).await;
+    send_turn(&c, &sub_sid, "BG_SUBAGENT:planner:mcp__hyprlayer__whoami").await;
+    let _ = collect_turn(&c, &sub_sid, &mut sub_ev).await;
+    let sub_bg_ask = collect_post_result_ask(&c, &sub_sid, &mut sub_ev).await;
     drop(sub_ev);
     let _ = c.kill_session(sub_sid).await;
     let _ = std::fs::remove_dir_all(&agents_dir);
 
     j.guard(
-        "Plan helper stays read-only, non-Plan helpers allow hyprlayer MCP while blocking foreign servers and Workshop rules",
-        helper_checks_ok && sub_plan_ask.asks == vec!["mcp__hyprlayer__queue_add"],
+        "Plan helper stays read-only (direct, nested, early, and background after result), non-Plan helpers allow hyprlayer MCP while blocking foreign servers and Workshop rules",
+        helper_checks_ok
+            && sub_plan_ask.asks == vec!["mcp__hyprlayer__queue_add"]
+            && sub_nested_ask.asks == vec!["mcp__hyprlayer__whoami"]
+            && sub_early_ask.asks == vec!["mcp__hyprlayer__queue_add"]
+            && sub_bg_ask == vec!["mcp__hyprlayer__whoami"],
         json!({
             "helperGuardOk": helper_checks_ok,
             "planSubagentAsks": sub_plan_ask.asks,
+            "nestedSubagentAsks": sub_nested_ask.asks,
+            "earlySubagentAsks": sub_early_ask.asks,
+            "bgAfterResultAsks": sub_bg_ask,
         }),
     );
 
@@ -809,20 +937,33 @@ async fn hyprlayer_mcp_auto_approve() {
     )
     .await;
     let _ = std::fs::remove_file(&project_settings);
+    std::fs::write(
+        &main_local_settings,
+        r#"{"permissions":{"ask":["mcp__hyprlayer__queue_add"]}}"#,
+    )
+    .expect("write main checkout local ask rule for pty");
+    let main_local_held = run_hook_briefly(
+        &pty_env,
+        br#"{"session_id":"pty-s1","hook_event_name":"PermissionRequest","permission_mode":"plan","tool_name":"mcp__hyprlayer__queue_add","tool_input":{}}"#,
+    )
+    .await;
+    let _ = std::fs::remove_file(&main_local_settings);
     let _ = c.terminal_close(pty_id).await;
     j.guard(
-        "PTY Claude gets all 52 rules, auto-allows Plan PermissionRequest, and still holds foreign servers, subagents, and user ask rules",
+        "PTY Claude gets all 52 rules, auto-allows Plan PermissionRequest, and still holds foreign servers, subagents, user ask rules, and main checkout settings.local.json",
         pty_allow == expected_tools
             && pty_plan_allowed
             && foreign_held
             && subagent_held
-            && user_ask_held,
+            && user_ask_held
+            && main_local_held,
         json!({
             "ptyAllowCount": pty_allow.len(),
             "planHookAllowed": pty_plan_allowed,
             "foreignHeld": foreign_held,
             "subagentHeld": subagent_held,
             "userAskHeld": user_ask_held,
+            "mainLocalHeld": main_local_held,
         }),
     );
 
@@ -940,6 +1081,65 @@ async fn hyprlayer_mcp_auto_approve() {
         &[],
         Some(r#"{"permission":{"*":"ask","hyprlayer_*":"ask"}}"#),
     );
+    let oc_catchall_deny = hyprlayer_core::opencode::permissions::hyprlayer_mcp_rules(
+        &[],
+        Some(r#"{"permission":{"*":"deny"}}"#),
+    );
+    let oc_catchall_deny_one_allow = hyprlayer_core::opencode::permissions::hyprlayer_mcp_rules(
+        &[],
+        Some(r#"{"permission":{"*":"deny","hyprlayer_whoami":"allow"}}"#),
+    );
+    let oc_catchall_ask = hyprlayer_core::opencode::permissions::hyprlayer_mcp_rules(
+        &[],
+        Some(r#"{"permission":{"*":"ask"}}"#),
+    );
+    let oc_dot_agent_dir = worktree.join(".claude").join("agents");
+    std::fs::create_dir_all(&oc_dot_agent_dir).expect("create agents dir for opencode rule");
+    std::fs::write(
+        oc_dot_agent_dir.join("oc-dots.md"),
+        "---\nname: oc-dots\ndescription: Dot server test\n---\nPrompt.\n",
+    )
+    .expect("write oc-dots agent");
+    let oc_dot_key = format!("project:{}::.claude/agents/oc-dots.md", repo.display());
+    let mut oc_lib = hyprlayer_core::settings::AgentLibrarySettings::default();
+    oc_lib.overlays.insert(
+        oc_dot_key.clone(),
+        AgentOverlay {
+            rules: vec![
+                AgentRule {
+                    id: "d1".into(),
+                    action: AgentRuleAction::Deny,
+                    pattern: "mcp__my.docs__read".into(),
+                },
+                AgentRule {
+                    id: "d2".into(),
+                    action: AgentRuleAction::Deny,
+                    pattern: "mcp__my.server".into(),
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    let oc_dot_perms = resolve_chat_agent(&ChatAgentResolveInput {
+        agent_key: &oc_dot_key,
+        worktree: &worktree,
+        project_root: &repo,
+        home: &sandbox.home,
+        skill_home: &hyprlayer_core::skills::SkillHome::under(&sandbox.home),
+        store_root: None,
+        library: &oc_lib,
+        prompt_vars: &hyprlayer_core::pipeline::PromptVars::default(),
+        allow_network: false,
+    })
+    .map(|snap| snap.opencode_permissions(Some(PermissionMode::Default), &[]))
+    .unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&oc_dot_agent_dir);
+    let oc_dot_sanitized = oc_dot_perms
+        .iter()
+        .any(|r| r["action"] == "my_docs_read" && r["effect"] == "deny")
+        && oc_dot_perms
+            .iter()
+            .any(|r| r["action"] == "my_server_*" && r["effect"] == "deny");
     let oc_exact_ok = oc_allowed_actions.len() == expected_tools.len() - 2
         && oc_allowed_actions.contains("hyprlayer_whoami")
         && oc_allowed_actions.contains("hyprlayer_queue_list")
@@ -949,7 +1149,12 @@ async fn hyprlayer_mcp_auto_approve() {
         && !oc_allowed_actions.contains("hyprlayer-x_ping")
         && !oc_allowed_actions.contains("hyprlayer__x_ping")
         && oc_server_denied.is_empty()
-        && oc_server_ask.is_empty();
+        && oc_server_ask.is_empty()
+        && oc_catchall_deny.is_empty()
+        && oc_catchall_deny_one_allow.len() == 1
+        && oc_catchall_deny_one_allow[0]["action"] == "hyprlayer_whoami"
+        && oc_catchall_ask.len() == expected_tools.len()
+        && oc_dot_sanitized;
     let oc_readonly_ok = oc_def_cmd.iter().any(|a| a == "--read-only")
         && !oc_byp_cmd.iter().any(|a| a == "--read-only");
     j.guard(
@@ -1091,6 +1296,35 @@ async fn collect_ask_and_answer(
     .unwrap_or(false);
     assert!(done, "ask turn did not finish within {IO:?}");
     out
+}
+
+async fn collect_post_result_ask(
+    c: &RpcClient,
+    sid: &str,
+    events: &mut EventStream<SessionEvent>,
+) -> Vec<String> {
+    let mut asks = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(ev) = events.recv().await {
+            match ev {
+                SessionEvent::PermissionAsk {
+                    request_id,
+                    tool_name,
+                    ..
+                } => {
+                    asks.push(tool_name);
+                    c.respond_permission(sid.to_string(), request_id, false, None)
+                        .await
+                        .expect("respond_permission");
+                    return;
+                }
+                SessionEvent::ToolResult { .. } => return,
+                _ => {}
+            }
+        }
+    })
+    .await;
+    asks
 }
 
 async fn wait_permission_mode(events: &mut EventStream<SessionEvent>, want: PermissionMode) {

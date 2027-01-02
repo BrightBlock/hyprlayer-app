@@ -122,22 +122,54 @@ fn load_user_rules(files: &[PathBuf], inline: Option<&str>) -> Vec<Rule> {
         .collect()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UserEffect {
+    None,
+    CatchAllDeny,
+    SpecificRestrict,
+}
+
 fn user_restricts_tool(user: &[Rule], tool: &str) -> bool {
     let oc_action = format!("hyprlayer_{tool}");
     let claude_tool = format!("mcp__hyprlayer__{tool}");
-    let relevant: Vec<&Rule> = user
-        .iter()
-        .filter(|r| {
-            r.action != ANY
-                && (crate::agent_protections::glob_match(&r.action, &oc_action)
-                    || r.action == "hyprlayer"
-                    || crate::agent_protections::claude_rule_matches_tool(&r.action, &claude_tool))
-        })
-        .collect();
-    let last_any = relevant.iter().rposition(|r| r.resource == ANY);
-    let base_restricted = last_any.is_some_and(|at| relevant[at].effect != Effect::Allow);
-    let after = last_any.map_or(0, |at| at + 1);
-    base_restricted || relevant[after..].iter().any(|r| r.effect != Effect::Allow)
+    let mut state = UserEffect::None;
+    let mut narrow = false;
+    for r in user {
+        let is_any = r.action == ANY;
+        let matches_specific = !is_any
+            && (crate::agent_protections::glob_match(&r.action, &oc_action)
+                || r.action == "hyprlayer"
+                || crate::agent_protections::claude_rule_matches_tool(&r.action, &claude_tool));
+        if !is_any && !matches_specific {
+            continue;
+        }
+        if r.resource == ANY {
+            match (is_any, r.effect) {
+                (true, Effect::Deny) => {
+                    state = UserEffect::CatchAllDeny;
+                    narrow = false;
+                }
+                (true, Effect::Allow) | (false, Effect::Allow) => {
+                    state = UserEffect::None;
+                    narrow = false;
+                }
+                (true, Effect::Ask) => {
+                    if state == UserEffect::CatchAllDeny {
+                        state = UserEffect::None;
+                    }
+                }
+                (false, Effect::Ask | Effect::Deny) => {
+                    state = UserEffect::SpecificRestrict;
+                    narrow = false;
+                }
+            }
+        } else if (matches_specific && r.effect != Effect::Allow)
+            || (is_any && r.effect == Effect::Deny)
+        {
+            narrow = true;
+        }
+    }
+    state != UserEffect::None || narrow
 }
 
 fn over_user(user: &[Rule], action: &str, effect: Effect) -> Vec<Rule> {

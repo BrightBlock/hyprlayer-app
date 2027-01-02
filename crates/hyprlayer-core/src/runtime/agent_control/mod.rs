@@ -830,6 +830,7 @@ impl AgentControlService<'_> {
         };
         let tool = signal.tool_name.clone().unwrap_or_default();
         if identity.harness == Some(Harness::Claude)
+            && self.runtime.pty_agents.has_hyprlayer_mcp(&terminal_id)
             && signal.source.as_deref() != Some("subagent")
             && inject::is_hyprlayer_mcp_tool(&tool)
         {

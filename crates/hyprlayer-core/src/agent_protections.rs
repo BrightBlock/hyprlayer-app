@@ -1871,15 +1871,82 @@ pub fn claude_settings_ask_or_deny_tool(
     let wt = resolve_path_strict(cwd);
     let mut paths = Vec::new();
     if let Some(dir) = claude_config_dir {
-        paths.push(dir.join("settings.json"));
-        paths.push(dir.join("settings.local.json"));
+        push_unique_path(&mut paths, dir.join("settings.json"));
+        push_unique_path(&mut paths, dir.join("settings.local.json"));
     }
-    paths.extend(managed_files.iter().cloned());
-    paths.push(wt.join(".claude").join("settings.json"));
-    paths.push(wt.join(".claude").join("settings.local.json"));
+    for managed in managed_files {
+        push_unique_path(&mut paths, managed.clone());
+        if let Some(parent) = managed.parent() {
+            let drop_in_dir = parent.join("managed-settings.d");
+            if let Some(drop_ins) = collect_managed_drop_in_files(&drop_in_dir) {
+                for file in drop_ins {
+                    push_unique_path(&mut paths, file);
+                }
+            } else {
+                return true;
+            }
+        }
+    }
+    push_unique_path(&mut paths, wt.join(".claude").join("settings.json"));
+    push_unique_path(&mut paths, wt.join(".claude").join("settings.local.json"));
+    if let Some(repo_root) = find_git_root(&wt) {
+        push_unique_path(&mut paths, repo_root.join(".claude").join("settings.json"));
+        push_unique_path(
+            &mut paths,
+            repo_root.join(".claude").join("settings.local.json"),
+        );
+        if let Some(main_checkout) = linked_worktree_main_checkout(&repo_root) {
+            push_unique_path(
+                &mut paths,
+                main_checkout.join(".claude").join("settings.json"),
+            );
+            push_unique_path(
+                &mut paths,
+                main_checkout.join(".claude").join("settings.local.json"),
+            );
+        }
+    }
     paths
         .iter()
         .any(|path| claude_settings_file_asks_or_denies(path, tool_name))
+}
+
+fn collect_managed_drop_in_files(dir: &Path) -> Option<Vec<PathBuf>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return None;
+        };
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("json") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Some(files)
+}
+
+fn find_git_root(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors()
+        .find(|ancestor| ancestor.join(".git").exists())
+        .map(Path::to_path_buf)
+}
+
+fn linked_worktree_main_checkout(repo_root: &Path) -> Option<PathBuf> {
+    let dot_git = repo_root.join(".git");
+    if !dot_git.is_file() {
+        return None;
+    }
+    let git_dir = read_gitdir_file(&dot_git, repo_root)?;
+    let common = resolve_git_common_dir(&git_dir)?;
+    (common.file_name().and_then(|n| n.to_str()) == Some(".git"))
+        .then(|| common.parent().map(Path::to_path_buf))
+        .flatten()
 }
 
 fn claude_settings_file_asks_or_denies(path: &Path, tool_name: &str) -> bool {

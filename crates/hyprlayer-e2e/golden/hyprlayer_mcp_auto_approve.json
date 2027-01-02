@@ -69,11 +69,14 @@
             "afterLeavingPlanAsks": [
               "mcp__hyprlayer__queue_add"
             ],
+            "afterRefusedSwitchAsks": [
+              "mcp__hyprlayer__queue_add"
+            ],
             "defaultAsks": 0,
             "livePlanAsks": 0,
             "resumedPlanAsks": 0
           },
-          "guard": "live switch into Plan auto-approves, leaving Plan stops Plan auto-approve, and resumed Plan auto-approves",
+          "guard": "live switch into Plan auto-approves, leaving Plan or a refused switch keeps Plan auto-approve off, and resumed Plan auto-approves",
           "ok": true
         }
       ],
@@ -109,6 +112,10 @@
               "mcp__hyprlayer__queue_add"
             ],
             "defaultDenyErrors": 1,
+            "managedDropInBlocks": true,
+            "planMainLocalAsk": [
+              "mcp__hyprlayer__queue_add"
+            ],
             "planMalformed": [
               "mcp__hyprlayer__queue_add"
             ],
@@ -122,7 +129,7 @@
               "mcp__hyprlayer__create_workstream"
             ]
           },
-          "guard": "user deny blocks, user ask (tool and plain mcp__hyprlayer) surfaces a card in Default and Plan, and malformed settings fail closed",
+          "guard": "user deny blocks, user ask (tool, plain mcp__hyprlayer, main checkout settings.local.json, and managed-settings.d) surfaces a card in Default and Plan, and malformed settings fail closed",
           "ok": true
         }
       ],
@@ -179,12 +186,21 @@
       "guards": [
         {
           "evidence": {
+            "bgAfterResultAsks": [
+              "mcp__hyprlayer__whoami"
+            ],
+            "earlySubagentAsks": [
+              "mcp__hyprlayer__queue_add"
+            ],
             "helperGuardOk": true,
+            "nestedSubagentAsks": [
+              "mcp__hyprlayer__whoami"
+            ],
             "planSubagentAsks": [
               "mcp__hyprlayer__queue_add"
             ]
           },
-          "guard": "Plan helper stays read-only, non-Plan helpers allow hyprlayer MCP while blocking foreign servers and Workshop rules",
+          "guard": "Plan helper stays read-only (direct, nested, early, and background after result), non-Plan helpers allow hyprlayer MCP while blocking foreign servers and Workshop rules",
           "ok": true
         }
       ],
@@ -195,12 +211,13 @@
         {
           "evidence": {
             "foreignHeld": true,
+            "mainLocalHeld": true,
             "planHookAllowed": true,
             "ptyAllowCount": 52,
             "subagentHeld": true,
             "userAskHeld": true
           },
-          "guard": "PTY Claude gets all 52 rules, auto-allows Plan PermissionRequest, and still holds foreign servers, subagents, and user ask rules",
+          "guard": "PTY Claude gets all 52 rules, auto-allows Plan PermissionRequest, and still holds foreign servers, subagents, user ask rules, and main checkout settings.local.json",
           "ok": true
         }
       ],
