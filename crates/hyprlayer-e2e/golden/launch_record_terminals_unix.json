@@ -1,0 +1,1619 @@
+{
+  "scenario": "launch_record_terminals_unix",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "bypassAndFlags": {
+              "hasProviderSessionId": true,
+              "hooked": true,
+              "launches": [
+                {
+                  "argv": [
+                    "+@8: --dangerously-skip-permissions",
+                    "+@9: --model",
+                    "+@10: sonnet",
+                    "+@11: --permission-mode",
+                    "+@12: plan",
+                    "+@13: --effort",
+                    "+@14: high"
+                  ]
+                }
+              ]
+            },
+            "fresh": {
+              "hasProviderSessionId": true,
+              "hooked": true,
+              "launches": [
+                {
+                  "argv": [
+                    "--mcp-config",
+                    "$SANDBOX/app-data/agent-control/launch/$UUID_1/mcp.json",
+                    "--settings",
+                    "$SANDBOX/app-data/agent-control/launch/$UUID_1/settings.json",
+                    "--plugin-dir",
+                    "$SANDBOX/app-data/agent-control/plugin/$VERSION",
+                    "--session-id",
+                    "$UUID_2"
+                  ],
+                  "env": {
+                    "HYPRLAYER_AGENT_TOKEN": "$TOKEN_1",
+                    "HYPRLAYER_CTL": "$CTL",
+                    "HYPRLAYER_SOCKET": "$SOCKET",
+                    "HYPRLAYER_TERMINAL_ID": "$UUID_1",
+                    "HYPRLAYER_WORKSTREAM_ID": "$WORKSTREAM",
+                    "PATH": "$AUGMENTED_PATH",
+                    "TERM": "xterm-256color"
+                  },
+                  "files": {
+                    "launch/mcp.json": {
+                      "mcpServers": {
+                        "hyprlayer": {
+                          "args": [
+                            "mcp"
+                          ],
+                          "command": "$CTL",
+                          "env": {
+                            "HYPRLAYER_AGENT_TOKEN": "$TOKEN_1",
+                            "HYPRLAYER_SOCKET": "$SOCKET",
+                            "HYPRLAYER_TERMINAL_ID": "$UUID_1",
+                            "HYPRLAYER_WORKSTREAM_ID": "$WORKSTREAM"
+                          },
+                          "type": "stdio"
+                        }
+                      }
+                    },
+                    "launch/settings.json": {
+                      "hooks": {
+                        "Notification": [
+                          {
+                            "hooks": [
+                              {
+                                "command": "'$CTL' hook claude Notification",
+                                "timeout": 5,
+                                "type": "command"
+                              }
+                            ]
+                          }
+                        ],
+                        "PermissionRequest": [
+                          {
+                            "hooks": [
+                              {
+                                "command": "'$CTL' hook claude PermissionRequest",
+                                "timeout": 600,
+                                "type": "command"
+                              }
+                            ]
+                          }
+                        ],
+                        "PostModelSwitch": [
+                          {
+                            "hooks": [
+                              {
+                                "command": "'$CTL' hook claude PostModelSwitch",
+                                "timeout": 5,
+                                "type": "command"
+                              }
+                            ]
+                          }
+                        ],
+                        "PostToolUse": [
+                          {
+                            "hooks": [
+                              {
+                                "command": "'$CTL' hook claude PostToolUse",
+                                "timeout": 5,
+                                "type": "command"
+                              }
+                            ]
+                          }
+                        ],
+                        "PreModelSwitch": [
+                          {
+                            "hooks": [
+                              {
+                                "command": "'$CTL' hook claude PreModelSwitch",
+                                "timeout": 5,
+                                "type": "command"
+                              }
+                            ]
+                          }
+                        ],
+                        "PreToolUse": [
+                          {
+                            "hooks": [
+                              {
+                                "command": "'$CTL' hook claude PreToolUse",
+                                "timeout": 5,
+                                "type": "command"
+                              }
+                            ]
+                          }
+                        ],
+                        "SessionEnd": [
+                          {
+                            "hooks": [
+                              {
+                                "command": "'$CTL' hook claude SessionEnd",
+                                "timeout": 5,
+                                "type": "command"
+                              }
+                            ]
+                          }
+                        ],
+                        "SessionStart": [
+                          {
+                            "hooks": [
+                              {
+                                "command": "'$CTL' hook claude SessionStart",
+                                "timeout": 5,
+                                "type": "command"
+                              }
+                            ]
+                          }
+                        ],
+                        "Stop": [
+                          {
+                            "hooks": [
+                              {
+                                "command": "'$CTL' hook claude Stop",
+                                "timeout": 5,
+                                "type": "command"
+                              }
+                            ]
+                          }
+                        ],
+                        "StopFailure": [
+                          {
+                            "hooks": [
+                              {
+                                "command": "'$CTL' hook claude StopFailure",
+                                "timeout": 5,
+                                "type": "command"
+                              }
+                            ]
+                          }
+                        ],
+                        "SubagentStop": [
+                          {
+                            "hooks": [
+                              {
+                                "command": "'$CTL' hook claude SubagentStop",
+                                "timeout": 5,
+                                "type": "command"
+                              }
+                            ]
+                          }
+                        ],
+                        "UserPromptSubmit": [
+                          {
+                            "hooks": [
+                              {
+                                "command": "'$CTL' hook claude UserPromptSubmit",
+                                "timeout": 5,
+                                "type": "command"
+                              }
+                            ]
+                          }
+                        ],
+                        "WorktreeCreate": [
+                          {
+                            "hooks": [
+                              {
+                                "command": "'$CTL' hook claude WorktreeCreate",
+                                "timeout": 120,
+                                "type": "command"
+                              }
+                            ]
+                          }
+                        ],
+                        "WorktreeRemove": [
+                          {
+                            "hooks": [
+                              {
+                                "command": "'$CTL' hook claude WorktreeRemove",
+                                "timeout": 5,
+                                "type": "command"
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      "permissions": {
+                        "allow": [
+                          "mcp__hyprlayer__whoami",
+                          "mcp__hyprlayer__list_workstreams",
+                          "mcp__hyprlayer__list_agents",
+                          "mcp__hyprlayer__read_agent",
+                          "mcp__hyprlayer__list_docs",
+                          "mcp__hyprlayer__read_doc",
+                          "mcp__hyprlayer__pr_status",
+                          "mcp__hyprlayer__git_status",
+                          "mcp__hyprlayer__script_output",
+                          "mcp__hyprlayer__notify_user",
+                          "mcp__hyprlayer__request_attention",
+                          "mcp__hyprlayer__read_terminal",
+                          "mcp__hyprlayer__wake_when",
+                          "mcp__hyprlayer__read_prompt",
+                          "mcp__hyprlayer__answer_prompt",
+                          "mcp__hyprlayer__spawn_agent",
+                          "mcp__hyprlayer__wait_agent",
+                          "mcp__hyprlayer__message_agent",
+                          "mcp__hyprlayer__prompt_and_wait",
+                          "mcp__hyprlayer__stop_agent",
+                          "mcp__hyprlayer__kill_agent",
+                          "mcp__hyprlayer__archive_agent",
+                          "mcp__hyprlayer__archive_workstream",
+                          "mcp__hyprlayer__answer_question",
+                          "mcp__hyprlayer__set_agent_title",
+                          "mcp__hyprlayer__lead_memory",
+                          "mcp__hyprlayer__list_leads",
+                          "mcp__hyprlayer__read_lead_thread",
+                          "mcp__hyprlayer__message_lead",
+                          "mcp__hyprlayer__hand_over",
+                          "mcp__hyprlayer__update_handover",
+                          "mcp__hyprlayer__commit_workstream",
+                          "mcp__hyprlayer__queue_add",
+                          "mcp__hyprlayer__queue_list",
+                          "mcp__hyprlayer__queue_start",
+                          "mcp__hyprlayer__queue_done",
+                          "mcp__hyprlayer__queue_remove",
+                          "mcp__hyprlayer__merge_line",
+                          "mcp__hyprlayer__merge_line_join",
+                          "mcp__hyprlayer__merge_line_move",
+                          "mcp__hyprlayer__merge_line_take_out",
+                          "mcp__hyprlayer__merge_line_resume",
+                          "mcp__hyprlayer__create_workstream",
+                          "mcp__hyprlayer__approve_plan",
+                          "mcp__hyprlayer__validate_plan",
+                          "mcp__hyprlayer__start_goal",
+                          "mcp__hyprlayer__stop_goal",
+                          "mcp__hyprlayer__run_script",
+                          "mcp__hyprlayer__stop_script",
+                          "mcp__hyprlayer__comment",
+                          "mcp__hyprlayer__resolve_comment",
+                          "mcp__hyprlayer__reveal"
+                        ]
+                      },
+                      "statusLine": {
+                        "command": "'$CTL' statusline claude",
+                        "type": "command"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "resumeById": {
+              "hasProviderSessionId": true,
+              "hooked": true,
+              "launches": [
+                {
+                  "argv": [
+                    "-@6: --session-id",
+                    "+@6: --resume"
+                  ]
+                }
+              ]
+            },
+            "resumeLatest": {
+              "hasProviderSessionId": false,
+              "hooked": true,
+              "launches": [
+                {
+                  "argv": [
+                    "-@6: --session-id",
+                    "+@6: --continue",
+                    "-@7: $UUID_2"
+                  ]
+                }
+              ]
+            },
+            "stageImplement": {
+              "hasProviderSessionId": true,
+              "hooked": true,
+              "launches": [
+                {
+                  "argv": [
+                    "+@8: --permission-mode",
+                    "+@9: acceptEdits",
+                    "+@10: --allowedTools",
+                    "+@11: Read,Glob,Grep,Task,Agent,TodoWrite,WebFetch,WebSearch,Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(git status:*),Bash(git blame:*),Bash(rg:*),Bash(hyprlayer:*),Write,Edit,Bash(git add:*),Bash(git commit:*)",
+                    "+@12: --disallowedTools",
+                    "+@13: Bash(git push:*)"
+                  ]
+                }
+              ]
+            },
+            "unhooked": {
+              "hasProviderSessionId": true,
+              "hooked": false,
+              "launches": [
+                {
+                  "-files": "<removed>",
+                  "argv": [
+                    "-@0: --mcp-config",
+                    "-@1: $SANDBOX/app-data/agent-control/launch/$UUID_1/mcp.json",
+                    "-@2: --settings",
+                    "-@3: $SANDBOX/app-data/agent-control/launch/$UUID_1/settings.json",
+                    "-@4: --plugin-dir",
+                    "-@5: $SANDBOX/app-data/agent-control/plugin/$VERSION",
+                    "-@7: $UUID_2",
+                    "+@1: $UUID_1"
+                  ],
+                  "env": {
+                    "-HYPRLAYER_AGENT_TOKEN": "<removed>",
+                    "-HYPRLAYER_CTL": "<removed>",
+                    "-HYPRLAYER_SOCKET": "<removed>",
+                    "-HYPRLAYER_TERMINAL_ID": "<removed>",
+                    "-HYPRLAYER_WORKSTREAM_ID": "<removed>"
+                  }
+                }
+              ]
+            }
+          },
+          "guard": "recorded claude-code terminal launches",
+          "ok": true
+        }
+      ],
+      "step": "terminal launches: claude-code"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "bypassModel": {
+              "hasProviderSessionId": false,
+              "hooked": true,
+              "launches": [
+                {
+                  "argv": [
+                    "-@3: mcp_servers.hyprlayer.args=['mcp','--read-only']",
+                    "+@3: mcp_servers.hyprlayer.args=['mcp']",
+                    "+@29: --dangerously-bypass-approvals-and-sandbox",
+                    "+@30: --model",
+                    "+@31: gpt-5.4"
+                  ]
+                }
+              ]
+            },
+            "fresh": {
+              "hasProviderSessionId": false,
+              "hooked": true,
+              "launches": [
+                {
+                  "argv": [
+                    "-c",
+                    "mcp_servers.hyprlayer.command='$CTL'",
+                    "-c",
+                    "mcp_servers.hyprlayer.args=['mcp','--read-only']",
+                    "-c",
+                    "mcp_servers.hyprlayer.env={HYPRLAYER_SOCKET='$SOCKET',HYPRLAYER_AGENT_TOKEN='$TOKEN_1',HYPRLAYER_WORKSTREAM_ID='$WORKSTREAM',HYPRLAYER_TERMINAL_ID='$UUID_1'}",
+                    "-c",
+                    "mcp_servers.hyprlayer.default_tools_approval_mode='approve'",
+                    "-c",
+                    "mcp_servers.hyprlayer.tool_timeout_sec=610",
+                    "-c",
+                    "hooks.SessionStart=[{hooks=[{type='command',command=''''$CTL' hook codex SessionStart'''}]}]",
+                    "-c",
+                    "hooks.UserPromptSubmit=[{hooks=[{type='command',command=''''$CTL' hook codex UserPromptSubmit'''}]}]",
+                    "-c",
+                    "hooks.PreToolUse=[{hooks=[{type='command',command=''''$CTL' hook codex PreToolUse'''}]}]",
+                    "-c",
+                    "hooks.PermissionRequest=[{hooks=[{type='command',command=''''$CTL' hook codex PermissionRequest'''}]}]",
+                    "-c",
+                    "hooks.PostToolUse=[{hooks=[{type='command',command=''''$CTL' hook codex PostToolUse'''}]}]",
+                    "-c",
+                    "hooks.Stop=[{hooks=[{type='command',command=''''$CTL' hook codex Stop'''}]}]",
+                    "-c",
+                    "hooks.Interrupt=[{hooks=[{type='command',command=''''$CTL' hook codex Interrupt'''}]}]",
+                    "-c",
+                    "hooks.SessionEnd=[{hooks=[{type='command',command=''''$CTL' hook codex SessionEnd'''}]}]",
+                    "-c",
+                    "tools.update_plan.enabled=true",
+                    "--dangerously-bypass-hook-trust"
+                  ],
+                  "codexHome": {
+                    "entries": [
+                      {
+                        "link": false,
+                        "name": "auth.json"
+                      },
+                      {
+                        "link": false,
+                        "name": "rules"
+                      }
+                    ],
+                    "path": "$SANDBOX/home/.codex"
+                  },
+                  "env": {
+                    "HYPRLAYER_AGENT_TOKEN": "$TOKEN_1",
+                    "HYPRLAYER_CTL": "$CTL",
+                    "HYPRLAYER_SOCKET": "$SOCKET",
+                    "HYPRLAYER_TERMINAL_ID": "$UUID_1",
+                    "HYPRLAYER_WORKSTREAM_ID": "$WORKSTREAM",
+                    "PATH": "$AUGMENTED_PATH",
+                    "TERM": "xterm-256color"
+                  }
+                }
+              ]
+            },
+            "resumeById": {
+              "hasProviderSessionId": true,
+              "hooked": true,
+              "launches": [
+                {
+                  "argv": [
+                    "+@29: resume",
+                    "+@30: $UUID_2"
+                  ]
+                }
+              ]
+            },
+            "resumeLatest": {
+              "hasProviderSessionId": false,
+              "hooked": true,
+              "launches": [
+                {
+                  "argv": [
+                    "+@29: resume",
+                    "+@30: --last"
+                  ]
+                }
+              ]
+            },
+            "unhooked": {
+              "hasProviderSessionId": true,
+              "hooked": false,
+              "launches": [
+                {
+                  "argv": [
+                    "-@0: -c",
+                    "+@0: resume",
+                    "-@1: mcp_servers.hyprlayer.command='$CTL'",
+                    "+@1: minted-thread-e2e",
+                    "-@2: -c",
+                    "-@3: mcp_servers.hyprlayer.args=['mcp','--read-only']",
+                    "-@4: -c",
+                    "-@5: mcp_servers.hyprlayer.env={HYPRLAYER_SOCKET='$SOCKET',HYPRLAYER_AGENT_TOKEN='$TOKEN_1',HYPRLAYER_WORKSTREAM_ID='$WORKSTREAM',HYPRLAYER_TERMINAL_ID='$UUID_1'}",
+                    "-@6: -c",
+                    "-@7: mcp_servers.hyprlayer.default_tools_approval_mode='approve'",
+                    "-@8: -c",
+                    "-@9: mcp_servers.hyprlayer.tool_timeout_sec=610",
+                    "-@10: -c",
+                    "-@11: hooks.SessionStart=[{hooks=[{type='command',command=''''$CTL' hook codex SessionStart'''}]}]",
+                    "-@12: -c",
+                    "-@13: hooks.UserPromptSubmit=[{hooks=[{type='command',command=''''$CTL' hook codex UserPromptSubmit'''}]}]",
+                    "-@14: -c",
+                    "-@15: hooks.PreToolUse=[{hooks=[{type='command',command=''''$CTL' hook codex PreToolUse'''}]}]",
+                    "-@16: -c",
+                    "-@17: hooks.PermissionRequest=[{hooks=[{type='command',command=''''$CTL' hook codex PermissionRequest'''}]}]",
+                    "-@18: -c",
+                    "-@19: hooks.PostToolUse=[{hooks=[{type='command',command=''''$CTL' hook codex PostToolUse'''}]}]",
+                    "-@20: -c",
+                    "-@21: hooks.Stop=[{hooks=[{type='command',command=''''$CTL' hook codex Stop'''}]}]",
+                    "-@22: -c",
+                    "-@23: hooks.Interrupt=[{hooks=[{type='command',command=''''$CTL' hook codex Interrupt'''}]}]",
+                    "-@24: -c",
+                    "-@25: hooks.SessionEnd=[{hooks=[{type='command',command=''''$CTL' hook codex SessionEnd'''}]}]",
+                    "-@26: -c",
+                    "-@27: tools.update_plan.enabled=true",
+                    "-@28: --dangerously-bypass-hook-trust"
+                  ],
+                  "env": {
+                    "-HYPRLAYER_AGENT_TOKEN": "<removed>",
+                    "-HYPRLAYER_CTL": "<removed>",
+                    "-HYPRLAYER_SOCKET": "<removed>",
+                    "-HYPRLAYER_TERMINAL_ID": "<removed>",
+                    "-HYPRLAYER_WORKSTREAM_ID": "<removed>"
+                  }
+                }
+              ]
+            },
+            "unhookedExecMint": [
+              {
+                "argv": [
+                  "exec",
+                  "--json",
+                  "--skip-git-repo-check",
+                  "-s",
+                  "read-only",
+                  "hello."
+                ],
+                "codexHome": {
+                  "entries": [
+                    {
+                      "link": false,
+                      "name": "auth.json"
+                    },
+                    {
+                      "link": false,
+                      "name": "rules"
+                    }
+                  ],
+                  "path": "$SANDBOX/home/.codex"
+                },
+                "env": {
+                  "PATH": "$AUGMENTED_PATH"
+                }
+              }
+            ]
+          },
+          "guard": "recorded codex terminal launches including unhooked exec mint",
+          "ok": true
+        }
+      ],
+      "step": "terminal launches: codex"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "bypass": {
+              "hasProviderSessionId": false,
+              "hooked": true,
+              "launches": [
+                {
+                  "argv": [
+                    "+@1: --auto"
+                  ],
+                  "files": {
+                    "env/OPENCODE_CONFIG_CONTENT.json": {
+                      "mcp": {
+                        "hyprlayer": {
+                          "command": [
+                            "-@2: --read-only"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "fresh": {
+              "hasProviderSessionId": false,
+              "hooked": true,
+              "launches": [
+                {
+                  "argv": [
+                    "--standalone"
+                  ],
+                  "env": {
+                    "HYPRLAYER_AGENT_TOKEN": "$TOKEN_1",
+                    "HYPRLAYER_CTL": "$CTL",
+                    "HYPRLAYER_SOCKET": "$SOCKET",
+                    "HYPRLAYER_TERMINAL_ID": "$UUID_1",
+                    "HYPRLAYER_WORKSTREAM_ID": "$WORKSTREAM",
+                    "OPENCODE_CONFIG_CONTENT": "$CAPTURED_FILE",
+                    "OPENCODE_FLAGS": "todo",
+                    "PATH": "$AUGMENTED_PATH",
+                    "TERM": "xterm-256color"
+                  },
+                  "files": {
+                    "env/OPENCODE_CONFIG_CONTENT.json": {
+                      "mcp": {
+                        "hyprlayer": {
+                          "command": [
+                            "$CTL",
+                            "mcp",
+                            "--read-only"
+                          ],
+                          "environment": {
+                            "HYPRLAYER_AGENT_TOKEN": "$TOKEN_1",
+                            "HYPRLAYER_SOCKET": "$SOCKET",
+                            "HYPRLAYER_TERMINAL_ID": "$UUID_1",
+                            "HYPRLAYER_WORKSTREAM_ID": "$WORKSTREAM"
+                          },
+                          "type": "local"
+                        }
+                      },
+                      "permissions": [
+                        {
+                          "action": "hyprlayer_whoami",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_list_workstreams",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_list_agents",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_read_agent",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_list_docs",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_read_doc",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_pr_status",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_git_status",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_script_output",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_notify_user",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_request_attention",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_read_terminal",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_wake_when",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_read_prompt",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_answer_prompt",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_spawn_agent",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_wait_agent",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_message_agent",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_prompt_and_wait",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_stop_agent",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_kill_agent",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_archive_agent",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_archive_workstream",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_answer_question",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_set_agent_title",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_lead_memory",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_list_leads",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_read_lead_thread",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_message_lead",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_hand_over",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_update_handover",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_commit_workstream",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_queue_add",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_queue_list",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_queue_start",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_queue_done",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_queue_remove",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_merge_line",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_merge_line_join",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_merge_line_move",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_merge_line_take_out",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_merge_line_resume",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_create_workstream",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_approve_plan",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_validate_plan",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_start_goal",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_stop_goal",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_run_script",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_stop_script",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_comment",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_resolve_comment",
+                          "effect": "allow",
+                          "resource": "*"
+                        },
+                        {
+                          "action": "hyprlayer_reveal",
+                          "effect": "allow",
+                          "resource": "*"
+                        }
+                      ],
+                      "plugins": [
+                        "$SANDBOX/app-data/agent-control/launch/$UUID_1/opencode/plugin"
+                      ]
+                    },
+                    "launch/index.js": [
+                      "// hyprlayer's plugin for a PTY opencode: pipes the session's events to `<ctl> hook opencode`,",
+                      "// which reports each as a hook signal. One hook at a time, so the server folds them in order.",
+                      "import { spawn } from \"node:child_process\";",
+                      "",
+                      "const CTL = \"$CTL\";",
+                      "const HOOK_TIMEOUT_MS = 5000;",
+                      "const REPORT_TRIES = 3;",
+                      "const SETTLE_GRACE_MS = 2000;",
+                      "// Past the server's own hold on a permission ask, which then leaves it to the TUI's dialog.",
+                      "const HOLD_TIMEOUT_MS = 600 * 1000;",
+                      "const FORWARDED = new Set([",
+                      "  \"session.created\",",
+                      "  \"session.execution.started\",",
+                      "  \"session.execution.succeeded\",",
+                      "  \"session.execution.failed\",",
+                      "  \"session.execution.interrupted\",",
+                      "  \"session.tool.called\",",
+                      "  \"session.tool.success\",",
+                      "  \"session.tool.failed\",",
+                      "  \"permission.asked\",",
+                      "  \"permission.replied\",",
+                      "  \"form.created\",",
+                      "  \"form.replied\",",
+                      "  \"form.cancelled\",",
+                      "]);",
+                      "const NOTED = [\"session.inbox.enqueued\", \"session.tool.input.started\", \"session.text.ended\"];",
+                      "",
+                      "const subagents = new Set();",
+                      "const running = new Set();",
+                      "const toolNames = new Map();",
+                      "const toolInputs = new Map();",
+                      "const asks = new Map();",
+                      "const prompts = new Map();",
+                      "const replies = new Map();",
+                      "const holders = new Map();",
+                      "const waiting = new Set();",
+                      "const runs = new Map();",
+                      "let queue = Promise.resolve();",
+                      "",
+                      "// A permission ask's hook holds it for a spawner's decision and prints opencode's reply to it.",
+                      "// It starts once the reports before it are in, but holds no report behind it; no decision, a dead",
+                      "// server or the timeout leaves the ask to the TUI's dialog. An ask answered before its turn comes",
+                      "// is never held, and the answer's report waits for a hold already running to end.",
+                      "function hold(api, payload) {",
+                      "  const ask = payload.data;",
+                      "  waiting.add(ask.id);",
+                      "  queue = queue.then(() => {",
+                      "    if (!waiting.delete(ask.id)) return;",
+                      "    let hook;",
+                      "    try {",
+                      "      hook = spawn(CTL, [\"hook\", \"opencode\"], {",
+                      "        stdio: [\"pipe\", \"pipe\", \"ignore\"],",
+                      "        windowsHide: true,",
+                      "      });",
+                      "    } catch {",
+                      "      return;",
+                      "    }",
+                      "    const exited = new Promise((done) => {",
+                      "      hook.once(\"exit\", done);",
+                      "      hook.once(\"error\", done);",
+                      "    });",
+                      "    holders.set(ask.id, { hook, exited });",
+                      "    const timer = setTimeout(() => hook.kill(), HOLD_TIMEOUT_MS);",
+                      "    let out = \"\";",
+                      "    hook.stdout.on(\"data\", (chunk) => (out += chunk));",
+                      "    hook.once(\"error\", () => {});",
+                      "    hook.once(\"exit\", () => {",
+                      "      clearTimeout(timer);",
+                      "      if (holders.get(ask.id)?.hook !== hook) return;",
+                      "      holders.delete(ask.id);",
+                      "      const decision = out.trim();",
+                      "      if (decision !== \"once\" && decision !== \"reject\") return;",
+                      "      api.permission",
+                      "        ?.reply?.({ sessionID: ask.sessionID, requestID: ask.id, decision })",
+                      "        ?.catch(() => {});",
+                      "    });",
+                      "    hook.stdin.on(\"error\", () => {});",
+                      "    hook.stdin.end(JSON.stringify(payload));",
+                      "  });",
+                      "}",
+                      "",
+                      "function letGo(id) {",
+                      "  waiting.delete(id);",
+                      "  const held = holders.get(id);",
+                      "  holders.delete(id);",
+                      "  held?.hook.kill();",
+                      "  return held?.exited;",
+                      "}",
+                      "",
+                      "// One hook run; true once the server took the report.",
+                      "function send(payload) {",
+                      "  return new Promise((done) => {",
+                      "    let hook;",
+                      "    try {",
+                      "      hook = spawn(CTL, [\"hook\", \"opencode\"], {",
+                      "        stdio: [\"pipe\", \"ignore\", \"ignore\"],",
+                      "        windowsHide: true,",
+                      "      });",
+                      "    } catch {",
+                      "      done(false);",
+                      "      return;",
+                      "    }",
+                      "    const timer = setTimeout(() => hook.kill(), HOOK_TIMEOUT_MS);",
+                      "    const finish = (code) => {",
+                      "      clearTimeout(timer);",
+                      "      done(code === 0);",
+                      "    };",
+                      "    hook.once(\"error\", () => finish(null));",
+                      "    hook.once(\"exit\", finish);",
+                      "    hook.stdin.on(\"error\", () => {});",
+                      "    hook.stdin.end(JSON.stringify(payload));",
+                      "  });",
+                      "}",
+                      "",
+                      "// In order, each sent again in its place while the server doesn't take it; `still` is asked once",
+                      "// the reports before it are in.",
+                      "function report(payload, still = () => true, after) {",
+                      "  queue = queue.then(async () => {",
+                      "    await after;",
+                      "    if (!still()) return;",
+                      "    for (let tries = 0; tries < REPORT_TRIES && !(await send(payload)); tries++);",
+                      "  });",
+                      "}",
+                      "",
+                      "// opencode's own word that a run is over, whatever of its events reached the server: once the",
+                      "// session is idle, with no newer run or message for it, the server ends a turn still open there.",
+                      "function settle(api, session, run) {",
+                      "  const idle = () => runs.get(session) === run && !prompts.has(session);",
+                      "  api.session",
+                      "    ?.wait?.({ sessionID: session })",
+                      "    ?.then(() =>",
+                      "      setTimeout(",
+                      "        () => report({ type: \"hyprlayer.idle\", data: { sessionID: session } }, idle),",
+                      "        SETTLE_GRACE_MS,",
+                      "      ),",
+                      "    )",
+                      "    ?.catch(() => {});",
+                      "}",
+                      "",
+                      "function take(map, key) {",
+                      "  const value = map.get(key);",
+                      "  map.delete(key);",
+                      "  return value;",
+                      "}",
+                      "",
+                      "// Only the plugin sees every event; the hook gets each forwarded one with what it needs of",
+                      "// the others: whether a subagent sent it, whether the TUI's session has a run going, the",
+                      "// tool's name and input, the ask a reply answers, the prompt a run starts with and the run's last reply.",
+                      "function observe(api, event) {",
+                      "  const data = event.data ?? {};",
+                      "  const session = data.sessionID ?? data.form?.sessionID;",
+                      "  switch (event.type) {",
+                      "    case \"session.created\":",
+                      "      if (data.parentID) subagents.add(session);",
+                      "      break;",
+                      "    case \"session.inbox.enqueued\":",
+                      "      if (data.item?.type === \"user\") prompts.set(session, data.item.payload?.text);",
+                      "      return;",
+                      "    case \"session.tool.input.started\":",
+                      "      toolNames.set(data.id, data.name);",
+                      "      return;",
+                      "    case \"session.text.ended\":",
+                      "      replies.set(session, data.text);",
+                      "      return;",
+                      "  }",
+                      "  if (!FORWARDED.has(event.type)) return;",
+                      "  const subagent = subagents.has(session);",
+                      "  const extra = {};",
+                      "  let after;",
+                      "  switch (event.type) {",
+                      "    case \"session.execution.started\":",
+                      "      if (!subagent) {",
+                      "        running.add(session);",
+                      "        const run = (runs.get(session) ?? 0) + 1;",
+                      "        runs.set(session, run);",
+                      "        settle(api, session, run);",
+                      "      }",
+                      "      extra.prompt = take(prompts, session);",
+                      "      replies.delete(session);",
+                      "      break;",
+                      "    case \"session.execution.succeeded\":",
+                      "      extra.reply = take(replies, session);",
+                      "      break;",
+                      "    case \"session.tool.called\":",
+                      "      extra.name = toolNames.get(data.id);",
+                      "      toolInputs.set(data.id, data.input);",
+                      "      break;",
+                      "    case \"session.tool.success\":",
+                      "    case \"session.tool.failed\":",
+                      "      extra.name = take(toolNames, data.id);",
+                      "      extra.input = take(toolInputs, data.id);",
+                      "      extra.cwd = process.cwd();",
+                      "      break;",
+                      "    case \"permission.asked\":",
+                      "      asks.set(data.id, data);",
+                      "      break;",
+                      "    case \"form.created\":",
+                      "      asks.set(data.form?.id, data.form);",
+                      "      break;",
+                      "    case \"permission.replied\":",
+                      "      extra.ask = take(asks, data.requestID);",
+                      "      after = letGo(data.requestID);",
+                      "      break;",
+                      "    case \"form.replied\":",
+                      "    case \"form.cancelled\":",
+                      "      extra.ask = take(asks, data.id);",
+                      "      break;",
+                      "  }",
+                      "  const busy = running.size > 0;",
+                      "  if (!subagent && event.type.startsWith(\"session.execution.\") && event.type !== \"session.execution.started\") {",
+                      "    running.delete(session);",
+                      "  }",
+                      "  const payload = { type: event.type, data, subagent, busy, ...extra };",
+                      "  if (event.type === \"permission.asked\") hold(api, payload);",
+                      "  else report(payload, undefined, after);",
+                      "}",
+                      "",
+                      "export default {",
+                      "  id: \"hyprlayer\",",
+                      "  setup(api) {",
+                      "    const stop = new AbortController();",
+                      "    report({ type: \"hyprlayer.ready\" });",
+                      "    (async () => {",
+                      "      for await (const event of api.event.subscribe({",
+                      "        types: [...FORWARDED, ...NOTED],",
+                      "        signal: stop.signal,",
+                      "      })) {",
+                      "        observe(api, event);",
+                      "      }",
+                      "    })().catch(() => {});",
+                      "    return () => {",
+                      "      stop.abort();",
+                      "      for (const id of [...holders.keys()]) letGo(id);",
+                      "    };",
+                      "  },",
+                      "};"
+                    ],
+                    "launch/package.json": {
+                      "main": "index.js",
+                      "name": "hyprlayer",
+                      "type": "module",
+                      "version": "$VERSION"
+                    }
+                  }
+                }
+              ]
+            },
+            "resumeById": {
+              "hasProviderSessionId": true,
+              "hooked": true,
+              "launches": [
+                {
+                  "argv": [
+                    "+@1: --session",
+                    "+@2: $OC_SES_1"
+                  ]
+                }
+              ]
+            },
+            "resumeLatest": {
+              "hasProviderSessionId": false,
+              "hooked": true,
+              "launches": [
+                {
+                  "argv": [
+                    "+@1: --continue"
+                  ]
+                }
+              ]
+            },
+            "unhooked": {
+              "hasProviderSessionId": false,
+              "hooked": false,
+              "launches": [
+                {
+                  "-files": "<removed>",
+                  "argv": [
+                    "-@0: --standalone"
+                  ],
+                  "env": {
+                    "-HYPRLAYER_AGENT_TOKEN": "<removed>",
+                    "-HYPRLAYER_CTL": "<removed>",
+                    "-HYPRLAYER_SOCKET": "<removed>",
+                    "-HYPRLAYER_TERMINAL_ID": "<removed>",
+                    "-HYPRLAYER_WORKSTREAM_ID": "<removed>",
+                    "-OPENCODE_CONFIG_CONTENT": "<removed>",
+                    "-OPENCODE_FLAGS": "<removed>"
+                  }
+                }
+              ]
+            }
+          },
+          "guard": "recorded opencode terminal launches",
+          "ok": true
+        }
+      ],
+      "step": "terminal launches: opencode"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "bypass": {
+              "hasProviderSessionId": false,
+              "hooked": true,
+              "launches": [
+                {
+                  "argv": [
+                    "+@6: --dangerously-skip-permissions"
+                  ]
+                }
+              ]
+            },
+            "fresh": {
+              "hasProviderSessionId": false,
+              "hooked": true,
+              "launches": [
+                {
+                  "argv": [
+                    "--settings",
+                    "$SANDBOX/app-data/agent-control/launch/$UUID_1/settings.json",
+                    "--add-dir",
+                    "$SANDBOX/app-data/agent-control/launch/$UUID_1/agent-worktree",
+                    "--add-dir",
+                    "$SANDBOX/app-data/agent-control/launch/$UUID_1/agy"
+                  ],
+                  "env": {
+                    "HYPRLAYER_AGENT_TOKEN": "$TOKEN_1",
+                    "HYPRLAYER_CTL": "$CTL",
+                    "HYPRLAYER_SOCKET": "$SOCKET",
+                    "HYPRLAYER_TERMINAL_ID": "$UUID_1",
+                    "HYPRLAYER_WORKSTREAM_ID": "$WORKSTREAM",
+                    "PATH": "$AUGMENTED_PATH",
+                    "TERM": "xterm-256color"
+                  },
+                  "files": {
+                    "launch/agent-worktree": {
+                      "symlink": "$WORKTREE"
+                    },
+                    "launch/agy/.agents/hooks.json": {
+                      "hyprlayer": {
+                        "PostToolUse": [
+                          {
+                            "hooks": [
+                              {
+                                "command": "'$CTL' hook antigravity PostToolUse",
+                                "timeout": 5,
+                                "type": "command"
+                              }
+                            ],
+                            "matcher": "*"
+                          }
+                        ],
+                        "PreInvocation": [
+                          {
+                            "command": "'$CTL' hook antigravity PreInvocation",
+                            "timeout": 5,
+                            "type": "command"
+                          }
+                        ],
+                        "SessionStart": [
+                          {
+                            "command": "'$CTL' hook antigravity SessionStart",
+                            "timeout": 5,
+                            "type": "command"
+                          }
+                        ],
+                        "Stop": [
+                          {
+                            "command": "'$CTL' hook antigravity Stop",
+                            "timeout": 5,
+                            "type": "command"
+                          }
+                        ]
+                      }
+                    },
+                    "launch/agy/.agents/mcp_config.json": {
+                      "mcpServers": {
+                        "hyprlayer": {
+                          "args": [
+                            "mcp"
+                          ],
+                          "command": "$CTL",
+                          "env": {
+                            "HYPRLAYER_AGENT_TOKEN": "$TOKEN_1",
+                            "HYPRLAYER_SOCKET": "$SOCKET",
+                            "HYPRLAYER_TERMINAL_ID": "$UUID_1",
+                            "HYPRLAYER_WORKSTREAM_ID": "$WORKSTREAM"
+                          }
+                        }
+                      }
+                    },
+                    "launch/agy/.agents/plugins/hyprlayer/plugin.json": {
+                      "name": "hyprlayer"
+                    },
+                    "launch/agy/.agents/plugins/hyprlayer/skills/orchestrate/SKILL.md": [
+                      "---",
+                      "name: orchestrate",
+                      "description: Coordinate other hyprlayer agents. Use it to spawn a reviewer or implementer, hand work to another session, create a workstream, or approve or validate a plan.",
+                      "---",
+                      "",
+                      "# Orchestrating hyprlayer agents",
+                      "",
+                      "You run inside hyprlayer. Its `hyprlayer` MCP server and the `\"$HYPRLAYER_CTL\" ctl <verb>` command reach the same tools. Start with `whoami`: it names your session or terminal, workstream, project and control level.",
+                      "",
+                      "## Norms",
+                      "",
+                      "- **Stay in your workstream.** Leave `workstream_id` out unless the user named another one. Create a workstream only for separate work on its own branch.",
+                      "- **Spawn background agents.** A spawned agent opens as a background tab on the user's desktops and runs no higher than your own permission mode, in a stage that pre-approves no tool yours doesn't (a Lead's children get their stage's tools). Give it a self-contained prompt and a title.",
+                      "- **Use `prompt_and_wait` rather than polling.** It sends, then blocks until the agent finishes its turn, needs a person, or exits, and returns the agent's last reply. Do not loop on `read_agent` or `list_agents`. A `stalled` result means an idle agent did not move; do not just call it again.",
+                      "- **Use `wake_when` to wait on anything else, then end your turn.** Don't run shell `sleep` or poll loops, or call `pr_status`, `git_status` or `list_agents` again and again. hyprlayer sends you a message marked `[from hyprlayer · wake <id>]` when the condition holds or its timeout passes, and that starts your next turn.",
+                      "- **Report to your spawner in your final reply.** `whoami`'s `parent` names the agent that spawned you, and that agent's wait returns your last reply. To reach a session spawner mid-task, use `message_agent` with its `session_id`; hyprlayer refuses the message when that session runs in a higher permission mode than yours. You can't message a terminal spawner at all. Claude's own `SendMessage` reaches no hyprlayer agent.",
+                      "- **Never stop, kill or archive an agent you didn't spawn.** The user owns those.",
+                      "- **Read a child's prompt before you answer it.** When an agent you spawned waits on a permission prompt or a question, `read_prompt` shows it. Then answer with `answer_prompt` (a permission, or any PTY prompt) or `answer_question` (a session's question). Read the exact command first, and never approve a destructive one the brief didn't ask for: deny it with a reason, or ask the user. You can deny anything, but you can approve only what your own permission mode would run unasked: nothing in plan or default mode, file edits in acceptEdits, any tool in auto or bypassPermissions. \"Don't ask again\" grants and plan approvals stay the user's. The user can answer first; then yours is refused as already answered.",
+                      "- **Say why in `notify_user` and `request_attention`.** The user reads the body away from your transcript, so state the reason and what you need.",
+                      "",
+                      "## Tools",
+                      "",
+                      "Read tools work at agent control Read or Full:",
+                      "",
+                      "| MCP tool | ctl |",
+                      "|---|---|",
+                      "| `whoami` | `ctl whoami` |",
+                      "| `list_workstreams` | `ctl workstreams` |",
+                      "| `list_agents` | `ctl agents` |",
+                      "| `read_agent` | `ctl turns <session>` |",
+                      "| `read_terminal` | `ctl read-terminal <terminal>` |",
+                      "| `read_prompt` | `ctl read-prompt <session>` |",
+                      "| `list_docs` | `ctl docs` |",
+                      "| `read_doc` | `ctl doc <id>` |",
+                      "| `pr_status` | `ctl pr` |",
+                      "| `git_status` | `ctl git` |",
+                      "| `script_output` | `ctl script-output <kind>` |",
+                      "| `notify_user` | `ctl notify <title> <body>` |",
+                      "| `request_attention` | `ctl attention <reason>` |",
+                      "| `wake_when` | `ctl wake-when <condition-json>`; `--cancel <id>`, or no argument to list |",
+                      "",
+                      "`pr_status` answers with a `kind`: `found` (the PR is in `pr`), `noPr`, `notGitHub` (no GitHub remote), `failed` (`cause` says why, `last` is the last known PR or null), or `unknown`.",
+                      "",
+                      "These need Full. You get it when the user sets agent control to Full, or when you run in bypass permissions mode:",
+                      "",
+                      "| MCP tool | ctl |",
+                      "|---|---|",
+                      "| `spawn_agent` | `ctl spawn-agent <prompt>`; `--engine <id>` starts a PTY agent |",
+                      "| `wait_agent` | `ctl wait-agent <session>` |",
+                      "| `message_agent` | `ctl message-agent <session> <text>` |",
+                      "| `prompt_and_wait` | `ctl prompt-and-wait <session> <text>` |",
+                      "| `stop_agent` | `ctl stop-agent <session>` |",
+                      "| `kill_agent` | `ctl kill-agent <session>` |",
+                      "| `archive_agent` | `ctl archive-agent <session>` |",
+                      "| `archive_workstream` | `ctl archive-workstream <workstream>` |",
+                      "| `answer_prompt` | `ctl answer-prompt <session> <request> <allow\\|deny>`; `ctl answer-prompt --terminal <id> <prompt> <option>` |",
+                      "| `answer_question` | `ctl answer <session> <request> <answers-json>` |",
+                      "| `set_agent_title` | `ctl title <title>` |",
+                      "| `create_workstream` | `ctl create-workstream <title>` |",
+                      "| `approve_plan` | `ctl approve-plan <plan>` |",
+                      "| `validate_plan` | `ctl validate-plan <plan>` |",
+                      "| `start_goal` | `ctl start-goal <condition> <work-prompt> --checks <json>` |",
+                      "| `stop_goal` | `ctl stop-goal <goal>` |",
+                      "| `run_script` | `ctl run-script <kind>` |",
+                      "| `stop_script` | `ctl stop-script` |",
+                      "| `comment` | `ctl comment <path> <line> <body>` |",
+                      "| `resolve_comment` | `ctl resolve-comment <comment>` |",
+                      "| `reveal` | `ctl reveal doc <path>` (or `file`, `diff`) |",
+                      "",
+                      "`--terminal <id>` in place of `<session>` targets a PTY agent. When the user runs app actions in a CLI, `spawn_agent`, `approve_plan` and `validate_plan` start one in the default engine and return its `terminalId`; `--harness` picks the provider while following that setting (opening a session if that engine is turned off), and `--engine` forces a PTY agent. `\"$HYPRLAYER_CTL\" ctl --help` lists every flag; `--json` prints the raw result. ctl exits 0 on success, 1 on a refusal or no server, and 2 on a usage error.",
+                      "",
+                      "## Refusals",
+                      "",
+                      "A refusal carries a code, a message and a remedy. Don't retry it: change course, or tell the user.",
+                      "",
+                      "- `agent_control_off`: the user turned agent control off. Nothing here works; carry on without it.",
+                      "- `agent_control_denied`: the message says why:",
+                      "  - the call needs Full and you are at Read;",
+                      "  - the command is never open to agents: merging a PR, deleting a workstream, archiving one other than through `archive_workstream`, running the archive script, discarding changes, removing a project, creating a global document, answering the permission prompts of an agent you didn't spawn, changing a permission mode or settings, skills, agent definitions, the agent bundle, the Cloud account;",
+                      "  - the target is not an agent you spawned;",
+                      "  - the target belongs to another project, or is a document outside it you tried to write or attach;",
+                      "  - you are a report-only session;",
+                      "  - you are a codex agent outside bypass mode, which only reads;",
+                      "  - the target is waiting on a permission prompt or a question, which a message would answer: `read_prompt` and `answer_prompt` it instead;",
+                      "  - approving a prompt above what your own permission mode runs unasked, a \"don't ask again\" option, or ExitPlanMode;",
+                      "  - a child would run above your own permission mode, or, unless you are the Lead, in a stage that pre-approves tools yours doesn't;",
+                      "  - a goal has a command check and you are not in bypass mode;",
+                      "  - the session you message runs in a higher permission mode than yours and is not one you spawned;",
+                      "  - the PTY engine is not one the user configured, or is not claude-code for a stage other than general.",
+                      "- `prompt_answered`: the prompt you read was already answered, by the user or the harness, or withdrawn. Call `read_prompt` again.",
+                      "- `prompt_not_found`: the agent never asked that request, isn't asking anything, has no such option, or the request is the other kind (a question goes to `answer_question`).",
+                      "- `agent_limit_reached`: a child would be more than 2 agents deep, you already have 4 live children, or an agent got 6 agent messages with no human turn in between. Ask the user to step in; they can raise these limits in Settings → Agent access. It also comes when you already have 8 pending wakes; cancel one first. A wake counts as an agent message, so one past the hop limit is dropped."
+                    ],
+                    "launch/settings.json": {
+                      "permissions": {
+                        "allow": [
+                          "mcp(hyprlayer/whoami)",
+                          "mcp(hyprlayer/list_workstreams)",
+                          "mcp(hyprlayer/list_agents)",
+                          "mcp(hyprlayer/read_agent)",
+                          "mcp(hyprlayer/list_docs)",
+                          "mcp(hyprlayer/read_doc)",
+                          "mcp(hyprlayer/pr_status)",
+                          "mcp(hyprlayer/git_status)",
+                          "mcp(hyprlayer/script_output)",
+                          "mcp(hyprlayer/notify_user)",
+                          "mcp(hyprlayer/request_attention)",
+                          "mcp(hyprlayer/read_terminal)",
+                          "mcp(hyprlayer/wake_when)",
+                          "mcp(hyprlayer/read_prompt)",
+                          "mcp(hyprlayer/answer_prompt)",
+                          "mcp(hyprlayer/spawn_agent)",
+                          "mcp(hyprlayer/wait_agent)",
+                          "mcp(hyprlayer/message_agent)",
+                          "mcp(hyprlayer/prompt_and_wait)",
+                          "mcp(hyprlayer/stop_agent)",
+                          "mcp(hyprlayer/kill_agent)",
+                          "mcp(hyprlayer/archive_agent)",
+                          "mcp(hyprlayer/archive_workstream)",
+                          "mcp(hyprlayer/answer_question)",
+                          "mcp(hyprlayer/set_agent_title)",
+                          "mcp(hyprlayer/lead_memory)",
+                          "mcp(hyprlayer/list_leads)",
+                          "mcp(hyprlayer/read_lead_thread)",
+                          "mcp(hyprlayer/message_lead)",
+                          "mcp(hyprlayer/hand_over)",
+                          "mcp(hyprlayer/update_handover)",
+                          "mcp(hyprlayer/commit_workstream)",
+                          "mcp(hyprlayer/queue_add)",
+                          "mcp(hyprlayer/queue_list)",
+                          "mcp(hyprlayer/queue_start)",
+                          "mcp(hyprlayer/queue_done)",
+                          "mcp(hyprlayer/queue_remove)",
+                          "mcp(hyprlayer/merge_line)",
+                          "mcp(hyprlayer/merge_line_join)",
+                          "mcp(hyprlayer/merge_line_move)",
+                          "mcp(hyprlayer/merge_line_take_out)",
+                          "mcp(hyprlayer/merge_line_resume)",
+                          "mcp(hyprlayer/create_workstream)",
+                          "mcp(hyprlayer/approve_plan)",
+                          "mcp(hyprlayer/validate_plan)",
+                          "mcp(hyprlayer/start_goal)",
+                          "mcp(hyprlayer/stop_goal)",
+                          "mcp(hyprlayer/run_script)",
+                          "mcp(hyprlayer/stop_script)",
+                          "mcp(hyprlayer/comment)",
+                          "mcp(hyprlayer/resolve_comment)",
+                          "mcp(hyprlayer/reveal)"
+                        ]
+                      },
+                      "showFeedbackSurvey": false,
+                      "statusLine": {
+                        "command": "'$CTL' statusline antigravity",
+                        "padding": 0,
+                        "stack_with_default": true,
+                        "type": "command"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "modeAndFlags": {
+              "hasProviderSessionId": false,
+              "hooked": true,
+              "launches": [
+                {
+                  "argv": [
+                    "+@6: --model",
+                    "+@7: gemini-4-neon",
+                    "+@8: --mode",
+                    "+@9: accept-edits",
+                    "+@10: --effort",
+                    "+@11: high"
+                  ],
+                  "files": {
+                    "launch/settings.json": {
+                      "+agentMode": "accept-edits",
+                      "+toolPermission": "request-review"
+                    }
+                  }
+                }
+              ]
+            },
+            "resumeById": {
+              "hasProviderSessionId": true,
+              "hooked": true,
+              "launches": [
+                {
+                  "argv": [
+                    "+@6: --conversation",
+                    "+@7: $UUID_2"
+                  ]
+                }
+              ]
+            },
+            "resumeLatest": {
+              "hasProviderSessionId": false,
+              "hooked": true,
+              "launches": [
+                {
+                  "argv": [
+                    "+@6: --continue"
+                  ]
+                }
+              ]
+            },
+            "unhooked": {
+              "hasProviderSessionId": false,
+              "hooked": true,
+              "launches": [
+                {
+                  "-files": "<removed>",
+                  "argv": [
+                    "-@0: --settings",
+                    "-@1: $SANDBOX/app-data/agent-control/launch/$UUID_1/settings.json",
+                    "-@2: --add-dir",
+                    "-@3: $SANDBOX/app-data/agent-control/launch/$UUID_1/agent-worktree",
+                    "-@4: --add-dir",
+                    "-@5: $SANDBOX/app-data/agent-control/launch/$UUID_1/agy"
+                  ],
+                  "env": {
+                    "-HYPRLAYER_AGENT_TOKEN": "<removed>",
+                    "-HYPRLAYER_CTL": "<removed>",
+                    "-HYPRLAYER_SOCKET": "<removed>",
+                    "-HYPRLAYER_TERMINAL_ID": "<removed>",
+                    "-HYPRLAYER_WORKSTREAM_ID": "<removed>"
+                  }
+                }
+              ]
+            }
+          },
+          "guard": "recorded antigravity terminal launches",
+          "ok": true
+        }
+      ],
+      "step": "terminal launches: antigravity"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "custom": {
+              "fresh": {
+                "hasProviderSessionId": false,
+                "hooked": false,
+                "launches": [
+                  {
+                    "argv": [
+                      "--custom-flag",
+                      "yes"
+                    ],
+                    "env": {
+                      "HYPRLAYER_AGENT_TOKEN": "$TOKEN_1",
+                      "HYPRLAYER_CTL": "$CTL",
+                      "HYPRLAYER_SOCKET": "$SOCKET",
+                      "HYPRLAYER_TERMINAL_ID": "$UUID_1",
+                      "HYPRLAYER_WORKSTREAM_ID": "$WORKSTREAM",
+                      "PATH": "$AUGMENTED_PATH",
+                      "TERM": "xterm-256color"
+                    }
+                  }
+                ]
+              },
+              "resumeBypass": {
+                "hasProviderSessionId": false,
+                "hooked": false,
+                "launches": [
+                  {}
+                ]
+              }
+            },
+            "gemini": {
+              "bypass": {
+                "hasProviderSessionId": true,
+                "hooked": false,
+                "launches": [
+                  {
+                    "argv": [
+                      "+@2: --yolo"
+                    ]
+                  }
+                ]
+              },
+              "fresh": {
+                "hasProviderSessionId": true,
+                "hooked": false,
+                "launches": [
+                  {
+                    "argv": [
+                      "--session-id",
+                      "$UUID_1"
+                    ],
+                    "env": {
+                      "HYPRLAYER_AGENT_TOKEN": "$TOKEN_1",
+                      "HYPRLAYER_CTL": "$CTL",
+                      "HYPRLAYER_SOCKET": "$SOCKET",
+                      "HYPRLAYER_TERMINAL_ID": "$UUID_2",
+                      "HYPRLAYER_WORKSTREAM_ID": "$WORKSTREAM",
+                      "PATH": "$AUGMENTED_PATH",
+                      "TERM": "xterm-256color"
+                    }
+                  }
+                ]
+              },
+              "resumeById": {
+                "hasProviderSessionId": true,
+                "hooked": false,
+                "launches": [
+                  {
+                    "argv": [
+                      "-@0: --session-id",
+                      "+@0: --resume"
+                    ]
+                  }
+                ]
+              },
+              "resumeLatest": {
+                "hasProviderSessionId": false,
+                "hooked": false,
+                "launches": [
+                  {
+                    "argv": [
+                      "-@0: --session-id",
+                      "+@0: --resume",
+                      "-@1: $UUID_1",
+                      "+@1: latest"
+                    ],
+                    "env": {
+                      "HYPRLAYER_TERMINAL_ID": "$UUID_1"
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          "guard": "recorded gemini and custom program terminal launches",
+          "ok": true
+        }
+      ],
+      "step": "terminal launches: gemini and custom program"
+    }
+  ]
+}

@@ -23,12 +23,9 @@ use hyprlayer_core::agents::{
     AgentContextFile, AgentFile, AgentMcpServer, AgentOverlay, AgentStatus, overlay_key,
     remove_overlay_keys,
 };
-use hyprlayer_core::antigravity::AntigravityProbe;
-use hyprlayer_core::claude::ClaudeProbe;
-use hyprlayer_core::codex::CodexProbe;
 use hyprlayer_core::settings::{AgentLibrarySettings, AppSettings};
 use hyprlayer_models::Harness;
-use hyprlayer_proto::WireError;
+use hyprlayer_proto::{Features, WireError};
 use hyprlayer_ui::badge::{Tone, badge};
 use hyprlayer_ui::dialog::{Size, sized};
 use hyprlayer_ui::icon::{Key, Size as IconSize, icon};
@@ -40,9 +37,9 @@ use serde_json::{Value, json};
 
 use self::model::{
     AgentRow, Draft, EditorTab, Folders, ModelOption, NEW_AGENT_PATH, Working, agent_meta,
-    agent_rows, claude_models, dirty, duplicate_agent, effective_harness, folder_list, is_complete,
-    is_default_agent, is_draft, is_managed, new_agent, overlay_for_agent, protection_issue,
-    removed_library, saved_library, short_description, stages_for_phase, system_folder_of,
+    agent_rows, claude_models, dirty, duplicate_agent, folder_list, is_complete, is_default_agent,
+    is_draft, is_managed, new_agent, overlay_for_agent, protection_issue, removed_library,
+    saved_library, short_description, stages_for_phase, stored_model, system_folder_of,
     working_from_stored,
 };
 pub use self::model::{AgentTab, is_system, visible_agents};
@@ -158,11 +155,9 @@ pub struct AgentLibrary {
     default_intent: Option<bool>,
     search: Entity<InputState>,
     reads: Reads,
-    probe: Entity<Query<(), ClaudeProbe>>,
-    codex_probe: Entity<Query<(), CodexProbe>>,
-    antigravity_probe: Entity<Query<(), AntigravityProbe>>,
+    probes: crate::catalog::CatalogProbes,
     saving: bool,
-    antigravity_seen: bool,
+    features_seen: Features,
     helper_settings_seen: bool,
     protections_seen: bool,
     menu: Option<Menu>,
@@ -208,11 +203,13 @@ impl AgentLibrary {
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter…"));
         let reads = Reads::new(&services, scope.project.clone(), cx);
-        let probe = services.claude_probe(cx);
-        let codex_probe = services.codex_probe(cx);
-        // server-compat: gated on antigravity_harness
-        let antigravity_probe = services.antigravity_probe(cx);
-        let antigravity_seen = services.connection.read(cx).antigravity_supported();
+        let probes = crate::catalog::CatalogProbes::for_agents(&services, cx);
+        let features_seen = services
+            .connection
+            .read(cx)
+            .client()
+            .map(|c| c.server_features())
+            .unwrap_or_default();
         let helper_settings_seen = services
             .connection
             .read(cx)
@@ -222,16 +219,13 @@ impl AgentLibrary {
             cx.observe(&services.settings, |_, _, cx| cx.notify()),
             cx.observe(&services.connection, |this, conn, cx| {
                 let c = conn.read(cx);
-                if c.client().is_some() {
-                    this.antigravity_seen = c.antigravity_supported();
+                if let Some(client) = c.client() {
+                    this.features_seen = client.server_features();
                     this.helper_settings_seen = c.helper_agent_settings_supported();
                     this.protections_seen = c.agent_protections_supported();
                 }
                 cx.notify();
             }),
-            cx.observe(&probe, |_, _, cx| cx.notify()),
-            cx.observe(&codex_probe, |_, _, cx| cx.notify()),
-            cx.observe(&antigravity_probe, |_, _, cx| cx.notify()),
             cx.subscribe(&search, |_, _, e: &InputEvent, cx| {
                 if matches!(e, InputEvent::Change) {
                     cx.notify();
@@ -250,11 +244,9 @@ impl AgentLibrary {
             default_intent: None,
             search,
             reads,
-            probe,
-            codex_probe,
-            antigravity_probe,
+            probes,
             saving: false,
-            antigravity_seen,
+            features_seen,
             helper_settings_seen,
             protections_seen,
             menu: None,
@@ -336,16 +328,19 @@ impl AgentLibrary {
     }
 
     fn catalog(&self, cx: &App) -> Vec<ModelOption> {
-        claude_models(self.probe.read(cx).last().map(|p| p.models.as_slice()))
+        claude_models(self.probes.claude_probe_models(cx))
+    }
+
+    pub(super) fn server_features(&self, cx: &App) -> Features {
+        let conn = self.services.connection.read(cx);
+        match conn.client() {
+            Some(client) => client.server_features(),
+            None => self.features_seen,
+        }
     }
 
     pub(super) fn antigravity_supported(&self, cx: &App) -> bool {
-        let conn = self.services.connection.read(cx);
-        if conn.client().is_some() {
-            conn.antigravity_supported()
-        } else {
-            self.antigravity_seen
-        }
+        self.server_features(cx).antigravity_harness
     }
 
     pub(super) fn helper_settings_supported(&self, cx: &App) -> bool {
@@ -371,65 +366,11 @@ impl AgentLibrary {
     }
 
     pub(super) fn harness_model_choices(&self, harness: Harness, cx: &App) -> Vec<String> {
-        let providers = self.services.app_settings(cx).map(|s| s.providers);
-        let mut choices: Vec<String> = Vec::new();
-        fn push_unique(choices: &mut Vec<String>, id: &str) {
-            let trimmed = id.trim();
-            if !trimmed.is_empty() && !choices.iter().any(|c| c == trimmed) {
-                choices.push(trimmed.to_string());
-            }
-        }
-        match harness {
-            Harness::Claude => {}
-            Harness::Codex => {
-                if let Some(p) = providers.as_ref() {
-                    if let Some(d) = &p.codex.default_model {
-                        push_unique(&mut choices, d);
-                    }
-                    for m in &p.codex.selected_models {
-                        push_unique(&mut choices, m);
-                    }
-                }
-                if choices.is_empty()
-                    && let Some(probe) = self.codex_probe.read(cx).last()
-                {
-                    for m in &probe.models {
-                        push_unique(&mut choices, &m.id);
-                    }
-                }
-            }
-            Harness::Opencode => {
-                if let Some(p) = providers.as_ref() {
-                    if let Some(d) = &p.opencode.default_model {
-                        push_unique(&mut choices, d);
-                    }
-                    for m in &p.opencode.selected_models {
-                        push_unique(&mut choices, m);
-                    }
-                    for m in &p.ollama.selected_models {
-                        push_unique(&mut choices, &format!("ollama/{m}"));
-                    }
-                }
-            }
-            Harness::Antigravity => {
-                if let Some(p) = providers.as_ref() {
-                    if let Some(d) = &p.antigravity.default_model {
-                        push_unique(&mut choices, d);
-                    }
-                    for m in &p.antigravity.selected_models {
-                        push_unique(&mut choices, m);
-                    }
-                }
-                if choices.is_empty()
-                    && let Some(probe) = self.antigravity_probe.read(cx).last()
-                {
-                    for m in &probe.models {
-                        push_unique(&mut choices, &m.id);
-                    }
-                }
-            }
-        }
-        choices
+        let settings = self.services.app_settings(cx);
+        let providers = settings.as_ref().map(|s| &s.providers);
+        self.probes
+            .catalog(harness, providers, cx)
+            .agent_model_choices()
     }
 
     fn project_name(&self) -> Option<String> {
@@ -1769,11 +1710,7 @@ impl AgentLibrary {
     pub fn dump(&self, cx: &App) -> Value {
         let library = self.library(cx);
         let editor = self.working(&library, cx).map(|(now, base)| {
-            let harness = effective_harness(&now.overlay);
-            let effective_model = match harness {
-                Harness::Claude => now.agent.model.clone(),
-                other => now.overlay.harness_model(other).map(str::to_string),
-            };
+            let effective_model = stored_model(&now.agent, &now.overlay).map(str::to_string);
             json!({
                 "path": now.agent.path,
                 "name": now.agent.name,

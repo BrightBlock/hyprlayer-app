@@ -9,13 +9,13 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use hyprlayer_core::claude::terminal::CLAUDE_HOOK_EVENTS;
+use hyprlayer_core::codex::terminal::CODEX_HOOK_EVENTS;
 use hyprlayer_core::models::{
     AgentControlLevel, PermissionMode, PtyAgentState, PtyLaunchSession, UiRequest, WorktreeMode,
 };
 use hyprlayer_core::runtime::agent_control::AGENT_ENV;
-use hyprlayer_core::runtime::agent_control::inject::{
-    CLAUDE_HOOK_EVENTS, CODEX_HOOK_EVENTS, all_mcp_tools,
-};
+use hyprlayer_core::runtime::agent_control::inject::all_mcp_tools;
 use hyprlayer_core::{Harness, Stage};
 use hyprlayer_e2e::agent_stub::{
     McpDriver, PTY_CLAUDE, PTY_CODEX, agent_env, appears, env_var, install, launch_log, launch_pty,

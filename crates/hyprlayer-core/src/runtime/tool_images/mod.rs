@@ -8,8 +8,9 @@ use hyprlayer_models::Harness;
 use serde_json::Value;
 
 use super::image_paths;
-use super::terminals::{codex_rollout_path, recent_jsonl};
+use crate::agent::{TerminalPaths, support};
 use crate::claude::driver::transcript_path;
+use crate::contract::files::recent_jsonl;
 use extract::Part;
 use scan::{Log, Span};
 
@@ -195,7 +196,15 @@ fn codex_logs(wanted: &Wanted) -> Vec<PathBuf> {
         .into_iter()
         .filter(|thread| is_id(thread))
         .flat_map(|thread| {
-            (wanted.homes.codex.iter()).filter_map(move |home| codex_rollout_path(home, thread))
+            (wanted.homes.codex.iter()).filter_map(move |home| {
+                let paths = TerminalPaths {
+                    home: None,
+                    claude_config_dir: None,
+                    codex_home: Some(home),
+                    worktree: None,
+                };
+                (support(Harness::Codex).terminal.session_path)(&paths, thread)
+            })
         })
         .collect()
 }

@@ -58,4 +58,5 @@ pub static SUPPORT: Support = Support {
     mode_in_place,
     stage_rules,
     shell_reading: ShellReading::DEFAULT,
+    terminal: super::terminal::TERMINAL,
 };

@@ -2,96 +2,41 @@
 
 use hyprlayer_models::{Harness, PtyLaunchSession};
 
+use crate::agent::{SessionMode, TerminalSessionSpec, terminal_by_engine};
+use crate::contract::terminal::{identity_permission_mode, owned_args};
 use crate::settings::Engine;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SessionMode {
-    /// The launch names the session id up front.
-    Assign,
-    /// The session id comes from a `codex exec` run before the launch.
-    ExecMint,
-    Capture,
-    None,
-}
+const GEMINI_SESSION: TerminalSessionSpec = TerminalSessionSpec {
+    mode: SessionMode::Assign,
+    fresh: Some(|id| owned_args(&["--session-id", id])),
+    resume_by_id: Some(|id| owned_args(&["--resume", id])),
+    resume_latest: &["--resume", "latest"],
+    bypass: &["--yolo"],
+    model: None,
+    permission_mode: None,
+    effort: None,
+    map_permission_mode: identity_permission_mode,
+};
 
-struct EngineSession {
-    mode: SessionMode,
-    fresh: Option<fn(&str) -> Vec<String>>,
-    resume_by_id: Option<fn(&str) -> Vec<String>>,
-    resume_latest: &'static [&'static str],
-    bypass: &'static [&'static str],
-    model: Option<&'static str>,
-    permission_mode: Option<&'static str>,
-    effort: Option<&'static str>,
-}
+const CUSTOM_SESSION: TerminalSessionSpec = TerminalSessionSpec {
+    mode: SessionMode::None,
+    fresh: None,
+    resume_by_id: None,
+    resume_latest: &[],
+    bypass: &[],
+    model: None,
+    permission_mode: None,
+    effort: None,
+    map_permission_mode: identity_permission_mode,
+};
 
-fn owned(args: &[&str]) -> Vec<String> {
-    args.iter().map(|a| a.to_string()).collect()
-}
-
-fn engine_session(engine_id: &str) -> EngineSession {
+fn engine_session(engine_id: &str) -> TerminalSessionSpec {
+    if let Some((_, terminal)) = terminal_by_engine(engine_id) {
+        return terminal.session;
+    }
     match engine_id {
-        "claude-code" => EngineSession {
-            mode: SessionMode::Assign,
-            fresh: Some(|id| owned(&["--session-id", id])),
-            resume_by_id: Some(|id| owned(&["--resume", id])),
-            resume_latest: &["--continue"],
-            bypass: &["--dangerously-skip-permissions"],
-            model: Some("--model"),
-            permission_mode: Some("--permission-mode"),
-            effort: Some("--effort"),
-        },
-        "gemini" => EngineSession {
-            mode: SessionMode::Assign,
-            fresh: Some(|id| owned(&["--session-id", id])),
-            resume_by_id: Some(|id| owned(&["--resume", id])),
-            resume_latest: &["--resume", "latest"],
-            bypass: &["--yolo"],
-            model: None,
-            permission_mode: None,
-            effort: None,
-        },
-        "codex" => EngineSession {
-            mode: SessionMode::ExecMint,
-            fresh: Some(|id| owned(&["resume", id])),
-            resume_by_id: Some(|id| owned(&["resume", id])),
-            resume_latest: &["resume", "--last"],
-            bypass: &["--dangerously-bypass-approvals-and-sandbox"],
-            model: Some("--model"),
-            permission_mode: None,
-            effort: None,
-        },
-        "antigravity" => EngineSession {
-            mode: SessionMode::Capture,
-            fresh: None,
-            resume_by_id: Some(|id| owned(&["--conversation", id])),
-            resume_latest: &["--continue"],
-            bypass: &["--dangerously-skip-permissions"],
-            model: Some("--model"),
-            permission_mode: Some("--mode"),
-            effort: Some("--effort"),
-        },
-        // The TUI names no model, mode or effort; `--session` continues one, `--auto` allows all.
-        "opencode" => EngineSession {
-            mode: SessionMode::Capture,
-            fresh: None,
-            resume_by_id: Some(|id| owned(&["--session", id])),
-            resume_latest: &["--continue"],
-            bypass: &["--auto"],
-            model: None,
-            permission_mode: None,
-            effort: None,
-        },
-        _ => EngineSession {
-            mode: SessionMode::None,
-            fresh: None,
-            resume_by_id: None,
-            resume_latest: &[],
-            bypass: &[],
-            model: None,
-            permission_mode: None,
-            effort: None,
-        },
+        "gemini" => GEMINI_SESSION,
+        _ => CUSTOM_SESSION,
     }
 }
 
@@ -117,18 +62,13 @@ pub fn is_known(configured: &[Engine], engine_id: &str) -> bool {
 
 /// The composer harness an engine is the TUI of; a spawned child defaults to it.
 pub fn harness_of(engine_id: &str) -> Option<Harness> {
-    match engine_id {
-        "claude-code" => Some(Harness::Claude),
-        "codex" => Some(Harness::Codex),
-        "opencode" => Some(Harness::Opencode),
-        _ => None,
-    }
+    terminal_by_engine(engine_id).and_then(|(_, terminal)| terminal.composer_harness)
 }
 
 /// Whether `session_exists` can find this engine's conversations on disk. One it can't (opencode
 /// keeps them in its own database) resumes the session its agent last reported.
 pub fn checks_session_on_disk(engine_id: &str) -> bool {
-    matches!(engine_id, "claude-code" | "codex" | "antigravity")
+    terminal_by_engine(engine_id).is_some_and(|(_, terminal)| terminal.checks_session_on_disk)
 }
 
 /// Whether a fresh launch without a session id needs a `codex exec` mint first.
@@ -136,20 +76,33 @@ pub fn mints_via_exec(engine_id: &str) -> bool {
     engine_session(engine_id).mode == SessionMode::ExecMint
 }
 
+pub fn has_bypass(engine_id: &str) -> bool {
+    !engine_session(engine_id).bypass.is_empty()
+}
+
+pub fn switches_mode_in_place(engine_id: &str) -> bool {
+    terminal_by_engine(engine_id).is_some_and(|(_, terminal)| terminal.switches_mode_in_place)
+}
+
+pub fn assigns_session_id(engine_id: &str) -> bool {
+    terminal_by_engine(engine_id)
+        .is_some_and(|(_, terminal)| terminal.session.mode == SessionMode::Assign)
+}
+
 /// `[...engine.args, ...session args, ...bypass]` and the provider session id it names.
 /// A hooked codex starts fresh with no `resume`: its id arrives with `SessionStart`.
 pub fn session_argv(
     engine: &Engine,
     s: &PtyLaunchSession,
-    hooked_codex: bool,
+    skip_fresh_session_arg: bool,
 ) -> (Vec<String>, Option<String>) {
     let spec = engine_session(&engine.id);
     let (session_args, session_id) = if s.resume {
         match (&s.session_id, spec.resume_by_id) {
             (Some(id), Some(by_id)) => (by_id(id), Some(id.clone())),
-            _ => (owned(spec.resume_latest), None),
+            _ => (owned_args(spec.resume_latest), None),
         }
-    } else if hooked_codex {
+    } else if skip_fresh_session_arg {
         (Vec::new(), None)
     } else {
         let id = s.session_id.clone().or_else(|| {
@@ -163,7 +116,7 @@ pub fn session_argv(
     let mut argv = engine.args.clone();
     argv.extend(session_args);
     if s.bypass {
-        argv.extend(owned(spec.bypass));
+        argv.extend(owned_args(spec.bypass));
     }
     if let (Some(flag), Some(model)) = (spec.model, &s.model) {
         argv.extend([flag.to_string(), model.clone()]);
@@ -173,16 +126,7 @@ pub fn session_argv(
         .permission_mode
         .as_deref()
         .filter(|m| *m != "bypassPermissions")
-        .and_then(|m| match engine.id.as_str() {
-            // `agy --mode` accepts only accept-edits, auto, plan; default/dontAsk go via `--settings`.
-            "antigravity" => match m {
-                "acceptEdits" => Some("accept-edits"),
-                "auto" => Some("auto"),
-                "plan" => Some("plan"),
-                _ => None,
-            },
-            _ => Some(m),
-        });
+        .and_then(spec.map_permission_mode);
     if let (Some(flag), Some(mode)) = (spec.permission_mode, mode) {
         argv.extend([flag.to_string(), mode.to_string()]);
     }

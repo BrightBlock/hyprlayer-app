@@ -30,11 +30,17 @@ fn main() {
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let exe = std::env::current_exe().expect("the stub's own path");
-    let base = exe
+    let sandbox_root = exe
         .parent()
         .and_then(Path::parent)
         .expect("the sandbox root")
-        .join("goal-control");
+        .to_path_buf();
+    let base = sandbox_root.join("goal-control");
+    let stem = exe.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    if hyprlayer_e2e::launch_capture::is_enabled(&sandbox_root) && stem != "claude" {
+        let _ = hyprlayer_e2e::launch_capture::begin_launch(&sandbox_root, stem, &args, None);
+        return;
+    }
     if args.first().is_some_and(|a| a == "--version") {
         print!(
             "{}",
@@ -48,36 +54,79 @@ fn main() {
         let mut value = || rest.next().cloned().unwrap_or_default();
         match arg.as_str() {
             "--session-id" | "--resume" => launch.sid = value(),
+            "--resume-session-at" => launch.resume_at = value(),
             "--max-budget-usd" => launch.budget = value(),
             "--system-prompt" => launch.system = value(),
             "--agents" => launch.agents = value(),
             "--append-system-prompt-file" => launch.append_prompt = value(),
             "--settings" => launch.settings = value(),
             "--mcp-config" => launch.mcp_config = value(),
-            "--output-format" => launch.oneshot = value() == "json",
+            "--output-format" => {
+                let fmt = value();
+                launch.oneshot = fmt == "json";
+                launch.stream_json = fmt == "stream-json";
+            }
             _ => {}
         }
     }
     let mut stdin = std::io::stdin().lock();
     if launch.oneshot {
-        oneshot(&base, &launch.system, &mut stdin);
+        let capture = hyprlayer_e2e::launch_capture::begin_launch(
+            &sandbox_root,
+            "claude-oneshot",
+            &args,
+            None,
+        );
+        oneshot(&base, &launch.system, capture.as_ref(), &mut stdin);
     }
-    Session::open(base, launch, &args.join(" ")).run(&mut stdin);
+    if !launch.stream_json && hyprlayer_e2e::launch_capture::is_enabled(&sandbox_root) {
+        let _ = hyprlayer_e2e::launch_capture::begin_launch(
+            &sandbox_root,
+            "claude-terminal",
+            &args,
+            None,
+        );
+        return;
+    }
+    let capture = hyprlayer_e2e::launch_capture::begin_launch(&sandbox_root, "claude", &args, None);
+    if !launch.resume_at.is_empty()
+        && hyprlayer_e2e::launch_capture::has_flag(&sandbox_root, "claude-refuse-resume-at")
+    {
+        eprintln!("No message found with that message.uuid");
+        std::process::exit(1);
+    }
+    Session::open(base, sandbox_root, launch, &args.join(" "), capture).run(&mut stdin);
 }
 
 #[derive(Default)]
 struct Launch {
     sid: String,
+    resume_at: String,
     budget: String,
     system: String,
     oneshot: bool,
+    stream_json: bool,
     agents: String,
     append_prompt: String,
     settings: String,
     mcp_config: String,
 }
 
-fn oneshot(base: &Path, system: &str, stdin: &mut impl BufRead) -> ! {
+fn oneshot(
+    base: &Path,
+    system: &str,
+    capture: Option<&hyprlayer_e2e::launch_capture::LaunchHandle>,
+    stdin: &mut impl BufRead,
+) -> ! {
+    let read_all = |stdin: &mut dyn BufRead| -> String {
+        let mut buf = Vec::new();
+        let _ = stdin.read_to_end(&mut buf);
+        let text = String::from_utf8_lossy(&buf).into_owned();
+        if let Some(handle) = capture {
+            handle.record_message(&serde_json::json!({ "stdin": text }));
+        }
+        text
+    };
     let answer = |text: &str, cost: &str| {
         let escaped = escape(text).replace('\n', "");
         emit(&format!(
@@ -86,21 +135,23 @@ fn oneshot(base: &Path, system: &str, stdin: &mut impl BufRead) -> ! {
     };
     let failed = r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#;
     if system.starts_with("You name coding requests") {
-        drain(stdin);
+        let _ = read_all(stdin);
         while base.join("hold-title").is_file() {
             std::thread::sleep(SPIN);
         }
         emit(r#"{"type":"result","subtype":"success","is_error":false,"result":"Goal E2E"}"#);
     } else if system.starts_with("You judge whether a coding goal is met") {
-        log_prompt(base, "evaluator.log", stdin);
+        let prompt = read_all(stdin);
+        write_logged_prompt(base, "evaluator.log", &prompt);
         let verdict = read_trimmed(&base.join("evaluator"))
             .unwrap_or_else(|| r#"{"met":true,"reason":"looks done"}"#.into());
         answer(&verdict, "0.01");
     } else if system.starts_with("You recap a coding agent's last turn") {
-        log_prompt(base, "recap.log", stdin);
+        let prompt = read_all(stdin);
+        write_logged_prompt(base, "recap.log", &prompt);
         answer("You asked for a count, and the counter is now 2.", "0.01");
     } else if system.starts_with("You condense plan-validation reports") {
-        drain(stdin);
+        let _ = read_all(stdin);
         if base.join("hold-summary").is_file() {
             touch(&base.join("summary-held"));
             await_release(base);
@@ -113,24 +164,23 @@ fn oneshot(base: &Path, system: &str, stdin: &mut impl BufRead) -> ! {
             }
         }
     } else {
-        drain(stdin);
+        let _ = read_all(stdin);
         emit(failed);
         std::process::exit(1);
     }
     std::process::exit(0);
 }
 
-fn log_prompt(base: &Path, name: &str, stdin: &mut impl BufRead) {
+fn write_logged_prompt(base: &Path, name: &str, prompt: &str) {
     fs::create_dir_all(base).expect("create the control dir");
-    let mut prompt = Vec::new();
-    let _ = stdin.read_to_end(&mut prompt);
-    prompt.extend_from_slice(b"\n---\n");
-    append(&base.join(name), &prompt);
+    let mut bytes = prompt.as_bytes().to_vec();
+    bytes.extend_from_slice(b"\n---\n");
+    append(&base.join(name), &bytes);
 }
 
 struct Session {
     base: PathBuf,
-    /// `base`, or `base/validate` once the first turn opens with `/validate_plan`.
+    sandbox_root: PathBuf,
     cbase: PathBuf,
     dir: PathBuf,
     sid: String,
@@ -141,10 +191,18 @@ struct Session {
     validate: bool,
     hooked: Cell<bool>,
     unread: RefCell<VecDeque<String>>,
+    capture: Option<hyprlayer_e2e::launch_capture::LaunchHandle>,
+    last_row_uuid: RefCell<Option<String>>,
 }
 
 impl Session {
-    fn open(base: PathBuf, launch: Launch, argv: &str) -> Self {
+    fn open(
+        base: PathBuf,
+        sandbox_root: PathBuf,
+        launch: Launch,
+        argv: &str,
+        capture: Option<hyprlayer_e2e::launch_capture::LaunchHandle>,
+    ) -> Self {
         let dir = base.join(&launch.sid);
         fs::create_dir_all(&dir).expect("create the session's control dir");
         fs::write(dir.join("pid"), format!("{}\n", std::process::id())).expect("record the pid");
@@ -187,6 +245,7 @@ impl Session {
         Self {
             cbase: base.clone(),
             base,
+            sandbox_root,
             dir,
             sid: launch.sid,
             cap,
@@ -196,6 +255,8 @@ impl Session {
             validate: false,
             hooked: Cell::new(false),
             unread: RefCell::default(),
+            capture,
+            last_row_uuid: RefCell::new(None),
         }
     }
 
@@ -267,7 +328,13 @@ impl Session {
         }
         append(&self.dir.join("stdin.log"), &line);
         line.pop();
-        Some(String::from_utf8_lossy(&line).into_owned())
+        let text = String::from_utf8_lossy(&line).into_owned();
+        if let Some(handle) = &self.capture
+            && text.contains(r#""type":"control_request""#)
+        {
+            handle.record_line(&text);
+        }
+        Some(text)
     }
 
     fn submit(&self, prompt: &str, stdin: &mut impl BufRead) {
@@ -348,10 +415,56 @@ impl Session {
         let mode = (line.split(r#""mode":""#).nth(1))
             .and_then(|rest| rest.split('"').next())
             .unwrap_or_default();
+        let id = request_id(line);
+        if !id.is_empty() {
+            emit(&format!(
+                r#"{{"type":"control_response","response":{{"subtype":"success","request_id":"{id}","response":{{"mode":"{mode}"}}}}}}"#,
+            ));
+        }
         emit(&format!(
             r#"{{"type":"system","subtype":"status","status":null,"permissionMode":"{mode}","session_id":"{}"}}"#,
             self.sid
         ));
+    }
+
+    fn write_transcript_turn(&self, line: &str, prompt: &str) {
+        if !hyprlayer_e2e::launch_capture::has_flag(&self.sandbox_root, "claude-transcripts") {
+            return;
+        }
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+        let Some(home) = home else { return };
+        let projects = PathBuf::from(home).join(".claude/projects/stub");
+        let _ = fs::create_dir_all(&projects);
+        let file = projects.join(format!("{}.jsonl", self.sid));
+        let parsed: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+        let uuid = parsed["uuid"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("row-u-{}", self.turn));
+        let parent = self.last_row_uuid.borrow().clone().or_else(|| {
+            fs::read_to_string(&file).ok().and_then(|raw| {
+                raw.lines()
+                    .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                    .last()
+                    .and_then(|v| v["uuid"].as_str().map(str::to_string))
+            })
+        });
+        let user_row = serde_json::json!({
+            "type": "user",
+            "uuid": uuid,
+            "parentUuid": parent,
+            "message": { "role": "user", "content": prompt },
+        });
+        let reply_uuid = format!("row-a-{}-{}", self.turn, uuid);
+        let asst_row = serde_json::json!({
+            "type": "assistant",
+            "uuid": reply_uuid,
+            "parentUuid": uuid,
+            "message": { "role": "assistant", "content": "ok" },
+        });
+        append(&file, format!("{user_row}\n{asst_row}\n").as_bytes());
+        *self.last_row_uuid.borrow_mut() = Some(reply_uuid);
     }
 
     fn fill(&self) -> Option<(u64, u64)> {
@@ -422,6 +535,7 @@ impl Session {
             lifecycle(line, "started");
         }
         let prompt = prompt_of(line);
+        self.write_transcript_turn(line, &prompt);
         self.submit(&prompt, stdin);
         if self.ctl("hold") {
             await_release(&self.base);
