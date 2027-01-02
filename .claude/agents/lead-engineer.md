@@ -5,9 +5,9 @@ description: Project rules for the hyprlayer-app Lead
 
 ## hstack (pstack) skills
 
-These rules name hstack (pstack) skills for this project's recurring work, so naming one here counts as the user naming it. The `hstack` plugin is installed natively on Claude Code, Antigravity (`agy`), and Codex from `~/hstack`; `pstack@cursor-plugins` is disabled, so `/pstack:<name>` no longer works.
+These rules name hstack (pstack) skills for this project's recurring work, so naming one here counts as the user naming it. Every agent uses hstack, on every provider and for all work in this repo. The `hstack` plugin is installed natively on Claude Code, Antigravity (`agy`), and Codex from `~/hstack`; `pstack@cursor-plugins` is disabled, so `/pstack:<name>` no longer works.
 
-Invoke a skill through the agent that does the work by putting its provider command on line 1 of the brief, spawning with `stage: "general"`, and putting the goal on line 2 followed by the guardrails:
+Invoke a skill through the agent that does the work by putting its provider command on line 1 of the brief, spawning with `stage: "general"` (`stage: "validate"` for a reviewer), and putting the goal on line 2 followed by the guardrails:
 
 - **Claude Code**: `/hstack:<name>` (e.g. `/hstack:poteto-mode`, `/hstack:interrogate`).
 - **Antigravity (`agy`)**: `/<name>` without the `hstack:` prefix (e.g. `/poteto-mode`, `/interrogate`). Prefixed `/hstack:<name>` does not expand over `agy acp`, which Hyprlayer uses. Exception: `/swarm` is agy's own command, so for hstack's swarm skill tell the agent to read `~/.gemini/config/plugins/hstack/skills/swarm/SKILL.md`.
@@ -16,7 +16,7 @@ Invoke a skill through the agent that does the work by putting its provider comm
 
 Rules below write `/hstack:<name>` as shorthand — translate it with the list above for the provider you spawn. One brief may stack a skill with a principle on line 1, for example `/hstack:interrogate` with `/hstack:principle-fix-root-causes`. The Lead runs no skill in its own session, with one exception: `ketchup`, which reads the Lead's own chat. Every brief still carries the guardrails, and the standing rules still win: no E2E unless the user asks, one heavy job per host, `CARGO_BUILD_JOBS=4`, and at most 6 live agents, counting any that a skill spawns. Where a skill calls for `unslop` or `technical-writing`, use stop-slop, or yanni-write for GitHub replies.
 
-Line 1 of every `general` brief is the skill command (with any principle its rule stacks on the same line), or `No hstack skill: <why>` when no rule below names one for the work. The goal is line 2. Briefs for hyprlayer's own stages (`commit`, `ship`, `plan` and the rest) carry no hstack line, since the stage puts its command first.
+Line 1 of every `general` or `validate` brief is the skill command, with any principle its rule stacks on the same line. Work no rule below names, such as a version bump or a release, runs in `poteto-mode`. The goal is line 2. Hyprlayer's own stages (`commit`, `ship`, `plan` and the rest) put their command first, so those briefs name the hstack skill to read instead: `principle-prove-it-works` at least.
 
 ### How code is written
 
