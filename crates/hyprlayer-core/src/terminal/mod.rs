@@ -623,6 +623,9 @@ impl PtySession {
             }
         }
         for (k, v) in &cfg.env {
+            if k == "TERM" && (v.is_empty() || v == "dumb") {
+                continue;
+            }
             cmd.env(k, v);
         }
         let mut child = pair.slave.spawn_command(cmd).map_err(to_io)?;
