@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
 
 use hyprlayer_models::{AgentProtectionKind, Harness, PermissionMode};
@@ -508,6 +508,106 @@ pub fn shell_dialect_for_tool(
     }
 }
 
+pub fn rule_forced_ask(
+    rules: &[AgentRule],
+    tool_name: &str,
+    tool_input: Option<&Value>,
+    cwd: &Path,
+    live_mode: Option<PermissionMode>,
+    harness: Harness,
+) -> bool {
+    matches!(
+        evaluate_rules_for_harness(rules, tool_name, tool_input, cwd, live_mode, Some(harness)),
+        Some(RuleVerdict::Ask(_))
+    )
+}
+
+pub struct RuleScope {
+    cwd: PathBuf,
+    parent: Vec<AgentRule>,
+    helpers: HashMap<String, Vec<AgentRule>>,
+    subagent_calls: HashMap<String, String>,
+    call_parent: HashMap<String, String>,
+}
+
+impl RuleScope {
+    pub fn new(
+        cwd: PathBuf,
+        parent: Vec<AgentRule>,
+        helpers: HashMap<String, Vec<AgentRule>>,
+    ) -> Self {
+        Self {
+            cwd,
+            parent,
+            helpers,
+            subagent_calls: HashMap::new(),
+            call_parent: HashMap::new(),
+        }
+    }
+
+    pub fn observe_tool_use(
+        &mut self,
+        id: &str,
+        name: &str,
+        input: &Value,
+        parent_id: Option<&str>,
+    ) {
+        if id.is_empty() {
+            return;
+        }
+        if matches!(name, "Agent" | "Task")
+            && let Some(subagent) = input
+                .get("subagent_type")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            self.subagent_calls
+                .insert(id.to_string(), subagent.to_string());
+        }
+        if let Some(pid) = parent_id.filter(|p| !p.is_empty()) {
+            self.call_parent.insert(id.to_string(), pid.to_string());
+        }
+    }
+
+    pub fn observe_tool_result(&mut self, tool_use_id: &str) {
+        self.call_parent.remove(tool_use_id);
+        self.subagent_calls.remove(tool_use_id);
+    }
+
+    pub fn forced_ask(
+        &self,
+        tool_name: &str,
+        tool_input: Option<&Value>,
+        tool_use_id: Option<&str>,
+        harness: Harness,
+    ) -> bool {
+        let rules = self.rules_for_call(tool_use_id);
+        if rules.is_empty() {
+            return false;
+        }
+        rule_forced_ask(rules, tool_name, tool_input, &self.cwd, None, harness)
+    }
+
+    fn rules_for_call(&self, tool_use_id: Option<&str>) -> &[AgentRule] {
+        let Some(mut cur) = tool_use_id.filter(|id| !id.is_empty()) else {
+            return &self.parent;
+        };
+        let mut inside_subagent = false;
+        for _ in 0..16 {
+            let Some(parent) = self.call_parent.get(cur) else {
+                break;
+            };
+            inside_subagent = true;
+            if let Some(helper) = self.subagent_calls.get(parent) {
+                return self.helpers.get(helper).map_or(&[], Vec::as_slice);
+            }
+            cur = parent;
+        }
+        if inside_subagent { &[] } else { &self.parent }
+    }
+}
+
 pub fn evaluate_rules(
     rules: &[AgentRule],
     tool_name: &str,
@@ -609,7 +709,7 @@ pub fn evaluate_rules_for_harness_on_platform(
             if *action != want {
                 continue;
             }
-            if rule_matches_non_shell(target, tool_name, tool_input, cwd, is_allow) {
+            if rule_matches_non_shell(target, tool_name, tool_input, cwd, is_allow, harness) {
                 return Some(match want {
                     AgentRuleAction::Deny => {
                         RuleVerdict::Deny(format!("Blocked by agent deny rule \"{raw}\"."))
@@ -1193,7 +1293,7 @@ fn shell_target_matches_any(
             }
         }
         RuleTarget::Tool { .. } => {
-            rule_matches_non_shell(target, tool_name, tool_input, cwd, false)
+            rule_matches_non_shell(target, tool_name, tool_input, cwd, false, None)
         }
     }
 }
@@ -1273,10 +1373,11 @@ fn rule_matches_non_shell(
     tool_input: Option<&Value>,
     cwd: &Path,
     is_allow: bool,
+    harness: Option<Harness>,
 ) -> bool {
     match target {
         RuleTarget::Tool { name, arg } => {
-            if !tool_name_matches(name, tool_name, tool_input) {
+            if !tool_name_matches(name, tool_name, tool_input, harness) {
                 return false;
             }
             let Some(arg) = arg.as_deref() else {
@@ -1438,7 +1539,12 @@ fn tail_matches(actual: &[&str], wanted: &[String], exact: bool, case_insensitiv
     })
 }
 
-fn tool_name_matches(rule_tool: &str, call_tool: &str, tool_input: Option<&Value>) -> bool {
+fn tool_name_matches(
+    rule_tool: &str,
+    call_tool: &str,
+    tool_input: Option<&Value>,
+    harness: Option<Harness>,
+) -> bool {
     if rule_tool == call_tool {
         return true;
     }
@@ -1467,6 +1573,9 @@ fn tool_name_matches(rule_tool: &str, call_tool: &str, tool_input: Option<&Value
         rule_tool == cat
             || (cat == "Agent" && rule_tool == "Task")
             || (cat == "Bash" && rule_tool == "PowerShell")
+            || (harness == Some(Harness::Opencode)
+                && cat == "Edit"
+                && matches!(rule_tool, "Write" | "MultiEdit" | "NotebookEdit"))
     })
 }
 
@@ -1504,19 +1613,40 @@ fn tool_arg_matches(
         return false;
     };
     match rule_tool {
-        "Agent" | "Task" => input
-            .get("subagent_type")
-            .or_else(|| input.get("TypeName"))
-            .and_then(Value::as_str)
-            .is_some_and(|v| glob_match(pattern, v.trim())),
-        "Skill" => input
-            .get("skill")
-            .or_else(|| input.get("name"))
-            .and_then(Value::as_str)
-            .is_some_and(|v| {
-                let norm = v.trim().trim_start_matches('/');
-                glob_match(pattern.trim_start_matches('/'), norm)
-            }),
+        "Agent" | "Task" => {
+            input
+                .get("subagent_type")
+                .or_else(|| input.get("TypeName"))
+                .and_then(Value::as_str)
+                .is_some_and(|v| glob_match(pattern, v.trim()))
+                || input
+                    .get("patterns")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .any(|v| glob_match(pattern, v.trim()))
+                    })
+        }
+        "Skill" => {
+            input
+                .get("skill")
+                .or_else(|| input.get("name"))
+                .and_then(Value::as_str)
+                .is_some_and(|v| {
+                    let norm = v.trim().trim_start_matches('/');
+                    glob_match(pattern.trim_start_matches('/'), norm)
+                })
+                || input
+                    .get("patterns")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| {
+                        arr.iter().filter_map(Value::as_str).any(|v| {
+                            let norm = v.trim().trim_start_matches('/');
+                            glob_match(pattern.trim_start_matches('/'), norm)
+                        })
+                    })
+        }
         "WebFetch" => input
             .get("url")
             .or_else(|| input.get("Url"))

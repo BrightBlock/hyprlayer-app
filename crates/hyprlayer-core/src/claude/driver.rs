@@ -868,6 +868,25 @@ impl ClaudeDriver {
 
         tokio::spawn(stderr_loop(stderr, stderr_ring.clone()));
 
+        let parent_rules = config
+            .chat_guard_policy
+            .as_ref()
+            .map(|p| p.rules.clone())
+            .unwrap_or_default();
+        let helper_rules: HashMap<String, Vec<crate::agents::AgentRule>> = config
+            .helper_agents
+            .iter()
+            .filter_map(|h| {
+                let rules = h.guard_policy.as_ref()?.rules.clone();
+                (!rules.is_empty()).then(|| (h.name.clone(), rules))
+            })
+            .collect();
+        let rule_scope = crate::agent_protections::RuleScope::new(
+            config.cwd.clone(),
+            parent_rules,
+            helper_rules,
+        );
+
         tokio::spawn(read_and_wait(
             child,
             stdout,
@@ -880,6 +899,7 @@ impl ClaudeDriver {
             cost_so_far.clone(),
             stdin_tx.downgrade(),
             config.launch_dir.clone(),
+            rule_scope,
         ));
 
         Ok((
@@ -1625,6 +1645,7 @@ async fn read_and_wait(
     cost_so_far: Arc<StdMutex<Option<f64>>>,
     stdin: mpsc::WeakUnboundedSender<String>,
     launch_dir: PathBuf,
+    mut rule_scope: crate::agent_protections::RuleScope,
 ) {
     let mut saw_result = false;
     let mut saw_error_result = false;
@@ -1696,11 +1717,21 @@ async fn read_and_wait(
                             let _ = events.send(SessionEvent::ContextWindow { tokens });
                         }
                     }
+                    ParsedLine::Assistant {
+                        blocks, parent_id, ..
+                    } => {
+                        for block in blocks {
+                            if let Block::ToolUse { id, name, input } = block {
+                                rule_scope.observe_tool_use(id, name, input, parent_id.as_deref());
+                            }
+                        }
+                    }
                     ParsedLine::CanUseTool {
                         request_id,
                         tool_name,
                         input,
                         tool_use_id,
+                        ..
                     } => {
                         if let Ok(mut map) = pending_permissions.lock() {
                             let question = asked_questions(tool_name, input).is_some();
@@ -1800,19 +1831,40 @@ async fn read_and_wait(
                         let _ = stdin.send(line);
                     }
                 }
-                for event in parsed_to_events(parsed) {
+                for mut event in parsed_to_events(parsed) {
+                    if let SessionEvent::PermissionAsk {
+                        tool_name,
+                        input,
+                        tool_use_id,
+                        always_ask,
+                        ..
+                    } = &mut event
+                        && !*always_ask
+                    {
+                        let parsed_input = serde_json::from_str::<Value>(input).ok();
+                        *always_ask = rule_scope.forced_ask(
+                            tool_name,
+                            parsed_input.as_ref(),
+                            tool_use_id.as_deref(),
+                            crate::agent::Harness::Claude,
+                        );
+                    }
                     let settled = match &event {
                         SessionEvent::ToolResult {
                             tool_use_id,
                             content,
                             is_error,
                             ..
-                        } => withdrawn_tools.remove(tool_use_id).and_then(
-                            |(request_id, question, cut)| {
-                                withdrawn_outcome(content, *is_error, cut)
-                                    .and_then(|allow| withdrawn_settle(request_id, question, allow))
-                            },
-                        ),
+                        } => {
+                            rule_scope.observe_tool_result(tool_use_id);
+                            withdrawn_tools.remove(tool_use_id).and_then(
+                                |(request_id, question, cut)| {
+                                    withdrawn_outcome(content, *is_error, cut).and_then(|allow| {
+                                        withdrawn_settle(request_id, question, allow)
+                                    })
+                                },
+                            )
+                        }
                         _ => None,
                     };
                     let _ = events.send(event);
@@ -1948,6 +2000,7 @@ pub(crate) fn parsed_to_events(parsed: ParsedLine) -> Vec<SessionEvent> {
             tool_name,
             input,
             tool_use_id,
+            rule_forced,
         } => match asked_questions(&tool_name, &input).cloned() {
             Some(questions) => vec![SessionEvent::QuestionAsk {
                 request_id,
@@ -1959,6 +2012,7 @@ pub(crate) fn parsed_to_events(parsed: ParsedLine) -> Vec<SessionEvent> {
                 tool_name,
                 input: input.to_string(),
                 tool_use_id,
+                always_ask: rule_forced,
             }],
         },
         ParsedLine::Result {

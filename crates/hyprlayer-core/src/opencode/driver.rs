@@ -244,6 +244,7 @@ struct Core {
     settled: HashSet<String>,
     known_items: HashSet<String>,
     stop: Stop,
+    cwd: std::path::PathBuf,
     agent_rules: Vec<crate::agents::AgentRule>,
     permission_mode: Option<crate::models::PermissionMode>,
 }
@@ -765,10 +766,9 @@ impl Core {
     }
 
     fn handle_permission_ask(&mut self, id: &str, owner: &str, data: &Value) {
-        if !self.agent_rules.is_empty()
-            && !id.is_empty()
-            && data.get("action").and_then(Value::as_str) == Some("shell")
-        {
+        let mut always_ask = false;
+        let is_shell = data.get("action").and_then(Value::as_str) == Some("shell");
+        if !self.agent_rules.is_empty() && !id.is_empty() && is_shell {
             let cmd: String = data
                 .get("resources")
                 .and_then(Value::as_array)
@@ -779,10 +779,14 @@ impl Core {
                         .join("\n")
                 })
                 .unwrap_or_default();
-            let verdict = crate::agent_protections::evaluate_shell_rules(
+            let input = json!({ "command": cmd });
+            let verdict = crate::agent_protections::evaluate_rules_for_harness(
                 &self.agent_rules,
-                &cmd,
+                "Bash",
+                Some(&input),
+                &self.cwd,
                 self.permission_mode,
+                Some(crate::agent::Harness::Opencode),
             );
             let auto_decision =
                 if self.permission_mode == Some(crate::models::PermissionMode::DontAsk) {
@@ -796,7 +800,10 @@ impl Core {
                                 _ => Some("once"),
                             }
                         }
-                        Some(crate::agent_protections::RuleVerdict::Ask(_)) => None,
+                        Some(crate::agent_protections::RuleVerdict::Ask(_)) => {
+                            always_ask = true;
+                            None
+                        }
                         None => match self.permission_mode {
                             Some(
                                 crate::models::PermissionMode::BypassPermissions
@@ -815,7 +822,48 @@ impl Core {
                 return;
             }
         }
-        let ask = permission_ask(data);
+        let mut ask = permission_ask(data, always_ask);
+        if !is_shell
+            && !self.agent_rules.is_empty()
+            && let SessionEvent::PermissionAsk {
+                tool_name,
+                input,
+                always_ask: flag,
+                ..
+            } = &mut ask
+        {
+            let parsed_input = serde_json::from_str::<Value>(input).ok();
+            let resources: Vec<&str> = data
+                .get("resources")
+                .and_then(Value::as_array)
+                .map(|r| r.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let matched = crate::agent_protections::rule_forced_ask(
+                &self.agent_rules,
+                tool_name,
+                parsed_input.as_ref(),
+                &self.cwd,
+                self.permission_mode,
+                crate::agent::Harness::Opencode,
+            ) || (resources.len() > 1
+                && resources[1..].iter().any(|res| {
+                    let item_input = match data.get("action").and_then(Value::as_str) {
+                        Some("read" | "write" | "edit") => json!({ "file_path": res }),
+                        Some("grep" | "glob") => json!({ "pattern": res }),
+                        Some("webfetch") => json!({ "url": res }),
+                        _ => json!({ "patterns": [res] }),
+                    };
+                    crate::agent_protections::rule_forced_ask(
+                        &self.agent_rules,
+                        tool_name,
+                        Some(&item_input),
+                        &self.cwd,
+                        self.permission_mode,
+                        crate::agent::Harness::Opencode,
+                    )
+                }));
+            *flag = matched;
+        }
         self.asked(id, owner, AskKind::Permission, ask);
     }
 
@@ -1309,6 +1357,7 @@ impl OpenCodeDriver {
             settled,
             known_items: HashSet::new(),
             stop: Stop::default(),
+            cwd: std::path::PathBuf::from(cwd),
             agent_rules: opts.agent_rules,
             permission_mode: opts.permission_mode,
         }));

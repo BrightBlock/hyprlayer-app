@@ -49,6 +49,7 @@ pub enum ParsedLine {
         tool_name: String,
         input: Value,
         tool_use_id: Option<String>,
+        rule_forced: bool,
     },
     Result {
         is_error: bool,
@@ -429,7 +430,21 @@ fn parse_can_use_tool(v: &Value) -> Option<ParsedLine> {
         tool_name: request_field(request, "tool_name")?.to_string(),
         input: request.get("input").cloned().unwrap_or(Value::Null),
         tool_use_id: str_field(request, "tool_use_id"),
+        rule_forced: claude_rule_forced(request),
     })
+}
+
+fn claude_rule_forced(request: &Value) -> bool {
+    let non_empty = |key: &str| request_field(request, key).filter(|s| !s.is_empty());
+    let reason_type = non_empty("decision_reason_type");
+    let rule_reason = reason_type == Some("rule")
+        && non_empty("decision_reason_rule_source") != Some("mcpServerPolicy");
+    let hook_reason = reason_type == Some("hook")
+        || request.get("hook_forced_ask").and_then(Value::as_bool) == Some(true);
+    rule_reason
+        || hook_reason
+        || non_empty("matched_ask_rule").is_some()
+        || non_empty("ask_rule_source").is_some()
 }
 
 fn parse_blocks(message: Option<&Value>) -> Vec<Block> {

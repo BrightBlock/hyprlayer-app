@@ -215,7 +215,11 @@ pub fn apply_event(
 
     let auto_allowed = !stopping
         && match event {
-            SessionEvent::PermissionAsk { tool_name, .. } => entry.auto_allow.contains(tool_name),
+            SessionEvent::PermissionAsk {
+                tool_name,
+                always_ask,
+                ..
+            } => !always_ask && entry.auto_allow.contains(tool_name),
             _ => false,
         };
     if !stopping && !was_needs_you && is_awaiting(&entry.view) && !auto_allowed {

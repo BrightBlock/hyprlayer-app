@@ -11,7 +11,7 @@ use hyprlayer_desktop::io::Io;
 use hyprlayer_e2e::desktop::{Shell, painted};
 use hyprlayer_e2e::flows::{create_workstream, onboard_and_import};
 use hyprlayer_e2e::goal_stub;
-use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, json, text};
+use hyprlayer_e2e::{Journey, Request, Sandbox, Server, Value, agy_stub, json, text};
 
 const SETTLE: Duration = Duration::from_secs(30);
 
@@ -71,6 +71,14 @@ description: Offline agent on Codex.
 Stay offline on Codex.
 ";
 
+const RULE_ASK_MD: &str = "\
+---
+name: rule-ask-agent
+description: Asks on cargo publish and denies git push.
+---
+Ask on cargo publish.
+";
+
 fn composer(dump: &Value) -> Value {
     if let Some(c) = dump["session"]["composer"].as_object() {
         return Value::Object(c.clone());
@@ -124,6 +132,7 @@ fn gpui_chat_agent_protections() {
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     goal_stub::control(&sandbox, "lifecycle", "");
     sandbox.stage_binary("opencode", Path::new(env!("CARGO_BIN_EXE_opencode_stub")));
+    let _agy = agy_stub::stage(&sandbox, env!("CARGO_BIN_EXE_agy_stub"));
 
     let mut j = Journey::new("gpui_chat_agent_protections", &sandbox);
     let repo = sandbox.fixture_repo(
@@ -137,6 +146,7 @@ fn gpui_chat_agent_protections() {
             (".claude/agents/codex-bad-rule.md", CODEX_BAD_RULE_MD),
             (".claude/agents/codex-ask-rule.md", CODEX_ASK_RULE_MD),
             (".claude/agents/codex-offline.md", CODEX_OFFLINE_MD),
+            (".claude/agents/rule-ask-agent.md", RULE_ASK_MD),
         ],
     );
 
@@ -246,6 +256,26 @@ fn gpui_chat_agent_protections() {
                         },
                     );
                 }
+                "rule-ask-agent" => {
+                    settings.agents.overlays.insert(
+                        key,
+                        AgentOverlay {
+                            rules: vec![
+                                AgentRule {
+                                    id: "r-ask-publish".into(),
+                                    action: AgentRuleAction::Ask,
+                                    pattern: "Bash(cargo publish:*)".into(),
+                                },
+                                AgentRule {
+                                    id: "r-deny-push".into(),
+                                    action: AgentRuleAction::Deny,
+                                    pattern: "Bash(git push:*)".into(),
+                                },
+                            ],
+                            ..Default::default()
+                        },
+                    );
+                }
                 _ => {}
             }
         }
@@ -261,6 +291,7 @@ fn gpui_chat_agent_protections() {
     let ws_id = text(&ws, "/item/id");
 
     let mut shell = Shell::open(&io, &sandbox);
+    shell.resize(1280.0, 2000.0);
     let project_row = format!("projects:{project}");
     let ws_row = format!("workstreams:{ws_id}");
     let (ready, _) = shell.wait(SETTLE, |d| {
@@ -643,6 +674,244 @@ fn gpui_chat_agent_protections() {
             "codexAskBlocked": codex_ask_ws_ok,
             "codexDefaultBlocked": cx_off_def_blocked,
             "codexAcceptCleared": cx_off_accept_cleared,
+        }),
+    );
+
+    j.step("Allow for this agent approves ordinary commands but still asks for rules on Claude, OpenCode, and Antigravity");
+    let send_msg = |shell: &mut Shell, body: &str| {
+        assert!(shell.click("composer:input"));
+        shell.type_text(body);
+        assert!(shell.click("composer:send"));
+    };
+    let wait_turn_idle = |shell: &mut Shell, min_turns: usize| {
+        let (done, dump) = shell.wait(SETTLE, |d| {
+            let users = d["session"]["rows"].as_array().map_or(0, |rows| {
+                rows.iter().filter(|r| r["kind"] == "user").count()
+            });
+            users >= min_turns
+                && d["session"]["streaming"] == false
+                && d["session"]["state"] != "awaiting_permission"
+                && d["session"]["pendingPermission"].is_null()
+        });
+        assert!(done, "turn {min_turns} settled idle: {}", dump["session"]);
+        dump
+    };
+    let wait_open_perm = |shell: &mut Shell, expected_cmd: &str| {
+        let (asked, dump) = shell.wait(SETTLE, |d| {
+            d["session"]["state"] == "awaiting_permission"
+                && d["session"]["pendingPermission"]["input"]
+                    .as_str()
+                    .is_some_and(|i| i.contains(expected_cmd))
+        });
+        assert!(asked, "expected permission ask for {expected_cmd}");
+        let req_id = text(&dump, "/session/pendingPermission/requestId");
+        (req_id, dump)
+    };
+    let open_new_rule_tab = |shell: &mut Shell, model_id: &str| {
+        shell.chord("tab.new");
+        let (tab_ready, _) = shell.wait(SETTLE, |d| {
+            d["session"].is_null() && painted(d, "composer:input")
+        });
+        assert!(tab_ready, "new tab opened for {model_id}");
+        pick_agent(shell, "rule-ask-agent");
+        assert!(shell.click("status:model"));
+        let (model_listed, _) = shell.wait(SETTLE, |d| painted(d, model_id));
+        assert!(model_listed, "{model_id} listed");
+        assert!(shell.click(model_id));
+        if !model_id.contains(":opencode:") {
+            assert!(shell.click("status:permission"));
+            let (perm_listed, _) = shell.wait(SETTLE, |d| painted(d, "status:permission:default"));
+            assert!(perm_listed, "default permission listed");
+            assert!(shell.click("status:permission:default"));
+        }
+    };
+
+    shell.nav(|n, _, cx| n.open_workstream(&ws_id, cx));
+    let (back_ws, _) = shell.wait(SETTLE, |d| painted(d, "composer:input"));
+    assert!(back_ws, "returned to workstream");
+
+    open_new_rule_tab(&mut shell, "status:model:claude:sonnet");
+    send_msg(&mut shell, "E2E_ASK_PARALLEL: echo hi || cargo publish");
+    let (both_waiting, d_both_wait) = shell.wait(SETTLE, |d| {
+        painted(d, "permission:perm-1-0:session")
+            && painted(d, "permission:perm-1-1:allow")
+            && d["session"]["state"] == "awaiting_permission"
+    });
+    assert!(
+        both_waiting,
+        "both parallel Claude asks painted; session={} painted={:?}",
+        d_both_wait["session"], d_both_wait["painted"]
+    );
+    let claude_rule_parallel_hides_session_btn =
+        !painted(&shell.dump(), "permission:perm-1-1:session");
+    assert!(shell.click("permission:perm-1-0:session"));
+    let (parallel_rule_kept, d_par) = shell.wait(SETTLE, |d| {
+        !painted(d, "permission:perm-1-0:allow")
+            && painted(d, "permission:perm-1-1:allow")
+            && d["session"]["state"] == "awaiting_permission"
+    });
+    let claude_parallel_rule_kept = parallel_rule_kept
+        && !painted(&d_par, "permission:perm-1-1:session")
+        && d_par["session"]["pendingPermission"]["requestId"] == "perm-1-1";
+    assert!(
+        claude_parallel_rule_kept,
+        "clicking Allow for this agent on ordinary Bash must keep waiting rule ask open"
+    );
+    assert!(shell.click("permission:perm-1-1:allow"));
+    wait_turn_idle(&mut shell, 1);
+
+    send_msg(&mut shell, "E2E_ASK_CMD: echo second");
+    let d_cl_ord = wait_turn_idle(&mut shell, 2);
+    let claude_ordinary_auto_allowed = d_cl_ord["session"]["pendingPermission"].is_null();
+
+    send_msg(&mut shell, "E2E_ASK_CMD: cargo publish --dry-run");
+    let (cl_rule_id, d_cl_rule) = wait_open_perm(&mut shell, "cargo publish --dry-run");
+    let claude_later_rule_asked = painted(&d_cl_rule, &format!("permission:{cl_rule_id}:allow"))
+        && !painted(&d_cl_rule, &format!("permission:{cl_rule_id}:session"));
+    assert!(shell.click(&format!("permission:{cl_rule_id}:allow")));
+    wait_turn_idle(&mut shell, 3);
+
+    send_msg(&mut shell, r#"E2E_ASK_CMD: eval "$cmd""#);
+    let (cl_unreadable_id, d_cl_unread) = wait_open_perm(&mut shell, "eval");
+    let claude_unreadable_asked = painted(
+        &d_cl_unread,
+        &format!("permission:{cl_unreadable_id}:allow"),
+    ) && !painted(
+        &d_cl_unread,
+        &format!("permission:{cl_unreadable_id}:session"),
+    );
+    assert!(shell.click(&format!("permission:{cl_unreadable_id}:allow")));
+    wait_turn_idle(&mut shell, 4);
+
+    send_msg(&mut shell, "E2E_ASK_USER_RULE: echo user-rule");
+    let (cl_user_id, d_cl_user) = wait_open_perm(&mut shell, "echo user-rule");
+    let claude_user_rule_asked = painted(&d_cl_user, &format!("permission:{cl_user_id}:allow"))
+        && !painted(&d_cl_user, &format!("permission:{cl_user_id}:session"));
+    assert!(shell.click(&format!("permission:{cl_user_id}:allow")));
+    wait_turn_idle(&mut shell, 5);
+
+    shell.chord("tab.new");
+    let (plain_tab_ready, _) = shell.wait(SETTLE, |d| {
+        d["session"].is_null() && painted(d, "composer:input")
+    });
+    assert!(plain_tab_ready, "new plain Claude tab opened");
+    assert!(shell.click("status:model"));
+    let (cl_m, _) = shell.wait(SETTLE, |d| painted(d, "status:model:claude:sonnet"));
+    assert!(cl_m, "claude model listed for helper check");
+    assert!(shell.click("status:model:claude:sonnet"));
+    assert!(shell.click("status:permission"));
+    let (cl_p, _) = shell.wait(SETTLE, |d| painted(d, "status:permission:default"));
+    assert!(cl_p, "default permission listed for helper check");
+    assert!(shell.click("status:permission:default"));
+    send_msg(&mut shell, "E2E_ASK_CMD: echo parent-ordinary");
+    let (p_ord_id, _) = wait_open_perm(&mut shell, "echo parent-ordinary");
+    assert!(shell.click(&format!("permission:{p_ord_id}:session")));
+    wait_turn_idle(&mut shell, 1);
+
+    send_msg(
+        &mut shell,
+        "E2E_ASK_HELPER: rule-ask-agent || echo helper-ok",
+    );
+    let d_h_ord = wait_turn_idle(&mut shell, 2);
+    let claude_helper_ordinary_auto_allowed = d_h_ord["session"]["pendingPermission"].is_null();
+
+    send_msg(
+        &mut shell,
+        "E2E_ASK_HELPER: rule-ask-agent || cargo publish",
+    );
+    let (h_rule_id, d_h_rule) = wait_open_perm(&mut shell, "cargo publish");
+    let claude_helper_rule_asked = painted(&d_h_rule, &format!("permission:{h_rule_id}:allow"))
+        && !painted(&d_h_rule, &format!("permission:{h_rule_id}:session"));
+    assert!(shell.click(&format!("permission:{h_rule_id}:allow")));
+    wait_turn_idle(&mut shell, 3);
+
+    open_new_rule_tab(&mut shell, "status:model:opencode:opencode/stub-free");
+    send_msg(&mut shell, "E2E_ASK_CMD: echo hi");
+    let (oc_ord_id, d_oc_ord1) = wait_open_perm(&mut shell, "echo hi");
+    assert!(painted(
+        &d_oc_ord1,
+        &format!("permission:{oc_ord_id}:session")
+    ));
+    assert!(shell.click(&format!("permission:{oc_ord_id}:session")));
+    wait_turn_idle(&mut shell, 1);
+
+    send_msg(&mut shell, "E2E_ASK_CMD: echo second");
+    let d_oc_ord2 = wait_turn_idle(&mut shell, 2);
+    let opencode_ordinary_auto_allowed = d_oc_ord2["session"]["pendingPermission"].is_null();
+
+    send_msg(&mut shell, "E2E_ASK_CMD: cargo publish");
+    let (oc_rule_id, d_oc_rule) = wait_open_perm(&mut shell, "cargo publish");
+    let opencode_rule_asked = painted(&d_oc_rule, &format!("permission:{oc_rule_id}:allow"))
+        && !painted(&d_oc_rule, &format!("permission:{oc_rule_id}:session"));
+    assert!(shell.click(&format!("permission:{oc_rule_id}:allow")));
+    wait_turn_idle(&mut shell, 3);
+
+    let unreadable_platform_cmd = if cfg!(windows) {
+        "iex $cmd"
+    } else {
+        r#"eval "$cmd""#
+    };
+    send_msg(
+        &mut shell,
+        &format!("E2E_ASK_CMD: {unreadable_platform_cmd}"),
+    );
+    let (oc_unread_id, d_oc_unread) = wait_open_perm(&mut shell, "$cmd");
+    let opencode_unreadable_asked =
+        painted(&d_oc_unread, &format!("permission:{oc_unread_id}:allow"))
+            && !painted(&d_oc_unread, &format!("permission:{oc_unread_id}:session"));
+    assert!(shell.click(&format!("permission:{oc_unread_id}:allow")));
+    wait_turn_idle(&mut shell, 4);
+
+    open_new_rule_tab(&mut shell, "status:model:antigravity:gemini-4-neon");
+    send_msg(&mut shell, "E2E_HOOK_TEST run_command echo hi");
+    let (agy_ord_id, d_agy_ord1) = wait_open_perm(&mut shell, "echo hi");
+    assert!(painted(
+        &d_agy_ord1,
+        &format!("permission:{agy_ord_id}:session")
+    ));
+    assert!(shell.click(&format!("permission:{agy_ord_id}:session")));
+    wait_turn_idle(&mut shell, 1);
+
+    send_msg(&mut shell, "E2E_HOOK_TEST run_command echo second");
+    let d_agy_ord2 = wait_turn_idle(&mut shell, 2);
+    let agy_ordinary_auto_allowed = d_agy_ord2["session"]["pendingPermission"].is_null();
+
+    send_msg(&mut shell, "E2E_HOOK_TEST run_command cargo publish");
+    let (agy_rule_id, d_agy_rule) = wait_open_perm(&mut shell, "cargo publish");
+    let agy_rule_asked = painted(&d_agy_rule, &format!("permission:{agy_rule_id}:allow"))
+        && !painted(&d_agy_rule, &format!("permission:{agy_rule_id}:session"));
+    assert!(shell.click(&format!("permission:{agy_rule_id}:allow")));
+    wait_turn_idle(&mut shell, 3);
+
+    j.guard(
+        "Allow for this agent auto-approves ordinary commands and keeps rule asks open on Claude, OpenCode, and Antigravity",
+        claude_rule_parallel_hides_session_btn
+            && claude_parallel_rule_kept
+            && claude_ordinary_auto_allowed
+            && claude_later_rule_asked
+            && claude_unreadable_asked
+            && claude_user_rule_asked
+            && claude_helper_ordinary_auto_allowed
+            && claude_helper_rule_asked
+            && opencode_ordinary_auto_allowed
+            && opencode_rule_asked
+            && opencode_unreadable_asked
+            && agy_ordinary_auto_allowed
+            && agy_rule_asked,
+        json!({
+            "claudeRuleParallelHidesSessionBtn": claude_rule_parallel_hides_session_btn,
+            "claudeParallelRuleKept": claude_parallel_rule_kept,
+            "claudeOrdinaryAutoAllowed": claude_ordinary_auto_allowed,
+            "claudeLaterRuleAsked": claude_later_rule_asked,
+            "claudeUnreadableAsked": claude_unreadable_asked,
+            "claudeUserRuleAsked": claude_user_rule_asked,
+            "claudeHelperOrdinaryAutoAllowed": claude_helper_ordinary_auto_allowed,
+            "claudeHelperRuleAsked": claude_helper_rule_asked,
+            "opencodeOrdinaryAutoAllowed": opencode_ordinary_auto_allowed,
+            "opencodeRuleAsked": opencode_rule_asked,
+            "opencodeUnreadableAsked": opencode_unreadable_asked,
+            "agyOrdinaryAutoAllowed": agy_ordinary_auto_allowed,
+            "agyRuleAsked": agy_rule_asked,
         }),
     );
 

@@ -683,7 +683,7 @@ pub fn normalize_tool(tool: &str, mut input: Value) -> (String, Value) {
 }
 
 /// A permission ask as the tool call it holds, named and shaped as that call's own row.
-pub(crate) fn permission_ask(data: &Value) -> SessionEvent {
+pub(crate) fn permission_ask(data: &Value, always_ask: bool) -> SessionEvent {
     let action = data
         .get("action")
         .and_then(Value::as_str)
@@ -720,6 +720,7 @@ pub(crate) fn permission_ask(data: &Value) -> SessionEvent {
         tool_use_id,
         tool_name,
         input: input.to_string(),
+        always_ask,
     }
 }
 
