@@ -30,6 +30,7 @@ mod goal_met;
 mod goal_server_restart;
 mod helper_agent_settings;
 mod hyprlayer_mcp_auto_approve;
+mod launch_record;
 mod lead_codex;
 mod lead_codex_sign_in;
 mod lead_old_claude;

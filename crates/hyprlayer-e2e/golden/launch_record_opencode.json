@@ -1,0 +1,828 @@
+{
+  "scenario": "launch_record_opencode",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "modes": {
+              "acceptEdits": {
+                "http": [
+                  {
+                    "body": {
+                      "location": {
+                        "directory": "$WORKTREE"
+                      },
+                      "model": {
+                        "id": "stub-free",
+                        "providerID": "opencode"
+                      },
+                      "title": "Hyprlayer session"
+                    },
+                    "method": "POST",
+                    "path": "/session"
+                  },
+                  {
+                    "body": {
+                      "delivery": "steer",
+                      "id": "$MSG_1",
+                      "text": "hello opencode"
+                    },
+                    "method": "POST",
+                    "path": "/session/$OC_SES_1/prompt"
+                  }
+                ]
+              },
+              "auto": {
+                "http": [
+                  {
+                    "body": {
+                      "location": {
+                        "directory": "$WORKTREE"
+                      },
+                      "model": {
+                        "id": "stub-free",
+                        "providerID": "opencode"
+                      },
+                      "title": "Hyprlayer session"
+                    },
+                    "method": "POST",
+                    "path": "/session"
+                  },
+                  {
+                    "body": {
+                      "delivery": "steer",
+                      "id": "$MSG_1",
+                      "text": "hello opencode"
+                    },
+                    "method": "POST",
+                    "path": "/session/$OC_SES_1/prompt"
+                  }
+                ]
+              },
+              "bypassPermissions": {
+                "http": [
+                  {
+                    "body": {
+                      "location": {
+                        "directory": "$WORKTREE"
+                      },
+                      "model": {
+                        "id": "stub-free",
+                        "providerID": "opencode"
+                      },
+                      "title": "Hyprlayer session"
+                    },
+                    "method": "POST",
+                    "path": "/session"
+                  },
+                  {
+                    "body": {
+                      "delivery": "steer",
+                      "id": "$MSG_1",
+                      "text": "hello opencode"
+                    },
+                    "method": "POST",
+                    "path": "/session/$OC_SES_1/prompt"
+                  }
+                ]
+              },
+              "default": {
+                "http": [
+                  {
+                    "body": {
+                      "location": {
+                        "directory": "$WORKTREE"
+                      },
+                      "model": {
+                        "id": "stub-free",
+                        "providerID": "opencode"
+                      },
+                      "title": "Hyprlayer session"
+                    },
+                    "method": "POST",
+                    "path": "/session"
+                  },
+                  {
+                    "body": {
+                      "delivery": "steer",
+                      "id": "$MSG_1",
+                      "text": "hello opencode"
+                    },
+                    "method": "POST",
+                    "path": "/session/$OC_SES_1/prompt"
+                  }
+                ]
+              },
+              "dontAsk": {
+                "http": [
+                  {
+                    "body": {
+                      "location": {
+                        "directory": "$WORKTREE"
+                      },
+                      "model": {
+                        "id": "stub-free",
+                        "providerID": "opencode"
+                      },
+                      "title": "Hyprlayer session"
+                    },
+                    "method": "POST",
+                    "path": "/session"
+                  },
+                  {
+                    "body": {
+                      "delivery": "steer",
+                      "id": "$MSG_1",
+                      "text": "hello opencode"
+                    },
+                    "method": "POST",
+                    "path": "/session/$OC_SES_1/prompt"
+                  }
+                ]
+              },
+              "plan": {
+                "http": [
+                  {
+                    "body": {
+                      "location": {
+                        "directory": "$WORKTREE"
+                      },
+                      "model": {
+                        "id": "stub-free",
+                        "providerID": "opencode"
+                      },
+                      "title": "Hyprlayer session"
+                    },
+                    "method": "POST",
+                    "path": "/session"
+                  },
+                  {
+                    "body": {
+                      "delivery": "steer",
+                      "id": "$MSG_1",
+                      "text": "hello opencode"
+                    },
+                    "method": "POST",
+                    "path": "/session/$OC_SES_1/prompt"
+                  }
+                ]
+              }
+            },
+            "server": [
+              {
+                "argv": [
+                  "serve",
+                  "--hostname",
+                  "127.0.0.1",
+                  "--port",
+                  "$PORT"
+                ],
+                "env": {
+                  "OPENCODE_FLAGS": "todo",
+                  "OPENCODE_SERVER_PASSWORD": "$OPENCODE_PASSWORD",
+                  "PATH": "$AUGMENTED_PATH",
+                  "XDG_DATA_HOME": "$SANDBOX/app-data/opencode"
+                }
+              }
+            ]
+          },
+          "guard": "recorded shared opencode server and all 6 permission modes",
+          "ok": true
+        }
+      ],
+      "step": "opencode shared server and permission modes in general stage"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "commit": {
+              "http": [
+                {
+                  "body": {
+                    "location": {
+                      "directory": "$WORKTREE"
+                    },
+                    "model": {
+                      "id": "stub-free",
+                      "providerID": "opencode"
+                    },
+                    "title": "Hyprlayer session"
+                  },
+                  "method": "POST",
+                  "path": "/session"
+                },
+                {
+                  "body": {
+                    "delivery": "steer",
+                    "id": "$MSG_1",
+                    "text": "/commit\n\nAfter the commit lands, ask whether to also push the branch and its new commits to the remote, and push only if the user confirms. Never open a pull request from here. That's Ship.\n\nhello opencode"
+                  },
+                  "method": "POST",
+                  "path": "/session/$OC_SES_1/prompt"
+                }
+              ]
+            },
+            "general": {
+              "http": [
+                {
+                  "body": {
+                    "location": {
+                      "directory": "$WORKTREE"
+                    },
+                    "model": {
+                      "id": "stub-free",
+                      "providerID": "opencode"
+                    },
+                    "title": "Hyprlayer session"
+                  },
+                  "method": "POST",
+                  "path": "/session"
+                },
+                {
+                  "body": {
+                    "delivery": "steer",
+                    "id": "$MSG_1",
+                    "text": "hello opencode"
+                  },
+                  "method": "POST",
+                  "path": "/session/$OC_SES_1/prompt"
+                }
+              ]
+            },
+            "implement": {
+              "http": [
+                {
+                  "body": {
+                    "location": {
+                      "directory": "$WORKTREE"
+                    },
+                    "model": {
+                      "id": "stub-free",
+                      "providerID": "opencode"
+                    },
+                    "title": "Hyprlayer session"
+                  },
+                  "method": "POST",
+                  "path": "/session"
+                },
+                {
+                  "body": {
+                    "delivery": "steer",
+                    "id": "$MSG_1",
+                    "text": "/implement_plan hello opencode\n\nAs you implement, leave review notes for the human who will review this diff: append one JSON object per line to `.hyprlayer/review/$WORKSTREAM.jsonl` (create the directory if needed) with keys `path` (repo-relative), `line` (1-based, in the file as you leave it), `kind` (`note` or `outside_plan_scope`), `body` (one or two sentences, markdown), and `task` (the plan phase or task you were on). The reviewer reads each note beside its line without the plan or this conversation, so a note must stand on its own: name what it is about, and never lean on plan shorthand, earlier messages, or other notes. Leave a note only where the diff hides something the reviewer needs: why the code takes a non-obvious approach (a constraint, a gotcha, a rejected alternative), or an effect that reaches beyond the lines shown. Do not restate what the code does, narrate your steps, or leave a TODO. Use `outside_plan_scope` for any change the plan did not ask for, and say why it was needed. A note is never a question: settle each decision while you implement, and if one is genuinely the human's to make, stop and ask in the conversation before you build it. Few notes is normal; none is fine. Never stage or commit this file. When you delegate work to a subagent, include this paragraph verbatim in its prompt."
+                  },
+                  "method": "POST",
+                  "path": "/session/$OC_SES_1/prompt"
+                }
+              ]
+            },
+            "plan": {
+              "http": [
+                {
+                  "body": {
+                    "location": {
+                      "directory": "$WORKTREE"
+                    },
+                    "model": {
+                      "id": "stub-free",
+                      "providerID": "opencode"
+                    },
+                    "title": "Hyprlayer session"
+                  },
+                  "method": "POST",
+                  "path": "/session"
+                },
+                {
+                  "body": {
+                    "delivery": "steer",
+                    "id": "$MSG_1",
+                    "text": "/create_plan hello opencode"
+                  },
+                  "method": "POST",
+                  "path": "/session/$OC_SES_1/prompt"
+                }
+              ]
+            },
+            "research": {
+              "http": [
+                {
+                  "body": {
+                    "location": {
+                      "directory": "$WORKTREE"
+                    },
+                    "model": {
+                      "id": "stub-free",
+                      "providerID": "opencode"
+                    },
+                    "title": "Hyprlayer session"
+                  },
+                  "method": "POST",
+                  "path": "/session"
+                },
+                {
+                  "body": {
+                    "delivery": "steer",
+                    "id": "$MSG_1",
+                    "text": "/research_codebase hello opencode"
+                  },
+                  "method": "POST",
+                  "path": "/session/$OC_SES_1/prompt"
+                }
+              ]
+            },
+            "revise": {
+              "http": [
+                {
+                  "body": {
+                    "location": {
+                      "directory": "$WORKTREE"
+                    },
+                    "model": {
+                      "id": "stub-free",
+                      "providerID": "opencode"
+                    },
+                    "title": "Hyprlayer session"
+                  },
+                  "method": "POST",
+                  "path": "/session"
+                },
+                {
+                  "body": {
+                    "delivery": "steer",
+                    "id": "$MSG_1",
+                    "text": "A pull request already exists for this branch. Address the outstanding feedback, then commit and push the fixes to the same branch. Do not open a new pull request.\n\nhello opencode"
+                  },
+                  "method": "POST",
+                  "path": "/session/$OC_SES_1/prompt"
+                }
+              ]
+            },
+            "ship": {
+              "http": [
+                {
+                  "body": {
+                    "location": {
+                      "directory": "$WORKTREE"
+                    },
+                    "model": {
+                      "id": "stub-free",
+                      "providerID": "opencode"
+                    },
+                    "title": "Hyprlayer session"
+                  },
+                  "method": "POST",
+                  "path": "/session"
+                },
+                {
+                  "body": {
+                    "delivery": "steer",
+                    "id": "$MSG_1",
+                    "text": "/commit\n\nOnce the commit lands, push the branch to its remote. Only after the commit and push succeed, open a pull request against `main` with a clear title. Leave the body as a short placeholder, since the description is written for you in a follow-up step, so do not improvise one.\n\nhello opencode"
+                  },
+                  "method": "POST",
+                  "path": "/session/$OC_SES_1/prompt"
+                },
+                {
+                  "body": {
+                    "delivery": "steer",
+                    "id": "$MSG_2",
+                    "text": "/describe_pr"
+                  },
+                  "method": "POST",
+                  "path": "/session/$OC_SES_1/prompt"
+                }
+              ]
+            },
+            "validate": {
+              "http": [
+                {
+                  "body": {
+                    "location": {
+                      "directory": "$WORKTREE"
+                    },
+                    "model": {
+                      "id": "stub-free",
+                      "providerID": "opencode"
+                    },
+                    "title": "Hyprlayer session"
+                  },
+                  "method": "POST",
+                  "path": "/session"
+                },
+                {
+                  "body": {
+                    "delivery": "steer",
+                    "id": "$MSG_1",
+                    "text": "/validate_plan hello opencode"
+                  },
+                  "method": "POST",
+                  "path": "/session/$OC_SES_1/prompt"
+                }
+              ]
+            }
+          },
+          "guard": "recorded all 8 stages on opencode",
+          "ok": true
+        }
+      ],
+      "step": "opencode stages in each stage default mode"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "afterRewind": {
+              "http": [
+                {
+                  "body": null,
+                  "method": "GET",
+                  "path": "/session/$OC_SES_1"
+                },
+                {
+                  "body": {
+                    "files": false,
+                    "messageID": "$MSG_1"
+                  },
+                  "method": "POST",
+                  "path": "/session/$OC_SES_1/revert/stage"
+                },
+                {
+                  "body": null,
+                  "method": "POST",
+                  "path": "/session/$OC_SES_1/revert/commit"
+                },
+                {
+                  "body": {
+                    "delivery": "steer",
+                    "id": "$MSG_2",
+                    "text": "turn two replacement"
+                  },
+                  "method": "POST",
+                  "path": "/session/$OC_SES_1/prompt"
+                }
+              ],
+              "rewind": {
+                "agent": true,
+                "live": false
+              }
+            },
+            "missingId": {
+              "http": [
+                {
+                  "body": {
+                    "location": {
+                      "directory": "$WORKTREE"
+                    },
+                    "model": {
+                      "id": "stub-free",
+                      "providerID": "opencode"
+                    },
+                    "title": "Hyprlayer session"
+                  },
+                  "method": "POST",
+                  "path": "/session"
+                },
+                {
+                  "body": {
+                    "delivery": "steer",
+                    "id": "$MSG_1",
+                    "text": "after missing id"
+                  },
+                  "method": "POST",
+                  "path": "/session/$OC_SES_1/prompt"
+                }
+              ]
+            },
+            "resumed": {
+              "http": [
+                {
+                  "body": null,
+                  "method": "GET",
+                  "path": "/session/$OC_SES_1"
+                },
+                {
+                  "body": {
+                    "delivery": "steer",
+                    "id": "$MSG_1",
+                    "text": "turn two"
+                  },
+                  "method": "POST",
+                  "path": "/session/$OC_SES_1/prompt"
+                }
+              ]
+            },
+            "startedOver": {
+              "http": [
+                {
+                  "body": {
+                    "location": {
+                      "directory": "$WORKTREE"
+                    },
+                    "model": {
+                      "id": "stub-free",
+                      "providerID": "opencode"
+                    },
+                    "title": "Hyprlayer session"
+                  },
+                  "method": "POST",
+                  "path": "/session"
+                },
+                {
+                  "body": {
+                    "delivery": "steer",
+                    "id": "$MSG_1",
+                    "text": "started over"
+                  },
+                  "method": "POST",
+                  "path": "/session/$OC_SES_1/prompt"
+                }
+              ],
+              "rewind": {
+                "agent": true,
+                "live": false
+              }
+            }
+          },
+          "guard": "recorded all 4 resume variants on opencode",
+          "ok": true
+        }
+      ],
+      "step": "opencode resume, rewind, start over, and missing id"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "confined": {
+              "refused": {
+                "code": "chat_agent_protection_unsupported",
+                "message": "OpenCode can't keep this agent in the worktree"
+              }
+            },
+            "networkOff": {
+              "refused": {
+                "code": "chat_agent_protection_unsupported",
+                "message": "OpenCode can't keep this agent offline"
+              }
+            },
+            "rules": {
+              "http": [
+                {
+                  "body": {
+                    "location": {
+                      "directory": "$WORKTREE"
+                    },
+                    "model": {
+                      "id": "stub-free",
+                      "providerID": "opencode"
+                    },
+                    "permissions": [
+                      {
+                        "action": "shell",
+                        "effect": "ask",
+                        "resource": "*"
+                      },
+                      {
+                        "action": "edit",
+                        "effect": "ask",
+                        "resource": "*"
+                      },
+                      {
+                        "action": "task",
+                        "effect": "deny",
+                        "resource": "*"
+                      },
+                      {
+                        "action": "shell",
+                        "effect": "ask",
+                        "resource": "*"
+                      }
+                    ],
+                    "title": "Hyprlayer session"
+                  },
+                  "method": "POST",
+                  "path": "/session"
+                },
+                {
+                  "body": {
+                    "description": "agent",
+                    "id": "$MSG_1",
+                    "resume": false,
+                    "text": "Rules prompt."
+                  },
+                  "method": "POST",
+                  "path": "/session/$OC_SES_1/synthetic"
+                },
+                {
+                  "body": {
+                    "delivery": "steer",
+                    "id": "$MSG_2",
+                    "text": "hello opencode"
+                  },
+                  "method": "POST",
+                  "path": "/session/$OC_SES_1/prompt"
+                }
+              ]
+            },
+            "rulesResumed": {
+              "http": [
+                {
+                  "body": null,
+                  "method": "GET",
+                  "path": "/session/$OC_SES_1"
+                },
+                {
+                  "body": {
+                    "permissions": [
+                      {
+                        "action": "shell",
+                        "effect": "ask",
+                        "resource": "*"
+                      },
+                      {
+                        "action": "edit",
+                        "effect": "ask",
+                        "resource": "*"
+                      },
+                      {
+                        "action": "task",
+                        "effect": "deny",
+                        "resource": "*"
+                      },
+                      {
+                        "action": "shell",
+                        "effect": "ask",
+                        "resource": "*"
+                      }
+                    ]
+                  },
+                  "method": "PATCH",
+                  "path": "/session/$OC_SES_1"
+                },
+                {
+                  "body": {
+                    "delivery": "steer",
+                    "id": "$MSG_1",
+                    "text": "rules after resume"
+                  },
+                  "method": "POST",
+                  "path": "/session/$OC_SES_1/prompt"
+                }
+              ]
+            },
+            "toolList": {
+              "http": [
+                {
+                  "body": {
+                    "location": {
+                      "directory": "$WORKTREE"
+                    },
+                    "model": {
+                      "id": "stub-free",
+                      "providerID": "opencode"
+                    },
+                    "permissions": [
+                      {
+                        "action": "shell",
+                        "effect": "ask",
+                        "resource": "*"
+                      },
+                      {
+                        "action": "edit",
+                        "effect": "ask",
+                        "resource": "*"
+                      },
+                      {
+                        "action": "edit",
+                        "effect": "deny",
+                        "resource": "*"
+                      },
+                      {
+                        "action": "glob",
+                        "effect": "deny",
+                        "resource": "*"
+                      },
+                      {
+                        "action": "grep",
+                        "effect": "deny",
+                        "resource": "*"
+                      },
+                      {
+                        "action": "webfetch",
+                        "effect": "deny",
+                        "resource": "*"
+                      },
+                      {
+                        "action": "websearch",
+                        "effect": "deny",
+                        "resource": "*"
+                      },
+                      {
+                        "action": "task",
+                        "effect": "deny",
+                        "resource": "*"
+                      },
+                      {
+                        "action": "skill",
+                        "effect": "deny",
+                        "resource": "*"
+                      },
+                      {
+                        "action": "task",
+                        "effect": "deny",
+                        "resource": "*"
+                      }
+                    ],
+                    "title": "Hyprlayer session"
+                  },
+                  "method": "POST",
+                  "path": "/session"
+                },
+                {
+                  "body": {
+                    "description": "agent",
+                    "id": "$MSG_1",
+                    "resume": false,
+                    "text": "Tool list prompt."
+                  },
+                  "method": "POST",
+                  "path": "/session/$OC_SES_1/synthetic"
+                },
+                {
+                  "body": {
+                    "delivery": "steer",
+                    "id": "$MSG_2",
+                    "text": "hello opencode"
+                  },
+                  "method": "POST",
+                  "path": "/session/$OC_SES_1/prompt"
+                }
+              ]
+            }
+          },
+          "guard": "recorded all agent configurations and resumed permission patch on opencode",
+          "ok": true
+        }
+      ],
+      "step": "opencode configured and protected agents"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "done": true,
+            "http": [
+              {
+                "body": {
+                  "location": {
+                    "directory": "$WORKTREE"
+                  },
+                  "model": {
+                    "id": "stub-free",
+                    "providerID": "opencode"
+                  },
+                  "title": "Hyprlayer session"
+                },
+                "method": "POST",
+                "path": "/session"
+              },
+              {
+                "body": {
+                  "delivery": "steer",
+                  "id": "$MSG_1",
+                  "text": "Complete the recorded goal\n\nGoal (checked after each turn): Complete the recorded goal\nChecks: check (command)\nvalidation (validation)\nWork toward it and end your turn when you have made real progress. If you cannot continue without a decision from the user, write a line starting with NEEDS-HUMAN: and stop.\n\nAs you implement, leave review notes for the human who will review this diff: append one JSON object per line to `.hyprlayer/review/$WORKSTREAM.jsonl` (create the directory if needed) with keys `path` (repo-relative), `line` (1-based, in the file as you leave it), `kind` (`note` or `outside_plan_scope`), `body` (one or two sentences, markdown), and `task` (the plan phase or task you were on). The reviewer reads each note beside its line without the plan or this conversation, so a note must stand on its own: name what it is about, and never lean on plan shorthand, earlier messages, or other notes. Leave a note only where the diff hides something the reviewer needs: why the code takes a non-obvious approach (a constraint, a gotcha, a rejected alternative), or an effect that reaches beyond the lines shown. Do not restate what the code does, narrate your steps, or leave a TODO. Use `outside_plan_scope` for any change the plan did not ask for, and say why it was needed. A note is never a question: settle each decision while you implement, and if one is genuinely the human's to make, stop and ask in the conversation before you build it. Few notes is normal; none is fine. Never stage or commit this file. When you delegate work to a subagent, include this paragraph verbatim in its prompt."
+                },
+                "method": "POST",
+                "path": "/session/$OC_SES_1/prompt"
+              },
+              {
+                "body": {
+                  "location": {
+                    "directory": "$WORKTREE"
+                  },
+                  "title": "Hyprlayer session"
+                },
+                "method": "POST",
+                "path": "/session"
+              },
+              {
+                "body": {
+                  "delivery": "steer",
+                  "id": "$MSG_2",
+                  "text": "/validate_plan The app already ran these approved commands at ff842f4c6002 and each exited 0:\necho ok\nTreat them as run; do not run them again.\nThis run is report-only: do not edit the plan or any other file, change the plan's status, run `hyprlayer thoughts sync`, or ask about manual items, which stay with the person.\nPut your report under a `## Validation Report` heading.\n\nRelevant documents:\n- plans/record-plan.md"
+                },
+                "method": "POST",
+                "path": "/session/$OC_SES_2/prompt"
+              }
+            ]
+          },
+          "guard": "recorded goal and validation launch on opencode",
+          "ok": true
+        }
+      ],
+      "step": "opencode goal with budget and report-only validation"
+    }
+  ]
+}
