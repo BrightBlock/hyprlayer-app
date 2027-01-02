@@ -3,6 +3,7 @@ pub mod config;
 mod driver;
 pub mod hooks;
 pub mod lead;
+pub(crate) mod one_shot;
 pub mod permissions;
 pub mod runtime;
 pub mod slash;

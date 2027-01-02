@@ -6,6 +6,7 @@ pub mod hooks;
 pub mod lead;
 pub mod limits;
 pub mod memory;
+pub(crate) mod one_shot;
 pub mod probe;
 pub mod protocol;
 pub mod slash;

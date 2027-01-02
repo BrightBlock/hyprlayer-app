@@ -2,6 +2,7 @@ pub mod driver;
 pub mod hooks;
 pub mod lead;
 pub mod limits;
+pub(crate) mod one_shot;
 pub mod probe;
 pub mod protocol;
 pub(crate) mod rollout;

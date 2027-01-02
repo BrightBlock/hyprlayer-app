@@ -13,7 +13,7 @@ pub use driver::{
 };
 pub(crate) use driver::{declined, withdrawn};
 pub use hooks::{HookRoute, HookSupport, PermissionHoldHooks, StatuslineHooks};
-pub use launch::{ControlLink, Conversation, EventWatch, Started};
+pub use launch::{ControlLink, Conversation, EventWatch, OneShot, Started, drain_title};
 pub use rules::{AgentRule, AgentRuleAction, RuleTarget};
 pub use support::{
     AgentLimit, LeadAskCheck, LeadGuardConfig, LeadGuardContext, LeadRemoteControl, LeadSignIn,
