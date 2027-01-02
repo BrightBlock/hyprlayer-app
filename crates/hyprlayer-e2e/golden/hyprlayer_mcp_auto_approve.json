@@ -122,6 +122,13 @@
             "planServerAsk": [
               "mcp__hyprlayer__queue_add"
             ],
+            "planUnmappedAllowedAsks": 0,
+            "planUnmappedAsk": [
+              "mcp__hyprlayer__queue_add"
+            ],
+            "planUnmappedDeny": [
+              "mcp__hyprlayer__create_workstream"
+            ],
             "planUserAsk": [
               "mcp__hyprlayer__queue_add"
             ],
@@ -189,7 +196,11 @@
             "bgAfterResultAsks": [
               "mcp__hyprlayer__whoami"
             ],
+            "defaultSubagentAsks": 0,
             "earlySubagentAsks": [
+              "mcp__hyprlayer__queue_add"
+            ],
+            "halfKnownSubagentAsks": [
               "mcp__hyprlayer__queue_add"
             ],
             "helperGuardOk": true,
@@ -200,7 +211,7 @@
               "mcp__hyprlayer__queue_add"
             ]
           },
-          "guard": "Plan helper stays read-only (direct, nested, early, and background after result), non-Plan helpers allow hyprlayer MCP while blocking foreign servers and Workshop rules",
+          "guard": "Plan helper stays read-only (direct, nested, early, half-known, and background after result), default helper auto-approves, and non-Plan helpers allow hyprlayer MCP while blocking foreign servers and Workshop rules",
           "ok": true
         }
       ],

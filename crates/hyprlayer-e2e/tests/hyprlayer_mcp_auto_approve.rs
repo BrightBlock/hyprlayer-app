@@ -124,6 +124,40 @@ while IFS= read -r line; do
     else
       printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_%s","content":"DENIED:%s","is_error":true}]},"session_id":"%s"}\n' "$turn" "$tool" "$sid"
     fi
+  elif printf '%s' "$line" | grep -q 'UNMAPPED_SUBAGENT:'; then
+    tool=$(printf '%s' "$line" | sed -n 's/.*UNMAPPED_SUBAGENT:\([a-zA-Z0-9_-]*\).*/\1/p')
+    printf '{"type":"control_request","request_id":"req-%s","request":{"subtype":"can_use_tool","tool_name":"%s","input":{},"tool_use_id":"toolu_unmapped_%s","agent_id":"unmapped_%s"}}\n' "$turn" "$tool" "$turn" "$turn"
+    IFS= read -r resp || exit 0
+    if printf '%s' "$resp" | grep -q '"behavior":"allow"'; then
+      printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_unmapped_%s","content":"OK:%s","is_error":false}]},"session_id":"%s"}\n' "$turn" "$tool" "$sid"
+    else
+      printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_unmapped_%s","content":"DENIED:%s","is_error":true}]},"session_id":"%s"}\n' "$turn" "$tool" "$sid"
+    fi
+  elif printf '%s' "$line" | grep -q 'HALF_KNOWN_SUBAGENT:'; then
+    spec=$(printf '%s' "$line" | sed -n 's/.*HALF_KNOWN_SUBAGENT:\([a-zA-Z0-9_:-]*\).*/\1/p')
+    outer="${spec%%:*}"
+    tool="${spec#*:}"
+    printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_hk_outer_%s","name":"Agent","input":{"subagent_type":"%s"}}]},"session_id":"%s"}\n' "$turn" "$outer" "$sid"
+    printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_hk_inner_%s","name":"Subagent","input":{}}]},"parent_tool_use_id":"toolu_hk_outer_%s","session_id":"%s"}\n' "$turn" "$turn" "$sid"
+    printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_hk_call_%s","name":"%s","input":{}}]},"parent_tool_use_id":"toolu_hk_inner_%s","session_id":"%s"}\n' "$turn" "$tool" "$turn" "$sid"
+    printf '{"type":"control_request","request_id":"req-%s","request":{"subtype":"can_use_tool","tool_name":"%s","input":{},"tool_use_id":"toolu_hk_call_%s"}}\n' "$turn" "$tool" "$turn"
+    IFS= read -r resp || exit 0
+    if printf '%s' "$resp" | grep -q '"behavior":"allow"'; then
+      printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_hk_call_%s","content":"OK:%s","is_error":false}]},"parent_tool_use_id":"toolu_hk_inner_%s","session_id":"%s"}\n' "$turn" "$tool" "$turn" "$sid"
+    else
+      printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_hk_call_%s","content":"DENIED:%s","is_error":true}]},"parent_tool_use_id":"toolu_hk_inner_%s","session_id":"%s"}\n' "$turn" "$tool" "$turn" "$sid"
+    fi
+  elif printf '%s' "$line" | grep -q 'DEFAULT_SUBAGENT:'; then
+    tool=$(printf '%s' "$line" | sed -n 's/.*DEFAULT_SUBAGENT:\([a-zA-Z0-9_-]*\).*/\1/p')
+    printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_def_parent_%s","name":"Agent","input":{}}]},"session_id":"%s"}\n' "$turn" "$sid"
+    printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_def_child_%s","name":"%s","input":{}}]},"parent_tool_use_id":"toolu_def_parent_%s","session_id":"%s"}\n' "$turn" "$tool" "$turn" "$sid"
+    printf '{"type":"control_request","request_id":"req-%s","request":{"subtype":"can_use_tool","tool_name":"%s","input":{},"tool_use_id":"toolu_def_child_%s"}}\n' "$turn" "$tool" "$turn"
+    IFS= read -r resp || exit 0
+    if printf '%s' "$resp" | grep -q '"behavior":"allow"'; then
+      printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_def_child_%s","content":"OK:%s","is_error":false}]},"parent_tool_use_id":"toolu_def_parent_%s","session_id":"%s"}\n' "$turn" "$tool" "$turn" "$sid"
+    else
+      printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_def_child_%s","content":"DENIED:%s","is_error":true}]},"parent_tool_use_id":"toolu_def_parent_%s","session_id":"%s"}\n' "$turn" "$tool" "$turn" "$sid"
+    fi
   elif printf '%s' "$line" | grep -q 'NESTED_SUBAGENT:'; then
     spec=$(printf '%s' "$line" | sed -n 's/.*NESTED_SUBAGENT:\([a-zA-Z0-9_:-]*\).*/\1/p')
     outer="${spec%%:*}"
@@ -472,6 +506,23 @@ async fn hyprlayer_mcp_auto_approve() {
     .await;
     let plan_user_deny = collect_ask_and_answer(&c, &plan_session_id, &mut resumed_ev, false).await;
 
+    send_turn(
+        &c,
+        &plan_session_id,
+        "UNMAPPED_SUBAGENT:mcp__hyprlayer__queue_add",
+    )
+    .await;
+    let plan_unmapped_ask =
+        collect_ask_and_answer(&c, &plan_session_id, &mut resumed_ev, false).await;
+    send_turn(
+        &c,
+        &plan_session_id,
+        "UNMAPPED_SUBAGENT:mcp__hyprlayer__create_workstream",
+    )
+    .await;
+    let plan_unmapped_deny =
+        collect_ask_and_answer(&c, &plan_session_id, &mut resumed_ev, false).await;
+
     std::fs::write(
         &project_settings,
         r#"{"permissions":{"ask":["mcp__hyprlayer"]}}"#,
@@ -485,6 +536,14 @@ async fn hyprlayer_mcp_auto_approve() {
     send_turn(&c, &plan_session_id, "CALL:mcp__hyprlayer__queue_add").await;
     let plan_malformed = collect_ask_and_answer(&c, &plan_session_id, &mut resumed_ev, false).await;
     let _ = std::fs::remove_file(&project_settings);
+
+    send_turn(
+        &c,
+        &plan_session_id,
+        "UNMAPPED_SUBAGENT:mcp__hyprlayer__queue_add",
+    )
+    .await;
+    let plan_unmapped_allowed = collect_turn(&c, &plan_session_id, &mut resumed_ev).await;
 
     let main_claude_dir = repo.join(".claude");
     std::fs::create_dir_all(&main_claude_dir).expect("create main .claude");
@@ -522,6 +581,10 @@ async fn hyprlayer_mcp_auto_approve() {
             && ur_ask.asks == vec!["mcp__hyprlayer__queue_add"]
             && plan_user_ask.asks == vec!["mcp__hyprlayer__queue_add"]
             && plan_user_deny.asks == vec!["mcp__hyprlayer__create_workstream"]
+            && plan_unmapped_ask.asks == vec!["mcp__hyprlayer__queue_add"]
+            && plan_unmapped_deny.asks == vec!["mcp__hyprlayer__create_workstream"]
+            && plan_unmapped_allowed.asks.is_empty()
+            && plan_unmapped_allowed.ok_results == vec!["OK:mcp__hyprlayer__queue_add"]
             && plan_server_ask.asks == vec!["mcp__hyprlayer__queue_add"]
             && plan_malformed.asks == vec!["mcp__hyprlayer__queue_add"]
             && plan_main_local_ask.asks == vec!["mcp__hyprlayer__queue_add"]
@@ -531,6 +594,9 @@ async fn hyprlayer_mcp_auto_approve() {
             "defaultAsk": ur_ask.asks,
             "planUserAsk": plan_user_ask.asks,
             "planUserDeny": plan_user_deny.asks,
+            "planUnmappedAsk": plan_unmapped_ask.asks,
+            "planUnmappedDeny": plan_unmapped_deny.asks,
+            "planUnmappedAllowedAsks": plan_unmapped_allowed.asks.len(),
             "planServerAsk": plan_server_ask.asks,
             "planMalformed": plan_malformed.asks,
             "planMainLocalAsk": plan_main_local_ask.asks,
@@ -854,6 +920,15 @@ async fn hyprlayer_mcp_auto_approve() {
     )
     .await;
     let sub_early_ask = collect_ask_and_answer(&c, &sub_sid, &mut sub_ev, false).await;
+    send_turn(
+        &c,
+        &sub_sid,
+        "HALF_KNOWN_SUBAGENT:worker:mcp__hyprlayer__queue_add",
+    )
+    .await;
+    let sub_half_known_ask = collect_ask_and_answer(&c, &sub_sid, &mut sub_ev, false).await;
+    send_turn(&c, &sub_sid, "DEFAULT_SUBAGENT:mcp__hyprlayer__queue_add").await;
+    let sub_default_allowed = collect_turn(&c, &sub_sid, &mut sub_ev).await;
     send_turn(&c, &sub_sid, "BG_SUBAGENT:planner:mcp__hyprlayer__whoami").await;
     let _ = collect_turn(&c, &sub_sid, &mut sub_ev).await;
     let sub_bg_ask = collect_post_result_ask(&c, &sub_sid, &mut sub_ev).await;
@@ -862,17 +937,22 @@ async fn hyprlayer_mcp_auto_approve() {
     let _ = std::fs::remove_dir_all(&agents_dir);
 
     j.guard(
-        "Plan helper stays read-only (direct, nested, early, and background after result), non-Plan helpers allow hyprlayer MCP while blocking foreign servers and Workshop rules",
+        "Plan helper stays read-only (direct, nested, early, half-known, and background after result), default helper auto-approves, and non-Plan helpers allow hyprlayer MCP while blocking foreign servers and Workshop rules",
         helper_checks_ok
             && sub_plan_ask.asks == vec!["mcp__hyprlayer__queue_add"]
             && sub_nested_ask.asks == vec!["mcp__hyprlayer__whoami"]
             && sub_early_ask.asks == vec!["mcp__hyprlayer__queue_add"]
+            && sub_half_known_ask.asks == vec!["mcp__hyprlayer__queue_add"]
+            && sub_default_allowed.asks.is_empty()
+            && sub_default_allowed.ok_results == vec!["OK:mcp__hyprlayer__queue_add"]
             && sub_bg_ask == vec!["mcp__hyprlayer__whoami"],
         json!({
             "helperGuardOk": helper_checks_ok,
             "planSubagentAsks": sub_plan_ask.asks,
             "nestedSubagentAsks": sub_nested_ask.asks,
             "earlySubagentAsks": sub_early_ask.asks,
+            "halfKnownSubagentAsks": sub_half_known_ask.asks,
+            "defaultSubagentAsks": sub_default_allowed.asks.len(),
             "bgAfterResultAsks": sub_bg_ask,
         }),
     );
