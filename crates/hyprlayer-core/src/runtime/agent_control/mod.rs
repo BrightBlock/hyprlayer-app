@@ -836,7 +836,7 @@ impl AgentControlService<'_> {
                     .flatten()
                     .map(|ws| PathBuf::from(ws.worktree_path));
                 if let Some(cwd) = worktree
-                    && !crate::agent_protections::claude_settings_ask_or_deny_tool(
+                    && !crate::claude::settings_check::claude_settings_ask_or_deny_tool(
                         Some(&self.runtime.paths.claude_config_dir),
                         &cwd,
                         &self.runtime.paths.claude_managed_settings_files,
