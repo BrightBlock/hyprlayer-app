@@ -1,0 +1,71 @@
+{
+  "scenario": "windows_command_rules_table",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "dialectsOk": true
+          },
+          "guard": "Claude Bash uses POSIX on Windows while Codex, OpenCode, Antigravity, and PowerShell use PowerShell",
+          "ok": true
+        }
+      ],
+      "step": "provider shell dialects map each Windows tool to its real shell"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "failures": [],
+            "posixCount": 26,
+            "psCount": 68
+          },
+          "guard": "at least 25 everyday Windows commands pass for Claude, Codex, OpenCode, and Antigravity",
+          "ok": true
+        }
+      ],
+      "step": "everyday Windows commands pass under deny Bash(git push:*) across all four providers"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "failures": [],
+            "posixCases": 35,
+            "psCases": 122
+          },
+          "guard": "every bypass attempt is denied or blocked/asked as unknown with a specific reason",
+          "ok": true
+        }
+      ],
+      "step": "bypass attempts never slip past deny Bash(git push:*) or deny Bash(npm publish:*)"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "failures": [],
+            "floorCases": 16
+          },
+          "guard": "raw floor catches findings 1 to 8 without specific fixes while simple text commands keep simple_windows_shape",
+          "ok": true
+        }
+      ],
+      "step": "raw Windows floor catches findings 1 to 8 on its own while simple text stays clean"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "leadStrictOk": true,
+            "policiesAgree": true
+          },
+          "guard": "Lead PowerShell reader stays strict and Claude/Codex helper policies agree with specific reasons",
+          "ok": true
+        }
+      ],
+      "step": "Lead strict PowerShell reader stays unchanged and chat/helper policies agree"
+    }
+  ]
+}

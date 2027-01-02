@@ -147,6 +147,14 @@ PASS current-resume_launchfail HoldingsFollowSeat
 PASS current-resume_launchfail SeatedLeadHolds
 PASS current-resume_launchfail ReportsKept
 PASS current-resume_launchfail NothingMovesEarly
+PASS current-stopping TypeOK
+PASS current-stopping NoUnaskedHandoff
+PASS current-stopping OneLiveLead
+FAIL current-stopping HoldingsFollowSeat
+PASS current-stopping SeatedLeadHolds
+PASS current-stopping ReportsKept
+PASS current-stopping NothingMovesEarly
+PASS current-stopping NoResumeWhileStopping
 PASS drop_stopped-archive TypeOK
 PASS drop_stopped-archive NoUnaskedHandoff
 PASS drop_stopped-archive OneLiveLead
@@ -212,6 +220,14 @@ FAIL restore_seats-archive_restore_resume HoldingsFollowSeat
 FAIL restore_seats-archive_restore_resume SeatedLeadHolds
 PASS restore_seats-archive_restore_resume ReportsKept
 FAIL restore_seats-archive_restore_resume NothingMovesEarly
+PASS resume_stopping-stopping TypeOK
+PASS resume_stopping-stopping NoUnaskedHandoff
+PASS resume_stopping-stopping OneLiveLead
+PASS resume_stopping-stopping HoldingsFollowSeat
+PASS resume_stopping-stopping SeatedLeadHolds
+PASS resume_stopping-stopping ReportsKept
+PASS resume_stopping-stopping NothingMovesEarly
+FAIL resume_stopping-stopping NoResumeWhileStopping  # the code before the fix: messaging or resuming a stopping Lead skips relaunch and attaches to the dying process
 PASS seat_any-archive TypeOK
 FAIL seat_any-archive NoUnaskedHandoff
 PASS seat_any-archive OneLiveLead

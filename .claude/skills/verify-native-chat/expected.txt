@@ -961,6 +961,24 @@ PASS OldHarness-who.TypeOK
 PASS OldHarness-who.OneHarness
 PASS OldHarness-who.Reachable
 FAIL OldHarness-who.StrangersLive  # the code before the fix: the old one ended, and its pid is by now another program's
+PASS OldHarness-stop-resume.TypeOK
+PASS OldHarness-stop-resume.OneHarness
+PASS OldHarness-stop-resume.Reachable
+PASS OldHarness-stop-resume.StrangersLive
+PASS OldHarness-stop-resume.ResumeReachesLive
+PASS OldHarness-stop-resume.StoppedStaysStopped
+PASS OldHarness-resume-stop.TypeOK
+PASS OldHarness-resume-stop.OneHarness
+PASS OldHarness-resume-stop.Reachable
+PASS OldHarness-resume-stop.StrangersLive
+FAIL OldHarness-resume-stop.ResumeReachesLive  # the code before the fix: ResumeSession sees a stopping harness as live and attaches to it
+PASS OldHarness-resume-stop.StoppedStaysStopped
+PASS OldHarness-stop-wait.TypeOK
+PASS OldHarness-stop-wait.OneHarness
+PASS OldHarness-stop-wait.Reachable
+PASS OldHarness-stop-wait.StrangersLive
+PASS OldHarness-stop-wait.ResumeReachesLive
+FAIL OldHarness-stop-wait.StoppedStaysStopped  # a stop that lands while a resume waits is ignored, so the new harness launches anyway
 PASS RewindOwed.TypeOK
 PASS RewindOwed.AgentForgets
 PASS RewindOwed.AgentKeeps
