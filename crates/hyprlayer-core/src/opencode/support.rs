@@ -6,6 +6,7 @@ use crate::error::Result;
 pub static SUPPORT: Support = Support {
     lead: super::lead::lead_support(),
     limits: super::permissions::limit_support,
+    hooks: super::hooks::HOOKS,
 };
 
 pub(crate) const UNSUPPORTED_OPENCODE_PROVIDER_IDS: &[&str] = &["github-copilot"];

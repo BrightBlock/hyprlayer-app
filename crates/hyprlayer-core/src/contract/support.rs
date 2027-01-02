@@ -150,4 +150,5 @@ impl LimitSupport {
 pub struct Support {
     pub lead: LeadSupport,
     pub limits: fn(AgentLimit<'_>) -> LimitSupport,
+    pub hooks: super::hooks::HookSupport,
 }

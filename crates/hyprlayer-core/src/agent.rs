@@ -100,3 +100,7 @@ pub fn permission_change_in_place(
 pub fn limit_support(harness: Harness, limit: AgentLimit<'_>) -> LimitSupport {
     (support(harness).limits)(limit)
 }
+
+pub const fn hook_support(harness: Harness) -> &'static HookSupport {
+    &support(harness).hooks
+}

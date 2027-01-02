@@ -1,5 +1,6 @@
 pub mod driver;
 pub mod guard;
+pub mod hooks;
 pub mod inject;
 pub mod launch;
 pub mod lead;
@@ -9,6 +10,7 @@ pub mod probe;
 pub mod protocol;
 pub mod stop_note;
 pub mod support;
+pub mod transcript;
 
 pub use driver::{AgyDriver, LeadAskEvaluator, LeadAskFuture, SpawnConfig};
 pub use guard::{
