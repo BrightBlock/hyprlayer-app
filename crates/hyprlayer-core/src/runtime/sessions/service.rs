@@ -3660,18 +3660,9 @@ impl SessionService<'_> {
         if let Some(expected) = expected_stop
             && self.runtime.session_registry.stop_seq(&session_id).await != expected
         {
-            driver.kill_detached();
-            if resume {
-                let db = self.runtime.db.clone();
-                let id = session_id.clone();
-                let previous = session.state;
-                let _ = blocking(move || {
-                    db.clear_orphans_for(&id)?;
-                    db.set_session_state(&id, previous)
-                })
-                .await;
-            }
-            return Err(CoreError::SessionStopped { session_id });
+            return Err(self
+                .abort_stopped_launch(session, driver.as_ref(), resume)
+                .await);
         }
 
         let ingress = self.runtime.session_actors.ingress(&session_id).await;
@@ -3737,36 +3728,13 @@ impl SessionService<'_> {
                 )
                 .await;
             if !inserted {
-                driver.kill_detached();
-                if resume {
-                    let db = self.runtime.db.clone();
-                    let id = session_id.clone();
-                    let previous = session.state;
-                    let _ = blocking(move || {
-                        db.clear_orphans_for(&id)?;
-                        db.set_session_state(&id, previous)
-                    })
-                    .await;
-                }
-                return Err(CoreError::SessionStopped { session_id });
+                return Err(self
+                    .abort_stopped_launch(session, driver.as_ref(), resume)
+                    .await);
             }
         }
         if let Some(prompt) = lead_prompt {
-            // WHY: a live check greps `lead_prompt_hash` and compares it with the transcript's next request.
-            let hash = format!("{:x}", Sha256::digest(prompt.as_bytes()));
-            tracing::info!(
-                "session {session_id}: Lead launched on {:?}, resume {resume}, lead_prompt_hash={}",
-                session.harness,
-                &hash[..12]
-            );
-            let launch = LeadLaunch {
-                project_path: params.project_path.clone(),
-                prompt,
-                restart_asked: false,
-            };
-            self.runtime
-                .session_registry
-                .set_lead_launch(&session_id, launch)
+            self.record_lead_launch_metadata(session, &params.project_path, resume, prompt)
                 .await;
         }
 
@@ -3792,6 +3760,119 @@ impl SessionService<'_> {
         }
 
         Ok(driver)
+    }
+
+    async fn abort_stopped_launch(
+        &self,
+        session: &Session,
+        driver: &dyn AgentDriver,
+        resume: bool,
+    ) -> CoreError {
+        driver.kill_detached();
+        if resume {
+            let db = self.runtime.db.clone();
+            let id = session.id.clone();
+            let previous = session.state;
+            let _ = blocking(move || {
+                db.clear_orphans_for(&id)?;
+                db.set_session_state(&id, previous)
+            })
+            .await;
+        }
+        CoreError::SessionStopped {
+            session_id: session.id.clone(),
+        }
+    }
+
+    async fn record_lead_launch_metadata(
+        &self,
+        session: &Session,
+        project_path: &str,
+        resume: bool,
+        prompt: String,
+    ) {
+        // WHY: a live check greps `lead_prompt_hash` and compares it with the transcript's next request.
+        let hash = format!("{:x}", Sha256::digest(prompt.as_bytes()));
+        tracing::info!(
+            "session {}: Lead launched on {:?}, resume {resume}, lead_prompt_hash={}",
+            session.id,
+            session.harness,
+            &hash[..12]
+        );
+        let launch = LeadLaunch {
+            project_path: project_path.to_string(),
+            prompt,
+            restart_asked: false,
+        };
+        self.runtime
+            .session_registry
+            .set_lead_launch(&session.id, launch)
+            .await;
+    }
+
+    fn build_lead_ask_factory(
+        &self,
+        session_id: &str,
+        project_path: &str,
+    ) -> Option<crate::antigravity::launch::LeadAskFactory> {
+        let ep = self.runtime.agent_control_endpoint.as_ref()?;
+        let rt = self.runtime.handle.clone();
+        let sid = session_id.to_string();
+        let project = project_path.to_string();
+        let check = ep.lead_ask_check;
+        Some(Box::new(move |config| {
+            Arc::new(move |tool_name, args, cwd| {
+                let rt = rt.clone();
+                let sid = sid.clone();
+                let project = project.clone();
+                let config = config.clone();
+                Box::pin(async move {
+                    let scope = match rt.upgrade() {
+                        Some(rt) => rt.agent_control().write_scope_of(&sid, &project).await.ok(),
+                        None => None,
+                    };
+                    match tokio::task::spawn_blocking(move || {
+                        (check)(&config, scope.as_ref(), &tool_name, args.as_ref(), &cwd)
+                    })
+                    .await
+                    {
+                        Ok(refusal) => refusal,
+                        Err(_) => Some(
+                            "The Lead's guard could not run, so it refused this tool call.".into(),
+                        ),
+                    }
+                })
+            })
+        }))
+    }
+
+    fn session_title_callback(&self, session: &Session) -> Arc<dyn Fn(String) + Send + Sync> {
+        let db = self.runtime.db.clone();
+        let events = self.runtime.events.clone();
+        let session_id = session.id.clone();
+        let workstream_id = session.workstream_id.clone();
+        Arc::new(move |title: String| {
+            let db = db.clone();
+            let events = events.clone();
+            let session_id = session_id.clone();
+            let workstream_id = workstream_id.clone();
+            tokio::spawn(async move {
+                let written = blocking(move || {
+                    if !db.set_session_title_if_unset(&session_id, &title)? {
+                        return Ok(None);
+                    }
+                    db.get_session(&session_id)
+                })
+                .await;
+                if let Ok(Some(session)) = written {
+                    let _ = events.send(RuntimeEvent::SessionLifecycle {
+                        session_id: session.id,
+                        workstream_id,
+                        state: session.state,
+                    });
+                }
+            });
+        })
     }
 
     // WHY: every client resends its queue on each exit, or a crashing harness relaunches forever.
@@ -4673,49 +4754,7 @@ impl SessionService<'_> {
                         .write_scope_of(&session.id, project_path)
                         .await?
                         .scratch;
-                    let factory = self.runtime.agent_control_endpoint.as_ref().map(|ep| {
-                        let rt = self.runtime.handle.clone();
-                        let sid = session.id.clone();
-                        let project = project_path.to_string();
-                        let check = ep.lead_ask_check;
-                        let f: crate::antigravity::launch::LeadAskFactory =
-                            Box::new(move |config| {
-                                Arc::new(move |tool_name, args, cwd| {
-                                    let rt = rt.clone();
-                                    let sid = sid.clone();
-                                    let project = project.clone();
-                                    let config = config.clone();
-                                    Box::pin(async move {
-                                        let scope = match rt.upgrade() {
-                                            Some(rt) => rt
-                                                .agent_control()
-                                                .write_scope_of(&sid, &project)
-                                                .await
-                                                .ok(),
-                                            None => None,
-                                        };
-                                        match tokio::task::spawn_blocking(move || {
-                                            (check)(
-                                                &config,
-                                                scope.as_ref(),
-                                                &tool_name,
-                                                args.as_ref(),
-                                                &cwd,
-                                            )
-                                        })
-                                        .await
-                                        {
-                                            Ok(refusal) => refusal,
-                                            Err(_) => Some(
-                                                "The Lead's guard could not run, so it refused this tool call."
-                                                    .into(),
-                                            ),
-                                        }
-                                    })
-                                })
-                            });
-                        f
-                    });
+                    let factory = self.build_lead_ask_factory(&session.id, project_path);
                     let prompt = match lead_prompt {
                         Some(prompt) => Some(
                             self.lead_instructions(session.harness, prompt, project_path)
@@ -4758,35 +4797,7 @@ impl SessionService<'_> {
                     Some(_) => self.owed_stop_note(&session.id).await,
                     None => Debt::None,
                 };
-
-                let on_title: Arc<dyn Fn(String) + Send + Sync> = {
-                    let db = self.runtime.db.clone();
-                    let events = self.runtime.events.clone();
-                    let session_id = session.id.clone();
-                    let workstream_id = session.workstream_id.clone();
-                    Arc::new(move |title: String| {
-                        let db = db.clone();
-                        let events = events.clone();
-                        let session_id = session_id.clone();
-                        let workstream_id = workstream_id.clone();
-                        tokio::spawn(async move {
-                            let written = blocking(move || {
-                                if !db.set_session_title_if_unset(&session_id, &title)? {
-                                    return Ok(None);
-                                }
-                                db.get_session(&session_id)
-                            })
-                            .await;
-                            if let Ok(Some(session)) = written {
-                                let _ = events.send(RuntimeEvent::SessionLifecycle {
-                                    session_id: session.id,
-                                    workstream_id,
-                                    state: session.state,
-                                });
-                            }
-                        });
-                    })
-                };
+                let on_title = self.session_title_callback(session);
 
                 let pty_agents = self.runtime.pty_agents.clone();
                 let spawn_config = crate::antigravity::launch::build_spawn_config(

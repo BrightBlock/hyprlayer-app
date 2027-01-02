@@ -372,6 +372,26 @@ fn registry_string(
     (status == 0).then(|| std::ffi::OsString::from_wide(&text[..read]))
 }
 
+fn resolve_agent_control_endpoint(app_data_dir: &Path) -> Option<AgentControlEndpoint> {
+    match std::env::current_exe() {
+        Ok(ctl) => Some(AgentControlEndpoint {
+            ctl,
+            socket: socket::bind_path(app_data_dir),
+            plugin_dir: agent_plugin::install(app_data_dir),
+            #[cfg(unix)]
+            runtime_dir: socket::runtime_dir(app_data_dir),
+            #[cfg(not(unix))]
+            runtime_dir: None,
+            stage_shell_check: hook::denied_shell,
+            lead_ask_check: hook::check_lead_ask,
+        }),
+        Err(e) => {
+            tracing::warn!("agents get no control endpoint: cannot resolve this binary: {e}");
+            None
+        }
+    }
+}
+
 async fn serve() -> i32 {
     let (config_dir, data_dir) = app_dirs();
     let log_dir = logging::log_dir(&data_dir);
@@ -413,21 +433,8 @@ async fn serve() -> i32 {
     if let Some(read) = machine_path_reader() {
         options = options.with_machine_path(read);
     }
-    match std::env::current_exe() {
-        Ok(ctl) => {
-            options = options.with_agent_control(AgentControlEndpoint {
-                ctl,
-                socket: socket::bind_path(&app_data_dir),
-                plugin_dir: agent_plugin::install(&app_data_dir),
-                #[cfg(unix)]
-                runtime_dir: socket::runtime_dir(&app_data_dir),
-                #[cfg(not(unix))]
-                runtime_dir: None,
-                stage_shell_check: hook::denied_shell,
-                lead_ask_check: hook::check_lead_ask,
-            });
-        }
-        Err(e) => tracing::warn!("agents get no control endpoint: cannot resolve this binary: {e}"),
+    if let Some(endpoint) = resolve_agent_control_endpoint(&app_data_dir) {
+        options = options.with_agent_control(endpoint);
     }
 
     let runtime = match HyprlayerRuntime::open(options).await {

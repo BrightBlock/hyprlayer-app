@@ -99,6 +99,56 @@ pub fn antigravity_hooks(ctl: &Path, include_pre_tool_use: bool) -> serde_json::
     serde_json::json!({ "hyprlayer": hooks })
 }
 
+fn merge_user_permissions(
+    user_settings: Option<&serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut permissions = user_settings
+        .and_then(|s| s.get("permissions")?.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let user_rules = |key: &str| -> Vec<String> {
+        permissions
+            .get(key)
+            .and_then(serde_json::Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let user_deny = user_rules("deny");
+    let user_ask = user_rules("ask");
+    let mut allow = user_rules("allow");
+    for tool in all_mcp_tools() {
+        let blocked = user_deny
+            .iter()
+            .chain(&user_ask)
+            .any(|rule| agy_mcp_rule_matches(rule, MCP_SERVER, tool));
+        if blocked {
+            continue;
+        }
+        let rule = format!("mcp({MCP_SERVER}/{tool})");
+        if !allow.iter().any(|existing| existing == &rule) {
+            allow.push(rule);
+        }
+    }
+    permissions.insert("allow".into(), serde_json::json!(allow));
+    permissions
+}
+
+fn permission_mode_fields(permission_mode: Option<&str>) -> Option<(&'static str, &'static str)> {
+    match permission_mode {
+        Some("default") => Some(("", "request-review")),
+        Some("dontAsk") => Some(("", "strict")),
+        Some("acceptEdits") => Some(("accept-edits", "request-review")),
+        Some("auto") => Some(("auto", "request-review")),
+        Some("plan") => Some(("plan", "request-review")),
+        _ => None,
+    }
+}
+
 pub fn antigravity_settings(
     ctl: &Path,
     home: &Path,
@@ -135,41 +185,7 @@ pub fn antigravity_settings(
         None => (true, 0),
     };
 
-    let mut permissions = user_settings
-        .as_ref()
-        .and_then(|s| s.get("permissions")?.as_object())
-        .cloned()
-        .unwrap_or_default();
-    let user_rules = |key: &str| -> Vec<String> {
-        permissions
-            .get(key)
-            .and_then(serde_json::Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(serde_json::Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let user_deny = user_rules("deny");
-    let user_ask = user_rules("ask");
-    let mut allow = user_rules("allow");
-    for tool in all_mcp_tools() {
-        let blocked = user_deny
-            .iter()
-            .chain(&user_ask)
-            .any(|rule| agy_mcp_rule_matches(rule, MCP_SERVER, tool));
-        if blocked {
-            continue;
-        }
-        let rule = format!("mcp({MCP_SERVER}/{tool})");
-        if !allow.iter().any(|existing| existing == &rule) {
-            allow.push(rule);
-        }
-    }
-    permissions.insert("allow".into(), serde_json::json!(allow));
-
+    let permissions = merge_user_permissions(user_settings.as_ref());
     let ctl = quoted_antigravity_ctl(ctl);
     let mut obj = serde_json::Map::new();
     obj.insert(
@@ -184,30 +200,10 @@ pub fn antigravity_settings(
     obj.insert("permissions".into(), serde_json::Value::Object(permissions));
     obj.insert("showFeedbackSurvey".into(), false.into());
 
-    if !bypass {
-        match permission_mode {
-            Some("default") => {
-                obj.insert("agentMode".into(), "".into());
-                obj.insert("toolPermission".into(), "request-review".into());
-            }
-            Some("dontAsk") => {
-                obj.insert("agentMode".into(), "".into());
-                obj.insert("toolPermission".into(), "strict".into());
-            }
-            Some("acceptEdits") => {
-                obj.insert("agentMode".into(), "accept-edits".into());
-                obj.insert("toolPermission".into(), "request-review".into());
-            }
-            Some("auto") => {
-                obj.insert("agentMode".into(), "auto".into());
-                obj.insert("toolPermission".into(), "request-review".into());
-            }
-            Some("plan") => {
-                obj.insert("agentMode".into(), "plan".into());
-                obj.insert("toolPermission".into(), "request-review".into());
-            }
-            _ => {}
-        }
+    if !bypass && let Some((agent_mode, tool_permission)) = permission_mode_fields(permission_mode)
+    {
+        obj.insert("agentMode".into(), agent_mode.into());
+        obj.insert("toolPermission".into(), tool_permission.into());
     }
     serde_json::Value::Object(obj)
 }

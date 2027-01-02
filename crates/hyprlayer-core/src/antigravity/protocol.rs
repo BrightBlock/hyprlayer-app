@@ -561,33 +561,7 @@ impl Translator {
                     .map(str::to_string);
             }
             "current_mode_update" => {
-                let mode_id = update
-                    .get("currentModeId")
-                    .or_else(|| update.get("modeId"))
-                    .and_then(Value::as_str);
-                if let Some(mode_id) = mode_id
-                    && let Some(mode) = parse_acp_mode(mode_id)
-                    && self.initialized
-                    && !self.replaying
-                {
-                    let next_acp = canonical_acp_mode(mode_id);
-                    let next_posture = if self.posture.is_lead() {
-                        AgyPosture::for_lead(mode)
-                    } else {
-                        AgyPosture::for_stage(self.stage, mode)
-                            .with_tool_guard(self.policy.has_tool_restrictions())
-                    };
-                    if next_acp != self.confirmed_posture.acp_mode {
-                        self.confirmed_posture = next_posture;
-                        self.confirmed_mode = mode;
-                    }
-                    if self.pending_mode_changes.is_empty() && next_acp != self.posture.acp_mode {
-                        self.posture = next_posture;
-                        self.requested_mode = mode;
-                        out.events
-                            .push(SessionEvent::PermissionModeChanged { mode });
-                    }
-                }
+                self.apply_mode_update(update, &mut out.events);
             }
             "config_option_update" => {
                 self.refresh_config_options(update.get("configOptions"));
@@ -602,6 +576,38 @@ impl Translator {
             self.mark_head_acknowledged(stdin_open, &mut out);
         }
         out
+    }
+
+    fn apply_mode_update(&mut self, update: &Value, events: &mut Vec<SessionEvent>) {
+        let Some(mode_id) = update
+            .get("currentModeId")
+            .or_else(|| update.get("modeId"))
+            .and_then(Value::as_str)
+        else {
+            return;
+        };
+        let Some(mode) = parse_acp_mode(mode_id) else {
+            return;
+        };
+        if !self.initialized || self.replaying {
+            return;
+        }
+        let next_acp = canonical_acp_mode(mode_id);
+        let next_posture = if self.posture.is_lead() {
+            AgyPosture::for_lead(mode)
+        } else {
+            AgyPosture::for_stage(self.stage, mode)
+                .with_tool_guard(self.policy.has_tool_restrictions())
+        };
+        if next_acp != self.confirmed_posture.acp_mode {
+            self.confirmed_posture = next_posture;
+            self.confirmed_mode = mode;
+        }
+        if self.pending_mode_changes.is_empty() && next_acp != self.posture.acp_mode {
+            self.posture = next_posture;
+            self.requested_mode = mode;
+            events.push(SessionEvent::PermissionModeChanged { mode });
+        }
     }
 
     pub fn on_server_request(
@@ -701,40 +707,7 @@ impl Translator {
                     return out;
                 };
                 let is_stopped = slot.stopped || self.has_stopped_prompt();
-                if is_ask_open_error(err.code, &err.message)
-                    && !slot.echoed
-                    && !self.active_prompts.is_empty()
-                {
-                    self.settle_debt(&slot, "failed");
-                    if is_stopped {
-                        if let Some(declined) = slot.echo.as_ref().and_then(declined_message) {
-                            out.events.push(declined);
-                        }
-                    } else if self.has_pending_asks() {
-                        self.held_back.push_back(QueuedPrompt {
-                            text: slot.text,
-                            echo: slot.echo,
-                            from_person: slot.from_person,
-                        });
-                    } else if stdin_open && slot.ask_resends < MAX_ASK_RESENDS {
-                        let prompt = QueuedPrompt {
-                            text: slot.text,
-                            echo: slot.echo,
-                            from_person: slot.from_person,
-                        };
-                        self.send_prompt(prompt, false, slot.ask_resends + 1, &mut out);
-                    } else if let Some(declined) = slot.echo.as_ref().and_then(declined_message) {
-                        out.events.push(declined);
-                    }
-                    self.flush_when_clear(stdin_open, &mut out);
-                    return out;
-                }
-                if !slot.echoed && !self.active_prompts.is_empty() {
-                    self.settle_debt(&slot, "failed");
-                    if let Some(declined) = slot.echo.as_ref().and_then(declined_message) {
-                        out.events.push(declined);
-                    }
-                    self.flush_when_clear(stdin_open, &mut out);
+                if self.handle_queued_prompt_error(&slot, &err, is_stopped, stdin_open, &mut out) {
                     return out;
                 }
                 self.flush_buffers(&mut out.events);
@@ -755,6 +728,46 @@ impl Translator {
             }
         }
         out
+    }
+
+    fn handle_queued_prompt_error(
+        &mut self,
+        slot: &PromptSlot,
+        err: &RpcError,
+        is_stopped: bool,
+        stdin_open: bool,
+        out: &mut TranslatorOut,
+    ) -> bool {
+        if slot.echoed || self.active_prompts.is_empty() {
+            return false;
+        }
+        self.settle_debt(slot, "failed");
+        if is_ask_open_error(err.code, &err.message) {
+            if is_stopped {
+                if let Some(declined) = slot.echo.as_ref().and_then(declined_message) {
+                    out.events.push(declined);
+                }
+            } else if self.has_pending_asks() {
+                self.held_back.push_back(QueuedPrompt {
+                    text: slot.text.clone(),
+                    echo: slot.echo.clone(),
+                    from_person: slot.from_person,
+                });
+            } else if stdin_open && slot.ask_resends < MAX_ASK_RESENDS {
+                let prompt = QueuedPrompt {
+                    text: slot.text.clone(),
+                    echo: slot.echo.clone(),
+                    from_person: slot.from_person,
+                };
+                self.send_prompt(prompt, false, slot.ask_resends + 1, out);
+            } else if let Some(declined) = slot.echo.as_ref().and_then(declined_message) {
+                out.events.push(declined);
+            }
+        } else if let Some(declined) = slot.echo.as_ref().and_then(declined_message) {
+            out.events.push(declined);
+        }
+        self.flush_when_clear(stdin_open, out);
+        true
     }
 
     pub fn on_prompt_response_killed(
@@ -1667,51 +1680,7 @@ fn normalize_tool_call(
             )
         }
         "edit_file" | "replace_file_content" | "multi_replace_file_content" => {
-            let path = field(&["Path", "TargetFile", "file_path", "path"])
-                .or_else(|| diff.as_ref().and_then(|(p, _, _)| p.clone()))
-                .unwrap_or_default();
-            let edits = args
-                .and_then(|a| a.get("Edits").or_else(|| a.get("ReplacementChunks")))
-                .and_then(Value::as_array)
-                .filter(|arr| !arr.is_empty());
-            if let Some(edits) = edits {
-                let normalized: Vec<Value> = edits
-                    .iter()
-                    .map(|entry| {
-                        let old = entry
-                            .get("Target")
-                            .or_else(|| entry.get("TargetContent"))
-                            .or_else(|| entry.get("old_string"))
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        let new = entry
-                            .get("Replacement")
-                            .or_else(|| entry.get("ReplacementContent"))
-                            .or_else(|| entry.get("new_string"))
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        json!({ "old_string": old, "new_string": new })
-                    })
-                    .collect();
-                return (
-                    "MultiEdit".into(),
-                    json!({ "file_path": path, "edits": normalized }),
-                );
-            }
-            let old = field(&["Target", "TargetContent", "old_string"])
-                .or_else(|| diff.as_ref().and_then(|(_, old, _)| old.clone()))
-                .unwrap_or_default();
-            let new = field(&["Replacement", "ReplacementContent", "new_string"])
-                .or_else(|| diff.map(|(_, _, new)| new))
-                .unwrap_or_default();
-            (
-                "Edit".into(),
-                json!({
-                    "file_path": path,
-                    "old_string": old,
-                    "new_string": new,
-                }),
-            )
+            normalize_edit_tool(args, diff)
         }
         "call_mcp_tool" => {
             let server = field(&["ServerName", "server_name", "serverName"]).unwrap_or_default();
@@ -1774,32 +1743,10 @@ fn normalize_tool_call(
             }
             ("Task".into(), Value::Object(out))
         }
-        "ask_question" => {
-            let mut out = match raw_input {
-                Some(Value::Object(map)) => map.clone(),
-                _ => Map::new(),
-            };
-            if let Some(questions) = out.get_mut("questions").and_then(Value::as_array_mut) {
-                for entry in questions {
-                    if let Some(obj) = entry.as_object_mut()
-                        && let Some(q) = obj.get("question").and_then(Value::as_str)
-                    {
-                        let stripped = strip_question_source(q).1.to_string();
-                        obj.insert("question".into(), Value::String(stripped));
-                    }
-                }
-            }
-            if let Some(t) = out.get("title").and_then(Value::as_str) {
-                let stripped = strip_question_source(t).1.to_string();
-                out.insert("title".into(), Value::String(stripped));
-            }
-            if out.is_empty()
-                && let Some(title) = title
-            {
-                out.insert("title".into(), strip_question_source(title).1.into());
-            }
-            ("ask_question".into(), Value::Object(out))
-        }
+        "ask_question" => (
+            "ask_question".into(),
+            normalize_ask_question(raw_input, title),
+        ),
         other => {
             let mut out = match raw_input {
                 Some(Value::Object(map)) => map.clone(),
@@ -1819,6 +1766,90 @@ fn normalize_tool_call(
             (other.to_string(), Value::Object(out))
         }
     }
+}
+
+fn normalize_edit_tool(
+    args: Option<&Map<String, Value>>,
+    diff: Option<(Option<String>, Option<String>, String)>,
+) -> (String, Value) {
+    let field = |keys: &[&str]| -> Option<String> {
+        let args = args?;
+        keys.iter()
+            .find_map(|key| args.get(*key)?.as_str())
+            .map(str::to_string)
+    };
+    let path = field(&["Path", "TargetFile", "file_path", "path"])
+        .or_else(|| diff.as_ref().and_then(|(p, _, _)| p.clone()))
+        .unwrap_or_default();
+    let edits = args
+        .and_then(|a| a.get("Edits").or_else(|| a.get("ReplacementChunks")))
+        .and_then(Value::as_array)
+        .filter(|arr| !arr.is_empty());
+    if let Some(edits) = edits {
+        let normalized: Vec<Value> = edits
+            .iter()
+            .map(|entry| {
+                let old = entry
+                    .get("Target")
+                    .or_else(|| entry.get("TargetContent"))
+                    .or_else(|| entry.get("old_string"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let new = entry
+                    .get("Replacement")
+                    .or_else(|| entry.get("ReplacementContent"))
+                    .or_else(|| entry.get("new_string"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                json!({ "old_string": old, "new_string": new })
+            })
+            .collect();
+        return (
+            "MultiEdit".into(),
+            json!({ "file_path": path, "edits": normalized }),
+        );
+    }
+    let old = field(&["Target", "TargetContent", "old_string"])
+        .or_else(|| diff.as_ref().and_then(|(_, old, _)| old.clone()))
+        .unwrap_or_default();
+    let new = field(&["Replacement", "ReplacementContent", "new_string"])
+        .or_else(|| diff.map(|(_, _, new)| new))
+        .unwrap_or_default();
+    (
+        "Edit".into(),
+        json!({
+            "file_path": path,
+            "old_string": old,
+            "new_string": new,
+        }),
+    )
+}
+
+fn normalize_ask_question(raw_input: Option<&Value>, title: Option<&str>) -> Value {
+    let mut out = match raw_input {
+        Some(Value::Object(map)) => map.clone(),
+        _ => Map::new(),
+    };
+    if let Some(questions) = out.get_mut("questions").and_then(Value::as_array_mut) {
+        for entry in questions {
+            if let Some(obj) = entry.as_object_mut()
+                && let Some(q) = obj.get("question").and_then(Value::as_str)
+            {
+                let stripped = strip_question_source(q).1.to_string();
+                obj.insert("question".into(), Value::String(stripped));
+            }
+        }
+    }
+    if let Some(t) = out.get("title").and_then(Value::as_str) {
+        let stripped = strip_question_source(t).1.to_string();
+        out.insert("title".into(), Value::String(stripped));
+    }
+    if out.is_empty()
+        && let Some(title) = title
+    {
+        out.insert("title".into(), strip_question_source(title).1.into());
+    }
+    Value::Object(out)
 }
 
 fn extract_tool_result(update: &Value, status_failed: bool) -> (String, bool) {
