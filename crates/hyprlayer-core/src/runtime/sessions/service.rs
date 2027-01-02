@@ -1079,14 +1079,7 @@ impl SessionService<'_> {
                         let stage = row.as_ref().map_or(Stage::General, |r| r.stage);
                         pipeline::policy_for(stage).permission_mode
                     });
-                check_agent_limits_for_mode(
-                    &snap.name,
-                    &snap.protection_policy(),
-                    snap.workshop_capabilities(),
-                    harness,
-                    Some(effective_mode),
-                    std::env::consts::OS,
-                )?;
+                check_snapshot_limits(&snap, harness, effective_mode)?;
                 let settings = self.runtime.settings.get().await;
                 let explicit_default = is_explicit_default_model(model.as_deref());
                 let resolved_model = if explicit_default {
@@ -1165,14 +1158,7 @@ impl SessionService<'_> {
         let effective_mode =
             mode.unwrap_or_else(|| pipeline::policy_for(row.stage).permission_mode);
         if let Some(snap) = self.require_chat_agent_snapshot(&row).await? {
-            check_agent_limits_for_mode(
-                &snap.name,
-                &snap.protection_policy(),
-                snap.workshop_capabilities(),
-                row.harness,
-                Some(effective_mode),
-                std::env::consts::OS,
-            )?;
+            check_snapshot_limits(&snap, row.harness, effective_mode)?;
         }
         let prev_requested = row.requested_permission_mode;
         let prev_origin = row.permission_mode_origin;
@@ -2717,14 +2703,7 @@ impl SessionService<'_> {
                 };
                 let effective_mode =
                     resolved_mode.unwrap_or_else(|| pipeline::policy_for(stage).permission_mode);
-                check_agent_limits_for_mode(
-                    &snapshot.name,
-                    &snapshot.protection_policy(),
-                    snapshot.workshop_capabilities(),
-                    resolved_harness,
-                    Some(effective_mode),
-                    std::env::consts::OS,
-                )?;
+                check_snapshot_limits(&snapshot, resolved_harness, effective_mode)?;
                 let explicit_default = is_explicit_default_model(model.as_deref());
                 snapshot.use_default_model = explicit_default;
                 let resolved_model = if explicit_default {
@@ -3502,14 +3481,7 @@ impl SessionService<'_> {
                 params.permission_mode,
             )
             .permission_mode();
-            check_agent_limits_for_mode(
-                &snap.name,
-                &snap.protection_policy(),
-                snap.workshop_capabilities(),
-                params.session.harness,
-                Some(effective_mode),
-                std::env::consts::OS,
-            )?;
+            check_snapshot_limits(snap, params.session.harness, effective_mode)?;
         }
         // A relaunch that names no model keeps the session's model and effort, not the harness defaults.
         if params.resume && params.model.is_none() {
@@ -5480,4 +5452,20 @@ fn write_private_launch_file(dir: &Path, name: &str, contents: &[u8]) -> Result<
         std::io::Write::write_all(&mut options.open(&path)?, contents)?;
     }
     Ok(path)
+}
+
+fn check_snapshot_limits(
+    snap: &ChatAgentSnapshot,
+    harness: Harness,
+    mode: PermissionMode,
+) -> Result<()> {
+    check_agent_limits_for_mode(
+        &snap.name,
+        &snap.protection_policy(),
+        snap.workshop_capabilities(),
+        harness,
+        Some(mode),
+        std::env::consts::OS,
+    )
+    .map(drop)
 }

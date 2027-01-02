@@ -1270,6 +1270,27 @@ pub struct OpenCodeDriver {
     permissions_for_mode: Option<crate::opencode::runtime::OpenCodePermissionsForMode>,
 }
 
+async fn prepare_session_opts(
+    server: &OpenCodeServer,
+    session_id: &str,
+    resumed: bool,
+    opts: &OpenCodeSessionOpts,
+) -> Result<Option<String>, String> {
+    if resumed && opts.update_permissions {
+        server
+            .patch_permissions(session_id, &opts.permissions)
+            .await?;
+    }
+    if !resumed && let Some(prompt) = opts.system_prompt.as_deref().filter(|p| !p.is_empty()) {
+        let id = message_id();
+        server
+            .post_synthetic(session_id, &id, prompt, "agent")
+            .await?;
+        return Ok(Some(id));
+    }
+    Ok(None)
+}
+
 impl OpenCodeDriver {
     pub async fn spawn(
         server: Arc<OpenCodeServer>,
@@ -1294,19 +1315,7 @@ impl OpenCodeDriver {
             ),
         };
         let resumed = lost.is_none() && resume.is_some();
-        let mut agent_prompt_id = None;
-        if resumed && opts.update_permissions {
-            server
-                .patch_permissions(&session_id, &opts.permissions)
-                .await?;
-        }
-        if !resumed && let Some(prompt) = opts.system_prompt.as_deref().filter(|p| !p.is_empty()) {
-            let id = message_id();
-            server
-                .post_synthetic(&session_id, &id, prompt, "agent")
-                .await?;
-            agent_prompt_id = Some(id);
-        }
+        let agent_prompt_id = prepare_session_opts(&server, &session_id, resumed, &opts).await?;
         let rewound = match owed_cut.filter(|_| resumed) {
             Some(cut) => {
                 stopped_there(&server, &session_id).await;
