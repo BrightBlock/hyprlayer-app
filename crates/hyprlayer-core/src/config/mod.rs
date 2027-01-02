@@ -54,8 +54,29 @@ pub fn write_bootstrap_config(path: &Path, user: &str, home: &Path) -> Result<()
 
 static CONFIG_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+fn lock_cli_config_file(config_path: &Path) -> Option<std::fs::File> {
+    if let Some(parent) = config_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut name = std::ffi::OsString::from(".");
+    name.push(config_path.file_name().unwrap_or("config.json".as_ref()));
+    name.push(".lock");
+    let lock_path = config_path.with_file_name(name);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    let file = opts.open(&lock_path).ok()?;
+    file.lock().ok()?;
+    Some(file)
+}
+
 pub fn ensure_thoughts_config(path: &Path, user: &str, thoughts_repo: &str) -> Result<()> {
     let _write = CONFIG_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let _file_lock = lock_cli_config_file(path);
     let user = user.trim();
     if user.is_empty() {
         return Err(CoreError::Io(std::io::Error::other(
@@ -148,12 +169,20 @@ pub fn ensure_thoughts_config(path: &Path, user: &str, thoughts_repo: &str) -> R
 }
 
 fn write_config_atomic(path: &Path, value: &serde_json::Value) -> Result<()> {
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(
+    let mut name = std::ffi::OsString::from(path.file_name().unwrap_or("config.json".as_ref()));
+    name.push(format!(".tmp.{}", std::process::id()));
+    let tmp = path.with_file_name(name);
+    if let Err(e) = std::fs::write(
         &tmp,
         serde_json::to_string_pretty(value).expect("json value"),
-    )?;
-    std::fs::rename(&tmp, path)?;
+    ) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     Ok(())
 }
 
@@ -162,6 +191,7 @@ pub(crate) fn edit_config(
     edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<()>,
 ) -> Result<()> {
     let _write = CONFIG_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let _file_lock = lock_cli_config_file(path);
     let raw = std::fs::read_to_string(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             CoreError::ConfigMissing {

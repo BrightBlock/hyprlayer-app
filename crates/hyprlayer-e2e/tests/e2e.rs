@@ -13,6 +13,7 @@ mod attachment_wire;
 mod chat_agent_protections;
 mod chat_agent_settings;
 mod claude_driver_smoke;
+mod cli_config_serialization;
 mod codex_driver_smoke;
 mod connection_backpressure;
 mod context_resets;
