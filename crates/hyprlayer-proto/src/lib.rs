@@ -282,6 +282,28 @@ impl Features {
         .map(|(_, name)| name.to_string())
         .collect()
     }
+
+    pub fn supports_harness(&self, harness: &str) -> bool {
+        match harness {
+            "antigravity" => self.antigravity_harness,
+            _ => true,
+        }
+    }
+
+    pub fn supports_lead_harness(&self, harness: &str) -> bool {
+        match harness {
+            "claude" | "codex" => true,
+            "antigravity" => self.antigravity_lead,
+            _ => false,
+        }
+    }
+
+    pub fn supports_lead_sign_in(&self, harness: &str) -> bool {
+        match harness {
+            "codex" => self.lead_codex_sign_in,
+            _ => false,
+        }
+    }
 }
 
 /// Event bytes a stream may have unread at the client before the server waits for `Credit`.

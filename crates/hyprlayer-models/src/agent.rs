@@ -11,6 +11,13 @@ pub enum Harness {
 }
 
 impl Harness {
+    pub const ALL: [Harness; 4] = [
+        Harness::Claude,
+        Harness::Codex,
+        Harness::Antigravity,
+        Harness::Opencode,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Harness::Claude => "claude",
@@ -29,19 +36,52 @@ impl Harness {
         }
     }
 
-    pub fn parse(s: &str) -> Self {
+    pub fn parse_strict(s: &str) -> Option<Self> {
         match s {
-            "opencode" => Harness::Opencode,
-            "codex" => Harness::Codex,
-            "antigravity" | "agy" => Harness::Antigravity,
-            _ => Harness::Claude,
+            "claude" => Some(Harness::Claude),
+            "opencode" => Some(Harness::Opencode),
+            "codex" => Some(Harness::Codex),
+            "antigravity" | "agy" => Some(Harness::Antigravity),
+            _ => None,
         }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        Self::parse_strict(s).unwrap_or(Harness::Claude)
     }
 
     pub fn supports_lead(self) -> bool {
         match self {
             Harness::Claude | Harness::Codex | Harness::Antigravity => true,
             Harness::Opencode => false,
+        }
+    }
+
+    pub fn lead_harnesses() -> impl Iterator<Item = Harness> {
+        Self::ALL.into_iter().filter(|h| h.supports_lead())
+    }
+
+    pub fn requires_compat_engine_field(self) -> bool {
+        match self {
+            Harness::Antigravity => true,
+            Harness::Claude | Harness::Codex | Harness::Opencode => false,
+        }
+    }
+
+    pub fn supports_effort_pick(self) -> bool {
+        match self {
+            Harness::Claude | Harness::Codex | Harness::Antigravity => true,
+            Harness::Opencode => false,
+        }
+    }
+
+    pub fn lead_list_label() -> String {
+        let names: Vec<&'static str> = Self::lead_harnesses().map(Self::display_name).collect();
+        match names.as_slice() {
+            [] => String::new(),
+            [only] => (*only).to_string(),
+            [first, second] => format!("{first} or {second}"),
+            [head @ .., last] => format!("{}, or {last}", head.join(", ")),
         }
     }
 }

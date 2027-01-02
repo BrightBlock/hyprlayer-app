@@ -31,6 +31,10 @@ pub use holds::{RepoTurn, repo_holds, repo_turn};
 use sessions::{Fate, RunRecord};
 pub use sessions::{record_runs, recorded_runs};
 
+pub fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 const BOUNDED_READ_CHUNK: usize = 8 * 1024;
 const BOUNDED_DRAIN: Duration = Duration::from_millis(500);
