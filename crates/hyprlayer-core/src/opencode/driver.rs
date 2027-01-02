@@ -248,7 +248,7 @@ enum WebFetchDecision {
 fn webfetch_url_decision(
     rules: &[crate::agents::AgentRule],
     user_webfetch: &crate::opencode::permissions::UserWebFetchPolicy,
-    cwd: &Path,
+    cwd: &std::path::Path,
     mode: Option<crate::models::PermissionMode>,
     url: &str,
 ) -> WebFetchDecision {
