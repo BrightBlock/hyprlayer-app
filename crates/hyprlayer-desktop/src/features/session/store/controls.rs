@@ -132,7 +132,7 @@ fn open_permission_request_ids(
     tool: Option<&str>,
     skip_always_ask: bool,
 ) -> Vec<String> {
-    let mut ids: Vec<String> = entry
+    let ids: Vec<String> = entry
         .view
         .items
         .iter()
@@ -149,14 +149,17 @@ fn open_permission_request_ids(
             _ => None,
         })
         .collect();
-    if let Some(p) = &entry.view.pending_permission
-        && (!skip_always_ask || !p.always_ask)
-        && !ids.contains(&p.request_id)
-        && tool.is_none_or(|t| t == p.tool_name)
-    {
-        ids.push(p.request_id.clone());
-    }
-    ids
+    let pending = entry
+        .view
+        .pending_permission
+        .as_ref()
+        .filter(|p| {
+            (!skip_always_ask || !p.always_ask)
+                && !ids.contains(&p.request_id)
+                && tool.is_none_or(|t| t == p.tool_name)
+        })
+        .map(|p| p.request_id.clone());
+    ids.into_iter().chain(pending).collect()
 }
 
 pub fn interrupt_session(_entry: &mut SessionEntry) -> Vec<Effect> {

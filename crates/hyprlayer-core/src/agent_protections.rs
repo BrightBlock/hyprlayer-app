@@ -623,7 +623,7 @@ pub fn evaluate_rules_for_harness_on_platform(
             if *action != want {
                 continue;
             }
-            if rule_matches_non_shell(target, tool_name, tool_input, cwd, is_allow, harness) {
+            if rule_matches_non_shell(target, tool_name, tool_input, cwd, is_allow) {
                 return Some(match want {
                     AgentRuleAction::Deny => {
                         RuleVerdict::Deny(format!("Blocked by agent deny rule \"{raw}\"."))
@@ -1207,7 +1207,7 @@ fn shell_target_matches_any(
             }
         }
         RuleTarget::Tool { .. } => {
-            rule_matches_non_shell(target, tool_name, tool_input, cwd, false, None)
+            rule_matches_non_shell(target, tool_name, tool_input, cwd, false)
         }
     }
 }
@@ -1287,11 +1287,10 @@ fn rule_matches_non_shell(
     tool_input: Option<&Value>,
     cwd: &Path,
     is_allow: bool,
-    harness: Option<Harness>,
 ) -> bool {
     match target {
         RuleTarget::Tool { name, arg } => {
-            if !tool_name_matches(name, tool_name, tool_input, harness) {
+            if !tool_name_matches(name, tool_name, tool_input) {
                 return false;
             }
             let Some(arg) = arg.as_deref() else {
@@ -1453,12 +1452,7 @@ fn tail_matches(actual: &[&str], wanted: &[String], exact: bool, case_insensitiv
     })
 }
 
-fn tool_name_matches(
-    rule_tool: &str,
-    call_tool: &str,
-    tool_input: Option<&Value>,
-    harness: Option<Harness>,
-) -> bool {
+fn tool_name_matches(rule_tool: &str, call_tool: &str, tool_input: Option<&Value>) -> bool {
     if rule_tool == call_tool {
         return true;
     }
@@ -1497,9 +1491,6 @@ fn tool_name_matches(
         rule_tool == cat
             || (cat == "Agent" && rule_tool == "Task")
             || (cat == "Bash" && rule_tool == "PowerShell")
-            || (harness == Some(Harness::Opencode)
-                && cat == "Edit"
-                && matches!(rule_tool, "Write" | "MultiEdit" | "NotebookEdit"))
     })
 }
 
@@ -1537,40 +1528,19 @@ fn tool_arg_matches(
         return false;
     };
     match rule_tool {
-        "Agent" | "Task" => {
-            input
-                .get("subagent_type")
-                .or_else(|| input.get("TypeName"))
-                .and_then(Value::as_str)
-                .is_some_and(|v| glob_match(pattern, v.trim()))
-                || input
-                    .get("patterns")
-                    .and_then(Value::as_array)
-                    .is_some_and(|arr| {
-                        arr.iter()
-                            .filter_map(Value::as_str)
-                            .any(|v| glob_match(pattern, v.trim()))
-                    })
-        }
-        "Skill" => {
-            input
-                .get("skill")
-                .or_else(|| input.get("name"))
-                .and_then(Value::as_str)
-                .is_some_and(|v| {
-                    let norm = v.trim().trim_start_matches('/');
-                    glob_match(pattern.trim_start_matches('/'), norm)
-                })
-                || input
-                    .get("patterns")
-                    .and_then(Value::as_array)
-                    .is_some_and(|arr| {
-                        arr.iter().filter_map(Value::as_str).any(|v| {
-                            let norm = v.trim().trim_start_matches('/');
-                            glob_match(pattern.trim_start_matches('/'), norm)
-                        })
-                    })
-        }
+        "Agent" | "Task" => input
+            .get("subagent_type")
+            .or_else(|| input.get("TypeName"))
+            .and_then(Value::as_str)
+            .is_some_and(|v| glob_match(pattern, v.trim())),
+        "Skill" => input
+            .get("skill")
+            .or_else(|| input.get("name"))
+            .and_then(Value::as_str)
+            .is_some_and(|v| {
+                let norm = v.trim().trim_start_matches('/');
+                glob_match(pattern.trim_start_matches('/'), norm)
+            }),
         "WebFetch" => input
             .get("url")
             .or_else(|| input.get("Url"))

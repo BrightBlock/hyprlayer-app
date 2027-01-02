@@ -24,6 +24,7 @@ use crate::models::session::{ClientRef, QuestionAnswers};
 use crate::opencode::runtime::{OpenCodeServer, OpenCodeSessionOpts};
 use crate::opencode::translate::{
     OcEvent, Outcome, Translator, failure_text, form_answer, form_ask, form_fields, permission_ask,
+    permission_calls,
 };
 use crate::slash::{self, Protocol};
 
@@ -229,6 +230,11 @@ impl Post {
             other => other.clone(),
         }
     }
+}
+
+enum AskOutcome {
+    Reply(&'static str),
+    Card { always_ask: bool },
 }
 
 struct Core {
@@ -766,105 +772,73 @@ impl Core {
     }
 
     fn handle_permission_ask(&mut self, id: &str, owner: &str, data: &Value) {
-        let mut always_ask = false;
-        let is_shell = data.get("action").and_then(Value::as_str) == Some("shell");
-        if !self.agent_rules.is_empty() && !id.is_empty() && is_shell {
-            let cmd: String = data
-                .get("resources")
-                .and_then(Value::as_array)
-                .map(|r| {
-                    r.iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
-                .unwrap_or_default();
-            let input = json!({ "command": cmd });
-            let verdict = crate::agent_protections::evaluate_rules_for_harness(
-                &self.agent_rules,
-                "Bash",
-                Some(&input),
-                &self.cwd,
-                self.permission_mode,
-                Some(crate::agent::Harness::Opencode),
-            );
-            let auto_decision =
-                if self.permission_mode == Some(crate::models::PermissionMode::DontAsk) {
-                    Some("reject")
-                } else {
-                    match verdict {
-                        Some(crate::agent_protections::RuleVerdict::Deny(_)) => Some("reject"),
-                        Some(crate::agent_protections::RuleVerdict::Allow) => {
-                            match self.permission_mode {
-                                Some(crate::models::PermissionMode::Plan) => None,
-                                _ => Some("once"),
-                            }
-                        }
-                        Some(crate::agent_protections::RuleVerdict::Ask(_)) => {
-                            always_ask = true;
-                            None
-                        }
-                        None => match self.permission_mode {
-                            Some(
-                                crate::models::PermissionMode::BypassPermissions
-                                | crate::models::PermissionMode::Auto,
-                            ) => Some("once"),
-                            _ => None,
-                        },
-                    }
-                };
-            if let Some(decision) = auto_decision {
-                self.post(Post::PermissionReply {
-                    owner: owner.to_string(),
-                    id: id.to_string(),
-                    decision,
-                });
-                return;
+        match self.decide_permission(id, data) {
+            AskOutcome::Reply(decision) => self.post(Post::PermissionReply {
+                owner: owner.to_string(),
+                id: id.to_string(),
+                decision,
+            }),
+            AskOutcome::Card { always_ask } => {
+                self.asked(
+                    id,
+                    owner,
+                    AskKind::Permission,
+                    permission_ask(data, always_ask),
+                );
             }
         }
-        let mut ask = permission_ask(data, always_ask);
-        if !is_shell
-            && !self.agent_rules.is_empty()
-            && let SessionEvent::PermissionAsk {
-                tool_name,
-                input,
-                always_ask: flag,
-                ..
-            } = &mut ask
-        {
-            let parsed_input = serde_json::from_str::<Value>(input).ok();
-            let resources: Vec<&str> = data
-                .get("resources")
-                .and_then(Value::as_array)
-                .map(|r| r.iter().filter_map(Value::as_str).collect())
-                .unwrap_or_default();
-            let matched = crate::agent_protections::rule_forced_ask(
+    }
+
+    fn decide_permission(&self, id: &str, data: &Value) -> AskOutcome {
+        if self.agent_rules.is_empty() {
+            return AskOutcome::Card { always_ask: false };
+        }
+        let calls = permission_calls(data);
+        if !id.is_empty() && data.get("action").and_then(Value::as_str) == Some("shell") {
+            return calls
+                .first()
+                .map(|(_, input)| self.judge_shell_permission(input))
+                .unwrap_or(AskOutcome::Card { always_ask: false });
+        }
+        let always_ask = calls.iter().any(|(tool, input)| {
+            crate::agent_protections::rule_forced_ask(
                 &self.agent_rules,
-                tool_name,
-                parsed_input.as_ref(),
+                tool,
+                Some(input),
                 &self.cwd,
                 self.permission_mode,
-                crate::agent::Harness::Opencode,
-            ) || (resources.len() > 1
-                && resources[1..].iter().any(|res| {
-                    let item_input = match data.get("action").and_then(Value::as_str) {
-                        Some("read" | "write" | "edit") => json!({ "file_path": res }),
-                        Some("grep" | "glob") => json!({ "pattern": res }),
-                        Some("webfetch") => json!({ "url": res }),
-                        _ => json!({ "patterns": [res] }),
-                    };
-                    crate::agent_protections::rule_forced_ask(
-                        &self.agent_rules,
-                        tool_name,
-                        Some(&item_input),
-                        &self.cwd,
-                        self.permission_mode,
-                        crate::agent::Harness::Opencode,
-                    )
-                }));
-            *flag = matched;
+                Harness::Opencode,
+            )
+        });
+        AskOutcome::Card { always_ask }
+    }
+
+    fn judge_shell_permission(&self, input: &Value) -> AskOutcome {
+        use crate::agent_protections::{RuleVerdict, evaluate_rules_for_harness};
+        use crate::models::PermissionMode;
+
+        let verdict = evaluate_rules_for_harness(
+            &self.agent_rules,
+            "Bash",
+            Some(input),
+            &self.cwd,
+            self.permission_mode,
+            Some(Harness::Opencode),
+        );
+        match (self.permission_mode, verdict) {
+            (Some(PermissionMode::DontAsk), _) | (_, Some(RuleVerdict::Deny(_))) => {
+                AskOutcome::Reply("reject")
+            }
+            (Some(PermissionMode::Plan), Some(RuleVerdict::Allow)) => {
+                AskOutcome::Card { always_ask: false }
+            }
+            (_, Some(RuleVerdict::Allow)) => AskOutcome::Reply("once"),
+            (_, Some(RuleVerdict::Ask(_))) => AskOutcome::Card { always_ask: true },
+            (Some(PermissionMode::BypassPermissions | PermissionMode::Auto), None) => {
+                AskOutcome::Reply("once")
+            }
+            (_, None) => AskOutcome::Card { always_ask: false },
         }
-        self.asked(id, owner, AskKind::Permission, ask);
     }
 
     fn asked(&mut self, id: &str, owner: &str, kind: AskKind, ask: SessionEvent) {

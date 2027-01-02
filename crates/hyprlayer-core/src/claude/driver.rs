@@ -2002,7 +2002,7 @@ async fn read_and_wait(
     loop {
         match lines.next_line().await {
             Ok(Some(line)) => {
-                let mut parsed = protocol::parse_line(&line);
+                let parsed = protocol::parse_line(&line);
                 let read = {
                     let mut inbox = lock(&inbox);
                     inbox.follow(&parsed);
@@ -2011,7 +2011,7 @@ async fn read_and_wait(
                 for event in read {
                     let _ = events.send(event);
                 }
-                match &mut parsed {
+                match &parsed {
                     ParsedLine::Init { model: m, .. } => {
                         model = m.clone();
                         let mut inbox = lock(&inbox);
@@ -2090,7 +2090,7 @@ async fn read_and_wait(
                         input,
                         tool_use_id,
                         agent_id,
-                        rule_forced,
+                        ..
                     } => {
                         if plan_approve.allows(
                             tool_name,
@@ -2110,15 +2110,6 @@ async fn read_and_wait(
                                 );
                             }
                             continue;
-                        }
-                        if !*rule_forced {
-                            *rule_forced = plan_approve.rule_forced_ask(
-                                tool_name,
-                                input,
-                                tool_use_id.as_deref(),
-                                agent_id.as_deref(),
-                                &subagents,
-                            );
                         }
                         if let Ok(mut map) = pending_permissions.lock() {
                             let question = asked_questions(tool_name, input).is_some();
@@ -2230,7 +2221,27 @@ async fn read_and_wait(
                         let _ = stdin.send(line);
                     }
                 }
-                for event in parsed_to_events(parsed) {
+                let always_ask = match &parsed {
+                    ParsedLine::CanUseTool {
+                        tool_name,
+                        input,
+                        tool_use_id,
+                        agent_id,
+                        rule_forced,
+                        ..
+                    } => {
+                        *rule_forced
+                            || plan_approve.rule_forced_ask(
+                                tool_name,
+                                input,
+                                tool_use_id.as_deref(),
+                                agent_id.as_deref(),
+                                &subagents,
+                            )
+                    }
+                    _ => false,
+                };
+                for event in parsed_to_events_with_ask(parsed, always_ask) {
                     let settled = match &event {
                         SessionEvent::ToolResult {
                             tool_use_id,
@@ -2293,6 +2304,17 @@ async fn read_and_wait(
 }
 
 pub(crate) fn parsed_to_events(parsed: ParsedLine) -> Vec<SessionEvent> {
+    let always_ask = matches!(
+        &parsed,
+        ParsedLine::CanUseTool {
+            rule_forced: true,
+            ..
+        }
+    );
+    parsed_to_events_with_ask(parsed, always_ask)
+}
+
+fn parsed_to_events_with_ask(parsed: ParsedLine, always_ask: bool) -> Vec<SessionEvent> {
     match parsed {
         ParsedLine::Init {
             claude_session_id,
@@ -2378,7 +2400,6 @@ pub(crate) fn parsed_to_events(parsed: ParsedLine) -> Vec<SessionEvent> {
             tool_name,
             input,
             tool_use_id,
-            rule_forced,
             ..
         } => match asked_questions(&tool_name, &input).cloned() {
             Some(questions) => vec![SessionEvent::QuestionAsk {
@@ -2391,7 +2412,7 @@ pub(crate) fn parsed_to_events(parsed: ParsedLine) -> Vec<SessionEvent> {
                 tool_name,
                 input: input.to_string(),
                 tool_use_id,
-                always_ask: rule_forced,
+                always_ask,
             }],
         },
         ParsedLine::Result {
