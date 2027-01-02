@@ -2,7 +2,7 @@ use crate::diff::{
     ChangedFile, is_generated, normalize_path, read_after, read_at_rev, resolve_base,
 };
 use crate::unit_tests::strip_comments;
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use proc_macro2::{TokenStream, TokenTree};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -118,16 +118,15 @@ fn collect_tokens(stream: TokenStream, lines: &[&str]) -> Vec<Hit> {
         .collect()
 }
 
-fn provider_hits(src: &str) -> Vec<Hit> {
+fn provider_hits(src: &str) -> Result<Vec<Hit>, proc_macro2::LexError> {
     if is_generated(src) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
+    let _ = src.parse::<TokenStream>()?;
     // WHY: proc_macro2 turns `///` doc comments into `#[doc = "..."]` tokens, so blank comments before lexing.
-    let Ok(stream) = strip_comments(src).parse::<TokenStream>() else {
-        return Vec::new();
-    };
+    let stream = strip_comments(src).parse::<TokenStream>()?;
     let lines: Vec<&str> = src.lines().collect();
-    collect_tokens(stream, &lines)
+    Ok(collect_tokens(stream, &lines))
 }
 
 fn added_hits(before: &[Hit], after: &[Hit]) -> Vec<Hit> {
@@ -160,27 +159,30 @@ fn evaluate_file(
     base: &str,
     head: Option<&str>,
     file: &ChangedFile,
-) -> Option<FileDelta> {
+) -> Result<Option<FileDelta>> {
     let old_shared = file.old_path.as_deref().filter(|p| is_shared_file(p));
     let new_shared = file.new_path.as_deref().filter(|p| is_shared_file(p));
-    let path = new_shared.or(old_shared)?.to_string();
+    let Some(path) = new_shared.or(old_shared).map(str::to_string) else {
+        return Ok(None);
+    };
     let before = old_shared
         .and_then(|p| read_at_rev(root, base, p))
-        .map(|src| provider_hits(&src))
+        .and_then(|src| provider_hits(&src).ok())
         .unwrap_or_default();
-    let after = new_shared
-        .and_then(|p| read_after(root, head, p))
-        .map(|src| provider_hits(&src))
-        .unwrap_or_default();
+    let after = match new_shared.and_then(|p| read_after(root, head, p).map(|src| (p, src))) {
+        Some((p, src)) => provider_hits(&src)
+            .map_err(|err| anyhow!("check-providers: {p}: failed to lex Rust ({err})"))?,
+        None => Vec::new(),
+    };
     let added = (after.len() > before.len())
         .then(|| added_hits(&before, &after))
         .unwrap_or_default();
-    Some(FileDelta {
+    Ok(Some(FileDelta {
         path,
         before: before.len(),
         after: after.len(),
         added,
-    })
+    }))
 }
 
 fn group_hits_by_line(hits: &[Hit]) -> Vec<(usize, Vec<&str>, &str)> {
@@ -250,7 +252,10 @@ pub fn check(root: &Path, base_rev: Option<&str>, head_rev: Option<&str>) -> Res
     let files = crate::diff::changed_rust_files(root, &base, head_rev)?;
     let deltas: Vec<FileDelta> = files
         .iter()
-        .filter_map(|f| evaluate_file(root, &base, head_rev, f))
+        .map(|f| evaluate_file(root, &base, head_rev, f))
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
         .collect();
     let total_before: usize = deltas.iter().map(|d| d.before).sum();
     let total_after: usize = deltas.iter().map(|d| d.after).sum();

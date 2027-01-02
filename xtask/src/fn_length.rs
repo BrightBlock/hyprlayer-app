@@ -189,17 +189,21 @@ fn display_key(key: &FnKey) -> String {
     }
 }
 
-fn file_failures(root: &Path, base: &str, head: Option<&str>, file: &ChangedFile) -> Vec<String> {
-    let Some(new_path) = file.new_path.as_deref().filter(|p| !should_skip(p)) else {
-        return Vec::new();
-    };
-    let Some(new_src) = read_after(root, head, new_path) else {
-        return Vec::new();
-    };
-    let new_fns = match collect_fns(&new_src) {
-        Ok(fns) => fns,
-        Err(err) => return vec![format!("{new_path}: failed to parse Rust ({err})")],
-    };
+struct NewLongFn {
+    path: String,
+    key: FnKey,
+    start_line: usize,
+    lines: usize,
+}
+
+#[derive(Default)]
+struct DiffScan {
+    failures: Vec<String>,
+    removed: BTreeMap<String, Vec<usize>>,
+    unmatched_new: Vec<NewLongFn>,
+}
+
+fn scan_file(root: &Path, base: &str, head: Option<&str>, file: &ChangedFile, acc: &mut DiffScan) {
     let old_fns = file
         .old_path
         .as_deref()
@@ -207,24 +211,103 @@ fn file_failures(root: &Path, base: &str, head: Option<&str>, file: &ChangedFile
         .and_then(|p| read_at_rev(root, base, p))
         .and_then(|src| collect_fns(&src).ok())
         .unwrap_or_default();
-    new_fns
-        .iter()
+    let new_path = file.new_path.as_deref().filter(|p| !should_skip(p));
+    let new_fns = match new_path.and_then(|p| read_after(root, head, p).map(|src| (p, src))) {
+        Some((p, src)) => match collect_fns(&src) {
+            Ok(fns) => fns,
+            Err(err) => {
+                acc.failures
+                    .push(format!("{p}: failed to parse Rust ({err})"));
+                return;
+            }
+        },
+        None => BTreeMap::new(),
+    };
+    for (key, span) in &old_fns {
+        if !new_fns.contains_key(key) {
+            acc.removed
+                .entry(key.name.clone())
+                .or_default()
+                .push(span.lines);
+        }
+    }
+    let Some(path) = new_path else {
+        return;
+    };
+    for (key, span) in new_fns
+        .into_iter()
         .filter(|(_, span)| span.lines > MAX_LINES && !span.flat_match)
-        .filter_map(|(key, span)| match old_fns.get(key) {
-            Some(old) if span.lines <= old.lines => None,
-            Some(old) => Some(format!(
-                "{new_path}:{}: fn {} grew from {} to {} lines (limit {MAX_LINES})",
+    {
+        match old_fns.get(&key) {
+            Some(old) if span.lines <= old.lines => {}
+            Some(old) => acc.failures.push(format!(
+                "{path}:{}: fn {} grew from {} to {} lines (limit {MAX_LINES})",
                 span.start_line,
-                display_key(key),
+                display_key(&key),
                 old.lines,
                 span.lines
             )),
-            None => Some(format!(
-                "{new_path}:{}: new fn {} is {} lines (limit {MAX_LINES})",
-                span.start_line,
-                display_key(key),
-                span.lines
-            )),
+            None => acc.unmatched_new.push(NewLongFn {
+                path: path.to_string(),
+                key,
+                start_line: span.start_line,
+                lines: span.lines,
+            }),
+        }
+    }
+}
+
+fn resolve_moved(
+    mut removed: BTreeMap<String, Vec<usize>>,
+    mut unmatched: Vec<NewLongFn>,
+) -> Vec<String> {
+    for lengths in removed.values_mut() {
+        lengths.sort_unstable();
+    }
+    unmatched.sort_by(|a, b| {
+        a.lines
+            .cmp(&b.lines)
+            .then_with(|| a.path.cmp(&b.path))
+            .then_with(|| a.start_line.cmp(&b.start_line))
+    });
+    let mut still_unmatched = Vec::new();
+    for cand in unmatched {
+        let matched = removed
+            .get_mut(&cand.key.name)
+            .and_then(|lens| {
+                lens.iter()
+                    .position(|&old| old >= cand.lines)
+                    .map(|i| lens.remove(i))
+            })
+            .is_some();
+        if !matched {
+            still_unmatched.push(cand);
+        }
+    }
+    still_unmatched
+        .into_iter()
+        .map(|cand| {
+            let grown_from = removed.get_mut(&cand.key.name).and_then(|lens| {
+                lens.iter()
+                    .rposition(|&old| old > MAX_LINES)
+                    .map(|i| lens.remove(i))
+            });
+            match grown_from {
+                Some(old) => format!(
+                    "{}:{}: moved fn {} grew from {old} to {} lines (limit {MAX_LINES})",
+                    cand.path,
+                    cand.start_line,
+                    display_key(&cand.key),
+                    cand.lines
+                ),
+                None => format!(
+                    "{}:{}: new fn {} is {} lines (limit {MAX_LINES})",
+                    cand.path,
+                    cand.start_line,
+                    display_key(&cand.key),
+                    cand.lines
+                ),
+            }
         })
         .collect()
 }
@@ -239,10 +322,13 @@ pub fn check(root: &Path, base_rev: Option<&str>, head_rev: Option<&str>) -> Res
         .iter()
         .filter(|f| f.new_path.as_deref().is_some_and(|p| !should_skip(p)))
         .count();
-    let hits: Vec<String> = files
-        .iter()
-        .flat_map(|f| file_failures(root, &base, head_rev, f))
-        .collect();
+    let mut scan = DiffScan::default();
+    for file in &files {
+        scan_file(root, &base, head_rev, file, &mut scan);
+    }
+    let mut hits = scan.failures;
+    hits.extend(resolve_moved(scan.removed, scan.unmatched_new));
+    hits.sort();
     if !hits.is_empty() {
         bail!(
             "check-fn-length: {} function(s) exceed {MAX_LINES} lines or grew past {MAX_LINES} lines. Split \
