@@ -616,6 +616,7 @@ async fn hyprlayer_mcp_auto_approve() {
             protected_read_paths: Vec::new(),
             network_off: false,
             strict_mcp,
+            harness: Some(Harness::Claude),
         };
     let eval = |policy: &HelperGuardPolicy, tool: &str| {
         evaluate_helper_guard_with_context(
