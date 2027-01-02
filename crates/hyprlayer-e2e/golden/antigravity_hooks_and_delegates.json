@@ -1,0 +1,142 @@
+{
+  "scenario": "antigravity_hooks_and_delegates",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "env166Ready": true,
+            "env167Ready": true,
+            "newHasAllFive": true,
+            "newHasHyprlayerKey": true,
+            "newPretoolMatcherStar": true,
+            "oldHasCoreEvents": true,
+            "oldOmitsPretool": true
+          },
+          "guard": "1.6.6 omits PreToolUse while 1.6.7 writes hyprlayer PreToolUse with matcher * alongside the 4 lifecycle events",
+          "ok": true
+        }
+      ],
+      "step": "antigravity PTY hooks gate PreToolUse at agy >= 1.6.7"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "askExit": 0,
+            "askSeen": true,
+            "askStdout": "{}",
+            "cmdExit": 0,
+            "cmdSeen": true,
+            "cmdStdout": "{}"
+          },
+          "guard": "PreToolUse prints {} and reports live command activity/actions and AwaitingQuestion state before PostToolUse",
+          "ok": true
+        }
+      ],
+      "step": "PreToolUse hook prints {} and updates live PTY action and AskUserQuestion state"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "downExit": 0,
+            "downFast": true,
+            "downStdout": "{}",
+            "slowBounded": true,
+            "slowExit": 0,
+            "slowStdout": "{}"
+          },
+          "guard": "PreToolUse exits 0 with {} quickly when socket is missing and within REPORT_BUDGET when server hangs",
+          "ok": true
+        }
+      ],
+      "step": "PreToolUse hook does not stall when server socket is absent or unresponsive"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "defineSubagent": "deny",
+            "helperA": "allow",
+            "helperB": "deny",
+            "self": "deny",
+            "swarm": "deny"
+          },
+          "guard": "stage-guard allows helper-a and denies helper-b, self, define_subagent, and swarm",
+          "ok": true
+        }
+      ],
+      "step": "Antigravity chat enforces Workshop agent delegate limits through stage-guard"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "allowed": {
+              "chatListWsCall": "allowed",
+              "chatSpawnCall": "denied",
+              "hookListWsCall": "allow",
+              "hookSpawnCall": "deny"
+            },
+            "allowedServer": {
+              "chatCreatePrefixed": "allowed",
+              "chatOtherCall": "denied",
+              "chatSpawnCall": "allowed",
+              "hookCreatePrefixed": "allow",
+              "hookOtherCall": "deny",
+              "hookSpawnCall": "allow"
+            },
+            "denyServerRule": {
+              "chatCreatePrefixed": "denied",
+              "chatMessageCall": "denied",
+              "chatOtherCall": "asked",
+              "hookCreatePrefixed": "deny",
+              "hookMessageCall": "deny",
+              "hookOtherCall": "allow"
+            },
+            "disallowed": {
+              "chatMessageCall": "allowed",
+              "chatSpawnCall": "denied",
+              "chatSpawnPrefixed": "denied",
+              "hookMessageCall": "allow",
+              "hookSpawnCall": "deny",
+              "hookSpawnPrefixed": "deny"
+            },
+            "disallowedServer": {
+              "chatMessageCall": "denied",
+              "chatOtherServerCall": "asked",
+              "chatSpawnPrefixed": "denied",
+              "chatWhoamiPrefixed": "denied",
+              "hookMessageCall": "deny",
+              "hookOtherServerCall": "allow",
+              "hookSpawnPrefixed": "deny",
+              "hookWhoamiPrefixed": "deny"
+            },
+            "rules": {
+              "chatAllowCall": "allowed",
+              "chatAllowDontAskCall": "allowed",
+              "chatAllowPrefixed": "allowed",
+              "chatAskCall": "asked",
+              "chatAskDontAskCall": "denied",
+              "chatAskDontAskPrefixed": "denied",
+              "chatAskPrefixed": "asked",
+              "chatDenyCall": "denied",
+              "chatDenyPrefixed": "denied",
+              "hookAllowCall": "allow",
+              "hookAllowPrefixed": "allow",
+              "hookAskCall": "force_ask",
+              "hookAskDontAskPrefixed": "deny",
+              "hookAskPrefixed": "force_ask",
+              "hookDenyCall": "deny",
+              "hookDenyPrefixed": "deny"
+            }
+          },
+          "guard": "disallowed_tools matches exact tools and plain server names without prefix bleed, allowed_tools keeps read exemption and honors plain server names, and deny/ask rules (including plain server names) override MCP auto-approval",
+          "ok": true
+        }
+      ],
+      "step": "Workshop agent tool limits and user deny/ask rules override hyprlayer MCP auto-approval"
+    }
+  ]
+}

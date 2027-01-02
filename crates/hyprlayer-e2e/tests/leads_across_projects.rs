@@ -12,7 +12,8 @@ use hyprlayer_e2e::leads::{
 };
 use hyprlayer_e2e::symlinks::symlink;
 use hyprlayer_e2e::{
-    Journey, Request, Sandbox, Server, Value, codex_lead_stub, eventually, goal_stub, json, text,
+    Journey, Request, Sandbox, Server, Value, agy_stub, codex_lead_stub, eventually, goal_stub,
+    json, text,
 };
 use hyprlayer_server::client::RpcClient;
 
@@ -21,15 +22,28 @@ const CAP: u32 = 20;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn leads_across_projects() {
+    run_leads_across_projects(Harness::Claude, "leads_across_projects").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leads_across_projects_antigravity() {
+    run_leads_across_projects(Harness::Antigravity, "leads_across_projects_antigravity").await;
+}
+
+async fn run_leads_across_projects(asker_harness: Harness, scenario_name: &'static str) {
     let mut sandbox = Sandbox::new();
     sandbox.set_env("HYPRLAYER_LEAD_POST_WAIT_MS", "500");
     goal_stub::stage(&sandbox, env!("CARGO_BIN_EXE_goal_claude"));
     goal_stub::control(&sandbox, "lifecycle", "");
     codex_lead_stub::stage(&sandbox, env!("CARGO_BIN_EXE_codex_lead"));
+    if asker_harness == Harness::Antigravity {
+        agy_stub::stage(&sandbox, env!("CARGO_BIN_EXE_agy_stub"));
+        agy_stub::set_version(&sandbox, "1.6.7");
+    }
     let codex_home = sandbox.home.join(".codex");
     std::fs::create_dir_all(&codex_home).expect("the user's codex home");
     std::fs::write(codex_home.join("auth.json"), "{}").expect("auth.json");
-    let mut j = Journey::new("leads_across_projects", &sandbox);
+    let mut j = Journey::new(scenario_name, &sandbox);
     let server = Server::start(&sandbox).await;
     let c = server.client();
     let readme = [("README.md", "# demo\n")];
@@ -38,14 +52,30 @@ async fn leads_across_projects() {
     let orders = import(&mut j, &c, &sandbox, "orders-api").await;
     import(&mut j, &c, &sandbox, "docs-site").await;
     set_level(&mut j, &c, AgentControlLevel::Full).await;
+    if asker_harness == Harness::Antigravity {
+        update_settings(&mut j, &c, |s| s.tab_titles.enabled = false).await;
+        set_harness(&mut j, &c, &shop, Harness::Antigravity).await;
+    }
     set_harness(&mut j, &c, &orders, Harness::Codex).await;
     set_lead_mode(&mut j, &c, PermissionMode::BypassPermissions).await;
-    let asker = message_lead(&mut j, &c, &shop).await;
+    let mut asker = message_lead(&mut j, &c, &shop).await;
     let maker = message_lead(&mut j, &c, &orders).await;
     j.alias(&asker, "$SHOP_LEAD");
     j.alias(&maker, "$ORDERS_LEAD");
-    set_mode(&mut j, &c, &asker, PermissionMode::Auto).await;
-    let mut a = lead_mcp(&mut j, &sandbox, &asker, "$SHOP_TOKEN", "").await;
+    let asker_tok_0 = token(&sandbox, &asker);
+    set_asker_mode(&mut j, &c, &asker, asker_harness, PermissionMode::Auto).await;
+    let mut a = lead_mcp(
+        &mut j,
+        &sandbox,
+        &asker,
+        "$SHOP_TOKEN",
+        if asker_harness == Harness::Antigravity {
+            &asker_tok_0
+        } else {
+            ""
+        },
+    )
+    .await;
     let mut b = lead_mcp(&mut j, &sandbox, &maker, "$ORDERS_TOKEN", "").await;
 
     j.step("a Lead finds the other projects' Leads and reaches nothing else of theirs");
@@ -352,7 +382,25 @@ async fn leads_across_projects() {
     );
 
     j.step("with both Leads in bypass, work goes straight through, and a risky one comes back to the user");
-    set_mode(&mut j, &c, &asker, PermissionMode::BypassPermissions).await;
+    let asker_tok_bypass = token(&sandbox, &asker);
+    set_asker_mode(
+        &mut j,
+        &c,
+        &asker,
+        asker_harness,
+        PermissionMode::BypassPermissions,
+    )
+    .await;
+    if asker_harness == Harness::Antigravity {
+        a = lead_mcp(
+            &mut j,
+            &sandbox,
+            &asker,
+            "$SHOP_TOKEN_1A",
+            &asker_tok_bypass,
+        )
+        .await;
+    }
     let scratch = sandbox.app_data.join("lead-scratch").join(&asker);
     std::fs::create_dir_all(&scratch).expect("the Lead's scratch folder");
     let brief = "Merge the order totals into one column.\n".repeat(80);
@@ -504,7 +552,7 @@ async fn leads_across_projects() {
     let late_id = text(&late, "/id");
     j.alias(&late_id, "$LATE");
     let starting = eventually(IO, || codex_lead_stub::is_starting(&sandbox)).await;
-    set_mode(&mut j, &c, &asker, PermissionMode::Auto).await;
+    set_asker_mode(&mut j, &c, &asker, asker_harness, PermissionMode::Auto).await;
     codex_lead_stub::clear_control(&sandbox, "start-hold");
     let waits = reviews_become(&c, &[format!("modes {late_id}")]).await;
     tokio::time::sleep(QUIET).await;
@@ -515,37 +563,53 @@ async fn leads_across_projects() {
         json!({ "sent": late["state"], "wasStarting": starting, "waits": waits, "unread": unread }),
     );
     decide(&mut j, &c, &late_id, LeadReviewDecision::Decline).await;
-    set_mode(&mut j, &c, &asker, PermissionMode::BypassPermissions).await;
+    set_asker_mode(
+        &mut j,
+        &c,
+        &asker,
+        asker_harness,
+        PermissionMode::BypassPermissions,
+    )
+    .await;
     let mut b = lead_mcp(&mut j, &sandbox, &maker, "$ORDERS_TOKEN_3", &before).await;
 
-    j.step("a Lead stops after a message shows in its chat and before it reads it");
-    stop_reading(&c, &sandbox, &shop, &asker).await;
-    let shown = send(&mut b, &thread, "The sort is stable now.", None).await;
-    let shown_id = text(&shown, "/id");
-    j.alias(&shown_id, "$SHOWN");
-    let on_show = arrives(&c, &asker, &shown_id, IO).await;
-    let early = state_of(&c, &thread, &shown_id).await;
-    c.kill_session(asker.clone()).await.expect("kill_session");
-    release(&sandbox, &asker, "unread");
-    let taken = || given(&sandbox, &asker, &shown_id);
-    let read = eventually(IO, || taken() > 0).await;
-    settles(&c, &thread).await;
-    let late = state_of(&c, &thread, &shown_id).await;
-    j.guard(
-        "it is not counted as delivered until the Lead reads it, which it does once, after its restart",
-        on_show
-            && early == Some(LeadMessageState::Sending)
-            && read
-            && late == Some(LeadMessageState::Delivered)
-            && taken() == 1
-            && count(&c, &asker, &shown_id).await == 1,
-        json!({ "shown": on_show, "beforeReading": early, "read": taken(), "after": late }),
-    );
+    if asker_harness == Harness::Claude {
+        j.step("a Lead stops after a message shows in its chat and before it reads it");
+        stop_reading(&c, &sandbox, &shop, &asker).await;
+        let shown = send(&mut b, &thread, "The sort is stable now.", None).await;
+        let shown_id = text(&shown, "/id");
+        j.alias(&shown_id, "$SHOWN");
+        let on_show = arrives(&c, &asker, &shown_id, IO).await;
+        let early = state_of(&c, &thread, &shown_id).await;
+        c.kill_session(asker.clone()).await.expect("kill_session");
+        release(&sandbox, &asker, "unread");
+        let taken = || given(&sandbox, &asker, &shown_id);
+        let read = eventually(IO, || taken() > 0).await;
+        settles(&c, &thread).await;
+        let late = state_of(&c, &thread, &shown_id).await;
+        j.guard(
+            "it is not counted as delivered until the Lead reads it, which it does once, after its restart",
+            on_show
+                && early == Some(LeadMessageState::Sending)
+                && read
+                && late == Some(LeadMessageState::Delivered)
+                && taken() == 1
+                && count(&c, &asker, &shown_id).await == 1,
+            json!({ "shown": on_show, "beforeReading": early, "read": taken(), "after": late }),
+        );
+    }
 
     j.step("a message handed to a busy Lead comes back to the user once the modes change and that Lead stops");
-    goal_stub::control_for(&sandbox, &asker, "ask-question", "");
-    message_lead(&mut j, &c, &shop).await;
-    let busy = asks(&c, &asker, 1).await;
+    let before_busy_asks = open_questions(&c, &asker).await;
+    if asker_harness == Harness::Claude {
+        goal_stub::control_for(&sandbox, &asker, "ask-question", "");
+        message_lead(&mut j, &c, &shop).await;
+    } else {
+        c.message_lead(shop.clone(), "E2E_QUESTION".into())
+            .await
+            .expect("message_lead question");
+    }
+    let busy = asks(&c, &asker, before_busy_asks + 1).await;
     let pulled = json!({ "project": "storefront", "summary": "Does the web app still call v0?" });
     let pulled = parsed(&b.call("message_lead", pulled).await);
     let pulled_id = text(&pulled, "/id");
@@ -588,48 +652,95 @@ async fn leads_across_projects() {
         json!({ "read": read, "times": times }),
     );
     set_lead_mode(&mut j, &c, PermissionMode::BypassPermissions).await;
-    set_mode(&mut j, &c, &asker, PermissionMode::BypassPermissions).await;
+    set_asker_mode(
+        &mut j,
+        &c,
+        &asker,
+        asker_harness,
+        PermissionMode::BypassPermissions,
+    )
+    .await;
 
-    j.step("a busy Lead drops a message unread after a mode was lowered, with another behind it");
-    rests(&c, &asker).await;
-    let turn = goal_stub::turns(&sandbox, &asker) + 1;
-    goal_stub::control_for(&sandbox, &asker, "queue-drop", &turn.to_string());
-    goal_stub::control_for(&sandbox, &asker, "keep-queued", "");
-    message_lead(&mut j, &c, &shop).await;
-    eventually(IO, || goal_stub::turns(&sandbox, &asker) == turn).await;
-    let dropped =
-        json!({ "project": "storefront", "summary": "Does the app page through orders?" });
-    let dropped = parsed(&b.call("message_lead", dropped).await);
-    let dropped_id = text(&dropped, "/id");
-    j.alias(&dropped_id, "$DROPPED");
-    let queued = eventually(IO, || given(&sandbox, &asker, &dropped_id) == 1).await;
-    set_mode(&mut j, &c, &asker, PermissionMode::Auto).await;
-    let behind = json!({ "project": "storefront", "summary": "A page holds 50 orders." });
-    let behind = parsed(&b.call("message_lead", behind).await);
-    let behind_id = text(&behind, "/id");
-    j.alias(&behind_id, "$BEHIND");
-    decide(&mut j, &c, &behind_id, LeadReviewDecision::Approve).await;
-    release(&sandbox, &asker, "keep-queued");
-    let returned = reviews_become(&c, &[format!("modes {dropped_id}")]).await;
-    let moved_on = arrives(&c, &asker, &behind_id, IO).await;
-    let unread = count(&c, &asker, &dropped_id).await == 0;
-    j.guard(
-        "the dropped one waits for the user, and the approved one behind it is read",
-        dropped["state"] == json!("sending") && queued && returned && moved_on && unread,
-        json!({ "sent": dropped["state"], "handed": queued, "waits": returned, "nextRead": moved_on, "unread": unread }),
-    );
-    decide(&mut j, &c, &dropped_id, LeadReviewDecision::Decline).await;
+    if asker_harness == Harness::Claude {
+        j.step(
+            "a busy Lead drops a message unread after a mode was lowered, with another behind it",
+        );
+        rests(&c, &asker).await;
+        let turn = goal_stub::turns(&sandbox, &asker) + 1;
+        goal_stub::control_for(&sandbox, &asker, "queue-drop", &turn.to_string());
+        goal_stub::control_for(&sandbox, &asker, "keep-queued", "");
+        message_lead(&mut j, &c, &shop).await;
+        eventually(IO, || goal_stub::turns(&sandbox, &asker) == turn).await;
+        let dropped =
+            json!({ "project": "storefront", "summary": "Does the app page through orders?" });
+        let dropped = parsed(&b.call("message_lead", dropped).await);
+        let dropped_id = text(&dropped, "/id");
+        j.alias(&dropped_id, "$DROPPED");
+        let queued = eventually(IO, || given(&sandbox, &asker, &dropped_id) == 1).await;
+        set_mode(&mut j, &c, &asker, PermissionMode::Auto).await;
+        let behind = json!({ "project": "storefront", "summary": "A page holds 50 orders." });
+        let behind = parsed(&b.call("message_lead", behind).await);
+        let behind_id = text(&behind, "/id");
+        j.alias(&behind_id, "$BEHIND");
+        decide(&mut j, &c, &behind_id, LeadReviewDecision::Approve).await;
+        release(&sandbox, &asker, "keep-queued");
+        let returned = reviews_become(&c, &[format!("modes {dropped_id}")]).await;
+        let moved_on = arrives(&c, &asker, &behind_id, IO).await;
+        let unread = count(&c, &asker, &dropped_id).await == 0;
+        j.guard(
+            "the dropped one waits for the user, and the approved one behind it is read",
+            dropped["state"] == json!("sending") && queued && returned && moved_on && unread,
+            json!({ "sent": dropped["state"], "handed": queued, "waits": returned, "nextRead": moved_on, "unread": unread }),
+        );
+        decide(&mut j, &c, &dropped_id, LeadReviewDecision::Decline).await;
+    }
 
     j.step("the user picks bypass in each Lead's own chat, above the Lead setting");
     set_lead_mode(&mut j, &c, PermissionMode::Auto).await;
-    set_mode(&mut j, &c, &asker, PermissionMode::BypassPermissions).await;
+    let before_a = if asker_harness == Harness::Antigravity {
+        c.restart_session_stream(asker.clone(), None, None, Some(PermissionMode::Auto))
+            .await
+            .expect("restart_session");
+        let after_auto = token(&sandbox, &asker);
+        c.restart_session_stream(
+            asker.clone(),
+            None,
+            None,
+            Some(PermissionMode::BypassPermissions),
+        )
+        .await
+        .expect("restart_session");
+        after_auto
+    } else {
+        let before = token(&sandbox, &asker);
+        set_asker_mode(
+            &mut j,
+            &c,
+            &asker,
+            asker_harness,
+            PermissionMode::BypassPermissions,
+        )
+        .await;
+        before
+    };
     let before = token(&sandbox, &maker);
     for picked in [PermissionMode::Auto, PermissionMode::BypassPermissions] {
         c.restart_session_stream(maker.clone(), None, None, Some(picked))
             .await
             .expect("restart_session");
     }
-    let mut a = lead_mcp(&mut j, &sandbox, &asker, "$SHOP_TOKEN_1B", "").await;
+    let mut a = lead_mcp(
+        &mut j,
+        &sandbox,
+        &asker,
+        "$SHOP_TOKEN_1B",
+        if asker_harness == Harness::Antigravity {
+            &before_a
+        } else {
+            ""
+        },
+    )
+    .await;
     let mut b = lead_mcp(&mut j, &sandbox, &maker, "$ORDERS_TOKEN_3B", &before).await;
     let picked = json!({ "project": "orders-api", "summary": "Do totals include tax?" });
     let picked = parsed(&a.call("message_lead", picked).await);
@@ -651,12 +762,18 @@ async fn leads_across_projects() {
 
     j.step("messages reach a Lead that is asking the user something, and the server dies before it reads them");
     let left_open = open_questions(&c, &asker).await;
-    goal_stub::control_for(&sandbox, &asker, "ask-question", "");
+    if asker_harness == Harness::Claude {
+        goal_stub::control_for(&sandbox, &asker, "ask-question", "");
+    }
     j.call(
         &c,
         Request::MessageLead {
             project_path: shop.clone(),
-            text: "E2E_BUSY".into(),
+            text: if asker_harness == Harness::Claude {
+                "E2E_BUSY".into()
+            } else {
+                "E2E_QUESTION".into()
+            },
         },
     )
     .await
@@ -819,7 +936,7 @@ async fn leads_across_projects() {
     j.step(
         "the user lowers the Leads' mode, and the server restarts with a message unread by each",
     );
-    stop_reading(&c, &sandbox, &shop, &asker).await;
+    hold_asker_unread(&c, &sandbox, &shop, &asker, asker_harness).await;
     stop_reading(&c, &sandbox, &orders, &maker).await;
     let there = json!({ "project": "orders-api", "summary": "Can a total be negative?" });
     let there = parsed(&a.call("message_lead", there).await);
@@ -847,8 +964,11 @@ async fn leads_across_projects() {
     let to_shop_held = held_count(&sandbox, &back);
     let to_orders_log = count(&c, &maker, &there).await;
     let to_shop_log = count(&c, &asker, &back).await;
-    let delivered_once =
-        to_orders_held == 1 && to_shop_held == 1 && to_orders_log == 1 && to_shop_log == 1;
+    let expected_shop_log = usize::from(asker_harness == Harness::Claude);
+    let delivered_once = to_orders_held == 1
+        && to_shop_held == 1
+        && to_orders_log == 1
+        && to_shop_log == expected_shop_log;
     j.guard(
         "post_next stops waiting after its limit without delivering a held message twice",
         handed && timed_out && delivered_once,
@@ -893,7 +1013,7 @@ async fn leads_across_projects() {
         "the user lowers the Leads' mode, and the server crashes after one Claude Lead read its message",
     );
     stop_reading(&c, &sandbox, &orders, &maker).await;
-    stop_reading(&c, &sandbox, &shop, &asker).await;
+    hold_asker_unread(&c, &sandbox, &shop, &asker, asker_harness).await;
     let read_before = json!({ "project": "orders-api", "summary": "Can we ship the tax change?" });
     let read_before = parsed(&a.call("message_lead", read_before).await);
     let unread_before =
@@ -999,40 +1119,45 @@ async fn leads_across_projects() {
         json!({ "read": read, "times": times, "givenToTheOldOne": again }),
     );
 
-    j.step("a Lead reads a message while the Lead that takes over from it is still starting");
     let mut b = lead_mcp(&mut j, &sandbox, &maker, "$ORDERS_TOKEN_6", "").await;
     message_lead(&mut j, &c, &shop).await;
     eventually(IO, || token(&sandbox, &asker) != old_token).await;
-    stop_reading(&c, &sandbox, &shop, &asker).await;
-    let crossing = json!({ "project": "storefront", "summary": "Totals are rounded to cents." });
-    let crossing = parsed(&b.call("message_lead", crossing).await);
-    let (crossing_id, rounded) = (text(&crossing, "/id"), text(&crossing, "/threadId"));
-    j.alias(&crossing_id, "$CROSSING");
-    let handed = eventually(IO, || held(&sandbox, &crossing_id)).await;
-    hold_start(&sandbox);
-    set_harness(&mut j, &c, &shop, Harness::Codex).await;
-    let (user, project) = (server.connect().await, shop.clone());
-    let takes_over =
-        tokio::spawn(async move { user.message_lead(project, "E2E_TAKE_OVER".into()).await });
-    let starting = eventually(IO, || codex_lead_stub::is_starting(&sandbox)).await;
-    release(&sandbox, &asker, "unread");
-    let old_read = eventually(IO, || given(&sandbox, &asker, &crossing_id) == 1).await
-        && rests(&c, &asker).await;
-    codex_lead_stub::clear_control(&sandbox, "start-hold");
-    let predecessor = asker;
-    let asker = takes_over
-        .await
-        .expect("the user's message")
-        .expect("message_lead");
-    j.alias(&asker, "$SHOP_LEAD_2");
-    let read = arrives(&c, &asker, &crossing_id, IO).await && settles(&c, &rounded).await;
-    let times = count(&c, &asker, &crossing_id).await;
-    j.guard(
-        "the Lead that took over reads it too, once",
-        handed && starting && old_read && asker != predecessor && read && times == 1,
-        json!({ "handed": handed, "wasStarting": starting, "readByTheOldOne": old_read, "read": read, "times": times }),
-    );
-    let mut a = lead_mcp(&mut j, &sandbox, &asker, "$SHOP_TOKEN_4", "").await;
+    let mut a = if asker_harness == Harness::Claude {
+        j.step("a Lead reads a message while the Lead that takes over from it is still starting");
+        stop_reading(&c, &sandbox, &shop, &asker).await;
+        let crossing =
+            json!({ "project": "storefront", "summary": "Totals are rounded to cents." });
+        let crossing = parsed(&b.call("message_lead", crossing).await);
+        let (crossing_id, rounded) = (text(&crossing, "/id"), text(&crossing, "/threadId"));
+        j.alias(&crossing_id, "$CROSSING");
+        let handed = eventually(IO, || held(&sandbox, &crossing_id)).await;
+        hold_start(&sandbox);
+        set_harness(&mut j, &c, &shop, Harness::Codex).await;
+        let (user, project) = (server.connect().await, shop.clone());
+        let takes_over =
+            tokio::spawn(async move { user.message_lead(project, "E2E_TAKE_OVER".into()).await });
+        let starting = eventually(IO, || codex_lead_stub::is_starting(&sandbox)).await;
+        release(&sandbox, &asker, "unread");
+        let old_read = eventually(IO, || given(&sandbox, &asker, &crossing_id) == 1).await
+            && rests(&c, &asker).await;
+        codex_lead_stub::clear_control(&sandbox, "start-hold");
+        let predecessor = asker;
+        asker = takes_over
+            .await
+            .expect("the user's message")
+            .expect("message_lead");
+        j.alias(&asker, "$SHOP_LEAD_2");
+        let read = arrives(&c, &asker, &crossing_id, IO).await && settles(&c, &rounded).await;
+        let times = count(&c, &asker, &crossing_id).await;
+        j.guard(
+            "the Lead that took over reads it too, once",
+            handed && starting && old_read && asker != predecessor && read && times == 1,
+            json!({ "handed": handed, "wasStarting": starting, "readByTheOldOne": old_read, "read": read, "times": times }),
+        );
+        lead_mcp(&mut j, &sandbox, &asker, "$SHOP_TOKEN_4", "").await
+    } else {
+        lead_mcp(&mut j, &sandbox, &asker, "$SHOP_TOKEN_4", &old_token).await
+    };
 
     j.step("a project removed from hyprlayer leaves the other's record whole");
     let theirs = hand_over(&mut b, json!({ "project": "storefront", "title": "Show the total", "summary": "Show each order's total." })).await;
@@ -1302,6 +1427,44 @@ async fn set_mode(j: &mut Journey, c: &RpcClient, session: &str, mode: Permissio
     )
     .await
     .expect("set_session_permission_mode");
+}
+
+async fn set_asker_mode(
+    j: &mut Journey,
+    c: &RpcClient,
+    session: &str,
+    harness: Harness,
+    mode: PermissionMode,
+) {
+    if harness == Harness::Antigravity {
+        c.restart_session_stream(session.to_string(), None, None, Some(mode))
+            .await
+            .expect("restart antigravity Lead mode");
+    } else {
+        set_mode(j, c, session, mode).await;
+    }
+}
+
+async fn hold_asker_unread(
+    c: &RpcClient,
+    sandbox: &Sandbox,
+    project: &str,
+    lead: &str,
+    harness: Harness,
+) {
+    if harness == Harness::Claude {
+        stop_reading(c, sandbox, project, lead).await;
+    } else {
+        assert!(rests(c, lead).await, "the Lead is still working");
+        let before = open_questions(c, lead).await;
+        c.message_lead(project.to_string(), "E2E_QUESTION".into())
+            .await
+            .expect("message_lead question");
+        assert!(
+            asks(c, lead, before + 1).await,
+            "the Antigravity Lead did not open a question"
+        );
+    }
 }
 
 async fn as_agent(server: &Server, sandbox: &Sandbox, lead: &str, message: &str) -> Vec<String> {

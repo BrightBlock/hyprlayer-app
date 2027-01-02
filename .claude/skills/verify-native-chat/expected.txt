@@ -488,6 +488,40 @@ PASS AgyTurns-late.OwedSettles
 PASS AgyTurns-late.StoppedStaysStopped
 PASS AgyTurns-late.NoteOncePerCut
 PASS AgyTurns-late.GoesOn
+PASS AgyTurns-earlypublish.TypeOK
+PASS AgyTurns-earlypublish.NoLostUserMessage
+PASS AgyTurns-earlypublish.NoLostAgentMessage
+PASS AgyTurns-earlypublish.RestartKeeps
+PASS AgyTurns-earlypublish.EndedStaysEnded
+PASS AgyTurns-earlypublish.SenderTold
+PASS AgyTurns-earlypublish.NoDoubleSend
+PASS AgyTurns-earlypublish.TurnProgress
+PASS AgyTurns-earlypublish.AskResolution
+PASS AgyTurns-earlypublish.AskVisible
+PASS AgyTurns-earlypublish.InterruptSafe
+PASS AgyTurns-earlypublish.InterruptHonored
+PASS AgyTurns-earlypublish.NoEarlyTurnEnd
+PASS AgyTurns-earlypublish.OwedSettles
+FAIL AgyTurns-earlypublish.StoppedStaysStopped  # the code before the fix: publishing the driver before Relaunched settles lets a lockless keep_for_relaunch notice and a Stop land ahead of Relaunched
+PASS AgyTurns-earlypublish.NoteOncePerCut
+PASS AgyTurns-earlypublish.GoesOn
+PASS AgyTurns-unpaced.TypeOK
+PASS AgyTurns-unpaced.NoLostUserMessage
+PASS AgyTurns-unpaced.NoLostAgentMessage
+PASS AgyTurns-unpaced.RestartKeeps
+PASS AgyTurns-unpaced.EndedStaysEnded
+PASS AgyTurns-unpaced.SenderTold
+FAIL AgyTurns-unpaced.NoDoubleSend  # the code before pacing: two concurrent session/prompt RPCs in agy's pipe can run out of order and decline an already-read prompt on exit
+PASS AgyTurns-unpaced.TurnProgress
+PASS AgyTurns-unpaced.AskResolution
+PASS AgyTurns-unpaced.AskVisible
+PASS AgyTurns-unpaced.InterruptSafe
+PASS AgyTurns-unpaced.InterruptHonored
+FAIL AgyTurns-unpaced.NoEarlyTurnEnd  # the code before pacing: an out-of-order end_turn for the later prompt ends the turn while the earlier prompt is still active
+PASS AgyTurns-unpaced.OwedSettles
+FAIL AgyTurns-unpaced.StoppedStaysStopped  # the code before pacing: that early TurnDone clears the open turn in stop_log before the active prompt crashes, dropping the owed stop note
+PASS AgyTurns-unpaced.NoteOncePerCut
+PASS AgyTurns-unpaced.GoesOn
 PASS RestartWake.TypeOK
 PASS RestartWake.WakeBounded
 PASS RestartWake.NoWakeWhenArchived

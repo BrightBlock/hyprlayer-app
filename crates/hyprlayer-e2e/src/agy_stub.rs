@@ -20,6 +20,22 @@ pub fn set_probe_mode(sandbox: &Sandbox, mode: &str) {
     std::fs::write(dir.join("probe-mode"), mode).expect("write probe-mode");
 }
 
+pub fn set_version(sandbox: &Sandbox, version: &str) {
+    let dir = control_dir(sandbox);
+    std::fs::create_dir_all(&dir).expect("create agy-control dir");
+    std::fs::write(dir.join("version"), version).expect("write version");
+}
+
+pub fn arm_crash_before_load(sandbox: &Sandbox) {
+    let dir = control_dir(sandbox);
+    std::fs::create_dir_all(&dir).expect("create agy-control dir");
+    std::fs::write(dir.join("crash-before-load"), "").expect("write crash-before-load");
+}
+
+pub fn loads(sandbox: &Sandbox) -> Vec<Value> {
+    read_jsonl(&control_dir(sandbox).join("loads.jsonl"))
+}
+
 pub fn launches(sandbox: &Sandbox) -> Vec<Value> {
     read_jsonl(&control_dir(sandbox).join("launches.jsonl"))
 }
@@ -46,6 +62,13 @@ pub fn prompts(sandbox: &Sandbox) -> Vec<String> {
     prompt_blocks(sandbox)
         .into_iter()
         .filter_map(|mut blocks| blocks.pop())
+        .collect()
+}
+
+pub fn taken_prompts(sandbox: &Sandbox) -> Vec<String> {
+    read_jsonl(&control_dir(sandbox).join("prompts.jsonl"))
+        .into_iter()
+        .filter_map(|row| row["text"].as_str().map(str::to_string))
         .collect()
 }
 

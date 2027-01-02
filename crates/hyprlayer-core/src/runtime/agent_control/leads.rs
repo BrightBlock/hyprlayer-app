@@ -9,6 +9,7 @@ use hyprlayer_models::{
 use tokio::sync::OwnedMutexGuard;
 
 use super::{AgentControlService, blocking};
+use crate::agent::{self, LeadRemoteControl};
 use crate::claude::PermissionMode;
 use crate::error::{CoreError, Result};
 use crate::gitops;
@@ -185,8 +186,11 @@ impl AgentControlService<'_> {
         project_path: &str,
         harness: Option<Harness>,
     ) -> Result<LeadView> {
-        if harness.is_some_and(|h| !matches!(h, Harness::Claude | Harness::Codex)) {
-            return Err(super::denied("the Lead can use Claude or Codex"));
+        if harness.is_some_and(|h| !h.supports_lead()) {
+            return Err(super::denied(&format!(
+                "the Lead can use {}",
+                Harness::lead_list_label()
+            )));
         }
         if !self
             .runtime
@@ -219,6 +223,22 @@ impl AgentControlService<'_> {
         project_path: &str,
         enabled: bool,
     ) -> Result<LeadView> {
+        let harness = self
+            .runtime
+            .settings
+            .get()
+            .await
+            .agent_control
+            .lead()
+            .harness(project_path);
+        if enabled
+            && agent::lead_support(harness).remote_control == LeadRemoteControl::ShownUnavailable
+        {
+            return Err(CoreError::OutputParse {
+                program: harness.as_str().into(),
+                detail: agent::remote_control_unavailable_detail(harness),
+            });
+        }
         let remember = |on: bool| {
             let path = project_path.to_string();
             self.runtime.settings.update(move |s| {

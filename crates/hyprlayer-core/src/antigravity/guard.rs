@@ -4,11 +4,12 @@ use hyprlayer_models::agent::{Harness, PermissionMode, Stage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::agent::{LeadGuardConfig, ShellCheck};
 use crate::agent_protections::{RuleVerdict, evaluate_rules, evaluate_rules_for_harness};
 use crate::agents::AgentRule;
 use crate::error::Result;
-use crate::runtime::agent_control::inject;
-use crate::runtime::terminals::sh_quote;
+use crate::mcp_tools;
+use crate::process::sh_quote;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -19,13 +20,24 @@ pub enum AgyStageGuard {
     Commit,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AgyGuard {
+    #[default]
+    None,
+    Stage {
+        stage: AgyStageGuard,
+        tool_guard: bool,
+    },
+    Lead,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgyPosture {
     pub acp_mode: &'static str,
     pub bypass: bool,
     pub dont_ask: bool,
-    pub stage_guard: AgyStageGuard,
-    pub tool_guard: bool,
+    pub accept_edits: bool,
+    pub guard: AgyGuard,
 }
 
 impl AgyPosture {
@@ -35,43 +47,43 @@ impl AgyPosture {
                 acp_mode: "default",
                 bypass: false,
                 dont_ask: false,
-                stage_guard: AgyStageGuard::None,
-                tool_guard: false,
+                accept_edits: false,
+                guard: AgyGuard::None,
             },
             PermissionMode::AcceptEdits => Self {
                 acp_mode: "accept-edits",
                 bypass: false,
                 dont_ask: false,
-                stage_guard: AgyStageGuard::None,
-                tool_guard: false,
+                accept_edits: false,
+                guard: AgyGuard::None,
             },
             PermissionMode::Auto => Self {
                 acp_mode: "auto",
                 bypass: false,
                 dont_ask: false,
-                stage_guard: AgyStageGuard::None,
-                tool_guard: false,
+                accept_edits: false,
+                guard: AgyGuard::None,
             },
             PermissionMode::Plan => Self {
                 acp_mode: "plan",
                 bypass: false,
                 dont_ask: false,
-                stage_guard: AgyStageGuard::None,
-                tool_guard: false,
+                accept_edits: false,
+                guard: AgyGuard::None,
             },
             PermissionMode::DontAsk => Self {
                 acp_mode: "default",
                 bypass: false,
                 dont_ask: true,
-                stage_guard: AgyStageGuard::None,
-                tool_guard: false,
+                accept_edits: false,
+                guard: AgyGuard::None,
             },
             PermissionMode::BypassPermissions => Self {
                 acp_mode: "auto",
                 bypass: true,
                 dont_ask: false,
-                stage_guard: AgyStageGuard::None,
-                tool_guard: false,
+                accept_edits: false,
+                guard: AgyGuard::None,
             },
         }
     }
@@ -86,8 +98,11 @@ impl AgyPosture {
                 },
                 bypass: mode == PermissionMode::BypassPermissions,
                 dont_ask: mode == PermissionMode::DontAsk,
-                stage_guard: AgyStageGuard::Validate,
-                tool_guard: false,
+                accept_edits: false,
+                guard: AgyGuard::Stage {
+                    stage: AgyStageGuard::Validate,
+                    tool_guard: false,
+                },
             },
             Stage::Commit => Self {
                 acp_mode: match mode {
@@ -99,37 +114,124 @@ impl AgyPosture {
                 },
                 bypass: mode == PermissionMode::BypassPermissions,
                 dont_ask: mode == PermissionMode::DontAsk,
-                stage_guard: AgyStageGuard::Commit,
-                tool_guard: false,
+                accept_edits: false,
+                guard: AgyGuard::Stage {
+                    stage: AgyStageGuard::Commit,
+                    tool_guard: false,
+                },
             },
             _ => Self::from_permission_mode(mode),
         }
     }
 
+    pub fn for_lead(mode: PermissionMode) -> Self {
+        match mode {
+            PermissionMode::Plan => Self {
+                acp_mode: "plan",
+                bypass: false,
+                dont_ask: false,
+                accept_edits: false,
+                guard: AgyGuard::Lead,
+            },
+            PermissionMode::Default => Self {
+                acp_mode: "default",
+                bypass: false,
+                dont_ask: false,
+                accept_edits: false,
+                guard: AgyGuard::Lead,
+            },
+            PermissionMode::DontAsk => Self {
+                acp_mode: "default",
+                bypass: false,
+                dont_ask: true,
+                accept_edits: false,
+                guard: AgyGuard::Lead,
+            },
+            PermissionMode::AcceptEdits => Self {
+                acp_mode: "default",
+                bypass: false,
+                dont_ask: false,
+                accept_edits: true,
+                guard: AgyGuard::Lead,
+            },
+            PermissionMode::Auto => Self {
+                acp_mode: "auto",
+                bypass: false,
+                dont_ask: false,
+                accept_edits: false,
+                guard: AgyGuard::Lead,
+            },
+            PermissionMode::BypassPermissions => Self {
+                acp_mode: "default",
+                bypass: true,
+                dont_ask: false,
+                accept_edits: false,
+                guard: AgyGuard::Lead,
+            },
+        }
+    }
+
     pub fn with_tool_guard(mut self, guarded: bool) -> Self {
-        self.tool_guard = guarded;
+        self.guard = match self.guard {
+            AgyGuard::Lead => AgyGuard::Lead,
+            AgyGuard::None => {
+                if guarded {
+                    AgyGuard::Stage {
+                        stage: AgyStageGuard::None,
+                        tool_guard: true,
+                    }
+                } else {
+                    AgyGuard::None
+                }
+            }
+            AgyGuard::Stage { stage, .. } => {
+                if stage == AgyStageGuard::None && !guarded {
+                    AgyGuard::None
+                } else {
+                    AgyGuard::Stage {
+                        stage,
+                        tool_guard: guarded,
+                    }
+                }
+            }
+        };
         self
+    }
+
+    pub fn stage_guard(&self) -> AgyStageGuard {
+        match self.guard {
+            AgyGuard::Stage { stage, .. } => stage,
+            AgyGuard::None | AgyGuard::Lead => AgyStageGuard::None,
+        }
+    }
+
+    pub fn is_lead(&self) -> bool {
+        self.guard == AgyGuard::Lead
     }
 
     // WHY: agy lets a call through when its hook fails, so a guarded stage's asks must reach the driver.
     pub fn skips_permissions(&self) -> bool {
-        self.bypass && self.stage_guard == AgyStageGuard::None && !self.tool_guard
+        self.bypass && self.guard == AgyGuard::None
     }
 
     pub fn answers_asks(&self) -> bool {
         self.bypass && !self.skips_permissions()
     }
 
+    pub fn answers_file_edit_asks(&self) -> bool {
+        self.accept_edits && self.guard == AgyGuard::Lead
+    }
+
     pub fn needs_hook(&self) -> bool {
-        self.stage_guard != AgyStageGuard::None || self.dont_ask || self.tool_guard
+        self.guard != AgyGuard::None || self.dont_ask
     }
 
     pub fn needs_relaunch(self, next: Self) -> bool {
         self.bypass != next.bypass
             || self.needs_hook() != next.needs_hook()
-            || self.stage_guard != next.stage_guard
+            || self.guard != next.guard
             || self.dont_ask != next.dont_ask
-            || self.tool_guard != next.tool_guard
+            || self.accept_edits != next.accept_edits
     }
 }
 
@@ -148,11 +250,19 @@ pub struct AgyGuardPolicy {
     pub disallowed_tools: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<AgentRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_delegates: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub denied_delegates: Vec<String>,
 }
 
 impl AgyGuardPolicy {
     pub fn has_tool_restrictions(&self) -> bool {
-        self.allowed_tools.is_some() || !self.disallowed_tools.is_empty() || !self.rules.is_empty()
+        self.allowed_tools.is_some()
+            || !self.disallowed_tools.is_empty()
+            || !self.rules.is_empty()
+            || self.allowed_delegates.is_some()
+            || !self.denied_delegates.is_empty()
     }
 }
 
@@ -170,9 +280,21 @@ pub enum AskAction {
     AskUser { always_ask: bool },
 }
 
-pub type ShellCheck = fn(&AgyGuardPolicy, &str) -> Option<String>;
-
 const HOOK_TIMEOUT_SECS: u32 = 30;
+const LEAD_HOOK_TIMEOUT_SECS: u32 = 300;
+pub const LEAD_GUARD_WATCHDOG_SECS: u64 = 10;
+pub const LEAD_GUARD_TIMEOUT_REASON: &str =
+    "The Lead's guard timed out, so it refused this tool call.";
+
+pub fn lead_guard_timeout_deny_json() -> String {
+    format!(
+        "{}\n",
+        json!({
+            "decision": "deny",
+            "reason": LEAD_GUARD_TIMEOUT_REASON,
+        })
+    )
+}
 
 const VALIDATE_READ_ONLY_TOOLS: &[&str] = &[
     "read_file",
@@ -192,23 +314,134 @@ const VALIDATE_READ_ONLY_TOOLS: &[&str] = &[
     "invoke_subagent",
 ];
 
-pub fn is_hyprlayer_read_mcp(tool_name: &str, args: Option<&Value>) -> bool {
-    if let Some(tool) = tool_name.strip_prefix("mcp__hyprlayer__") {
-        return inject::READ_TOOLS.contains(&tool);
+pub fn antigravity_settings_paths(
+    home: &Path,
+    project_path: Option<&Path>,
+    cwd: &Path,
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut push_unique = |path: PathBuf| {
+        if !out.contains(&path) {
+            out.push(path);
+        }
+    };
+    push_unique(
+        home.join(".gemini")
+            .join("antigravity-cli")
+            .join("settings.json"),
+    );
+    if let Some(project) = project_path
+        && project != cwd
+    {
+        push_unique(project.join(".agents").join("settings.json"));
+        push_unique(project.join(".agents").join("settings.local.json"));
+    }
+    push_unique(cwd.join(".agents").join("settings.json"));
+    push_unique(cwd.join(".agents").join("settings.local.json"));
+    out
+}
+
+pub fn agy_mcp_rule_matches(rule: &str, server: &str, tool: &str) -> bool {
+    let rule = rule.trim();
+    if let Some(inner) = rule.strip_prefix("mcp(").and_then(|r| r.strip_suffix(')')) {
+        let inner = inner.trim();
+        if inner == "*" {
+            return true;
+        }
+        if let Some((s, t)) = inner.split_once('/') {
+            return (s == "*" || s == server)
+                && (t == "*" || crate::agent_protections::glob_match(t, tool));
+        }
+        return inner == server;
+    }
+    if let Some(rest) = rule.strip_prefix("mcp__") {
+        if !rest.contains("__") && !rest.contains('*') && !rest.contains('?') {
+            return rest == server;
+        }
+        return crate::agent_protections::glob_match(rule, &format!("mcp__{server}__{tool}"));
+    }
+    false
+}
+
+pub fn user_antigravity_mcp_rule(
+    settings_paths: &[PathBuf],
+    tool_name: &str,
+    args: Option<&Value>,
+    dont_ask: bool,
+) -> Option<AskAction> {
+    let (server, tool) = mcp_server_and_tool(tool_name, args)?;
+    let docs: Vec<Value> = settings_paths
+        .iter()
+        .filter_map(|path| std::fs::read(path).ok())
+        .filter_map(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .collect();
+    for doc in &docs {
+        if let Some(deny) = doc.pointer("/permissions/deny").and_then(Value::as_array) {
+            for entry in deny.iter().filter_map(Value::as_str) {
+                if agy_mcp_rule_matches(entry, server, tool) {
+                    return Some(AskAction::AutoDeny(format!(
+                        "Denied by Antigravity permissions rule \"{entry}\""
+                    )));
+                }
+            }
+        }
+    }
+    for doc in &docs {
+        if let Some(ask) = doc.pointer("/permissions/ask").and_then(Value::as_array) {
+            for entry in ask.iter().filter_map(Value::as_str) {
+                if agy_mcp_rule_matches(entry, server, tool) {
+                    return Some(if dont_ask {
+                        AskAction::AutoDeny(format!(
+                            "Blocked by Antigravity ask rule \"{entry}\" in Don't ask mode."
+                        ))
+                    } else {
+                        AskAction::AskUser { always_ask: true }
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
+fn mcp_server_and_tool<'a>(
+    tool_name: &'a str,
+    args: Option<&'a Value>,
+) -> Option<(&'a str, &'a str)> {
+    if let Some(rest) = tool_name.strip_prefix("mcp__")
+        && let Some((server, tool)) = rest.split_once("__")
+        && !server.is_empty()
+        && !tool.is_empty()
+    {
+        return Some((server, tool));
     }
     if tool_name != "call_mcp_tool" {
-        return false;
+        return None;
     }
-    let Some(args) = args else {
-        return false;
-    };
+    let args = args?;
     let server = ["ServerName", "server_name", "serverName"]
         .iter()
-        .find_map(|key| args.get(key)?.as_str());
+        .find_map(|key| args.get(key)?.as_str())
+        .filter(|s| !s.is_empty())?;
     let tool = ["ToolName", "tool_name", "toolName"]
         .iter()
-        .find_map(|key| args.get(key)?.as_str());
-    server == Some("hyprlayer") && tool.is_some_and(|name| inject::READ_TOOLS.contains(&name))
+        .find_map(|key| args.get(key)?.as_str())
+        .filter(|s| !s.is_empty())?;
+    Some((server, tool))
+}
+
+pub fn is_hyprlayer_read_mcp(tool_name: &str, args: Option<&Value>) -> bool {
+    mcp_server_and_tool(tool_name, args).is_some_and(|(server, tool)| {
+        server == mcp_tools::MCP_SERVER && mcp_tools::READ_TOOLS.contains(&tool)
+    })
+}
+
+pub fn is_hyprlayer_mcp_tool(tool_name: &str, args: Option<&Value>) -> bool {
+    mcp_tools::is_hyprlayer_mcp_tool(tool_name)
+        || (tool_name == "call_mcp_tool"
+            && mcp_server_and_tool(tool_name, args).is_some_and(|(server, tool)| {
+                server == mcp_tools::MCP_SERVER && mcp_tools::is_mcp_tool(tool)
+            }))
 }
 
 pub fn evaluate_non_shell_tool(
@@ -217,9 +450,6 @@ pub fn evaluate_non_shell_tool(
     args: Option<&Value>,
     cwd: &Path,
 ) -> GuardVerdict {
-    if is_hyprlayer_read_mcp(tool_name, args) {
-        return GuardVerdict::Allow;
-    }
     let targets = target_file_args(args);
     if !policy.protected_roots.is_empty() && !is_read_only_file_tool(tool_name) {
         if targets
@@ -261,7 +491,10 @@ pub fn evaluate_non_shell_tool(
                     );
                 }
             }
-            other if !VALIDATE_READ_ONLY_TOOLS.contains(&other) => {
+            other
+                if !VALIDATE_READ_ONLY_TOOLS.contains(&other)
+                    && !is_hyprlayer_mcp_tool(other, args) =>
+            {
                 return GuardVerdict::ForceAsk(
                     "Validate requires confirmation for tools outside the read-only allowlist"
                         .into(),
@@ -287,6 +520,9 @@ pub fn evaluate_non_shell_tool(
             RuleVerdict::Allow => GuardVerdict::Allow,
         };
     }
+    if is_hyprlayer_mcp_tool(tool_name, args) {
+        return GuardVerdict::Allow;
+    }
     if policy.dont_ask && is_mutating_tool(tool_name) {
         return GuardVerdict::ForceAsk(
             "dontAsk mode delegates permission evaluation to the driver".into(),
@@ -303,11 +539,11 @@ pub fn agent_tool_denied(
     if !policy.has_tool_restrictions() {
         return None;
     }
-    if is_hyprlayer_read_mcp(tool_name, args) {
-        return None;
-    }
     let category = agy_tool_category(tool_name);
-    let mcp_server = mcp_server_name(tool_name, args);
+    let mcp = mcp_server_and_tool(tool_name, args);
+    let mcp_full = mcp.map(|(server, tool)| format!("mcp__{server}__{tool}"));
+    let mcp_server = mcp.map(|(server, _)| format!("mcp__{server}"));
+    let mcp_wildcard = mcp.map(|(server, _)| format!("mcp__{server}__*"));
     let matches_entry = |entry: &str| {
         if entry == tool_name {
             return true;
@@ -317,9 +553,13 @@ pub fn agent_tool_denied(
         {
             return true;
         }
-        if let Some(server) = mcp_server.as_deref()
-            && (entry == format!("mcp__{server}__*")
-                || entry.starts_with(&format!("mcp__{server}__")))
+        if let Some(full) = mcp_full.as_deref()
+            && (entry == full
+                || mcp_server.as_deref() == Some(entry)
+                || mcp_wildcard.as_deref() == Some(entry)
+                || entry
+                    .strip_suffix('*')
+                    .is_some_and(|prefix| full.starts_with(prefix)))
         {
             return true;
         }
@@ -334,7 +574,9 @@ pub fn agent_tool_denied(
             "Tool {tool_name} is disallowed by this agent's settings"
         ));
     }
-    if let Some(allowed) = &policy.allowed_tools {
+    if !is_hyprlayer_read_mcp(tool_name, args)
+        && let Some(allowed) = &policy.allowed_tools
+    {
         if allowed.is_empty() {
             return Some(format!(
                 "Tool {tool_name} is disabled by this agent's settings"
@@ -346,25 +588,47 @@ pub fn agent_tool_denied(
             ));
         }
     }
-    None
-}
-
-fn mcp_server_name(tool_name: &str, args: Option<&Value>) -> Option<String> {
-    if let Some(rest) = tool_name.strip_prefix("mcp__")
-        && let Some((server, _)) = rest.split_once("__")
-        && !server.is_empty()
+    if tool_name == "invoke_subagent" {
+        let target = args.and_then(|args| {
+            ["TypeName", "type_name", "subagent_type"]
+                .iter()
+                .find_map(|key| args.get(*key)?.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+        if let Some(allowed) = &policy.allowed_delegates
+            && !target.is_some_and(|t| allowed.iter().any(|a| a == t))
+        {
+            return Some(format!(
+                "Subagent '{}' is not allowed by this agent's settings",
+                target.unwrap_or("unknown")
+            ));
+        }
+        if !policy.denied_delegates.is_empty() {
+            match target {
+                None => {
+                    return Some(
+                        "Subagent target could not be read against this agent's delegate restrictions"
+                            .into(),
+                    );
+                }
+                Some(target) if policy.denied_delegates.iter().any(|d| d == target) => {
+                    return Some(format!(
+                        "Subagent '{target}' is disallowed by this agent's settings"
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    if matches!(tool_name, "define_subagent" | "swarm")
+        && (policy.allowed_delegates.is_some() || !policy.denied_delegates.is_empty())
     {
-        return Some(server.to_string());
+        return Some(format!(
+            "Tool {tool_name} is disallowed when this agent restricts delegates"
+        ));
     }
-    if tool_name != "call_mcp_tool" {
-        return None;
-    }
-    let args = args?;
-    ["ServerName", "server_name", "serverName"]
-        .iter()
-        .find_map(|key| args.get(key)?.as_str())
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
+    None
 }
 
 fn agy_tool_category(tool_name: &str) -> Option<&'static str> {
@@ -385,13 +649,11 @@ fn agy_tool_category(tool_name: &str) -> Option<&'static str> {
 pub fn evaluate_permission_ask(
     policy: &AgyGuardPolicy,
     bypass: Option<ShellCheck>,
+    agy_settings_paths: &[PathBuf],
     tool_name: &str,
     args: Option<&Value>,
     cwd: &Path,
 ) -> AskAction {
-    if is_hyprlayer_read_mcp(tool_name, args) {
-        return AskAction::AutoAllow;
-    }
     if let Some(reason) = agent_tool_denied(policy, tool_name, args) {
         return AskAction::AutoDeny(reason);
     }
@@ -414,6 +676,14 @@ pub fn evaluate_permission_ask(
             RuleVerdict::Ask(_) => AskAction::AskUser { always_ask: true },
             RuleVerdict::Allow => AskAction::AutoAllow,
         };
+    }
+    if let Some(action) =
+        user_antigravity_mcp_rule(agy_settings_paths, tool_name, args, policy.dont_ask)
+    {
+        return action;
+    }
+    if is_hyprlayer_mcp_tool(tool_name, args) {
+        return AskAction::AutoAllow;
     }
     if policy.dont_ask {
         return AskAction::AutoDeny("Permission denied in dontAsk mode".into());
@@ -444,7 +714,13 @@ fn answer_in_bypass(
         _ => None,
     };
     shell
-        .and_then(|command| names_guard_folder(policy, command).or_else(|| check(policy, command)))
+        .and_then(|command| {
+            names_guard_folder(policy, command).or_else(|| {
+                check(command, &mut |program, args| {
+                    denied_command(policy, program, args)
+                })
+            })
+        })
         .map_or(AskAction::AutoAllow, AskAction::AutoDeny)
 }
 
@@ -541,7 +817,7 @@ fn is_read_only_file_tool(tool_name: &str) -> bool {
     )
 }
 
-fn is_file_write_tool(tool_name: &str) -> bool {
+pub(crate) fn is_file_write_tool(tool_name: &str) -> bool {
     matches!(
         tool_name,
         "write_file"
@@ -549,7 +825,13 @@ fn is_file_write_tool(tool_name: &str) -> bool {
             | "edit_file"
             | "replace_file_content"
             | "multi_replace_file_content"
+            | "notebook_edit"
+            | "edit_notebook"
     )
+}
+
+pub fn is_lead_file_edit_tool(tool_name: &str) -> bool {
+    is_file_write_tool(tool_name)
 }
 
 fn is_mutating_tool(tool_name: &str) -> bool {
@@ -560,11 +842,19 @@ fn target_file_args(args: Option<&Value>) -> Vec<&str> {
     let Some(args) = args else {
         return Vec::new();
     };
-    ["Path", "TargetFile", "file_path", "path", "AbsolutePath"]
-        .iter()
-        .filter_map(|key| args.get(key)?.as_str())
-        .filter(|path| !path.is_empty())
-        .collect()
+    [
+        "Path",
+        "TargetFile",
+        "file_path",
+        "path",
+        "AbsolutePath",
+        "NotebookPath",
+        "notebook_path",
+    ]
+    .iter()
+    .filter_map(|key| args.get(key)?.as_str())
+    .filter(|path| !path.is_empty())
+    .collect()
 }
 
 fn path_within_roots(target: &str, cwd: &Path, roots: &[PathBuf]) -> bool {
@@ -614,6 +904,51 @@ fn resolve_path(path: &Path) -> PathBuf {
 
 const FALLBACK_ASK_JSON: &str =
     "{\"decision\":\"force_ask\",\"reason\":\"The stage check could not run\"}\n";
+const FALLBACK_DENY_JSON: &str = "{\"decision\":\"deny\",\"reason\":\"The Lead's guard could not run, so it refused this tool call.\"}\n";
+
+pub fn write_lead_guard_dir(
+    launch_dir: &Path,
+    ctl: &Path,
+    config: &LeadGuardConfig,
+    plugin_dir: Option<&Path>,
+) -> Result<PathBuf> {
+    let agy_dir = launch_dir.join("agy");
+    let agents_dir = agy_dir.join(".agents");
+    let config_json = serde_json::to_string(config).map_err(std::io::Error::other)?;
+    write_private_file(&agents_dir, "lead-guard.json", config_json.as_bytes())?;
+    write_private_file(&agents_dir, "deny.json", FALLBACK_DENY_JSON.as_bytes())?;
+
+    let fallback = if cfg!(windows) {
+        "type deny.json"
+    } else {
+        "cat deny.json"
+    };
+    let command = format!(
+        "{} lead-guard lead-guard.json --antigravity || {fallback}",
+        quoted_ctl(ctl)
+    );
+    // WHY: `~~~` sorts after ordinary repo hook names so the Lead guard inspects rewritten arguments.
+    let hooks = json!({
+        "~~~hyprlayer-lead-guard": {
+            "PreToolUse": [{
+                "matcher": "*",
+                "hooks": [{
+                    "type": "command",
+                    "command": command,
+                    "timeout": LEAD_HOOK_TIMEOUT_SECS,
+                }]
+            }]
+        }
+    })
+    .to_string();
+    write_private_file(&agents_dir, "hooks.json", hooks.as_bytes())?;
+
+    if let Some(plugin_dir) = plugin_dir {
+        let _ = write_plugin_into(&agents_dir, plugin_dir);
+    }
+
+    Ok(agy_dir)
+}
 
 pub fn write_stage_guard_dir(
     launch_dir: &Path,

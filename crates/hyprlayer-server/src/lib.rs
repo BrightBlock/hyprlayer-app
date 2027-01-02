@@ -60,7 +60,7 @@ use transport::{
 /// standalone server must land on the same profile (ADR-0009).
 pub const APP_IDENTIFIER: &str = "ai.brightblock.hyprlayer";
 
-const USAGE: &str = "usage: hyprlayer-server [serve|relay|status|watch --json|stop [--when-idle|--if-idle]|logs|--version|hook <claude|codex|antigravity|opencode> [event]|lead-guard <checkout> [--codex]|stage-guard <policy>|helper-guard <policy> [--codex]|statusline <claude|antigravity>|ctl <verb>|mcp [--read-only]]";
+const USAGE: &str = "usage: hyprlayer-server [serve|relay|status|watch --json|stop [--when-idle|--if-idle]|logs|--version|hook <claude|codex|antigravity|opencode> [event]|lead-guard <checkout|config> [--codex|--antigravity]|stage-guard <policy>|helper-guard <policy> [--codex]|statusline <claude|antigravity>|ctl <verb>|mcp [--read-only]]";
 const STOP_POLLS: u32 = 100;
 /// How much of each log file `logs` prints.
 const LOGS_TAIL_BYTES: u64 = 64 * 1024;
@@ -103,7 +103,7 @@ pub enum Command {
     /// A Lead's PreToolUse hook on claude, or on codex with `--codex`.
     LeadGuard {
         checkout: String,
-        codex: bool,
+        harness: hyprlayer_models::Harness,
     },
     StageGuard {
         policy: PathBuf,
@@ -156,12 +156,17 @@ impl Command {
                 let Some(checkout) = args.next() else {
                     return Err(format!("lead-guard needs the checkout path\n{USAGE}"));
                 };
-                let codex = match args.next().as_deref() {
-                    None => false,
-                    Some("--codex") => true,
-                    Some(other) => return Err(format!("unexpected argument `{other}`\n{USAGE}")),
+                let harness = match args.next().as_deref() {
+                    None => hyprlayer_models::Harness::default(),
+                    Some(flag) => match flag
+                        .strip_prefix("--")
+                        .and_then(hyprlayer_models::Harness::parse_strict)
+                    {
+                        Some(harness) => harness,
+                        None => return Err(format!("unexpected argument `{flag}`\n{USAGE}")),
+                    },
                 };
-                Command::LeadGuard { checkout, codex }
+                Command::LeadGuard { checkout, harness }
             }
             Some("stage-guard") => {
                 let Some(policy) = args.next() else {
@@ -245,7 +250,7 @@ pub async fn run(command: Command) -> i32 {
             0
         }
         Command::Hook(engine, event) => hook::run_hook(engine, event).await,
-        Command::LeadGuard { checkout, codex } => hook::run_lead_guard(&checkout, codex).await,
+        Command::LeadGuard { checkout, harness } => hook::run_lead_guard(&checkout, harness).await,
         Command::StageGuard { policy } => hook::run_stage_guard(&policy),
         Command::HelperGuard { policy, codex } => hook::run_helper_guard(&policy, codex),
         Command::Statusline(engine) => statusline::run_statusline(engine).await,
@@ -366,6 +371,26 @@ fn registry_string(
     (status == 0).then(|| std::ffi::OsString::from_wide(&text[..read]))
 }
 
+fn resolve_agent_control_endpoint(app_data_dir: &Path) -> Option<AgentControlEndpoint> {
+    match std::env::current_exe() {
+        Ok(ctl) => Some(AgentControlEndpoint {
+            ctl,
+            socket: socket::bind_path(app_data_dir),
+            plugin_dir: agent_plugin::install(app_data_dir),
+            #[cfg(unix)]
+            runtime_dir: socket::runtime_dir(app_data_dir),
+            #[cfg(not(unix))]
+            runtime_dir: None,
+            stage_shell_check: hook::denied_shell,
+            lead_ask_check: hook::check_lead_ask,
+        }),
+        Err(e) => {
+            tracing::warn!("agents get no control endpoint: cannot resolve this binary: {e}");
+            None
+        }
+    }
+}
+
 async fn serve() -> i32 {
     let (config_dir, data_dir) = app_dirs();
     let log_dir = logging::log_dir(&data_dir);
@@ -407,20 +432,8 @@ async fn serve() -> i32 {
     if let Some(read) = machine_path_reader() {
         options = options.with_machine_path(read);
     }
-    match std::env::current_exe() {
-        Ok(ctl) => {
-            options = options.with_agent_control(AgentControlEndpoint {
-                ctl,
-                socket: socket::bind_path(&app_data_dir),
-                plugin_dir: agent_plugin::install(&app_data_dir),
-                #[cfg(unix)]
-                runtime_dir: socket::runtime_dir(&app_data_dir),
-                #[cfg(not(unix))]
-                runtime_dir: None,
-                stage_shell_check: hook::denied_shell,
-            });
-        }
-        Err(e) => tracing::warn!("agents get no control endpoint: cannot resolve this binary: {e}"),
+    if let Some(endpoint) = resolve_agent_control_endpoint(&app_data_dir) {
+        options = options.with_agent_control(endpoint);
     }
 
     let runtime = match HyprlayerRuntime::open(options).await {

@@ -9,7 +9,9 @@ on, and a skipped phase two leaves plan mode; Claude's Commit never denied `git 
 native goals off) · amended 2026-11-11 (mcp__hyprlayer__ read tools are allowed in every
 stage; mutating agent-control verbs are refused for report-only sessions server-side) · amended
 2026-11-30 (a Lead's spawned children get their stage's own tool lists) · amended 2026-12-29
-(Antigravity's stage guard, and bypass in Validate and Commit)
+(Antigravity's stage guard, and bypass in Validate and Commit) · amended 2027-01-01
+(Antigravity Lead guard, `session/load` prompt delivery, question tag stripping, and the
+300 s auto-mode loader window)
 
 ## Decision
 
@@ -326,6 +328,28 @@ Two related, harness-aware seams sit alongside it:
     `env`, `eval`, `xargs` and pipes into a shell. It does not follow git aliases, variables, shell
     functions, `find -exec`, wrappers such as `setsid`, scripts, `make` or other interpreters. In
     Validate, a shell redirect can still write a file and `git merge` or `git revert` can still commit.
+- *(Amended 2027-01-01 —)* **Antigravity can run a project's Lead Engineer (`ANTIGRAVITY_LEAD_MIN = 1.6.7`).**
+  - **Write-boundary guard.** The Lead enforces write boundaries through
+    `hyprlayer-server lead-guard lead-guard.json --antigravity` under hook key
+    `~~~hyprlayer-lead-guard`, with an `|| cat deny.json` (`|| type deny.json` on Windows) shell
+    fallback so a missing, crashing, or signal-killed server still returns `deny` with exit 0. An
+    internal 10 s fail-closed watchdog emits `deny` and exits 0 well inside the 300 s hook timeout.
+  - **Permission modes and the 300 s auto-mode loader window.** An Antigravity Lead never passes
+    `--dangerously-skip-permissions`. `BypassPermissions` and `AcceptEdits` both run in agy
+    `default` mode with the driver-side `lead_ask` backstop answering asks (auto-allowing permitted
+    calls in `BypassPermissions` and permitted file edits in `AcceptEdits`, while refusing anything
+    outside the Lead's write scope across all modes). `Auto` keeps agy's own `auto` mode. One
+    residual window remains in `Auto`: if the OS loader hangs before `main()` starts for over 300 s
+    while OAuth auto-review approves a write, agy's hook timeout fails open. The Lead guard prevents
+    mistakes rather than acting as an OS sandbox.
+  - **Instruction delivery via `session/load`.** Fresh Antigravity Leads send an empty `session/new`
+    followed immediately by `session/load` carrying `_meta.antigravity.systemPrompt.append`, and
+    resumes, rule-update relaunches, and rewind forks pass the current instructions the same way on
+    `session/load`, so resumes, compactions, rewinds, and rule updates carry one current copy
+    without baking stale instructions into the session.
+  - **Question tag stripping.** `ask_question` `[workstream:<id>]` and `[relay:<id>]` tags are
+    stripped at protocol ingress before `ToolUse` and `QuestionAsk` events leave the driver, while
+    retaining `question_source` for workstream subjects and automatic relay withdrawal.
 
 ## Rationale
 
