@@ -500,27 +500,6 @@ impl ChatAgentSnapshot {
         }
         Some(Value::Object(root).to_string())
     }
-
-    pub fn agy_tool_restrictions(&self) -> (Option<Vec<String>>, Vec<String>) {
-        let allowed = (self.tools_explicit || !self.tools.is_empty()).then(|| {
-            self.tools
-                .iter()
-                .map(|t| {
-                    t.split_once('(')
-                        .map(|(base, _)| base.trim().to_string())
-                        .unwrap_or_else(|| t.clone())
-                })
-                .filter(|t| !t.is_empty())
-                .collect()
-        });
-        let disallowed: Vec<String> = self
-            .disallowed_tools
-            .iter()
-            .filter(|t| !t.contains('('))
-            .cloned()
-            .collect();
-        (allowed, disallowed)
-    }
 }
 
 pub fn normalize_effort(effort: &str, harness: Harness, model: Option<&str>) -> Option<String> {
