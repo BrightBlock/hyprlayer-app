@@ -561,276 +561,138 @@
               },
               {
                 "argv": [
-                  "-p",
-                  "--output-format",
-                  "stream-json",
-                  "--input-format",
-                  "stream-json",
-                  "--verbose",
-                  "--include-partial-messages",
-                  "--replay-user-messages",
-                  "--permission-prompt-tool",
-                  "stdio",
-                  "--allow-dangerously-skip-permissions",
-                  "--permission-mode",
-                  "default",
-                  "--resume",
-                  "$UUID_1",
-                  "--allowedTools",
-                  "Read Glob Grep Task Agent TodoWrite WebFetch WebSearch Bash(git log:*) Bash(git diff:*) Bash(git show:*) Bash(git status:*) Bash(git blame:*) Bash(rg:*) Bash(hyprlayer:*) mcp__hyprlayer__whoami mcp__hyprlayer__list_workstreams mcp__hyprlayer__list_agents mcp__hyprlayer__read_agent mcp__hyprlayer__list_docs mcp__hyprlayer__read_doc mcp__hyprlayer__pr_status mcp__hyprlayer__git_status mcp__hyprlayer__script_output mcp__hyprlayer__notify_user mcp__hyprlayer__request_attention mcp__hyprlayer__read_terminal mcp__hyprlayer__wake_when mcp__hyprlayer__read_prompt mcp__hyprlayer__answer_prompt mcp__hyprlayer__spawn_agent mcp__hyprlayer__wait_agent mcp__hyprlayer__message_agent mcp__hyprlayer__prompt_and_wait mcp__hyprlayer__stop_agent mcp__hyprlayer__kill_agent mcp__hyprlayer__archive_agent mcp__hyprlayer__archive_workstream mcp__hyprlayer__answer_question mcp__hyprlayer__set_agent_title mcp__hyprlayer__lead_memory mcp__hyprlayer__list_leads mcp__hyprlayer__read_lead_thread mcp__hyprlayer__message_lead mcp__hyprlayer__hand_over mcp__hyprlayer__update_handover mcp__hyprlayer__commit_workstream mcp__hyprlayer__queue_add mcp__hyprlayer__queue_list mcp__hyprlayer__queue_start mcp__hyprlayer__queue_done mcp__hyprlayer__queue_remove mcp__hyprlayer__merge_line mcp__hyprlayer__merge_line_join mcp__hyprlayer__merge_line_move mcp__hyprlayer__merge_line_take_out mcp__hyprlayer__merge_line_resume mcp__hyprlayer__create_workstream mcp__hyprlayer__approve_plan mcp__hyprlayer__validate_plan mcp__hyprlayer__start_goal mcp__hyprlayer__stop_goal mcp__hyprlayer__run_script mcp__hyprlayer__stop_script mcp__hyprlayer__comment mcp__hyprlayer__resolve_comment mcp__hyprlayer__reveal",
-                  "--disallowedTools",
-                  "ProposeGoal",
-                  "--mcp-config",
-                  "$SANDBOX/app-data/agent-control/launch/chat-$UUID_4/mcp.json",
-                  "--plugin-dir",
-                  "$SANDBOX/app-data/agent-control/plugin/$VERSION",
-                  "--add-dir",
-                  "$SANDBOX/home/thoughts",
-                  "--model",
-                  "claude-e2e",
-                  "--agents",
-                  "$SANDBOX/app-data/agent-control/launch/chat-$UUID_4/agents.json"
+                  "-@15: --resume-session-at",
+                  "-@16: row-a-1-$UUID_2",
+                  "-@22: $SANDBOX/app-data/agent-control/launch/chat-$UUID_3/mcp.json",
+                  "+@20: $SANDBOX/app-data/agent-control/launch/chat-$UUID_4/mcp.json",
+                  "-@30: $SANDBOX/app-data/agent-control/launch/chat-$UUID_3/agents.json",
+                  "+@28: $SANDBOX/app-data/agent-control/launch/chat-$UUID_4/agents.json"
                 ],
-                "env": {
-                  "CLAUDE_CODE_ENTRYPOINT": "hyprlayer-app",
-                  "HYPRLAYER_AGENT_TOKEN": "$TOKEN_1",
-                  "HYPRLAYER_CTL": "$CTL",
-                  "HYPRLAYER_SESSION_ID": "$UUID_1",
-                  "HYPRLAYER_SOCKET": "$SOCKET",
-                  "HYPRLAYER_WORKSTREAM_ID": "$WORKSTREAM",
-                  "PATH": "$AUGMENTED_PATH"
-                },
                 "files": {
                   "launch/agents.json": {
                     "rec-codex-rules": {
-                      "description": "Codex deny rules agent",
                       "hooks": {
                         "PreToolUse": [
                           {
-                            "hooks": [
-                              {
-                                "command": "'$CTL' helper-guard '$SANDBOX/app-data/agent-control/launch/chat-$UUID_4/helper-guard-0.json'",
-                                "onFailure": "block",
-                                "timeout": 5,
-                                "type": "command"
-                              }
-                            ],
-                            "matcher": ".*"
+                            "diff": {
+                              "hooks": [
+                                {
+                                  "diff": {
+                                    "command": "'$CTL' helper-guard '$SANDBOX/app-data/agent-control/launch/chat-$UUID_4/helper-guard-0.json'"
+                                  },
+                                  "~": [
+                                    0,
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            "~": [
+                              0,
+                              0
+                            ]
                           }
                         ]
-                      },
-                      "prompt": "Codex rules prompt.\n"
+                      }
                     },
                     "rec-confined": {
-                      "description": "Confined agent",
-                      "disallowedTools": [
-                        "Bash",
-                        "PowerShell"
-                      ],
                       "hooks": {
                         "PreToolUse": [
                           {
-                            "hooks": [
-                              {
-                                "command": "'$CTL' helper-guard '$SANDBOX/app-data/agent-control/launch/chat-$UUID_4/helper-guard-1.json'",
-                                "onFailure": "block",
-                                "timeout": 5,
-                                "type": "command"
-                              }
-                            ],
-                            "matcher": ".*"
+                            "diff": {
+                              "hooks": [
+                                {
+                                  "diff": {
+                                    "command": "'$CTL' helper-guard '$SANDBOX/app-data/agent-control/launch/chat-$UUID_4/helper-guard-1.json'"
+                                  },
+                                  "~": [
+                                    0,
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            "~": [
+                              0,
+                              0
+                            ]
                           }
                         ]
-                      },
-                      "prompt": "Confined prompt.\n"
+                      }
                     },
                     "rec-locked": {
-                      "description": "Offline confined agent with rules",
-                      "disallowedTools": [
-                        "Bash",
-                        "PowerShell",
-                        "WebFetch",
-                        "WebSearch"
-                      ],
                       "hooks": {
                         "PreToolUse": [
                           {
-                            "hooks": [
-                              {
-                                "command": "'$CTL' helper-guard '$SANDBOX/app-data/agent-control/launch/chat-$UUID_4/helper-guard-2.json'",
-                                "onFailure": "block",
-                                "timeout": 5,
-                                "type": "command"
-                              }
-                            ],
-                            "matcher": ".*"
+                            "diff": {
+                              "hooks": [
+                                {
+                                  "diff": {
+                                    "command": "'$CTL' helper-guard '$SANDBOX/app-data/agent-control/launch/chat-$UUID_4/helper-guard-2.json'"
+                                  },
+                                  "~": [
+                                    0,
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            "~": [
+                              0,
+                              0
+                            ]
                           }
                         ]
-                      },
-                      "prompt": "Locked prompt.\n"
+                      }
                     },
                     "rec-offline": {
-                      "description": "Offline agent",
-                      "disallowedTools": [
-                        "Bash",
-                        "PowerShell",
-                        "WebFetch",
-                        "WebSearch"
-                      ],
                       "hooks": {
                         "PreToolUse": [
                           {
-                            "hooks": [
-                              {
-                                "command": "'$CTL' helper-guard '$SANDBOX/app-data/agent-control/launch/chat-$UUID_4/helper-guard-3.json'",
-                                "onFailure": "block",
-                                "timeout": 5,
-                                "type": "command"
-                              }
-                            ],
-                            "matcher": ".*"
+                            "diff": {
+                              "hooks": [
+                                {
+                                  "diff": {
+                                    "command": "'$CTL' helper-guard '$SANDBOX/app-data/agent-control/launch/chat-$UUID_4/helper-guard-3.json'"
+                                  },
+                                  "~": [
+                                    0,
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            "~": [
+                              0,
+                              0
+                            ]
                           }
                         ]
-                      },
-                      "prompt": "Offline prompt.\n"
+                      }
                     },
                     "rec-rules": {
-                      "description": "Rules agent",
                       "hooks": {
                         "PreToolUse": [
                           {
-                            "hooks": [
-                              {
-                                "command": "'$CTL' helper-guard '$SANDBOX/app-data/agent-control/launch/chat-$UUID_4/helper-guard-4.json'",
-                                "onFailure": "block",
-                                "timeout": 5,
-                                "type": "command"
-                              }
-                            ],
-                            "matcher": ".*"
+                            "diff": {
+                              "hooks": [
+                                {
+                                  "diff": {
+                                    "command": "'$CTL' helper-guard '$SANDBOX/app-data/agent-control/launch/chat-$UUID_4/helper-guard-4.json'"
+                                  },
+                                  "~": [
+                                    0,
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            "~": [
+                              0,
+                              0
+                            ]
                           }
                         ]
-                      },
-                      "prompt": "Rules prompt.\n"
-                    }
-                  },
-                  "launch/helper-guard-0.json": {
-                    "harness": "claude",
-                    "helperName": "rec-codex-rules",
-                    "parentMode": "default",
-                    "rules": [
-                      {
-                        "action": "deny",
-                        "id": "r-deny",
-                        "pattern": "Bash(git push:*)"
-                      }
-                    ],
-                    "safeDelegates": [
-                      "rec-codex-rules",
-                      "rec-locked",
-                      "rec-rules"
-                    ],
-                    "strictMcp": true
-                  },
-                  "launch/helper-guard-1.json": {
-                    "confinedReadRoots": [
-                      "$WORKTREE",
-                      "$SANDBOX/home/thoughts"
-                    ],
-                    "confinedWriteRoots": [
-                      "$WORKTREE",
-                      "$SANDBOX/home/thoughts"
-                    ],
-                    "harness": "claude",
-                    "helperName": "rec-confined",
-                    "parentMode": "default",
-                    "protectedWritePaths": [
-                      "$WORKTREE/.git",
-                      "$WORKTREE/.claude/settings.json",
-                      "$WORKTREE/.claude/settings.local.json"
-                    ],
-                    "safeDelegates": [
-                      "rec-confined",
-                      "rec-locked"
-                    ],
-                    "strictMcp": true
-                  },
-                  "launch/helper-guard-2.json": {
-                    "confinedReadRoots": [
-                      "$WORKTREE",
-                      "$SANDBOX/home/thoughts"
-                    ],
-                    "confinedWriteRoots": [
-                      "$WORKTREE",
-                      "$SANDBOX/home/thoughts"
-                    ],
-                    "harness": "claude",
-                    "helperName": "rec-locked",
-                    "networkOff": true,
-                    "parentMode": "default",
-                    "protectedWritePaths": [
-                      "$WORKTREE/.git",
-                      "$WORKTREE/.claude/settings.json",
-                      "$WORKTREE/.claude/settings.local.json"
-                    ],
-                    "rules": [
-                      {
-                        "action": "deny",
-                        "id": "r-deny",
-                        "pattern": "Bash(git push:*)"
-                      }
-                    ],
-                    "safeDelegates": [
-                      "rec-locked"
-                    ],
-                    "strictMcp": true
-                  },
-                  "launch/helper-guard-3.json": {
-                    "harness": "claude",
-                    "helperName": "rec-offline",
-                    "networkOff": true,
-                    "parentMode": "default",
-                    "safeDelegates": [
-                      "rec-locked",
-                      "rec-offline"
-                    ],
-                    "strictMcp": true
-                  },
-                  "launch/helper-guard-4.json": {
-                    "harness": "claude",
-                    "helperName": "rec-rules",
-                    "parentMode": "default",
-                    "rules": [
-                      {
-                        "action": "deny",
-                        "id": "r-deny",
-                        "pattern": "Bash(git push:*)"
-                      },
-                      {
-                        "action": "ask",
-                        "id": "r-ask",
-                        "pattern": "Bash(cargo publish:*)"
-                      }
-                    ],
-                    "safeDelegates": [
-                      "rec-rules"
-                    ],
-                    "strictMcp": true
-                  },
-                  "launch/mcp.json": {
-                    "mcpServers": {
-                      "hyprlayer": {
-                        "args": [
-                          "mcp"
-                        ],
-                        "command": "$CTL",
-                        "env": {
-                          "HYPRLAYER_AGENT_TOKEN": "$TOKEN_1",
-                          "HYPRLAYER_SESSION_ID": "$UUID_1",
-                          "HYPRLAYER_SOCKET": "$SOCKET",
-                          "HYPRLAYER_WORKSTREAM_ID": "$WORKSTREAM"
-                        },
-                        "type": "stdio"
                       }
                     }
                   }

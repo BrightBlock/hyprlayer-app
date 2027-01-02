@@ -1,0 +1,759 @@
+{
+  "scenario": "launch_record_refusals_windows",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "antigravity": {
+              "db": {
+                "hasProviderId": false,
+                "orphanPidCount": 0,
+                "state": "spawn_failed"
+              },
+              "error": {
+                "code": "binary_missing",
+                "message": "required binary `agy` was not found"
+              },
+              "leftover": {
+                "launchDirCount": 0,
+                "leadScratchExists": false,
+                "transcripts": []
+              }
+            },
+            "claude": {
+              "db": {
+                "hasProviderId": false,
+                "orphanPidCount": 0,
+                "state": "spawn_failed"
+              },
+              "error": {
+                "code": "binary_missing",
+                "message": "required binary `claude` was not found"
+              },
+              "leftover": {
+                "launchDirCount": 0,
+                "leadScratchExists": false,
+                "transcripts": []
+              }
+            },
+            "codex": {
+              "db": {
+                "hasProviderId": false,
+                "orphanPidCount": 0,
+                "state": "spawn_failed"
+              },
+              "error": {
+                "code": "binary_missing",
+                "message": "required binary `codex` was not found"
+              },
+              "leftover": {
+                "launchDirCount": 0,
+                "leadScratchExists": false,
+                "transcripts": []
+              }
+            },
+            "opencode": {
+              "db": {
+                "hasProviderId": false,
+                "orphanPidCount": 0,
+                "state": "spawn_failed"
+              },
+              "error": {
+                "code": "binary_missing",
+                "message": "required binary `opencode` was not found"
+              },
+              "leftover": {
+                "launchDirCount": 0,
+                "leadScratchExists": false,
+                "transcripts": []
+              }
+            }
+          },
+          "guard": "all four providers refuse missing binary with clean leftovers",
+          "ok": true
+        }
+      ],
+      "step": "refusal 1: binary missing on all four providers"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "antigravity": {
+              "db": {
+                "hasProviderId": false,
+                "orphanPidCount": 0,
+                "state": "spawn_failed"
+              },
+              "error": {
+                "code": "config_missing",
+                "message": "Thoughts are not configured yet."
+              },
+              "leftover": {
+                "launchDirCount": 0,
+                "leadScratchExists": false,
+                "transcripts": []
+              },
+              "started": false
+            },
+            "claude": {
+              "db": {
+                "hasProviderId": false,
+                "orphanPidCount": 0,
+                "state": "spawn_failed"
+              },
+              "error": {
+                "code": "config_missing",
+                "message": "Thoughts are not configured yet."
+              },
+              "leftover": {
+                "launchDirCount": 0,
+                "leadScratchExists": false,
+                "transcripts": []
+              },
+              "started": false
+            },
+            "codex": {
+              "db": {
+                "hasProviderId": false,
+                "orphanPidCount": 0,
+                "state": "spawn_failed"
+              },
+              "error": {
+                "code": "config_missing",
+                "message": "Thoughts are not configured yet."
+              },
+              "leftover": {
+                "launchDirCount": 0,
+                "leadScratchExists": false,
+                "transcripts": []
+              },
+              "started": false
+            },
+            "opencode": {
+              "db": {
+                "hasProviderId": true,
+                "orphanPidCount": 0,
+                "state": "killed"
+              },
+              "started": true
+            }
+          },
+          "guard": "opencode starts without thoughts while claude, codex, and antigravity refuse",
+          "ok": true
+        }
+      ],
+      "step": "refusal 2: thoughts not set up refuses three providers and allows opencode"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "db": {
+              "hasProviderId": true,
+              "orphanPidCount": 0,
+              "state": "idle"
+            },
+            "error": {
+              "message": "`claude` 2.1.280 is older than the minimum supported 2.1.295",
+              "refused": "binary_too_old"
+            },
+            "leftover": {
+              "launchDirCount": 0,
+              "leadScratchExists": false,
+              "transcripts": [
+                "active.jsonl"
+              ]
+            }
+          },
+          "guard": "old claude refuses with binary_too_old and does not move the transcript aside",
+          "ok": true
+        }
+      ],
+      "step": "refusal 3: old claude with limited agent on start-over resume leaves transcript intact"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "refusedAtStart": {
+              "code": "chat_agent_protection_unsupported",
+              "message": "Claude on Windows can't keep this agent in the worktree"
+            }
+          },
+          "guard": "unusable confined folder refuses before moving the transcript",
+          "ok": true
+        }
+      ],
+      "step": "refusal 4: confined agent with unusable folder leaves transcript intact"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "antigravity": {
+              "db": {
+                "hasProviderId": false,
+                "orphanPidCount": 0,
+                "state": "spawn_failed"
+              },
+              "error": {
+                "code": "output_parse"
+              },
+              "leftover": {
+                "launchDirCount": 0,
+                "leadScratchExists": false,
+                "transcripts": []
+              }
+            },
+            "claude": {
+              "db": {
+                "hasProviderId": true,
+                "orphanPidCount": 0,
+                "state": "idle"
+              },
+              "error": {
+                "message": "%1 is not a valid Win32 application. (os error 193)",
+                "refused": "io"
+              },
+              "leftover": {
+                "launchDirCount": 0,
+                "leadScratchExists": false,
+                "transcripts": [
+                  "active.jsonl"
+                ]
+              }
+            },
+            "codex": {
+              "db": {
+                "hasProviderId": false,
+                "orphanPidCount": 0,
+                "state": "spawn_failed"
+              },
+              "error": {
+                "code": "output_parse"
+              },
+              "leftover": {
+                "launchDirCount": 0,
+                "leadScratchExists": false,
+                "transcripts": []
+              }
+            },
+            "opencode": {
+              "db": {
+                "hasProviderId": false,
+                "orphanPidCount": 0,
+                "state": "spawn_failed"
+              },
+              "error": {
+                "code": "opencode"
+              },
+              "leftover": {
+                "launchDirCount": 0,
+                "leadScratchExists": false,
+                "transcripts": []
+              }
+            }
+          },
+          "guard": "early exit cleans up launch dirs, db state, and restores claude aside transcript",
+          "ok": true
+        }
+      ],
+      "step": "refusal 5: process exits before handshake cleans up on each provider"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "launchCount": 2,
+            "launches": [
+              {
+                "argv": [
+                  "-p",
+                  "--output-format",
+                  "stream-json",
+                  "--input-format",
+                  "stream-json",
+                  "--verbose",
+                  "--include-partial-messages",
+                  "--replay-user-messages",
+                  "--permission-prompt-tool",
+                  "stdio",
+                  "--allow-dangerously-skip-permissions",
+                  "--permission-mode",
+                  "default",
+                  "--resume",
+                  "$UUID_1",
+                  "--resume-session-at",
+                  "row-a-1-$UUID_2",
+                  "--allowedTools",
+                  "Read Glob Grep Task Agent TodoWrite WebFetch WebSearch Bash(git log:*) Bash(git diff:*) Bash(git show:*) Bash(git status:*) Bash(git blame:*) Bash(rg:*) Bash(hyprlayer:*) mcp__hyprlayer__whoami mcp__hyprlayer__list_workstreams mcp__hyprlayer__list_agents mcp__hyprlayer__read_agent mcp__hyprlayer__list_docs mcp__hyprlayer__read_doc mcp__hyprlayer__pr_status mcp__hyprlayer__git_status mcp__hyprlayer__script_output mcp__hyprlayer__notify_user mcp__hyprlayer__request_attention mcp__hyprlayer__read_terminal mcp__hyprlayer__wake_when mcp__hyprlayer__read_prompt mcp__hyprlayer__answer_prompt mcp__hyprlayer__spawn_agent mcp__hyprlayer__wait_agent mcp__hyprlayer__message_agent mcp__hyprlayer__prompt_and_wait mcp__hyprlayer__stop_agent mcp__hyprlayer__kill_agent mcp__hyprlayer__archive_agent mcp__hyprlayer__archive_workstream mcp__hyprlayer__answer_question mcp__hyprlayer__set_agent_title mcp__hyprlayer__lead_memory mcp__hyprlayer__list_leads mcp__hyprlayer__read_lead_thread mcp__hyprlayer__message_lead mcp__hyprlayer__hand_over mcp__hyprlayer__update_handover mcp__hyprlayer__commit_workstream mcp__hyprlayer__queue_add mcp__hyprlayer__queue_list mcp__hyprlayer__queue_start mcp__hyprlayer__queue_done mcp__hyprlayer__queue_remove mcp__hyprlayer__merge_line mcp__hyprlayer__merge_line_join mcp__hyprlayer__merge_line_move mcp__hyprlayer__merge_line_take_out mcp__hyprlayer__merge_line_resume mcp__hyprlayer__create_workstream mcp__hyprlayer__approve_plan mcp__hyprlayer__validate_plan mcp__hyprlayer__start_goal mcp__hyprlayer__stop_goal mcp__hyprlayer__run_script mcp__hyprlayer__stop_script mcp__hyprlayer__comment mcp__hyprlayer__resolve_comment mcp__hyprlayer__reveal",
+                  "--disallowedTools",
+                  "ProposeGoal",
+                  "--mcp-config",
+                  "$SANDBOX/app-data/agent-control/launch/chat-$UUID_3/mcp.json",
+                  "--plugin-dir",
+                  "$SANDBOX/app-data/agent-control/plugin/$VERSION",
+                  "--add-dir",
+                  "$SANDBOX/home/thoughts",
+                  "--model",
+                  "claude-e2e",
+                  "--agents",
+                  "$SANDBOX/app-data/agent-control/launch/chat-$UUID_3/agents.json"
+                ],
+                "env": {
+                  "CLAUDE_CODE_ENTRYPOINT": "hyprlayer-app",
+                  "HYPRLAYER_AGENT_TOKEN": "$TOKEN_1",
+                  "HYPRLAYER_CTL": "$CTL",
+                  "HYPRLAYER_SESSION_ID": "$UUID_1",
+                  "HYPRLAYER_SOCKET": "$SOCKET",
+                  "HYPRLAYER_WORKSTREAM_ID": "$WORKSTREAM",
+                  "PATH": "$AUGMENTED_PATH"
+                },
+                "files": {
+                  "launch/agents.json": {
+                    "rec-codex-rules": {
+                      "description": "Codex deny rules agent",
+                      "hooks": {
+                        "PreToolUse": [
+                          {
+                            "hooks": [
+                              {
+                                "command": "'$CTL' helper-guard '$SANDBOX/app-data/agent-control/launch/chat-$UUID_3/helper-guard-0.json'",
+                                "onFailure": "block",
+                                "timeout": 5,
+                                "type": "command"
+                              }
+                            ],
+                            "matcher": ".*"
+                          }
+                        ]
+                      },
+                      "prompt": "Codex rules prompt.\n"
+                    },
+                    "rec-confined": {
+                      "description": "Confined agent",
+                      "disallowedTools": [
+                        "Bash",
+                        "PowerShell"
+                      ],
+                      "hooks": {
+                        "PreToolUse": [
+                          {
+                            "hooks": [
+                              {
+                                "command": "'$CTL' helper-guard '$SANDBOX/app-data/agent-control/launch/chat-$UUID_3/helper-guard-1.json'",
+                                "onFailure": "block",
+                                "timeout": 5,
+                                "type": "command"
+                              }
+                            ],
+                            "matcher": ".*"
+                          }
+                        ]
+                      },
+                      "prompt": "Confined prompt.\n"
+                    },
+                    "rec-locked": {
+                      "description": "Offline confined agent with rules",
+                      "disallowedTools": [
+                        "Bash",
+                        "PowerShell",
+                        "WebFetch",
+                        "WebSearch"
+                      ],
+                      "hooks": {
+                        "PreToolUse": [
+                          {
+                            "hooks": [
+                              {
+                                "command": "'$CTL' helper-guard '$SANDBOX/app-data/agent-control/launch/chat-$UUID_3/helper-guard-2.json'",
+                                "onFailure": "block",
+                                "timeout": 5,
+                                "type": "command"
+                              }
+                            ],
+                            "matcher": ".*"
+                          }
+                        ]
+                      },
+                      "prompt": "Locked prompt.\n"
+                    },
+                    "rec-offline": {
+                      "description": "Offline agent",
+                      "disallowedTools": [
+                        "Bash",
+                        "PowerShell",
+                        "WebFetch",
+                        "WebSearch"
+                      ],
+                      "hooks": {
+                        "PreToolUse": [
+                          {
+                            "hooks": [
+                              {
+                                "command": "'$CTL' helper-guard '$SANDBOX/app-data/agent-control/launch/chat-$UUID_3/helper-guard-3.json'",
+                                "onFailure": "block",
+                                "timeout": 5,
+                                "type": "command"
+                              }
+                            ],
+                            "matcher": ".*"
+                          }
+                        ]
+                      },
+                      "prompt": "Offline prompt.\n"
+                    },
+                    "rec-rules": {
+                      "description": "Rules agent",
+                      "hooks": {
+                        "PreToolUse": [
+                          {
+                            "hooks": [
+                              {
+                                "command": "'$CTL' helper-guard '$SANDBOX/app-data/agent-control/launch/chat-$UUID_3/helper-guard-4.json'",
+                                "onFailure": "block",
+                                "timeout": 5,
+                                "type": "command"
+                              }
+                            ],
+                            "matcher": ".*"
+                          }
+                        ]
+                      },
+                      "prompt": "Rules prompt.\n"
+                    }
+                  },
+                  "launch/helper-guard-0.json": {
+                    "harness": "claude",
+                    "helperName": "rec-codex-rules",
+                    "parentMode": "default",
+                    "rules": [
+                      {
+                        "action": "deny",
+                        "id": "r-deny",
+                        "pattern": "Bash(git push:*)"
+                      }
+                    ],
+                    "safeDelegates": [
+                      "rec-codex-rules",
+                      "rec-locked",
+                      "rec-rules"
+                    ],
+                    "strictMcp": true
+                  },
+                  "launch/helper-guard-1.json": {
+                    "confinedReadRoots": [
+                      "$WORKTREE",
+                      "$SANDBOX/home/thoughts"
+                    ],
+                    "confinedWriteRoots": [
+                      "$WORKTREE",
+                      "$SANDBOX/home/thoughts"
+                    ],
+                    "harness": "claude",
+                    "helperName": "rec-confined",
+                    "parentMode": "default",
+                    "protectedWritePaths": [
+                      "$WORKTREE/.git",
+                      "$WORKTREE/.claude/settings.json",
+                      "$WORKTREE/.claude/settings.local.json"
+                    ],
+                    "safeDelegates": [
+                      "rec-confined",
+                      "rec-locked"
+                    ],
+                    "strictMcp": true
+                  },
+                  "launch/helper-guard-2.json": {
+                    "confinedReadRoots": [
+                      "$WORKTREE",
+                      "$SANDBOX/home/thoughts"
+                    ],
+                    "confinedWriteRoots": [
+                      "$WORKTREE",
+                      "$SANDBOX/home/thoughts"
+                    ],
+                    "harness": "claude",
+                    "helperName": "rec-locked",
+                    "networkOff": true,
+                    "parentMode": "default",
+                    "protectedWritePaths": [
+                      "$WORKTREE/.git",
+                      "$WORKTREE/.claude/settings.json",
+                      "$WORKTREE/.claude/settings.local.json"
+                    ],
+                    "rules": [
+                      {
+                        "action": "deny",
+                        "id": "r-deny",
+                        "pattern": "Bash(git push:*)"
+                      }
+                    ],
+                    "safeDelegates": [
+                      "rec-locked"
+                    ],
+                    "strictMcp": true
+                  },
+                  "launch/helper-guard-3.json": {
+                    "harness": "claude",
+                    "helperName": "rec-offline",
+                    "networkOff": true,
+                    "parentMode": "default",
+                    "safeDelegates": [
+                      "rec-locked",
+                      "rec-offline"
+                    ],
+                    "strictMcp": true
+                  },
+                  "launch/helper-guard-4.json": {
+                    "harness": "claude",
+                    "helperName": "rec-rules",
+                    "parentMode": "default",
+                    "rules": [
+                      {
+                        "action": "deny",
+                        "id": "r-deny",
+                        "pattern": "Bash(git push:*)"
+                      },
+                      {
+                        "action": "ask",
+                        "id": "r-ask",
+                        "pattern": "Bash(cargo publish:*)"
+                      }
+                    ],
+                    "safeDelegates": [
+                      "rec-rules"
+                    ],
+                    "strictMcp": true
+                  },
+                  "launch/mcp.json": {
+                    "mcpServers": {
+                      "hyprlayer": {
+                        "args": [
+                          "mcp"
+                        ],
+                        "command": "$CTL",
+                        "env": {
+                          "HYPRLAYER_AGENT_TOKEN": "$TOKEN_1",
+                          "HYPRLAYER_SESSION_ID": "$UUID_1",
+                          "HYPRLAYER_SOCKET": "$SOCKET",
+                          "HYPRLAYER_WORKSTREAM_ID": "$WORKSTREAM"
+                        },
+                        "type": "stdio"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "argv": [
+                  "-@15: --resume-session-at",
+                  "-@16: row-a-1-$UUID_2",
+                  "-@22: $SANDBOX/app-data/agent-control/launch/chat-$UUID_3/mcp.json",
+                  "+@20: $SANDBOX/app-data/agent-control/launch/chat-$UUID_4/mcp.json",
+                  "-@30: $SANDBOX/app-data/agent-control/launch/chat-$UUID_3/agents.json",
+                  "+@28: $SANDBOX/app-data/agent-control/launch/chat-$UUID_4/agents.json"
+                ],
+                "files": {
+                  "launch/agents.json": {
+                    "rec-codex-rules": {
+                      "hooks": {
+                        "PreToolUse": [
+                          {
+                            "diff": {
+                              "hooks": [
+                                {
+                                  "diff": {
+                                    "command": "'$CTL' helper-guard '$SANDBOX/app-data/agent-control/launch/chat-$UUID_4/helper-guard-0.json'"
+                                  },
+                                  "~": [
+                                    0,
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            "~": [
+                              0,
+                              0
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    "rec-confined": {
+                      "hooks": {
+                        "PreToolUse": [
+                          {
+                            "diff": {
+                              "hooks": [
+                                {
+                                  "diff": {
+                                    "command": "'$CTL' helper-guard '$SANDBOX/app-data/agent-control/launch/chat-$UUID_4/helper-guard-1.json'"
+                                  },
+                                  "~": [
+                                    0,
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            "~": [
+                              0,
+                              0
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    "rec-locked": {
+                      "hooks": {
+                        "PreToolUse": [
+                          {
+                            "diff": {
+                              "hooks": [
+                                {
+                                  "diff": {
+                                    "command": "'$CTL' helper-guard '$SANDBOX/app-data/agent-control/launch/chat-$UUID_4/helper-guard-2.json'"
+                                  },
+                                  "~": [
+                                    0,
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            "~": [
+                              0,
+                              0
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    "rec-offline": {
+                      "hooks": {
+                        "PreToolUse": [
+                          {
+                            "diff": {
+                              "hooks": [
+                                {
+                                  "diff": {
+                                    "command": "'$CTL' helper-guard '$SANDBOX/app-data/agent-control/launch/chat-$UUID_4/helper-guard-3.json'"
+                                  },
+                                  "~": [
+                                    0,
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            "~": [
+                              0,
+                              0
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    "rec-rules": {
+                      "hooks": {
+                        "PreToolUse": [
+                          {
+                            "diff": {
+                              "hooks": [
+                                {
+                                  "diff": {
+                                    "command": "'$CTL' helper-guard '$SANDBOX/app-data/agent-control/launch/chat-$UUID_4/helper-guard-4.json'"
+                                  },
+                                  "~": [
+                                    0,
+                                    0
+                                  ]
+                                }
+                              ]
+                            },
+                            "~": [
+                              0,
+                              0
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            ],
+            "protocolErrors": [
+              "Claude could not drop the removed turns, so it still remembers them"
+            ],
+            "rewind": {
+              "agent": false,
+              "live": false
+            }
+          },
+          "guard": "claude runs twice in separate launch dirs and logs one protocol error",
+          "ok": true
+        }
+      ],
+      "step": "refusal 6: claude refuses resume-session-at and falls back to whole chat"
+    },
+    {
+      "guards": [
+        {
+          "evidence": {
+            "plainCodex": {
+              "db": {
+                "hasProviderId": true,
+                "orphanPidCount": 0,
+                "state": "killed"
+              },
+              "error": {
+                "code": "session_stopped"
+              },
+              "leftover": {
+                "launchDirCount": 0,
+                "leadScratchExists": false,
+                "transcripts": []
+              }
+            },
+            "rewindOpencode": {
+              "db": {
+                "hasProviderId": true,
+                "orphanPidCount": 0,
+                "state": "idle"
+              },
+              "error": {
+                "message": "The session was stopped before it resumed.",
+                "refused": "session_stopped"
+              },
+              "opencodePromptsRemaining": 1
+            },
+            "startOverCodex": {
+              "db": {
+                "hasProviderId": true,
+                "orphanPidCount": 0,
+                "state": "idle"
+              },
+              "error": {
+                "message": "The session was stopped before it resumed.",
+                "refused": "session_stopped"
+              },
+              "leftover": {
+                "launchDirCount": 0,
+                "leadScratchExists": false,
+                "transcripts": []
+              }
+            }
+          },
+          "guard": "stop during start returns session_stopped on plain, start-over, and opencode-rewind",
+          "ok": true
+        }
+      ],
+      "step": "refusal 7: stopped while starting on plain chat, start-over resume, and opencode rewind"
+    }
+  ]
+}
