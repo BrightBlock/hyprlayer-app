@@ -1,6 +1,7 @@
 use hyprlayer_models::Harness;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
+use crate::agent_protections::AgentLimitConfig;
 use crate::contract::rules::{AgentRuleAction, RuleTarget};
 use crate::contract::support::{AgentLimit, LimitSupport};
 use crate::error::{CoreError, Result};
@@ -110,6 +111,26 @@ fn merge_mcp_server_overrides(params: &mut Value, overrides: Vec<(String, Value)
         .as_object_mut()
         .expect("mcp_servers object")
         .extend(overrides);
+}
+
+pub fn disable_agents(limits: &AgentLimitConfig) -> bool {
+    !limits.has_agent_tool
+}
+
+pub fn mcp_servers(
+    limits: &AgentLimitConfig,
+    servers: Option<&Map<String, Value>>,
+) -> Option<Map<String, Value>> {
+    let out: Map<String, Value> = servers?
+        .iter()
+        .filter(|(name, cfg)| {
+            name.as_str() != "hyprlayer"
+                && cfg.is_object()
+                && !limits.disabled_mcp_servers.iter().any(|d| d == *name)
+        })
+        .map(|(name, cfg)| (name.clone(), cfg.clone()))
+        .collect();
+    (!out.is_empty()).then_some(out)
 }
 
 pub fn disable_subagents_args(disable: bool) -> Vec<String> {

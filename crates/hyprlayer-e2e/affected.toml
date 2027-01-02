@@ -229,6 +229,7 @@
 "LICENSE" = []
 "changelog.json" = []
 "crates/hyprlayer-core/src/runtime/release_notes.rs" = ["gpui_whats_new", "gpui_tour", "tls_private_ca"]
+"crates/hyprlayer-core/src/codex/launch.rs" = ["chat_agent_protections", "chat_agent_settings", "crash_respawn", "failed_start", "gpui_board_lead", "gpui_chat_agent", "gpui_chat_agent_protections", "gpui_failed_start", "gpui_lead_clear", "gpui_lead_codex_sign_in", "gpui_mid_turn", "hyprlayer_mcp_auto_approve", "lead_codex", "lead_codex_sign_in", "lead_stage_spawn", "leads_across_projects", "mid_turn_messages", "restart_window", "resume_keeps_model", "rewind_reaches_agent", "stop_then_resume", "streaming_attach"]
 "crates/hyprlayer-core/src/codex/protocol.rs" = ["lead_codex", "gpui_board_lead", "gpui_sign_in_focus", "mid_turn_messages", "gpui_mid_turn", "lead_codex_sign_in", "rewind_reaches_agent"]
 "crates/hyprlayer-core/src/antigravity/*" = ["antigravity_acp", "gpui_antigravity", "lead_antigravity", "lead_stage_spawn", "leads_across_projects", "settings_persistence", "gpui_settings", "rewind_reaches_agent", "chat_agent_settings", "chat_agent_protections"]
 "crates/hyprlayer-core/src/opencode/driver.rs" = ["opencode_key_edited_outside", "opencode_resume", "reload_mid_turn", "failed_start", "gpui_session", "rewind_reaches_agent", "chat_agent_settings", "chat_agent_protections"]

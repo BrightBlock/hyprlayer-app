@@ -1,5 +1,6 @@
 pub mod driver;
 pub mod hooks;
+pub mod launch;
 pub mod lead;
 pub mod limits;
 pub mod probe;

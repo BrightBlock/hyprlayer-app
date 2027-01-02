@@ -501,24 +501,6 @@ impl ChatAgentSnapshot {
         Some(Value::Object(root).to_string())
     }
 
-    pub fn codex_disable_agents(&self) -> bool {
-        !self.has_agent_tool()
-    }
-
-    pub fn codex_mcp_servers(&self) -> Option<Map<String, Value>> {
-        let servers = self.mcp_servers.as_ref()?;
-        let mut out = Map::new();
-        for (name, cfg) in servers {
-            if name != "hyprlayer"
-                && cfg.is_object()
-                && !self.disabled_mcp_servers.iter().any(|d| d == name)
-            {
-                out.insert(name.clone(), cfg.clone());
-            }
-        }
-        (!out.is_empty()).then_some(out)
-    }
-
     pub fn agy_tool_restrictions(&self) -> (Option<Vec<String>>, Vec<String>) {
         let allowed = (self.tools_explicit || !self.tools.is_empty()).then(|| {
             self.tools
