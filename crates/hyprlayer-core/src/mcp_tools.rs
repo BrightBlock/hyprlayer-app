@@ -88,6 +88,7 @@ pub fn mcp_allow_rules() -> Vec<String> {
         .collect()
 }
 
+// WHY: leaves the ctl path out because it is the command.
 pub fn mcp_env(identity_env: &[(String, String)]) -> impl Iterator<Item = &(String, String)> {
     identity_env.iter().filter(|(k, _)| k != AGENT_CTL_ENV)
 }

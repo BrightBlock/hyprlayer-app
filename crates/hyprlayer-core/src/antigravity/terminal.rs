@@ -40,6 +40,7 @@ pub const TERMINAL: TerminalSupport = TerminalSupport {
     },
     checks_session_on_disk: true,
     carries_stage: false,
+    // WHY: what antigravity does with text typed mid-turn is unproven.
     mid_turn_wait: MidTurnWait::Always,
     type_leading_command: false,
     idle_needs_quiet_spell: false,
@@ -161,6 +162,7 @@ pub fn capture(paths: &TerminalPaths<'_>, after_ms: f64, exclude: &[String]) -> 
     }
     candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
     if let Some(worktree) = paths.worktree {
+        // WHY: require a match in conversation_summaries.db and never fall back to another workspace's conversation.
         let matched = antigravity_workspace_ids(&base, worktree)?;
         return candidates
             .into_iter()

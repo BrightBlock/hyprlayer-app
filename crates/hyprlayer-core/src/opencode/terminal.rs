@@ -10,6 +10,7 @@ use crate::contract::terminal::{
 };
 use crate::mcp_tools::{MCP_SERVER, mcp_env};
 
+// WHY: opencode's shared background service starts without this launch's identity, config or plugin.
 pub const OPENCODE_STANDALONE: &str = "--standalone";
 pub const OPENCODE_PLUGIN_PACKAGE: &str =
     r#"{"name":"hyprlayer","version":"1.0.0","type":"module","main":"index.js"}"#;
@@ -33,6 +34,7 @@ pub const TERMINAL: TerminalSupport = TerminalSupport {
     carries_stage: false,
     mid_turn_wait: MidTurnWait::Never,
     type_leading_command: false,
+    // WHY: opencode's plugin idles it before the TUI has drawn.
     idle_needs_quiet_spell: true,
     starting_quiet_spell_ready: false,
     auto_approves_plan_mcp: false,
@@ -71,6 +73,7 @@ pub fn opencode_config_content(
         if !listed.is_array() {
             *listed = serde_json::json!([]);
         }
+        // WHY: permission rules go last so they come after the user's.
         if let Some(list) = listed.as_array_mut() {
             list.extend(permissions);
         }
@@ -157,6 +160,7 @@ pub fn hook_args(input: &TerminalHookInputs<'_>) -> Option<TerminalHooks> {
         input.mode != PermissionMode::BypassPermissions,
         permissions,
     );
+    // WHY: the todo tool fills Tasks and is off by default.
     let flags = flags_with_todo(existing("OPENCODE_FLAGS"));
     Some(TerminalHooks {
         args: vec![OPENCODE_STANDALONE.to_string()],

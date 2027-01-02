@@ -106,36 +106,16 @@ pub fn terminal_by_engine(engine_id: &str) -> Option<(Harness, &'static Terminal
     })
 }
 
-pub(crate) struct TerminalHelperRequest<'a> {
-    pub entries: Vec<ResolvedHelper>,
-    pub disallowed_tools: Vec<String>,
-    pub worktree: &'a std::path::Path,
-    pub stage: Option<Stage>,
-    pub can_carry_inline_json: bool,
-    pub ctl: Option<&'a std::path::Path>,
-    pub log_ctx: &'a str,
-}
+pub(crate) use crate::claude::terminal::TerminalHelperInputs;
 
 pub(crate) fn assemble_terminal_helper_args(
     harness: Harness,
-    req: TerminalHelperRequest<'_>,
+    input: TerminalHelperInputs<'_>,
     argv: &mut Vec<String>,
     write_policy: &mut dyn FnMut(&str, &[u8]) -> std::io::Result<std::path::PathBuf>,
 ) -> Vec<String> {
     match harness {
-        Harness::Claude => crate::claude::terminal::assemble_helper_args(
-            crate::claude::terminal::TerminalHelperInputs {
-                entries: req.entries,
-                disallowed_tools: req.disallowed_tools,
-                worktree: req.worktree,
-                stage: req.stage,
-                can_carry_inline_json: req.can_carry_inline_json,
-                ctl: req.ctl,
-                log_ctx: req.log_ctx,
-            },
-            argv,
-            write_policy,
-        ),
+        Harness::Claude => crate::claude::terminal::assemble_helper_args(input, argv, write_policy),
         Harness::Codex | Harness::Opencode | Harness::Antigravity => Vec::new(),
     }
 }

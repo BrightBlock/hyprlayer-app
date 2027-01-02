@@ -24,6 +24,7 @@ pub const CODEX_HOOK_EVENTS: [&str; 8] = [
     "SessionEnd",
 ];
 
+// WHY: sits above the 600 s cap on a wait.
 const MCP_TOOL_TIMEOUT_SECS: u32 = 610;
 const CAPTURE_SKEW_MS: f64 = 2000.0;
 
@@ -46,6 +47,7 @@ pub const TERMINAL: TerminalSupport = TerminalSupport {
     carries_stage: false,
     mid_turn_wait: MidTurnWait::Never,
     type_leading_command: false,
+    // WHY: reads idle on a composer it then draws a startup dialog over, and Enter answers that dialog.
     idle_needs_quiet_spell: true,
     starting_quiet_spell_ready: true,
     auto_approves_plan_mcp: false,
@@ -154,6 +156,7 @@ pub fn hook_args(input: &TerminalHookInputs<'_>) -> Option<TerminalHooks> {
     });
     let hyprlayer_mcp = !args.is_empty();
     args.extend(hooks);
+    // WHY: the plan tool fills Tasks and is off by default.
     args.extend(["-c", super::driver::UPDATE_PLAN_CONFIG].map(String::from));
     Some(TerminalHooks {
         args,

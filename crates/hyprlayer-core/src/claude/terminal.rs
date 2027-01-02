@@ -24,16 +24,20 @@ pub const CLAUDE_HOOK_EVENTS: [&str; 14] = [
     "PermissionRequest",
     "Notification",
     "Stop",
+    // WHY: fires instead of Stop on an API or auth error.
     "StopFailure",
     "SessionEnd",
     "PostModelSwitch",
+    // WHY: asks the server instead of reporting, answering the "Switch model?" dialog.
     "PreModelSwitch",
+    // WHY: answers with a path.
     "WorktreeCreate",
     "WorktreeRemove",
     "SubagentStop",
 ];
 
 const HOOK_TIMEOUT_SECS: u32 = 5;
+// WHY: sits above the hook command's own 90 s budget.
 const WORKTREE_CREATE_TIMEOUT_SECS: u32 = 120;
 const PERMISSION_HOLD_TIMEOUT_SECS: u32 = 600;
 
@@ -54,6 +58,7 @@ pub const TERMINAL: TerminalSupport = TerminalSupport {
     },
     checks_session_on_disk: true,
     carries_stage: true,
+    // WHY: a slash command sent mid-turn can run as plain text.
     mid_turn_wait: MidTurnWait::LeadingCommand,
     type_leading_command: true,
     idle_needs_quiet_spell: false,
@@ -101,6 +106,7 @@ pub fn claude_settings(ctl: &Path, with_mcp_allow: bool) -> serde_json::Value {
             (event.to_string(), hook)
         })
         .collect();
+    // WHY: replaces the user's statusLine for this launch and runs theirs in turn.
     let status_line =
         serde_json::json!({ "type": "command", "command": format!("{ctl} statusline claude") });
     let mut obj = serde_json::Map::new();
@@ -170,6 +176,7 @@ pub fn capture(_paths: &TerminalPaths<'_>, _after_ms: f64, _exclude: &[String]) 
     None
 }
 
+// WHY: claude --resume looks only under this worktree's project key.
 pub fn session_path(paths: &TerminalPaths<'_>, session_id: &str) -> Option<PathBuf> {
     let config_dir = paths.claude_config_dir?;
     let worktree = paths.worktree?;
@@ -188,6 +195,7 @@ fn stage_tool_lists(stage: Option<Stage>) -> (Vec<String>, Vec<String>) {
     match stage {
         Some(stage) => {
             let policy = pipeline::policy_for(stage);
+            // WHY: drops Skill because a terminal ship runs /describe_pr itself.
             let deny: Vec<String> = policy
                 .disallowed_tools
                 .into_iter()

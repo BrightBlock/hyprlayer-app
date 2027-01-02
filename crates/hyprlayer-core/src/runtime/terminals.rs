@@ -10,7 +10,7 @@ use hyprlayer_models::{
 };
 
 use crate::agent::{
-    TerminalHelperRequest, TerminalHookInputs, TerminalHooks, TerminalLaunchFs, TerminalPaths,
+    TerminalHelperInputs, TerminalHookInputs, TerminalHooks, TerminalLaunchFs, TerminalPaths,
     assemble_terminal_helper_args, binary_kind, terminal_by_engine,
 };
 use crate::claude::driver::permission_mode_flag;
@@ -1022,6 +1022,7 @@ impl TerminalService<'_> {
             spawn::send_first_prompt(self.runtime.pty_agents.clone(), &terminal_id, text);
         }
         if hooked_remote {
+            // WHY: a resumed remote codex learns its thread loaded from CodexRemote::resume, so the composer does not idle it.
             let composer_idles = !(remote.is_some() && session.resume);
             self.runtime
                 .pty_agents
@@ -1250,7 +1251,7 @@ impl TerminalService<'_> {
         };
         assemble_terminal_helper_args(
             harness,
-            TerminalHelperRequest {
+            TerminalHelperInputs {
                 entries: resolved.entries,
                 disallowed_tools: resolved.disallowed_tools,
                 worktree: Path::new(&ws.worktree_path),
