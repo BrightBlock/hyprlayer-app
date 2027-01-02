@@ -457,6 +457,9 @@ pub fn scenario_roots(root: &Path) -> Result<()> {
 pub fn run(root: &Path) -> Result<()> {
     crate::unit_tests::check(root)?;
     crate::comments::check(root, None)?;
+    crate::providers::check(root, None, None)?;
+    crate::provider_deps::check(root, None, None)?;
+    crate::fn_length::check(root, None, None)?;
     private(root)?;
     affected(root)?;
     crate::verify::check(root)?;
