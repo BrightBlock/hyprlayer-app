@@ -1,10 +1,10 @@
 use std::path::{Component, Path, PathBuf};
 
-use hyprlayer_models::LeadWriteScope;
 use hyprlayer_models::agent::{PermissionMode, Stage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::agent::{LeadGuardConfig, ShellCheck};
 use crate::agent_protections::{RuleVerdict, evaluate_rules};
 use crate::agents::AgentRule;
 use crate::error::Result;
@@ -29,14 +29,6 @@ pub enum AgyGuard {
         tool_guard: bool,
     },
     Lead,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgyLeadGuardConfig {
-    pub checkout: PathBuf,
-    #[serde(default)]
-    pub protected_roots: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -287,11 +279,6 @@ pub enum AskAction {
     AutoDeny(String),
     AskUser,
 }
-
-pub type ShellCheck = fn(&AgyGuardPolicy, &str) -> Option<String>;
-
-pub type LeadAskCheck =
-    fn(&AgyLeadGuardConfig, Option<&LeadWriteScope>, &str, Option<&Value>, &Path) -> Option<String>;
 
 const HOOK_TIMEOUT_SECS: u32 = 30;
 const LEAD_HOOK_TIMEOUT_SECS: u32 = 300;
@@ -720,7 +707,13 @@ fn answer_in_bypass(
         _ => None,
     };
     shell
-        .and_then(|command| names_guard_folder(policy, command).or_else(|| check(policy, command)))
+        .and_then(|command| {
+            names_guard_folder(policy, command).or_else(|| {
+                check(command, &mut |program, args| {
+                    denied_command(policy, program, args)
+                })
+            })
+        })
         .map_or(AskAction::AutoAllow, AskAction::AutoDeny)
 }
 
@@ -909,7 +902,7 @@ const FALLBACK_DENY_JSON: &str = "{\"decision\":\"deny\",\"reason\":\"The Lead's
 pub fn write_lead_guard_dir(
     launch_dir: &Path,
     ctl: &Path,
-    config: &AgyLeadGuardConfig,
+    config: &LeadGuardConfig,
     plugin_dir: Option<&Path>,
 ) -> Result<PathBuf> {
     let agy_dir = launch_dir.join("agy");

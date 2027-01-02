@@ -3812,6 +3812,7 @@ impl SessionService<'_> {
 
     fn build_lead_ask_factory(
         &self,
+        harness: Harness,
         session_id: &str,
         project_path: &str,
     ) -> Option<crate::antigravity::launch::LeadAskFactory> {
@@ -3832,7 +3833,14 @@ impl SessionService<'_> {
                         None => None,
                     };
                     match tokio::task::spawn_blocking(move || {
-                        (check)(&config, scope.as_ref(), &tool_name, args.as_ref(), &cwd)
+                        (check)(
+                            harness,
+                            &config,
+                            scope.as_ref(),
+                            &tool_name,
+                            args.as_ref(),
+                            &cwd,
+                        )
                     })
                     .await
                     {
@@ -4754,7 +4762,8 @@ impl SessionService<'_> {
                         .write_scope_of(&session.id, project_path)
                         .await?
                         .scratch;
-                    let factory = self.build_lead_ask_factory(&session.id, project_path);
+                    let factory =
+                        self.build_lead_ask_factory(session.harness, &session.id, project_path);
                     let prompt = match lead_prompt {
                         Some(prompt) => Some(
                             self.lead_instructions(session.harness, prompt, project_path)

@@ -3,9 +3,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use hyprlayer_core::agent::LeadGuardConfig;
 use hyprlayer_core::agents::{AgentOverlay, AgentRule, AgentRuleAction};
 use hyprlayer_core::antigravity::guard::user_antigravity_mcp_rule;
-use hyprlayer_core::antigravity::{AgyLeadGuardConfig, AskAction, write_lead_guard_dir};
+use hyprlayer_core::antigravity::{AskAction, write_lead_guard_dir};
 use hyprlayer_core::models::{
     ActionKind, AgentControlLevel, PtyAgent, PtyAgentState, QuestionAnswers,
 };
@@ -1683,10 +1684,68 @@ async fn run_full_guard_table(harness: &GuardHarness, inputs: &GuardInputs<'_>) 
     let spaced_bin = spaced_bin_dir.join(server_name);
     std::fs::copy(real_server, &spaced_bin).expect("copy server binary into spaced dir");
     let spaced_launch = inputs.home.join("launch with spaces");
-    let spaced_cfg = AgyLeadGuardConfig {
+    let spaced_cfg = LeadGuardConfig {
         checkout: inputs.repo.to_path_buf(),
         protected_roots: vec![spaced_launch.clone()],
     };
+    for unconfigured in [Harness::Opencode, Harness::Claude, Harness::Codex] {
+        let refusal = hyprlayer_server::hook::check_lead_ask(
+            unconfigured,
+            &spaced_cfg,
+            None,
+            "read_file",
+            None,
+            inputs.repo,
+        );
+        assert!(
+            refusal.as_deref().is_some_and(|r| r.contains("refused")),
+            "check_lead_ask for {unconfigured:?} must refuse fail-closed, got {refusal:?}"
+        );
+    }
+    let opencode_guard = tokio::process::Command::new(real_server)
+        .arg("lead-guard")
+        .arg(&spaced_launch)
+        .arg("--opencode")
+        .env_clear()
+        .current_dir(inputs.repo)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn lead-guard --opencode");
+    let mut opencode_guard = opencode_guard;
+    if let Some(mut stdin) = opencode_guard.stdin.take() {
+        let _ = stdin
+            .write_all(
+                build_guard_payload(
+                    "read_file",
+                    json!({ "Path": owned_file }),
+                    inputs.repo,
+                    None,
+                )
+                .to_string()
+                .as_bytes(),
+            )
+            .await;
+    }
+    let opencode_out = tokio::time::timeout(IO, opencode_guard.wait_with_output())
+        .await
+        .expect("lead-guard --opencode exits in time")
+        .expect("wait for lead-guard --opencode");
+    assert!(
+        !opencode_out.status.success(),
+        "lead-guard --opencode must exit non-zero"
+    );
+    let opencode_json: Value =
+        serde_json::from_slice(&opencode_out.stdout).expect("lead-guard --opencode JSON");
+    assert_eq!(opencode_json["decision"].as_str(), Some("deny"));
+    assert_eq!(
+        opencode_json
+            .pointer("/hookSpecificOutput/permissionDecision")
+            .and_then(Value::as_str),
+        Some("deny")
+    );
     let spaced_agy_dir = write_lead_guard_dir(&spaced_launch, &spaced_bin, &spaced_cfg, None)
         .expect("write_lead_guard_dir with spaces");
     let spaced_agents_dir = spaced_agy_dir.join(".agents");

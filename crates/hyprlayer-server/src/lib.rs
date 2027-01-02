@@ -161,7 +161,6 @@ impl Command {
                     Some(flag) => match flag
                         .strip_prefix("--")
                         .and_then(hyprlayer_models::Harness::parse_strict)
-                        .filter(|h| h.supports_lead())
                     {
                         Some(harness) => harness,
                         None => return Err(format!("unexpected argument `{flag}`\n{USAGE}")),

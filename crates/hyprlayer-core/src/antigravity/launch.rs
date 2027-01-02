@@ -4,18 +4,18 @@ use std::sync::Arc;
 use hyprlayer_models::{PermissionMode, Stage};
 use serde_json::Value;
 
-use crate::agent::OwedCut;
+use crate::agent::{LeadGuardConfig, OwedCut, ShellCheck};
 use crate::agents::AgentRule;
 use crate::error::{CoreError, Result};
 
 use super::driver::{LeadAskEvaluator, SpawnConfig};
 use super::guard::{
-    AgyGuardPolicy, AgyLeadGuardConfig, AgyPosture, AgyStageGuard, ShellCheck,
-    antigravity_settings_paths, write_lead_guard_dir, write_plugin_dir, write_stage_guard_dir,
+    AgyGuardPolicy, AgyPosture, AgyStageGuard, antigravity_settings_paths, write_lead_guard_dir,
+    write_plugin_dir, write_stage_guard_dir,
 };
 use super::stop_note::Debt;
 
-pub type LeadAskFactory = Box<dyn FnOnce(AgyLeadGuardConfig) -> LeadAskEvaluator + Send>;
+pub type LeadAskFactory = Box<dyn FnOnce(LeadGuardConfig) -> LeadAskEvaluator + Send>;
 pub type LaunchDirFactory = Box<dyn FnOnce() -> PathBuf + Send>;
 
 pub struct LaunchInputs {
@@ -84,7 +84,7 @@ fn prepare_lead_launch(
     }
     let posture = AgyPosture::for_lead(inputs.permission_mode);
     let dir = make_launch_dir();
-    let lead_guard_config = AgyLeadGuardConfig {
+    let lead_guard_config = LeadGuardConfig {
         checkout: inputs.project_path.clone(),
         protected_roots: vec![dir.clone()],
     };

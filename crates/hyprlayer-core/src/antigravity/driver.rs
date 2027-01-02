@@ -11,10 +11,12 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
-use super::guard::{self, AgyGuardPolicy, AgyPosture, ShellCheck};
+use super::guard::{self, AgyGuardPolicy, AgyPosture};
 use super::protocol::{Incoming, RpcError, Translator, TranslatorConfig, decode_line};
 use super::stop_note::Debt;
-use crate::agent::{AskReply, AskTaken, KillFlag, OpenPrompt, OwedCut, UsageSoFar, echoed_id};
+use crate::agent::{
+    AskReply, AskTaken, KillFlag, OpenPrompt, OwedCut, ShellCheck, UsageSoFar, echoed_id,
+};
 use crate::error::{CoreError, Result};
 
 const STDERR_RING_LINES: usize = 200;
