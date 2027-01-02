@@ -325,6 +325,13 @@ impl Harness {
             Harness::Codex | Harness::Opencode | Harness::Antigravity => false,
         }
     }
+
+    pub const fn is_optional_binary(self) -> bool {
+        match self {
+            Harness::Claude => false,
+            Harness::Codex | Harness::Opencode | Harness::Antigravity => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

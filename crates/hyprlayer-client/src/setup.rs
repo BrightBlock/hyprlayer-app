@@ -163,15 +163,16 @@ pub fn harness_of_binary(kind: BinaryKind) -> Option<Harness> {
 }
 
 pub fn tool_name(kind: BinaryKind) -> &'static str {
-    if let Some(harness) = harness_of_binary(kind) {
-        return harness.full_name();
-    }
     match kind {
         BinaryKind::Hyprlayer => "Hyprlayer CLI",
         BinaryKind::Git => "Git",
         BinaryKind::Gh => "GitHub CLI",
         BinaryKind::Ollama => "Ollama",
-        other => other.command_name(),
+        BinaryKind::Claude | BinaryKind::Codex | BinaryKind::OpenCode | BinaryKind::Antigravity => {
+            harness_of_binary(kind)
+                .map(Harness::full_name)
+                .unwrap_or_else(|| kind.command_name())
+        }
     }
 }
 

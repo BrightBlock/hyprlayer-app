@@ -107,6 +107,7 @@ pub static SLASH: SlashCommands = SlashCommands {
     builtins: BUILTINS,
     terminal_only: TERMINAL,
     own_turn,
+    builtin_holds_turn: false,
 };
 
 // SPDX-License-Identifier: Apache-2.0

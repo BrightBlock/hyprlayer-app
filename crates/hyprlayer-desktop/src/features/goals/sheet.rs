@@ -155,7 +155,7 @@ impl GoalForm {
         run_in: RunIn,
         validation: Option<&str>,
         settings: Option<&AppSettings>,
-        antigravity_supported: bool,
+        features: &hyprlayer_proto::Features,
     ) -> Self {
         let has = |kind: fn(&GoalCheck) -> bool| spec.checks.iter().any(kind);
         let evaluator = (!has(|c| matches!(c, GoalCheck::Evaluator { .. })))
@@ -178,7 +178,7 @@ impl GoalForm {
                 added: false,
             })
             .collect();
-        let launch = Launch::from_settings(settings, antigravity_supported);
+        let launch = Launch::from_settings(settings, features);
         let harness = launch.harness;
         let goals = settings.map(|s| &s.goals);
         Self {

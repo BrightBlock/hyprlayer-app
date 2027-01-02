@@ -62,10 +62,7 @@ pub fn default_harnesses(
         .filter(move |(key, _)| features.supports_harness(key))
 }
 
-pub(super) fn live_features(
-    connection: &Entity<Connection>,
-    cx: &App,
-) -> hyprlayer_proto::Features {
+pub fn live_features(connection: &Entity<Connection>, cx: &App) -> hyprlayer_proto::Features {
     connection
         .read(cx)
         .client()

@@ -455,7 +455,7 @@ pub enum Op {
         mode: PermissionMode,
         in_place: bool,
     },
-    ClaudeModel {
+    RelaunchModel {
         flag: String,
         effort: Option<String>,
         mode: Option<PermissionMode>,
@@ -588,7 +588,7 @@ impl Resolved {
                 ),
                 action: "Switch model",
             }),
-            op: (started && row_takes).then(|| Op::ClaudeModel {
+            op: (started && row_takes).then(|| Op::RelaunchModel {
                 flag: next.flag,
                 effort: next.effort,
                 mode: self.requested,

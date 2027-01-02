@@ -68,4 +68,5 @@ pub static SLASH: SlashCommands = SlashCommands {
     builtins: BUILTINS,
     terminal_only: TERMINAL,
     own_turn,
+    builtin_holds_turn: true,
 };

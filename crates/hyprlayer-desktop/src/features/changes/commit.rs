@@ -6,7 +6,7 @@ use hyprlayer_client::client::RpcClient;
 use hyprlayer_core::pipeline::{COMMIT_PROMPT_DEFAULT, PromptVars, substitute_vars};
 use hyprlayer_core::settings::AppSettings;
 use hyprlayer_core::{Harness, Stage};
-use hyprlayer_proto::WireError;
+use hyprlayer_proto::{Features, WireError};
 use hyprlayer_server::streams::StreamStartOpts;
 use tokio::sync::oneshot;
 
@@ -23,66 +23,33 @@ pub fn live_session(nav: &Navigation, workstream: &str, cx: &gpui::App) -> Optio
 }
 
 /// `actionAgentDefaults`, without the model catalog's availability checks.
-pub(super) fn launch_opts(settings: &AppSettings, antigravity_supported: bool) -> StreamStartOpts {
+pub(super) fn launch_opts(settings: &AppSettings, features: &Features) -> StreamStartOpts {
     let p = &settings.providers;
-    let first = |models: &[String]| models.first().cloned();
-    let (harness, model, effort) = match p.default_harness.as_deref() {
-        Some("ollama") => (
-            Harness::Opencode,
+    let raw = p.default_harness.as_deref();
+    let (harness, model, effort) = if raw == Some("ollama") {
+        (
+            Harness::from_default_setting(raw),
             p.ollama
                 .commit_model
                 .clone()
                 .or_else(|| p.ollama.default_model.clone())
-                .or_else(|| first(&p.ollama.selected_models).map(|m| format!("ollama/{m}"))),
+                .or_else(|| {
+                    p.ollama
+                        .selected_models
+                        .first()
+                        .map(|m| format!("ollama/{m}"))
+                }),
             None,
-        ),
-        Some("opencode") => (
-            Harness::Opencode,
-            p.opencode
-                .commit_model
-                .clone()
-                .or_else(|| p.opencode.default_model.clone())
-                .or_else(|| first(&p.opencode.selected_models)),
-            None,
-        ),
-        Some("codex") => (
-            Harness::Codex,
-            p.codex
-                .commit_model
-                .clone()
-                .or_else(|| p.codex.default_model.clone())
-                .or_else(|| first(&p.codex.selected_models)),
-            Some(
-                p.codex
-                    .commit_effort
-                    .clone()
-                    .unwrap_or_else(|| "medium".into()),
-            ),
-        ),
-        Some("antigravity") if antigravity_supported => (
-            Harness::Antigravity,
-            p.antigravity
-                .commit_model
-                .clone()
-                .or_else(|| p.antigravity.default_model.clone())
-                .or_else(|| first(&p.antigravity.selected_models)),
-            p.antigravity.commit_effort.clone(),
-        ),
-        _ => (
-            Harness::Claude,
-            Some(
-                p.claude
-                    .commit_model
-                    .clone()
-                    .unwrap_or_else(|| "sonnet".into()),
-            ),
-            Some(
-                p.claude
-                    .commit_effort
-                    .clone()
-                    .unwrap_or_else(|| "medium".into()),
-            ),
-        ),
+        )
+    } else {
+        let chosen = Harness::from_default_setting(raw);
+        let harness = Harness::parse(features.or_claude(chosen.as_str()));
+        let pick = p.saved(harness, hyprlayer_core::settings::OpencodeDefault::OwnOnly);
+        (
+            harness,
+            pick.effective_commit_model(),
+            pick.effective_commit_effort(),
+        )
     };
     StreamStartOpts {
         harness: Some(harness),
@@ -158,7 +125,7 @@ pub async fn launch(
             stage,
             String::new(),
             vec![],
-            launch_opts(&settings, client.server_features().antigravity_harness),
+            launch_opts(&settings, &client.server_features()),
         )
         .await?;
     let (tx, launched) = oneshot::channel();

@@ -64,6 +64,7 @@ pub struct SlashCommands {
     pub builtins: &'static [Builtin],
     pub terminal_only: &'static [&'static str],
     pub own_turn: fn(&str, bool) -> bool,
+    pub builtin_holds_turn: bool,
 }
 
 impl SlashCommands {

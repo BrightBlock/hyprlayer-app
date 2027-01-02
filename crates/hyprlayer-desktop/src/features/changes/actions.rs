@@ -560,8 +560,13 @@ impl ChangesPanel {
     /// `actionAgentDefaults(settings).harness`, as the Ship check names it.
     pub(super) fn ship_harness(&self, cx: &App) -> &'static str {
         let settings = self.settings.read(cx).view();
-        let antigravity_supported = self.services.connection.read(cx).antigravity_supported();
-        harness_label(settings.and_then(|s| commit::launch_opts(&s, antigravity_supported).harness))
+        let features = self
+            .services
+            .connection
+            .read(cx)
+            .server_features()
+            .unwrap_or_default();
+        harness_label(settings.and_then(|s| commit::launch_opts(&s, &features).harness))
     }
 
     /// `doShip`: the Ship check, when Ship is ready.

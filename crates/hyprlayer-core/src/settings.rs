@@ -601,6 +601,8 @@ pub struct SavedPick<'a> {
     pub selected: &'a [String],
     pub commit_model: Option<&'a str>,
     pub commit_effort: Option<&'a str>,
+    pub default_commit_model: Option<&'static str>,
+    pub default_commit_effort: Option<&'static str>,
     model_flag: fn(&str) -> Option<String>,
 }
 
@@ -610,6 +612,20 @@ impl SavedPick<'_> {
             .into_iter()
             .chain(self.selected.iter().map(String::as_str))
             .find(|m| !m.is_empty())
+            .map(str::to_string)
+    }
+
+    pub fn effective_commit_model(&self) -> Option<String> {
+        self.commit_model
+            .map(str::to_string)
+            .or_else(|| self.default_commit_model.map(str::to_string))
+            .or_else(|| self.model.map(str::to_string))
+            .or_else(|| self.selected.first().cloned())
+    }
+
+    pub fn effective_commit_effort(&self) -> Option<String> {
+        self.commit_effort
+            .or(self.default_commit_effort)
             .map(str::to_string)
     }
 
@@ -633,6 +649,8 @@ impl ProviderSettings {
                     selected: &[],
                     commit_model: s.commit_model.as_deref(),
                     commit_effort: s.commit_effort.as_deref(),
+                    default_commit_model: Some("sonnet"),
+                    default_commit_effort: Some("medium"),
                     model_flag: claude_model_flag,
                 }
             }
@@ -644,6 +662,8 @@ impl ProviderSettings {
                     selected: &s.selected_models,
                     commit_model: s.commit_model.as_deref(),
                     commit_effort: s.commit_effort.as_deref(),
+                    default_commit_model: None,
+                    default_commit_effort: Some("medium"),
                     model_flag: non_empty_model,
                 }
             }
@@ -655,6 +675,8 @@ impl ProviderSettings {
                     selected: &s.selected_models,
                     commit_model: s.commit_model.as_deref(),
                     commit_effort: s.commit_effort.as_deref(),
+                    default_commit_model: None,
+                    default_commit_effort: None,
                     model_flag: non_empty_model,
                 }
             }
@@ -674,6 +696,8 @@ impl ProviderSettings {
                     selected: &s.selected_models,
                     commit_model: s.commit_model.as_deref(),
                     commit_effort: None,
+                    default_commit_model: None,
+                    default_commit_effort: None,
                     model_flag: non_empty_model,
                 }
             }

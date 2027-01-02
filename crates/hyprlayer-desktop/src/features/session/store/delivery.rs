@@ -324,7 +324,7 @@ fn steers_into(entry: &SessionEntry) -> bool {
     entry.harness.is_some()
         && entry.view.state != SessionState::Starting
         && entry.turn_author != TurnAuthor::Other
-        && !runs_agy_builtin(entry)
+        && !runs_holding_builtin(entry)
 }
 
 pub fn can_cut_to_send(entry: &SessionEntry) -> bool {
@@ -346,24 +346,25 @@ fn awaits_answer(entry: &SessionEntry, ctx: &Ctx) -> bool {
     awaits_hand_back(entry) || ctx.asks_again && entry.queued.iter().any(QueuedMessage::delivered)
 }
 
-fn runs_agy_builtin(entry: &SessionEntry) -> bool {
-    entry.harness == Some(Harness::Antigravity)
-        && entry
-            .view
-            .items
-            .iter()
-            .rev()
-            .find_map(|it| match &it.kind {
-                ItemKind::User { text, .. } => Some(slash::invocation(text)),
-                _ => None,
-            })
-            .flatten()
-            .is_some_and(|(name, _)| {
-                hyprlayer_core::agent::support(Harness::Antigravity)
-                    .slash
-                    .find(name)
-                    .is_some()
-            })
+fn runs_holding_builtin(entry: &SessionEntry) -> bool {
+    let Some(slash) = entry
+        .harness
+        .map(|h| &hyprlayer_core::agent::support(h).slash)
+        .filter(|s| s.builtin_holds_turn)
+    else {
+        return false;
+    };
+    entry
+        .view
+        .items
+        .iter()
+        .rev()
+        .find_map(|it| match &it.kind {
+            ItemKind::User { text, .. } => Some(slash::invocation(text)),
+            _ => None,
+        })
+        .flatten()
+        .is_some_and(|(name, _)| slash.find(name).is_some())
 }
 
 pub fn send_message(entry: &mut SessionEntry, message: QueuedMessage, ctx: &Ctx) -> Vec<Effect> {

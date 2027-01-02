@@ -122,12 +122,8 @@ pub struct Launch {
 }
 
 impl Launch {
-    pub fn from_settings(settings: Option<&AppSettings>, antigravity_supported: bool) -> Self {
+    pub fn from_settings(settings: Option<&AppSettings>, features: &Features) -> Self {
         let providers = settings.map(|s| &s.providers);
-        let features = Features {
-            antigravity_harness: antigravity_supported,
-            ..Features::default()
-        };
         let raw = providers
             .and_then(|p| p.default_harness.as_deref())
             .map(Harness::parse)

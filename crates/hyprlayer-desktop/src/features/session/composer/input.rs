@@ -880,7 +880,7 @@ async fn start(
                 Some(launch) => launch.normal,
                 None => Launch::from_settings(
                     client.get_app_settings().await.ok().as_ref(),
-                    client.server_features().antigravity_harness,
+                    &client.server_features(),
                 ),
             };
             let fallback_model = launch.model.clone();

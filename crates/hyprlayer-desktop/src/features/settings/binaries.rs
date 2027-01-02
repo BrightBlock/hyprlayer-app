@@ -1,6 +1,8 @@
 //! Binaries (`BinariesSettings.tsx`, `BinaryCard.tsx`): what the server found for each tool, and
 //! a per-tool path override. `BinaryCard` is also each harness's Advanced card.
 
+use std::borrow::Cow;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, PathPromptOptions,
@@ -23,17 +25,24 @@ use super::{Ctx, Tab, live_features};
 use crate::error::UiError;
 use crate::settings_store as store;
 
-fn description(kind: BinaryKind) -> &'static str {
-    match kind {
+fn description(kind: BinaryKind) -> Cow<'static, str> {
+    if let Some(harness) = harness_of_binary(kind) {
+        let name = harness.full_name();
+        return if harness.is_optional_binary() {
+            Cow::Owned(format!("Optional: the {name} harness."))
+        } else {
+            Cow::Owned(format!("The {name} harness."))
+        };
+    }
+    Cow::Borrowed(match kind {
         BinaryKind::Hyprlayer => "Thoughts, agent skills and project mappings.",
-        BinaryKind::Claude => "The Claude Code harness.",
-        BinaryKind::OpenCode => "Optional: the OpenCode harness.",
-        BinaryKind::Codex => "Optional: the Codex harness.",
-        BinaryKind::Antigravity => "Optional: the Antigravity harness.",
         BinaryKind::Ollama => "Optional: runs local models.",
         BinaryKind::Git => "Worktrees, commits and thoughts sync.",
         BinaryKind::Gh => "Optional: opens and tracks pull requests.",
-    }
+        BinaryKind::Claude | BinaryKind::Codex | BinaryKind::OpenCode | BinaryKind::Antigravity => {
+            unreachable!("handled by harness_of_binary")
+        }
+    })
 }
 
 fn unsupported_note(kind: BinaryKind) -> Option<&'static str> {

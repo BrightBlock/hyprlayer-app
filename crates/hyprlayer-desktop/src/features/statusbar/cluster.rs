@@ -1696,7 +1696,7 @@ impl SessionControls {
             (Some(Op::Permission { mode, in_place }), _, Some(model)) => {
                 model.update(cx, |m, cx| m.apply_permission_mode(mode, in_place, cx))
             }
-            (Some(Op::ClaudeModel { flag, effort, mode }), _, Some(model)) => {
+            (Some(Op::RelaunchModel { flag, effort, mode }), _, Some(model)) => {
                 model.update(cx, |m, cx| m.apply_model(flag, effort, mode, cx))
             }
             (Some(Op::Model(model)), Some(id), _) => {
