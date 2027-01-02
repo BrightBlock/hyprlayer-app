@@ -54,16 +54,7 @@ pub(crate) use wake::author as notice_author;
 /// How far a descendant check climbs; lineage is far shallower than this.
 const LINEAGE_WALK: usize = 64;
 
-/// Every var a spawn's identity sets; the desktop's server spawn and every spawn of the server scrub them,
-/// so neither re-exports an outer agent's.
-pub const AGENT_ENV: [&str; 6] = [
-    "HYPRLAYER_CTL",
-    "HYPRLAYER_SOCKET",
-    "HYPRLAYER_AGENT_TOKEN",
-    "HYPRLAYER_WORKSTREAM_ID",
-    "HYPRLAYER_SESSION_ID",
-    "HYPRLAYER_TERMINAL_ID",
-];
+pub use crate::mcp_tools::AGENT_ENV;
 
 /// How an agent process reaches this server: the binary to run and the socket to dial.
 #[derive(Debug, Clone)]

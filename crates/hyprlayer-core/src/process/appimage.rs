@@ -1,7 +1,7 @@
 use std::env;
 use std::path::Path;
 
-use crate::runtime::agent_control::AGENT_ENV;
+use crate::mcp_tools::AGENT_ENV;
 
 const PATH_LIST_VARS: &[&str] = &[
     "PATH",

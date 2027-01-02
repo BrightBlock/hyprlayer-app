@@ -20,115 +20,13 @@ const INNER_RULE: &str = "*";
 const LOCK_FILE: &str = "index.lock";
 // WHY: the CLI's file too, one full commit id per line, so neither side repeats the other's check.
 const RECORD: &str = "hyprlayer-notes-check";
-const LOCK_TEXT: &str = "Hyprlayer keeps this file here on purpose. It stops Git from deleting your notes. Please don't remove it.\n";
-pub(crate) const LEAVE_LOCK: &str = "Leave that file there: it keeps Git away from your notes. Run the sync from the project's folder instead.";
-const DEVELOPER_MODE: &str = "turn on Developer Mode (Settings > System > For developers)";
+pub use crate::error::parts::Unprotected;
+pub(crate) use crate::error::parts::{LEAVE_LOCK, LOCK_TEXT, is_guard_lock};
 
 #[derive(Debug, Clone)]
 pub struct Git {
     pub program: PathBuf,
     pub version: Option<[u64; 3]>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum Unprotected {
-    #[error("Git {found} can delete your notes when it removes a worktree.")]
-    GitTooOld { found: String },
-
-    #[error("Git tracks files under `thoughts/` here, so it can delete your notes.")]
-    Tracked,
-
-    #[error(
-        "`{branch}` has files under `thoughts/`. Checking it out or merging it here can overwrite or delete your notes."
-    )]
-    Branch { branch: String },
-
-    #[error(
-        "Older commits on `{branch}` have files under `thoughts/`. Checking one out here can overwrite or delete your notes."
-    )]
-    History { branch: String },
-
-    #[error("An ignore rule in this project brings `thoughts/` back, so Git can reach your notes.")]
-    Reincluded,
-
-    #[error(
-        "`thoughts/` here is a repository or notes folder of its own, so links in it can't be protected from Git."
-    )]
-    OwnRepo,
-
-    #[error("`thoughts/` here is a link or a file, so links in it can't be protected from Git.")]
-    NotAFolder,
-
-    #[error("{} is not on a local drive, and Windows only allows real links there.", .path.display())]
-    NotLocal { path: PathBuf },
-
-    #[error(
-        "This is a partial clone, so Hyprlayer can't tell whether a branch holds files under `thoughts/`."
-    )]
-    PartialClone,
-
-    #[error(
-        "This folder isn't the top of its repository, so links in it can't be protected from Git."
-    )]
-    NotTheTop,
-
-    #[error(
-        "This worktree is inside another Git checkout. Once it is removed, Git there can delete your notes."
-    )]
-    InsideAnother,
-
-    #[error(
-        "An ignore rule in {} brings this worktree's notes back. Once the worktree is removed, Git there can delete them.",
-        .folder.display()
-    )]
-    BroughtBack { folder: PathBuf },
-
-    #[error(
-        "Hyprlayer couldn't check whether an ignore rule in {} brings this worktree's notes back. If one does, Git there can delete them once the worktree is removed.",
-        .folder.display()
-    )]
-    Unchecked { folder: PathBuf },
-
-    #[error("{} keeps Git away from your notes, and it couldn't be written: {detail}", .path.display())]
-    Unwritable { path: PathBuf, detail: String },
-
-    #[error("Hyprlayer couldn't check this project's Git data for notes: {detail}")]
-    Unreadable { detail: String },
-}
-
-impl Unprotected {
-    pub fn remedy(&self) -> String {
-        let or_real_links = |first: &str| format!("{first}, or {DEVELOPER_MODE}.");
-        match self {
-            Unprotected::GitTooOld { .. } => or_real_links("Update Git to 2.54 or newer"),
-            Unprotected::Tracked => or_real_links("Run `git rm -r --cached thoughts`"),
-            Unprotected::Branch { branch } => {
-                or_real_links(&format!("Don't check out or merge `{branch}` here"))
-            }
-            Unprotected::History { .. } => or_real_links("Don't check those commits out here"),
-            Unprotected::Reincluded => or_real_links("Remove that rule"),
-            Unprotected::OwnRepo => or_real_links("Move it somewhere else"),
-            Unprotected::NotAFolder => "Replace it with an empty folder.".into(),
-            Unprotected::NotLocal { .. } => {
-                "Turn on Developer Mode (Settings > System > For developers).".into()
-            }
-            Unprotected::PartialClone => {
-                or_real_links("Run `git fetch --refetch --no-filter` to get the rest")
-            }
-            Unprotected::NotTheTop => or_real_links("Use the repository's top folder"),
-            Unprotected::InsideAnother => or_real_links("Put the worktree outside that folder"),
-            Unprotected::BroughtBack { .. } => {
-                or_real_links("Remove that rule, put the worktree outside that folder")
-            }
-            Unprotected::Unchecked { .. } => {
-                or_real_links("Remove any such rule, put the worktree outside that folder")
-            }
-            Unprotected::Unwritable { .. } => or_real_links("Make it writable"),
-            Unprotected::Unreadable { .. } => {
-                or_real_links("Fix what `git status` reports in the project")
-            }
-        }
-    }
 }
 
 type Checked<T> = std::result::Result<T, Unprotected>;
@@ -479,10 +377,6 @@ pub(super) fn allow(checkout: &Path, rev: &str) -> Checked<()> {
         }
     }
     Ok(())
-}
-
-pub(crate) fn is_guard_lock(lock: &Path) -> bool {
-    std::fs::read_to_string(lock).is_ok_and(|text| text == LOCK_TEXT)
 }
 
 fn safe_git(git: Option<&Git>) -> Checked<()> {

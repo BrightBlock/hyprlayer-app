@@ -36,9 +36,15 @@ fn not_found(path: &str) -> CoreError {
     }
 }
 
+fn too_many_pixels() -> CoreError {
+    CoreError::ProjectIconTooManyPixels {
+        max_megapixels: MAX_PROJECT_ICON_MEGAPIXELS,
+    }
+}
+
 fn refused(error: ScaleError) -> CoreError {
     match error {
-        ScaleError::TooLarge => CoreError::ProjectIconTooManyPixels,
+        ScaleError::TooLarge => too_many_pixels(),
         ScaleError::Undecodable => CoreError::ProjectIconUnsupported,
     }
 }
@@ -68,10 +74,7 @@ fn centre_square(image: DynamicImage) -> DynamicImage {
 
 async fn square_png(source: Vec<u8>) -> Result<Vec<u8>> {
     let len = source.len() as u64;
-    let hold = SCALES
-        .hold(len)
-        .await
-        .ok_or(CoreError::ProjectIconTooManyPixels)?;
+    let hold = SCALES.hold(len).await.ok_or_else(too_many_pixels)?;
     let (width, height) = image_scale::dimensions(&source).map_err(refused)?;
     let head = image_scale::header(&source, cover(width, height), len)
         .and_then(|head| head.encoding(false))
@@ -87,13 +90,13 @@ async fn square_png(source: Vec<u8>) -> Result<Vec<u8>> {
             SCALES
                 .hold_answer(0, head.reservation())
                 .await
-                .ok_or(CoreError::ProjectIconTooManyPixels)?
+                .ok_or_else(too_many_pixels)?
         }
     };
     let running = SCALES
         .running_for(head.peak_bytes())
         .await
-        .ok_or(CoreError::ProjectIconTooManyPixels)?;
+        .ok_or_else(too_many_pixels)?;
     blocking(move || {
         let squared = image_scale::scale_image(&source, &head).map(centre_square);
         drop((source, running, hold));

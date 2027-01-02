@@ -534,25 +534,7 @@ pub struct FmPatch {
     pub remove: Vec<String>,
 }
 
-#[derive(thiserror::Error, Debug)]
-pub enum FmError {
-    #[error(
-        "invalid frontmatter key `{0}` (keys must be non-empty, without whitespace, `:`, `#`, or quotes)"
-    )]
-    InvalidKey(String),
-    #[error("failed to render YAML value for key `{key}`: {source}")]
-    Render {
-        key: String,
-        #[source]
-        source: serde_yaml::Error,
-    },
-    #[error("patched frontmatter failed validation: {0}")]
-    Validation(String),
-    #[error("frontmatter YAML is malformed; replace it as raw text")]
-    Malformed,
-    #[error("raw frontmatter is not a YAML mapping: {0}")]
-    InvalidRaw(String),
-}
+pub use crate::error::parts::FmError;
 
 pub fn patch_frontmatter(original: &str, patch: &FmPatch) -> Result<String, FmError> {
     for (key, _) in &patch.set {
