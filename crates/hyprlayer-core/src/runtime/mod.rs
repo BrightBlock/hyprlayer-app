@@ -170,6 +170,7 @@ pub struct HyprlayerRuntime {
     workstream_locks: WorkstreamLocks,
     skill_locks: SkillLocks,
     cli_auto_update: cli_auto_update::CliAutoUpdateSlot,
+    project_add_cancels: projects::ProjectAddCancels,
     account_state: account::AccountState,
     agent_control_endpoint: Option<AgentControlEndpoint>,
     agent_tokens: AgentTokens,
@@ -239,11 +240,10 @@ impl HyprlayerRuntime {
                 std::path::PathBuf::from(path),
             );
         }
-        let binaries = Arc::new(BinaryResolver::initialize(
-            &environment,
-            binary_overrides,
-            machine_path,
-        ));
+        let binaries = Arc::new(
+            BinaryResolver::initialize(&environment, binary_overrides, machine_path)
+                .with_cli_config_lock(paths.app_data_dir.join("cli-config.lock")),
+        );
         crate::process::orphan::reap(
             &paths
                 .app_data_dir
@@ -403,6 +403,7 @@ impl HyprlayerRuntime {
                 workstream_locks: WorkstreamLocks::new(),
                 skill_locks: SkillLocks::default(),
                 cli_auto_update: cli_auto_update::CliAutoUpdateSlot::default(),
+                project_add_cancels: projects::ProjectAddCancels::default(),
                 account_state: account::AccountState::new(cloud, &paths.app_config_dir),
                 agent_control_endpoint: agent_control,
                 agent_tokens: AgentTokens::default(),

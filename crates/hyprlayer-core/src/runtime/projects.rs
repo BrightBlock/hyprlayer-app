@@ -1,8 +1,10 @@
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use hyprlayer_models::RuntimeEvent;
 use hyprlayer_models::project::{CreateStep, StepStatus};
+use tokio::sync::watch;
 
 use crate::config::{
     self, BackendConfig, DEFAULT_GLOBAL_DIR, DEFAULT_REPOS_DIR, ThoughtsProfile,
@@ -417,6 +419,109 @@ impl Progress<'_> {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct ProjectAddCancels {
+    waiters: Arc<Mutex<Vec<(u64, watch::Sender<bool>)>>>,
+    next_id: std::sync::atomic::AtomicU64,
+}
+
+struct ProjectAddCancelGuard {
+    id: u64,
+    waiters: Arc<Mutex<Vec<(u64, watch::Sender<bool>)>>>,
+}
+
+impl Drop for ProjectAddCancelGuard {
+    fn drop(&mut self) {
+        self.waiters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(id, _)| *id != self.id);
+    }
+}
+
+impl ProjectAddCancels {
+    fn register(&self) -> (ProjectAddCancelGuard, watch::Receiver<bool>) {
+        let id = self
+            .next_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (tx, rx) = watch::channel(false);
+        self.waiters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((id, tx));
+        (
+            ProjectAddCancelGuard {
+                id,
+                waiters: self.waiters.clone(),
+            },
+            rx,
+        )
+    }
+
+    fn cancel_all(&self) -> bool {
+        let waiters = self.waiters.lock().unwrap_or_else(PoisonError::into_inner);
+        let any = !waiters.is_empty();
+        for (_, tx) in waiters.iter() {
+            let _ = tx.send(true);
+        }
+        any
+    }
+}
+
+struct WaitingNotice<'a> {
+    runtime: &'a HyprlayerRuntime,
+    progress: Option<&'a Progress<'a>>,
+    announced: bool,
+}
+
+impl<'a> WaitingNotice<'a> {
+    fn new(runtime: &'a HyprlayerRuntime, progress: Option<&'a Progress<'a>>) -> Self {
+        Self {
+            runtime,
+            progress,
+            announced: false,
+        }
+    }
+
+    fn notify(&mut self, activity: Option<&str>) {
+        self.announced = true;
+        let label = waiting_label(activity);
+        let _ = self.runtime.events.send(RuntimeEvent::ProjectAddWaiting {
+            activity: Some(label.clone()),
+        });
+        if let Some(progress) = self.progress {
+            progress.emit(CreateStep::Thoughts, StepStatus::Running, Some(&label));
+        }
+    }
+
+    fn clear(&mut self) {
+        if self.announced {
+            self.announced = false;
+            let _ = self
+                .runtime
+                .events
+                .send(RuntimeEvent::ProjectAddWaiting { activity: None });
+            if let Some(progress) = self.progress {
+                progress.emit(CreateStep::Thoughts, StepStatus::Running, None);
+            }
+        }
+    }
+}
+
+impl Drop for WaitingNotice<'_> {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+fn waiting_label(activity: Option<&str>) -> String {
+    match activity {
+        Some(what) if what.contains("agent files") => "Waiting for agent files…".into(),
+        Some(what) => format!("Waiting: {what}…"),
+        None => "Waiting for hyprlayer CLI…".into(),
+    }
+}
+
 pub struct ProjectService<'a> {
     runtime: &'a HyprlayerRuntime,
 }
@@ -428,6 +533,31 @@ impl HyprlayerRuntime {
 }
 
 impl ProjectService<'_> {
+    pub fn cancel_pending_adds(&self) -> bool {
+        self.runtime.project_add_cancels.cancel_all()
+    }
+
+    async fn is_mapped_in_config(&self, repo: &Path) -> bool {
+        self.runtime.config.invalidate().await;
+        let Ok(loaded) = self.runtime.config.load().await else {
+            return false;
+        };
+        let Some(cfg) = loaded.config.thoughts.as_ref() else {
+            return false;
+        };
+        if cfg
+            .effective_config_for(&repo.to_string_lossy())
+            .mapped_name
+            .is_some()
+        {
+            return true;
+        }
+        dunce::canonicalize(repo).ok().is_some_and(|full| {
+            cfg.effective_config_for(&full.to_string_lossy())
+                .mapped_name
+                .is_some()
+        })
+    }
     fn pending_bootstrap_user(&self, bootstrap_user: Option<String>) -> Result<Option<String>> {
         if self.runtime.config.exists() {
             return Ok(None);
@@ -639,7 +769,9 @@ impl ProjectService<'_> {
         thoughts: ThoughtsTarget<'_>,
         kind: ProjectSource,
         owned: bool,
+        progress: Option<&Progress<'_>>,
     ) -> Result<ProjectView> {
+        let (_cancel_guard, mut cancel_rx) = self.runtime.project_add_cancels.register();
         let _cli_hold = match self
             .runtime
             .binaries
@@ -655,6 +787,30 @@ impl ProjectService<'_> {
                 });
             }
         };
+
+        let mut notice = WaitingNotice::new(self.runtime, progress);
+        let config_hold = match self
+            .runtime
+            .binaries
+            .wait_cli_config_write(Some("linking a project's notes"), &mut cancel_rx, |act| {
+                notice.notify(act);
+            })
+            .await
+        {
+            Ok(hold) => {
+                notice.clear();
+                hold
+            }
+            Err(e) => {
+                notice.clear();
+                return Err(if owned {
+                    rollback_dir(repo, e).await
+                } else {
+                    e
+                });
+            }
+        };
+
         if let Err(e) = self.write_bootstrap_if_needed(thoughts.bootstrap_user) {
             return Err(if owned {
                 rollback_dir(repo, e).await
@@ -663,44 +819,16 @@ impl ProjectService<'_> {
             });
         }
         let mapped = thoughts.dir.unwrap_or(name);
-        let effective = self.runtime.config.load().await.ok().and_then(|loaded| {
-            let cfg = loaded.config.thoughts.as_ref()?;
-            match thoughts.profile {
-                Some(p) => Some(crate::config::EffectiveConfig {
-                    user: cfg.user.clone(),
-                    backend: cfg.profiles.get(p)?.backend.clone(),
-                    profile_name: Some(p.to_string()),
-                    mapped_name: Some(mapped.to_string()),
-                }),
-                None => {
-                    let existing = cfg.effective_config_for(&repo.to_string_lossy());
-                    let existing = match existing.mapped_name.is_some() {
-                        true => existing,
-                        false => std::fs::canonicalize(repo)
-                            .ok()
-                            .map(|full| cfg.effective_config_for(&full.to_string_lossy()))
-                            .filter(|found| found.mapped_name.is_some())
-                            .unwrap_or(existing),
-                    };
-                    Some(crate::config::EffectiveConfig {
-                        mapped_name: existing.mapped_name.or_else(|| Some(mapped.to_string())),
-                        ..existing
-                    })
-                }
-            }
-        });
-        let init = match effective {
-            Some(effective) => self.runtime.init_notes(repo, &effective, mapped).await,
-            None => {
-                HyprCli::new(&self.runtime.binaries)
-                    .thoughts_init(repo, mapped, thoughts.profile)
-                    .await
-            }
-        };
-        if let Err(e) = init {
-            if matches!(e, CoreError::NotesInTheWay { .. }) {
+        let init = self
+            .run_register_thoughts_init(repo, mapped, thoughts.profile, config_hold)
+            .await;
+        let ran_init = match init {
+            Ok(ran) => ran,
+            Err(e) if matches!(e, CoreError::NotesInTheWay { .. }) => {
                 tracing::warn!("skipping thoughts init in {}: {e}", repo.display());
-            } else {
+                false
+            }
+            Err(e) => {
                 let e = (self.runtime.setup())
                     .why_not_linked(repo, thoughts.profile, e)
                     .await;
@@ -708,6 +836,57 @@ impl ProjectService<'_> {
                     rollback_dir(repo, e).await
                 } else {
                     e
+                });
+            }
+        };
+
+        if ran_init && !self.is_mapped_in_config(repo).await {
+            tracing::warn!(
+                "project mapping for {} was missing after thoughts init; retrying once",
+                repo.display()
+            );
+            let retry_hold = match self
+                .runtime
+                .binaries
+                .wait_cli_config_write(Some("linking a project's notes"), &mut cancel_rx, |act| {
+                    notice.notify(act);
+                })
+                .await
+            {
+                Ok(hold) => {
+                    notice.clear();
+                    hold
+                }
+                Err(e) => {
+                    notice.clear();
+                    return Err(if owned {
+                        rollback_dir(repo, e).await
+                    } else {
+                        e
+                    });
+                }
+            };
+            if let Err(e) = self
+                .run_register_thoughts_init(repo, mapped, thoughts.profile, retry_hold)
+                .await
+            {
+                let e = (self.runtime.setup())
+                    .why_not_linked(repo, thoughts.profile, e)
+                    .await;
+                return Err(if owned {
+                    rollback_dir(repo, e).await
+                } else {
+                    e
+                });
+            }
+            if !self.is_mapped_in_config(repo).await {
+                let err = CoreError::ProjectMappingLost {
+                    path: repo.to_path_buf(),
+                };
+                return Err(if owned {
+                    rollback_dir(repo, err).await
+                } else {
+                    err
                 });
             }
         }
@@ -743,6 +922,54 @@ impl ProjectService<'_> {
         })
     }
 
+    async fn run_register_thoughts_init(
+        &self,
+        repo: &Path,
+        mapped: &str,
+        profile: Option<&str>,
+        config_hold: Arc<dyn crate::process::RunHold>,
+    ) -> Result<bool> {
+        let effective = self.runtime.config.load().await.ok().and_then(|loaded| {
+            let cfg = loaded.config.thoughts.as_ref()?;
+            match profile {
+                Some(p) => Some(crate::config::EffectiveConfig {
+                    user: cfg.user.clone(),
+                    backend: cfg.profiles.get(p)?.backend.clone(),
+                    profile_name: Some(p.to_string()),
+                    mapped_name: Some(mapped.to_string()),
+                }),
+                None => {
+                    let existing = cfg.effective_config_for(&repo.to_string_lossy());
+                    let existing = match existing.mapped_name.is_some() {
+                        true => existing,
+                        false => std::fs::canonicalize(repo)
+                            .ok()
+                            .map(|full| cfg.effective_config_for(&full.to_string_lossy()))
+                            .filter(|found| found.mapped_name.is_some())
+                            .unwrap_or(existing),
+                    };
+                    Some(crate::config::EffectiveConfig {
+                        mapped_name: existing.mapped_name.or_else(|| Some(mapped.to_string())),
+                        ..existing
+                    })
+                }
+            }
+        });
+        match effective {
+            Some(effective) => {
+                self.runtime
+                    .init_notes_with_hold(repo, &effective, mapped, config_hold)
+                    .await
+            }
+            None => {
+                HyprCli::new(&self.runtime.binaries)
+                    .thoughts_init_with_hold(repo, mapped, profile, config_hold)
+                    .await?;
+                Ok(true)
+            }
+        }
+    }
+
     async fn register_disk_project(
         &self,
         git: &Path,
@@ -752,8 +979,16 @@ impl ProjectService<'_> {
     ) -> Result<ProjectView> {
         let repo = dunce::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
         let name = project_name(directory_name, &repo.to_string_lossy(), &repo);
-        self.register_repo(git, &repo, &name, thoughts, ProjectSource::Disk, false)
-            .await
+        self.register_repo(
+            git,
+            &repo,
+            &name,
+            thoughts,
+            ProjectSource::Disk,
+            false,
+            None,
+        )
+        .await
     }
 
     pub async fn import_repository(&self, req: ImportRepositoryRequest) -> Result<ProjectView> {
@@ -908,7 +1143,7 @@ impl ProjectService<'_> {
 
         repos::clone_repo(git, source, &dest, &self.runtime.child_env().await).await?;
 
-        self.register_repo(git, &dest, name, thoughts, kind, true)
+        self.register_repo(git, &dest, name, thoughts, kind, true, None)
             .await
     }
 
@@ -1179,7 +1414,15 @@ impl ProjectService<'_> {
             bootstrap_user: bootstrap.as_deref(),
         };
         let project = match self
-            .register_repo(&git, &dest, &name, thoughts, ProjectSource::Clone, true)
+            .register_repo(
+                &git,
+                &dest,
+                &name,
+                thoughts,
+                ProjectSource::Clone,
+                true,
+                Some(&progress),
+            )
             .await
         {
             Ok(project) => project,
@@ -1773,7 +2016,14 @@ impl ProjectService<'_> {
         }
 
         let thoughts_repo_str = resolved.to_string_lossy().into_owned();
-        config::ensure_thoughts_config(self.runtime.config.path(), user, &thoughts_repo_str)?;
+        {
+            let _config_hold = self
+                .runtime
+                .binaries
+                .enter_cli_config_write_default(Some("setting up notes"))
+                .await?;
+            config::ensure_thoughts_config(self.runtime.config.path(), user, &thoughts_repo_str)?;
+        }
 
         self.runtime.config.invalidate().await;
 
@@ -1792,7 +2042,18 @@ impl ProjectService<'_> {
             tracing::warn!(
                 "thoughts repoint was clobbered by a concurrent config writer; re-applying"
             );
-            config::ensure_thoughts_config(self.runtime.config.path(), user, &thoughts_repo_str)?;
+            {
+                let _config_hold = self
+                    .runtime
+                    .binaries
+                    .enter_cli_config_write_default(Some("setting up notes"))
+                    .await?;
+                config::ensure_thoughts_config(
+                    self.runtime.config.path(),
+                    user,
+                    &thoughts_repo_str,
+                )?;
+            }
             self.runtime.config.invalidate().await;
             self.relink_mapped_checkouts().await;
             self.runtime.config.invalidate().await;

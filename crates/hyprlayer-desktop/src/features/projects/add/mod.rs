@@ -689,6 +689,8 @@ pub struct AddProject {
     folder: Folder,
     new_profile: Option<Op>,
     submit: Op,
+    waiting_for: Option<String>,
+    cancelling: bool,
     phase: Phase,
     root_seen: Option<String>,
     user_seeded: bool,
@@ -756,15 +758,23 @@ impl AddProject {
             cx.observe(&owners, |_, _, cx| cx.notify()),
             cx.observe(&profiles, |_, _, cx| cx.notify()),
             cx.subscribe(&connection, |this, _, notice: &Notice, cx| {
-                if let Notice::Runtime(event) = notice
-                    && let RuntimeEvent::ProjectCreateProgress {
-                        op_id,
-                        step,
-                        status,
-                        detail,
-                    } = &**event
-                {
-                    this.progress(op_id, *step, *status, detail.clone(), cx);
+                if let Notice::Runtime(event) = notice {
+                    match &**event {
+                        RuntimeEvent::ProjectCreateProgress {
+                            op_id,
+                            step,
+                            status,
+                            detail,
+                        } => this.progress(op_id, *step, *status, detail.clone(), cx),
+                        RuntimeEvent::ProjectAddWaiting { activity } if this.pending() => {
+                            this.waiting_for = activity.clone();
+                            if activity.is_none() {
+                                this.cancelling = false;
+                            }
+                            cx.notify();
+                        }
+                        _ => {}
+                    }
                 }
             }),
         ]);
@@ -792,6 +802,8 @@ impl AddProject {
             folder: Folder::Auto,
             new_profile: None,
             submit: Op::default(),
+            waiting_for: None,
+            cancelling: false,
             phase: Phase::Repository,
             root_seen: None,
             user_seeded: false,
@@ -1121,10 +1133,43 @@ impl AddProject {
         cx: &mut Context<Self>,
     ) {
         self.submit.busy = false;
+        self.waiting_for = None;
+        self.cancelling = false;
         match result {
             Ok(project) => self.succeed(project, window, cx),
+            Err(e) if e.code == "project_add_cancelled" => {
+                self.focus.focus(window, cx);
+            }
             Err(e) => self.submit.error = Some(e),
         }
+        cx.notify();
+    }
+
+    pub(super) fn can_cancel_wait(&self, cx: &App) -> bool {
+        self.pending()
+            && self.waiting_for.is_some()
+            && self
+                .connection
+                .read(cx)
+                .client()
+                .is_some_and(|c| c.server_features().cancel_project_add)
+    }
+
+    pub(super) fn cancel_waiting(&mut self, cx: &mut Context<Self>) {
+        if self.cancelling || !self.can_cancel_wait(cx) {
+            return;
+        }
+        let Some(client) = self.connection.read(cx).client() else {
+            return;
+        };
+        if !client.server_features().cancel_project_add {
+            return;
+        }
+        self.cancelling = true;
+        let _ = self.io.spawn(async move {
+            // server-compat: gated on cancel_project_add
+            let _ = client.cancel_project_add().await;
+        });
         cx.notify();
     }
 
@@ -1177,6 +1222,7 @@ impl AddProject {
                     op_id,
                     progress: Vec::new(),
                 };
+                self.focus.focus(window, cx);
                 self.call(
                     move |c| async move { c.create_project(req).await },
                     move |this, result, window, cx| this.created(result, owner, remote, window, cx),
@@ -1186,6 +1232,7 @@ impl AddProject {
             }
             Source::Clone { location, .. } => {
                 self.submit.busy = true;
+                self.focus.focus(window, cx);
                 let location = non_empty(location.trim());
                 self.call(
                     move |c| async move {
@@ -1199,6 +1246,7 @@ impl AddProject {
             }
             Source::Disk { .. } => {
                 self.submit.busy = true;
+                self.focus.focus(window, cx);
                 let branch = form
                     .needs_init()
                     .then(|| non_empty(form.init_branch.trim()).unwrap_or_else(|| "main".into()));
@@ -1224,6 +1272,8 @@ impl AddProject {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.waiting_for = None;
+        self.cancelling = false;
         let (op_id, progress) = match std::mem::replace(&mut self.phase, Phase::Thoughts) {
             Phase::Creating { op_id, progress } => (op_id, progress),
             other => {
@@ -1247,6 +1297,9 @@ impl AddProject {
                 };
             }
             Ok(outcome) => self.succeed(outcome.project, window, cx),
+            Err(e) if e.code == "project_add_cancelled" => {
+                self.focus.focus(window, cx);
+            }
             Err(e) => self.submit.error = Some(e),
         }
         cx.notify();
@@ -1392,17 +1445,21 @@ impl AddProject {
     }
 
     /// The footer's right-hand button: (id, label, enabled).
-    fn primary(&self, form: &Form, cx: &App) -> (&'static str, &'static str, bool) {
+    fn primary(&self, form: &Form, cx: &App) -> (&'static str, String, bool) {
         let (idle, busy) = form.labels();
-        let label = if form.pending { busy } else { idle };
+        let label = match (form.pending, self.waiting_for.as_deref()) {
+            (true, Some(waiting)) => waiting.to_string(),
+            (true, None) => busy.to_string(),
+            (false, _) => idle.to_string(),
+        };
         match &self.phase {
             Phase::Repository if form.as_folder() => ("add-submit", label, form.can_submit()),
-            Phase::Repository => ("add-next", "Next", form.step1_ok()),
+            Phase::Repository => ("add-next", "Next".into(), form.step1_ok()),
             Phase::Thoughts => ("add-submit", label, form.can_submit()),
-            Phase::Creating { .. } => ("add-busy", busy, false),
+            Phase::Creating { .. } => ("add-busy", label, false),
             Phase::Stalled { retry, .. } => (
                 "add-retry",
-                "Try GitHub again",
+                "Try GitHub again".into(),
                 !retry.publishing && self.retry_target(cx).is_some(),
             ),
         }
@@ -1449,6 +1506,7 @@ impl AddProject {
             "note": form.disk_note().map(|(note, _)| note),
             "primary": { "id": id, "label": label, "enabled": enabled },
             "pending": form.pending,
+            "waitingFor": self.waiting_for,
             "error": self.submit.error.as_ref().map(|e| &e.message),
             "owners": match form.owners {
                 Owners::Loading => "loading",

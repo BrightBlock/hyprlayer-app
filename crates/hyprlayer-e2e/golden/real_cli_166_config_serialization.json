@@ -1,0 +1,20 @@
+{
+  "scenario": "real_cli_166_config_serialization",
+  "steps": [
+    {
+      "guards": [
+        {
+          "evidence": {
+            "importOk": true,
+            "mapped": true,
+            "reinstallOk": true,
+            "workstreamOk": true
+          },
+          "guard": "project added concurrently with real CLI 1.6.6 ai reinstall keeps its mapping and starts a workstream",
+          "ok": true
+        }
+      ],
+      "step": "real CLI 1.6.6 keeps a project mapping when added alongside agent reinstall"
+    }
+  ]
+}

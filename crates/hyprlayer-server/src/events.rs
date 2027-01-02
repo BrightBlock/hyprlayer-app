@@ -14,7 +14,7 @@ use tokio::task::JoinHandle;
 use crate::outbound::{Collapse, EventPush, EventScope, Outbound};
 
 /// Kinds a released desktop cannot decode; a connection gets one only if it announced it.
-pub const TARGETED_EVENTS: [&str; 17] = [
+pub const TARGETED_EVENTS: [&str; 18] = [
     "SessionRevised",
     "SessionReset",
     "SessionViewers",
@@ -30,6 +30,7 @@ pub const TARGETED_EVENTS: [&str; 17] = [
     "SessionGlance",
     "WorkstreamArchiving",
     "SettingsChanged",
+    "ProjectAddWaiting",
     // Session rows, not runtime events.
     "permissionResolved",
     "questionAnswered",
@@ -563,6 +564,7 @@ fn audience(event: &RuntimeEvent) -> Audience {
         RuntimeEvent::SessionGlance { .. } => Audience::Announced("SessionGlance"),
         RuntimeEvent::WorkstreamArchiving { .. } => Audience::Announced("WorkstreamArchiving"),
         RuntimeEvent::SettingsChanged => Audience::Announced("SettingsChanged"),
+        RuntimeEvent::ProjectAddWaiting { .. } => Audience::Announced("ProjectAddWaiting"),
         RuntimeEvent::WorktreeChanged { workstream_id } => {
             Audience::Worktree(workstream_id.clone())
         }
@@ -615,6 +617,7 @@ fn event_kind(event: &hyprlayer_core::models::RuntimeEvent) -> &'static str {
         E::SettingsChanged => "SettingsChanged",
         E::ScriptRunChanged { .. } => "ScriptRunChanged",
         E::ProjectCreateProgress { .. } => "ProjectCreateProgress",
+        E::ProjectAddWaiting { .. } => "ProjectAddWaiting",
         E::AccountChanged => "AccountChanged",
         E::GoalChanged { .. } => "GoalChanged",
         E::PtyAgentChanged { .. } => "PtyAgentChanged",
