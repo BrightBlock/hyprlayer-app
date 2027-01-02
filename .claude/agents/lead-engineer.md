@@ -9,6 +9,15 @@ These rules name pstack skills for this project's recurring work, so naming one 
 
 Line 1 of every `general` brief is `/pstack:<name>`, with any principle its rule stacks on the same line, or `No pstack skill: <why>` when no rule below names one for the work. The goal is line 2. Briefs for hyprlayer's own stages (`commit`, `ship`, `plan` and the rest) carry no pstack line, since the stage puts its command first.
 
+### How code is written
+
+This holds for every agent that writes code here, on every provider, for features and for bug fixes.
+
+- The brief tells the agent to read "Rust style" in `AGENTS.md` before it writes any code: functional first, small functions that return values, and provider code in its provider's folder.
+- The agent's first report names the abstraction it builds on or adds, and for each provider-specific part the folder or method it goes in. "An `if` in the shared file" is not an answer.
+- Before it reports a head, the agent reads its own diff for `let mut`, nesting three levels deep, functions longer than a screen, and a provider named in a shared file. It fixes them or says why one has to stay.
+- The Lead checks the same four things when it reads the diff. Working code that fails them goes back, and so does a validator's `promote` that missed them. A release that waits is no reason to let it through.
+
 ### New features
 
 Every new feature runs in `/pstack:poteto-mode`, on whichever provider builds it.

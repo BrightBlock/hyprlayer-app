@@ -335,6 +335,36 @@ let names: Vec<String> = branches
     .collect();
 ```
 
+**Think before you type.** Name the values, the function that turns one into the next, and the one place that
+decides. Then write it. Code that sets flags as it goes, nests three levels deep or runs past a screen is not
+done: split it into small functions that return values. This holds for a bug fix too: leave the function you fix
+in this style, and don't add another branch to a long one.
+
+### Provider code stays with its provider
+
+Shared code never asks which provider it runs. It asks what the provider can do, or calls it.
+
+| If it is... | Put it in... |
+|---|---|
+| How one provider behaves: launch flags, wire format, hooks, its tool names, parsing its output | That provider's folder, `crates/hyprlayer-core/src/{claude,codex,opencode,antigravity}/`, behind a method of `AgentDriver` (`core/src/agent.rs`) |
+| A fact about a provider that core or the desktop needs: its name, minimum version, whether it can be Lead | One method on `Harness` in `crates/hyprlayer-models/src/agent.rs`, with one `match` over all four |
+| What a stage may do on a provider | `launch_policy` in `crates/hyprlayer-core/src/capability.rs` (ADR-0007) |
+
+- No `harness == Harness::X` and no `match harness` in any other file, except the one that builds the driver.
+  `runtime/`, `settings.rs`, `agent_protections.rs`, the server's `dispatch.rs` and `hook.rs`, and the desktop's
+  views are shared.
+- A new fact is one new method, and every caller uses it. The same question asked in two files is the sign that
+  the method is missing.
+- Write each `match` over providers without `_`, so a fifth provider fails to compile until someone answers for it.
+- A shared file you touch that already breaks this: move the part you change, and name the rest in your report.
+
+```rust
+// before, in a shared file
+let always_ask = if harness == Harness::Opencode { opencode_rule_asks(ask) } else { false };
+// after: each driver answers for itself
+let always_ask = driver.rule_asks(ask);
+```
+
 ## ADRs
 
 The decisions in `docs/adr/` are binding. They are long, so they are not loaded
